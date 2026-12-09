@@ -17,7 +17,6 @@ import {
   Rocket,
   Settings,
   Shuffle,
-  Sparkles,
   Trash2,
   Wrench,
 } from "lucide-react";
@@ -3146,24 +3145,6 @@ export function Tools() {
             </button>
           ),
         )}
-      </div>
-
-      <div className="banner mt-6 items-center px-5">
-        <div className="flex items-center gap-3">
-          <div className="tile tile-blue tile-sm">
-            <Sparkles className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="text-[16px] font-semibold tracking-tight text-white">
-              {t("tools.bannerTitle")}
-            </div>
-            <div className="mt-0.5 text-footnote text-white/65">{t("tools.bannerSubtitle")}</div>
-          </div>
-        </div>
-        <div className="banner-quote ml-auto hidden text-right text-[15px] leading-6 text-white/80 sm:block">
-          <div>{t("tools.bannerQuote1")}</div>
-          <div>{t("tools.bannerQuote2")}</div>
-        </div>
       </div>
     </div>
   );

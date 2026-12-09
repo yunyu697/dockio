@@ -8,7 +8,6 @@ import {
   Settings,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import banner from "@/assets/banner-mountain.jpg";
 import dockioIcon from "@/assets/dockio-icon.svg";
 
 const items = [
@@ -58,17 +57,6 @@ export function Sidebar() {
           </NavLink>
         ))}
       </nav>
-
-      <div className="mt-auto">
-        <div className="relative h-24 overflow-hidden rounded-lg border border-border">
-          <img src={banner} alt="" className="h-full w-full object-cover opacity-75" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0b0f1c] via-[#0b0f1c]/55 to-transparent" />
-          <div className="absolute inset-x-0 bottom-0 px-3 pb-2.5">
-            <div className="text-footnote font-medium text-white">{t("app.slogan")}</div>
-            <div className="mt-0.5 text-caption text-white/55">{t("app.sloganSub")}</div>
-          </div>
-        </div>
-      </div>
     </aside>
   );
 }
