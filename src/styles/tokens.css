@@ -72,11 +72,12 @@
     radial-gradient(80% 60% at 100% -6%, rgba(34, 211, 238, 0.05) 0%, rgba(34, 211, 238, 0) 60%),
     #202534;
 
-  /* Radius scale — 6 / 8 / 12 / 16 / pill */
+  /* Radius scale — 6 / 8 / 12 / 14 / pill. Desktop surfaces stay crisp: a
+     20px card radius is a phone idiom and reads as a toy at 1280px wide. */
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
-  --radius-xl: 20px;
+  --radius-xl: 14px;
   --radius-pill: 999px;
 }
 
@@ -128,6 +129,6 @@
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
-  --radius-xl: 20px;
+  --radius-xl: 14px;
   --radius-pill: 999px;
 }

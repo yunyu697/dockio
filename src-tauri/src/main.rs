@@ -7,6 +7,32 @@ mod core;
 mod modules;
 mod platform;
 
+/// Size the shell in *logical* pixels from the monitor's own logical work area.
+///
+/// The config width/height are applied as physical pixels on Windows, so on a
+/// 200% display the app came up 640x400 CSS wide: every 14px label rendered as
+/// a 28px wall of text and the tool grid collapsed to two columns. Deriving the
+/// size here keeps the window a desktop window at any scale factor.
+fn fit_shell_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.current_monitor()? else {
+        return Ok(());
+    };
+    let area = monitor.size().to_logical::<f64>(monitor.scale_factor());
+
+    // Leave a margin so the shell never sits flush against the screen edges and
+    // the taskbar stays reachable, but never go below the design's floor.
+    let width = (area.width * 0.92).clamp(1024.0, 1320.0);
+    let height = (area.height * 0.92).clamp(640.0, 860.0);
+
+    window.set_min_size(Some(tauri::LogicalSize::new(
+        width.min(960.0),
+        height.min(620.0),
+    )))?;
+    window.set_size(tauri::LogicalSize::new(width, height))?;
+    window.center()?;
+    Ok(())
+}
+
 fn main() {
     // The autostart plugin launches us with `--autostart`; in that case the app
     // boots into the tray instead of stealing focus at login.
@@ -27,9 +53,11 @@ fn main() {
             // it just closes like a normal window.
             let _ = platform::tray::init(handle, zh);
 
-            if launched_at_login {
-                if let Some(window) = app.get_webview_window("main") {
+            if let Some(window) = app.get_webview_window("main") {
+                if launched_at_login {
                     let _ = window.hide();
+                } else if let Err(err) = fit_shell_window(&window) {
+                    eprintln!("dockio: could not fit the shell window: {err}");
                 }
             }
 

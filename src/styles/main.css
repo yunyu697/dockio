@@ -42,7 +42,7 @@
     border: 1px solid var(--color-border);
     background: var(--surface-gradient);
     box-shadow: var(--shadow-card);
-    padding: 1.25rem;
+    padding: 1rem;
   }
 
   .card-interactive {
@@ -54,29 +54,31 @@
     box-shadow: var(--shadow-raised);
   }
 
-  /* Tool card: 80px gradient glyph tile + 20px title + 2-line 13px note.
-     Geometry read off design-04: 355x130 card, 22px padding, 16px gap. */
+  /* Tool card: 44px glyph tile + 15px title + 2-line 12px note.
+     Desktop density: the row is 84px tall, so 16 tools fit above the fold
+     instead of 8 — the old 130px card with an 80px tile read like a phone
+     launcher at 1x. */
   .tool-card {
-    @apply card card-interactive flex h-full min-h-[130px] items-center gap-4 text-left;
-    padding: 1.375rem;
+    @apply card card-interactive flex h-full min-h-[84px] items-center gap-3 text-left;
+    padding: 0.875rem 1rem;
   }
 
   /* Gradient glyph tile — one saturated pair per tool (see .tile-* below). */
   .tile {
     @apply relative flex shrink-0 items-center justify-center;
-    width: 80px;
-    height: 80px;
-    border-radius: 22px;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
     color: #fff;
     background-image: linear-gradient(150deg, var(--tile-from), var(--tile-to));
-    box-shadow: 0 16px 30px -14px var(--tile-glow), 0 0 0 1px rgba(255, 255, 255, 0.1) inset,
-      0 1px 0 rgba(255, 255, 255, 0.32) inset;
+    box-shadow: 0 8px 16px -10px var(--tile-glow), 0 0 0 1px rgba(255, 255, 255, 0.1) inset,
+      0 1px 0 rgba(255, 255, 255, 0.28) inset;
   }
 
   .tile-sm {
-    width: 40px;
-    height: 40px;
-    border-radius: 12px;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
   }
 
   .tile-blue {
@@ -122,19 +124,21 @@
 
   /* ---- Navigation ---- */
   .nav-item {
-    @apply flex h-[60px] items-center gap-3 rounded-xl px-3.5 text-[15px] font-medium transition-all duration-150;
+    @apply flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-[14px] font-medium transition-all duration-150;
     color: var(--color-text-secondary);
   }
   .nav-item:hover {
     background: color-mix(in srgb, var(--color-surface-hover) 70%, transparent);
     color: var(--color-text-primary);
   }
+  /* The active pill carries the icon's black-gold identity instead of the old
+     blue-cyan gradient, so the shell and the taskbar icon agree. */
   .nav-item-active,
   .nav-item-active:hover {
-    background-image: linear-gradient(135deg, #4a76d8 0%, #3a5fae 100%);
+    background-image: linear-gradient(135deg, #b8862a 0%, #7d5a17 100%);
     color: #fff;
     font-weight: 500;
-    box-shadow: 0 10px 24px -12px rgba(63, 124, 246, 0.9), 0 1px 0 rgba(255, 255, 255, 0.22) inset;
+    box-shadow: 0 8px 18px -12px rgba(184, 134, 42, 0.9), 0 1px 0 rgba(255, 255, 255, 0.18) inset;
   }
 
   /* ---- Buttons ----
@@ -206,9 +210,9 @@
     @apply pr-8;
   }
 
-  /* Search pill in the shell header — 44px tall, 12px radius (design-04). */
+  /* Search pill in the shell header — 36px tall, 10px radius. */
   .search-pill {
-    @apply flex h-11 items-center gap-2 rounded-xl px-3.5;
+    @apply flex h-9 items-center gap-2 rounded-[10px] px-3;
     border: 1px solid var(--color-border);
     background: color-mix(in srgb, var(--color-bg) 55%, transparent);
   }
@@ -239,30 +243,30 @@
 
   /* ---- Section headings ---- */
   .page-title {
-    font-size: 40px;
-    line-height: 48px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
+    font-size: 26px;
+    line-height: 32px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
     color: var(--color-text-primary);
   }
   .section-title {
-    font-size: 18px;
-    line-height: 26px;
+    font-size: 16px;
+    line-height: 22px;
     font-weight: 600;
     color: var(--color-text-primary);
   }
   .kpi-value {
-    font-size: 30px;
-    line-height: 36px;
-    font-weight: 700;
+    font-size: 26px;
+    line-height: 32px;
+    font-weight: 650;
     color: var(--color-text-primary);
     font-variant-numeric: tabular-nums;
   }
 
-  /* ---- Welcome banner — 186px tall, 20px radius, full content width ---- */
+  /* ---- Welcome banner — 132px tall, full content width ---- */
   .banner {
     @apply relative flex items-center overflow-hidden;
-    min-height: 186px;
+    min-height: 132px;
     border-radius: var(--radius-xl);
     border: 1px solid var(--color-border);
     background-image: linear-gradient(

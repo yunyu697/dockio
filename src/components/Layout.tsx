@@ -8,7 +8,7 @@ export function Layout() {
       <Sidebar />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
-        <main className="flex-1 overflow-y-auto px-9 py-8">
+        <main className="flex-1 overflow-y-auto px-7 py-5">
           <Outlet />
         </main>
       </div>

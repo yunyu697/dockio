@@ -3118,9 +3118,12 @@ export function Tools() {
           </div>
         }
       />
-      {/* design-04: one flat 4-up grid of cards, no section headings — tools
-          stay ordered by catalogue group so related entries sit together. */}
-      <div className="grid grid-cols-3 gap-x-4 gap-y-10 xl:grid-cols-4">
+      {/* design-04: one flat grid of cards, no section headings — tools stay
+          ordered by catalogue group so related entries sit together. Columns are
+          derived from the space the grid actually gets (container, not viewport):
+          a card needs 44px tile + 12px gap + 32px padding + ~150px of text, so
+          240px is the floor and 15px titles fit without breaking. */}
+      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
         {TOOL_GROUPS.flatMap((group) => gridToolsInGroup(group)).map(
           ({ key, view: target, icon: Icon }) => (
             <button
@@ -3130,13 +3133,13 @@ export function Tools() {
               className="tool-card"
             >
               <div className={`tile tile-${toneForTool(key)}`}>
-                <Icon className="h-9 w-9" strokeWidth={1.9} />
+                <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
               </div>
               <div className="min-w-0">
-                <div className="truncate text-[20px] font-semibold leading-7 text-primary">
+                <div className="line-clamp-2 text-[15px] font-semibold leading-5 text-primary">
                   {t(`tools.${key}`)}
                 </div>
-                <div className="mt-1.5 line-clamp-2 text-[13px] leading-5 text-secondary">
+                <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-tertiary">
                   {t(`tools.desc.${key}`)}
                 </div>
               </div>
@@ -3145,19 +3148,19 @@ export function Tools() {
         )}
       </div>
 
-      <div className="banner mt-8 items-center px-8">
-        <div className="flex items-center gap-4">
+      <div className="banner mt-6 items-center px-5">
+        <div className="flex items-center gap-3">
           <div className="tile tile-blue tile-sm">
-            <Sparkles className="h-5 w-5" />
+            <Sparkles className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-[22px] font-bold tracking-tight text-white">
+            <div className="text-[16px] font-semibold tracking-tight text-white">
               {t("tools.bannerTitle")}
             </div>
-            <div className="mt-1 text-callout text-white/70">{t("tools.bannerSubtitle")}</div>
+            <div className="mt-0.5 text-footnote text-white/65">{t("tools.bannerSubtitle")}</div>
           </div>
         </div>
-        <div className="banner-quote ml-auto hidden text-right text-[22px] leading-9 text-white/85 sm:block">
+        <div className="banner-quote ml-auto hidden text-right text-[15px] leading-6 text-white/80 sm:block">
           <div>{t("tools.bannerQuote1")}</div>
           <div>{t("tools.bannerQuote2")}</div>
         </div>

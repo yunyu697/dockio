@@ -6,6 +6,7 @@ import { useAppStore } from "@/stores/app.store";
 import { useEventsStore } from "@/stores/events.store";
 import { TOOLS, type ToolDetailView } from "@/lib/toolsCatalog";
 import { formatBytes } from "@/bridge/tauri";
+import dockioIcon from "@/assets/dockio-icon.svg";
 
 interface PageEntry {
   path: string;
@@ -249,11 +250,10 @@ export function TopBar() {
         onClick={() => navigate("/settings")}
         title={t("nav.settings")}
         aria-label={t("nav.settings")}
-        className="relative ml-1 flex h-9 w-9 items-center justify-center rounded-pill text-caption font-semibold text-white"
-        style={{ background: "linear-gradient(135deg,#5b8def 0%,#22d3ee 100%)" }}
+        className="relative ml-1 flex h-8 w-8 items-center justify-center rounded-[9px] border border-border-strong bg-surface-raised"
       >
-        D
-        <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-bg bg-success" />
+        <img src={dockioIcon} alt="" width={22} height={22} draggable={false} />
+        <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-bg bg-success" />
       </button>
     </header>
   );
