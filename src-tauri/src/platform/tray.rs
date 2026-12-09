@@ -12,6 +12,11 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
+/// 32px tray bitmap, inlined so the tray never depends on a loose file next to
+/// the executable. Regenerate with `npx @tauri-apps/cli icon source-icon.svg`
+/// followed by a plain downscale of `source-icon.svg` to 32px.
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../icons/tray-32.png");
+
 static TRAY_READY: AtomicBool = AtomicBool::new(false);
 
 /// Whether the tray icon exists. The window close handler consults this.
@@ -57,8 +62,16 @@ pub fn init(app: &AppHandle, zh: bool) -> tauri::Result<()> {
             }
         });
 
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
+    // The packaged window icon is a multi-resolution .ico; Windows squashes it
+    // into a blurry tray square, so hand the tray a dedicated 32px bitmap and
+    // keep the app icon only as a fallback.
+    match tauri::image::Image::from_bytes(TRAY_ICON_PNG) {
+        Ok(image) => builder = builder.icon(image),
+        Err(_) => {
+            if let Some(icon) = app.default_window_icon() {
+                builder = builder.icon(icon.clone());
+            }
+        }
     }
 
     builder.build(app)?;
