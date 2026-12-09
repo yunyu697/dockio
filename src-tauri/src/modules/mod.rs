@@ -1,5 +1,6 @@
 pub mod context_menu;
 pub mod clipboard;
+pub mod disk_usage;
 pub mod disk_volumes;
 pub mod disk_drives;
 pub mod duplicates;

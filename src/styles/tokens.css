@@ -53,6 +53,20 @@
   --color-danger: #f87171;
   --color-violet: #a78bfa;
 
+  /* Chart ramp — one cold-blue lightness scale, rank 1 lightest. Data colour
+     never borrows the accent gradient: the treemap needs a quiet, ordered ramp,
+     and gold stays the app icon's identity. */
+  --chart-1: #54799c;
+  --chart-2: #47688a;
+  --chart-3: #3c5875;
+  --chart-4: #324a63;
+  --chart-5: #2a3f54;
+  --chart-other: #233546;
+  --chart-label: #f2f6fc;
+  --chart-label-soft: rgba(242, 246, 252, 0.74);
+  --chart-focus: #a8cdf5;
+  --chart-track: rgba(255, 255, 255, 0.07);
+
   /* Elevation */
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04) inset,
     0 10px 26px rgba(4, 8, 18, 0.42);
@@ -110,6 +124,19 @@
   --color-warning: #d98e04;
   --color-danger: #dc4c4c;
   --color-violet: #7c5cd6;
+
+  /* Chart ramp — same cold-blue family, inverted for a light page: rank 1 is
+     the deepest so the heaviest block stays the most assertive. */
+  --chart-1: #35618f;
+  --chart-2: #4d7aa6;
+  --chart-3: #6b95bb;
+  --chart-4: #8fb2cf;
+  --chart-5: #b3cbe0;
+  --chart-other: #d3e0ec;
+  --chart-label: #f7fbff;
+  --chart-label-soft: #2a4763;
+  --chart-focus: #1f4a73;
+  --chart-track: rgba(19, 33, 58, 0.10);
 
   --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.9) inset,
     0 6px 20px rgba(22, 34, 58, 0.08);

@@ -762,6 +762,93 @@ export function onRuleFired(
   return listen<RuleFiredEvent>(RULE_FIRED_EVENT, (ev) => handler(ev.payload));
 }
 
+// ---- Disk usage (treemap) ----
+
+export interface DuDrive {
+  root: string;
+  label: string;
+}
+
+export interface DuChild {
+  id: number;
+  name: string;
+  size: number;
+  files: number;
+  dirs: number;
+  has_children: boolean;
+}
+
+export interface DuCrumb {
+  id: number;
+  name: string;
+}
+
+export interface DuLevel {
+  id: number;
+  name: string;
+  path: string;
+  size: number;
+  files: number;
+  dirs: number;
+  /** Bytes and files directly in this folder; the map gives them their own block. */
+  own_size: number;
+  own_files: number;
+  children: DuChild[];
+  other_count: number;
+  other_size: number;
+  crumbs: DuCrumb[];
+  /** True while the walk is still growing this tree. */
+  scanning: boolean;
+  truncated: boolean;
+}
+
+export interface DuProgress {
+  scanned: number;
+  bytes: number;
+  current: string;
+  elapsed_ms: number;
+}
+
+export interface DuDone {
+  root: string;
+  total_bytes: number;
+  files: number;
+  dirs: number;
+  denied: number;
+  truncated: boolean;
+  elapsed_ms: number;
+}
+
+/** Drives that can be scanned. */
+export function diskUsageDrives(): Promise<DuDrive[]> {
+  return invoke<DuDrive[]>("disk_usage_drives");
+}
+
+/** Start a scan; resolves as soon as the walk is queued, not when it ends. */
+export function diskUsageScan(root: string): Promise<void> {
+  return invoke("disk_usage_scan", { root });
+}
+
+/** One directory level of the last scan, children capped at `top`. */
+export function diskUsageLevel(id: number, top: number): Promise<DuLevel> {
+  return invoke<DuLevel>("disk_usage_level", { id, top });
+}
+
+/** Ask the running scan to stop; whatever was walked so far is kept. */
+export function diskUsageCancel(): Promise<void> {
+  return invoke("disk_usage_cancel");
+}
+
+export function onDiskUsageProgress(
+  handler: (event: DuProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<DuProgress>("disk-usage:progress", (ev) => handler(ev.payload));
+}
+
+export function onDiskUsageDone(handler: (event: DuDone) => void): Promise<UnlistenFn> {
+  return listen<DuDone>("disk-usage:done", (ev) => handler(ev.payload));
+}
+
 /** Utility: format bytes to human readable string. */
 export function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 B";

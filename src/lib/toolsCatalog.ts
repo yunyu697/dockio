@@ -15,6 +15,7 @@ import {
   Package,
   PackageX,
   PanelTop,
+  PieChart,
   Rocket,
   Share2,
   Shuffle,
@@ -46,6 +47,7 @@ export type ToolView =
   | "contextMenu"
   | "hash"
   | "largeFiles"
+  | "diskUsage"
   | "duplicates"
   | "clipboard"
   | "rename"
@@ -76,7 +78,8 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
   "interaction",
 ];
 
-/** Gradient tile flavours — one saturated pair per card, per the mockups. */
+/** Tile flavours the .tile-* CSS still defines. The grid itself only uses the
+ * two families below, but Cleanup / Rules / inline chips keep the older pair. */
 export type ToolTone =
   | "blue"
   | "teal"
@@ -87,38 +90,53 @@ export type ToolTone =
   | "amber"
   | "cyan";
 
+/**
+ * Eight colours made the grid read like a toy shelf and left the user guessing
+ * what a colour meant. Two families now carry the only distinction that
+ * matters at a glance:
+ *
+ *   cyan   — read-only: looks at the machine, changes nothing
+ *   orange — writes: uninstalls, renames, deletes, flips a system setting
+ *
+ * Violet is deliberately unused: colour on this page is a semantics channel,
+ * not decoration.
+ */
 const TOOL_TONES: Record<string, ToolTone> = {
-  largeFiles: "blue",
-  duplicates: "red",
-  uninstall: "orange",
+  // Read-only
+  largeFiles: "cyan",
+  duplicates: "cyan",
+  diskUsage: "cyan",
   hardware: "cyan",
   systemInfo: "cyan",
-  processes: "green",
-  disks: "blue",
-  diskDrives: "violet",
-  memoryModules: "teal",
-  graphics: "orange",
+  processes: "cyan",
+  disks: "cyan",
+  diskDrives: "cyan",
+  memoryModules: "cyan",
+  graphics: "cyan",
   monitors: "cyan",
-  tasks: "violet",
-  power: "amber",
-  envVars: "teal",
-  fonts: "blue",
-  network: "green",
-  networkShares: "teal",
-  startup: "blue",
-  thisPc: "violet",
-  contextMenu: "violet",
+  tasks: "cyan",
+  envVars: "cyan",
+  fonts: "cyan",
+  network: "cyan",
+  networkShares: "cyan",
+  hash: "cyan",
+  profiles: "cyan",
+  updates: "cyan",
+
+  // Writes system or file state
+  uninstall: "orange",
+  startup: "orange",
+  thisPc: "orange",
+  contextMenu: "orange",
   clipboard: "orange",
-  rename: "red",
-  hash: "violet",
-  profiles: "teal",
-  updates: "blue",
-  trayToggles: "green",
-  policy: "amber",
+  rename: "orange",
+  trayToggles: "orange",
+  policy: "orange",
+  power: "orange",
 };
 
 export function toneForTool(key: string): ToolTone {
-  return TOOL_TONES[key] ?? "blue";
+  return TOOL_TONES[key] ?? "cyan";
 }
 
 export interface ToolEntry {
@@ -133,6 +151,7 @@ export const TOOLS: readonly ToolEntry[] = [
   // 清理与空间
   { key: "largeFiles", view: "largeFiles", icon: FileSearch, group: "cleanup" },
   { key: "duplicates", view: "duplicates", icon: Copy, group: "cleanup" },
+  { key: "diskUsage", view: "diskUsage", icon: PieChart, group: "cleanup" },
   { key: "uninstall", view: "uninstall", icon: PackageX, group: "cleanup" },
 
   // 系统与硬件

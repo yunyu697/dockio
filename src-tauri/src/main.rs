@@ -40,6 +40,7 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_log::Builder::default().build())
+        .manage(modules::disk_usage::DiskUsageState::default())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -129,6 +130,10 @@ fn main() {
             bridge::query_temp_files,
             bridge::scan_temp_files,
             bridge::cleanup_temp_files,
+            modules::disk_usage::disk_usage_drives,
+            modules::disk_usage::disk_usage_scan,
+            modules::disk_usage::disk_usage_level,
+            modules::disk_usage::disk_usage_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Dockio");

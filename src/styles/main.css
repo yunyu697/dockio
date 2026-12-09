@@ -263,8 +263,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* ---- Inline alert ---- */
-  .alert {
+
+  /* ---- Inline alert ---- */  .alert {
     margin-top: 0.75rem;
     display: flex;
     align-items: center;

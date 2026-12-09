@@ -21,6 +21,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { DiskUsageView } from "@/components/DiskUsageView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import { useAppStore } from "@/stores/app.store";
@@ -3097,6 +3098,10 @@ export function Tools() {
         </div>
       </div>
     );
+  }
+
+  if (view === "diskUsage") {
+    return <DiskUsageView onBack={() => setView("grid")} />;
   }
 
   return (
