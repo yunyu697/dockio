@@ -1,0 +1,3167 @@
+import { useEffect, useState } from "react";
+import {
+  Activity,
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Copy,
+  FileSearch,
+  Globe,
+  Hash,
+  Lock,
+  Monitor,
+  MousePointerClick,
+  PackageX,
+  RefreshCw,
+  Rocket,
+  Settings,
+  Shuffle,
+  Sparkles,
+  Trash2,
+  Wrench,
+} from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { PageHeader } from "@/components/PageHeader";
+import { Switch } from "@/components/Switch";
+import { useAppStore } from "@/stores/app.store";
+import {
+  deleteNamespaceIcon,
+  queryNamespaceIcons,
+  queryPolicyTweaks,
+  applyPolicyTweak,
+  queryStartupItems,
+  removeStartupItem,
+  setStartupEnabled,
+  queryProcesses,
+  queryServices,
+  querySystemInfo,
+  queryInstalledPrograms,
+  probeNetworkPort,
+  queryNetworkAdapters,
+  queryDiskVolumes,
+  queryEnvVars,
+  queryFonts,
+  queryScheduledTasks,
+  queryPowerSchemes,
+  queryUserProfiles,
+  queryInstalledUpdates,
+  queryGraphicsAdapters,
+  queryDiskDrives,
+  queryMemoryModules,
+  queryNetworkShares,
+  queryMonitors,
+  queryContextMenu,
+  computeFileHash,
+  scanLargeFiles,
+  findDuplicates,
+  readClipboardText,
+  writeClipboardText,
+  listDirectory,
+  applyRename,
+  queryTrayToggles,
+  setTrayToggle,
+  type RenameOutcome,
+  type NamespaceIcon,
+  type PolicyTweak,
+  type StartupItem,
+  type ProcessInfo,
+  type ServiceInfo,
+  type SystemInfo,
+  type InstalledProgram,
+  type PortProbe,
+  type AdapterInfo,
+  type VolumeInfo,
+  type EnvVar,
+  type FontEntry,
+  type ScheduledTask,
+  type PowerScheme,
+  type UserProfile,
+  type InstalledUpdate,
+  type GraphicsAdapter,
+  type DiskDrive,
+  type MemoryModule,
+  type NetworkShare,
+  type MonitorInfo,
+  type ContextMenuEntry,
+  type FileHashResult,
+  type LargeFilesResult,
+  type DuplicatesResult,
+  type ClipboardText,
+  type RenameEntry,
+  type RenamePlan,
+  type TrayItem,
+} from "@/bridge/tauri";
+import { formatBytes } from "@/bridge/tauri";
+import { useLocation, useNavigate } from "react-router-dom";
+import {
+  HARDWARE_TABS,
+  TOOL_GROUPS,
+  gridToolsInGroup,
+  toneForTool,
+  type ToolDetailView,
+  type ToolView,
+} from "@/lib/toolsCatalog";
+
+const HARDWARE_LABELS: Record<string, string> = {
+  systemInfo: "tools.systemInfo",
+  disks: "tools.disks",
+  diskDrives: "tools.diskDrives",
+  memoryModules: "tools.memoryModules",
+  graphics: "tools.graphics",
+  monitors: "tools.monitors",
+};
+
+function sameClsid(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
+}
+
+function scopeLabelKey(scope: string): string {
+  switch (scope) {
+    case "hklm":
+      return "tools.nsScopeHklm";
+    case "hklm_wow64":
+      return "tools.nsScopeHklmWow64";
+    default:
+      return "tools.nsScopeHkcu";
+  }
+}
+
+function formatInstallDate(raw: string): string {
+  if (/^\d{8}$/.test(raw)) {
+    return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
+  }
+  return raw;
+}
+
+function formatModified(ms: number): string {
+  if (!ms) return "—";
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
+function splitName(name: string): { stem: string; ext: string } {
+  const idx = name.lastIndexOf(".");
+  if (idx <= 0) return { stem: name, ext: "" };
+  return { stem: name.slice(0, idx), ext: name.slice(idx) };
+}
+
+function menuMountKey(mount: string): string {
+  switch (mount) {
+    case "allFiles":
+      return "tools.menuMount.allFiles";
+    case "directory":
+      return "tools.menuMount.directory";
+    case "background":
+      return "tools.menuMount.background";
+    case "folder":
+      return "tools.menuMount.folder";
+    case "drive":
+      return "tools.menuMount.drive";
+    default:
+      return mount;
+  }
+}
+
+function startupSourceKey(source: string): string {
+  switch (source) {
+    case "hkcu_run":
+      return "tools.startSource.hkcuRun";
+    case "hklm_run":
+      return "tools.startSource.hklmRun";
+    case "hklm_wow_run":
+      return "tools.startSource.hklmWowRun";
+    case "hkcu_startup":
+      return "tools.startSource.hkcuStartup";
+    case "hklm_startup":
+      return "tools.startSource.hklmStartup";
+    default:
+      return "tools.startSource.other";
+  }
+}
+
+/**
+ * Tab strip shared by the six read-only hardware views. They used to be six
+ * separate cards whose pages pointed at each other ("see X"), which made the
+ * user walk back to the grid to compare two numbers.
+ */
+function HardwareTabs({
+  current,
+  onSelect,
+}: {
+  current: ToolView;
+  onSelect: (view: ToolDetailView) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-1.5" role="tablist">
+      {HARDWARE_TABS.map((tab) => {
+        const active = tab === current;
+        return (
+          <button
+            key={tab}
+            role="tab"
+            aria-selected={active}
+            onClick={() => onSelect(tab)}
+            className={`btn btn-sm ${active ? "btn-secondary text-primary" : "btn-ghost text-secondary"}`}
+          >
+            {t(HARDWARE_LABELS[tab])}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Tools() {
+  const { t, i18n } = useTranslation();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [view, setView] = useState<ToolView>(() => {
+    const requested = (location.state as { view?: ToolDetailView } | null)?.view;
+    return requested ?? "grid";
+  });
+
+  // Top-bar search navigates here with a target view; follow later navigations
+  // too, since the page stays mounted while already on /tools.
+  useEffect(() => {
+    const requested = (location.state as { view?: ToolDetailView } | null)?.view;
+    if (requested) setView(requested);
+  }, [location.state]);
+  const [icons, setIcons] = useState<NamespaceIcon[]>([]);
+  const [tweaks, setTweaks] = useState<PolicyTweak[]>([]);
+  const [startupItems, setStartupItems] = useState<StartupItem[]>([]);
+  const [processes, setProcesses] = useState<ProcessInfo[]>([]);
+  const [services, setServices] = useState<ServiceInfo[]>([]);
+  const [procTab, setProcTab] = useState<"process" | "service">("process");
+  const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+  const [volumes, setVolumes] = useState<VolumeInfo[]>([]);
+  const [envVars, setEnvVars] = useState<EnvVar[]>([]);
+  const [fonts, setFonts] = useState<FontEntry[]>([]);
+  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [powerSchemes, setPowerSchemes] = useState<PowerScheme[]>([]);
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [updates, setUpdates] = useState<InstalledUpdate[]>([]);
+  const [graphicsAdapters, setGraphicsAdapters] = useState<GraphicsAdapter[]>([]);
+  const [diskDrives, setDiskDrives] = useState<DiskDrive[]>([]);
+  const [memoryModules, setMemoryModules] = useState<MemoryModule[]>([]);
+  const [networkShares, setNetworkShares] = useState<NetworkShare[]>([]);
+  const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
+  const [programs, setPrograms] = useState<InstalledProgram[]>([]);
+  const [netHost, setNetHost] = useState("");
+  const [netPort, setNetPort] = useState("443");
+  const [netProbe, setNetProbe] = useState<PortProbe | null>(null);
+  const [netBusy, setNetBusy] = useState(false);
+  const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
+  const [netTab, setNetTab] = useState<"adapters" | "probe">("adapters");
+  const [adaptersBusy, setAdaptersBusy] = useState(false);
+  const [menuEntries, setMenuEntries] = useState<ContextMenuEntry[]>([]);
+  const [hashPath, setHashPath] = useState("");
+  const [hashAlg, setHashAlg] = useState("sha256");
+  const [hashResult, setHashResult] = useState<FileHashResult | null>(null);
+  const [hashBusy, setHashBusy] = useState(false);
+  const [hashCopied, setHashCopied] = useState(false);
+  const [lfThreshold, setLfThreshold] = useState("100");
+  const [lfResult, setLfResult] = useState<LargeFilesResult | null>(null);
+  const [lfBusy, setLfBusy] = useState(false);
+  const [dupThreshold, setDupThreshold] = useState("1");
+  const [dupResult, setDupResult] = useState<DuplicatesResult | null>(null);
+  const [dupBusy, setDupBusy] = useState(false);
+  const [clipCurrent, setClipCurrent] = useState<ClipboardText | null>(null);
+  const [clipHistory, setClipHistory] = useState<string[]>([]);
+  const [clipBusy, setClipBusy] = useState(false);
+  const [clipRestored, setClipRestored] = useState<number | null>(null);
+  const [renDir, setRenDir] = useState("");
+  const [renEntries, setRenEntries] = useState<RenameEntry[]>([]);
+  const [renBusy, setRenBusy] = useState(false);
+  const [renMode, setRenMode] = useState<"replace" | "prefix" | "number">("prefix");
+  const [renFind, setRenFind] = useState("");
+  const [renReplace, setRenReplace] = useState("");
+  const [renPrefix, setRenPrefix] = useState("");
+  const [renStart, setRenStart] = useState("1");
+  const [renDigits, setRenDigits] = useState("3");
+  const [renConfirm, setRenConfirm] = useState(false);
+  const [renExecBusy, setRenExecBusy] = useState(false);
+  const [renOutcome, setRenOutcome] = useState<RenameOutcome | null>(null);
+  const [trayItems, setTrayItems] = useState<TrayItem[]>([]);
+  const [trayBusy, setTrayBusy] = useState(false);
+  const [busyTray, setBusyTray] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busyClsid, setBusyClsid] = useState<string | null>(null);
+  const [busyTweak, setBusyTweak] = useState<string | null>(null);
+  const [busyStartup, setBusyStartup] = useState<string | null>(null);
+  const [showSystem, setShowSystem] = useState(false);
+
+  const blocklist = useAppStore((s) => s.settings?.blocked_namespace ?? []);
+  const updateBlockedNamespace = useAppStore((s) => s.updateBlockedNamespace);
+
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      setIcons(await queryNamespaceIcons(blocklist));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadPolicy() {
+    setLoading(true);
+    setError(null);
+    try {
+      setTweaks(await queryPolicyTweaks());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadStartup() {
+    setLoading(true);
+    setError(null);
+    try {
+      setStartupItems(await queryStartupItems());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadProcesses() {
+    setLoading(true);
+    setError(null);
+    try {
+      setProcesses(await queryProcesses());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadServices() {
+    setLoading(true);
+    setError(null);
+    try {
+      setServices(await queryServices());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadSystemInfo() {
+    setLoading(true);
+    setError(null);
+    try {
+      setSystemInfo(await querySystemInfo());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadVolumes() {
+    setLoading(true);
+    setError(null);
+    try {
+      setVolumes(await queryDiskVolumes());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadEnvVars() {
+    setLoading(true);
+    setError(null);
+    try {
+      setEnvVars(await queryEnvVars());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadFonts() {
+    setLoading(true);
+    setError(null);
+    try {
+      setFonts(await queryFonts());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadTasks() {
+    setLoading(true);
+    setError(null);
+    try {
+      setTasks(await queryScheduledTasks());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadPowerSchemes() {
+    setLoading(true);
+    setError(null);
+    try {
+      setPowerSchemes(await queryPowerSchemes());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadUserProfiles() {
+    setLoading(true);
+    setError(null);
+    try {
+      setProfiles(await queryUserProfiles());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadInstalledUpdates() {
+    setLoading(true);
+    setError(null);
+    try {
+      setUpdates(await queryInstalledUpdates());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadGraphicsAdapters() {
+    setLoading(true);
+    setError(null);
+    try {
+      setGraphicsAdapters(await queryGraphicsAdapters());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadDiskDrives() {
+    setLoading(true);
+    setError(null);
+    try {
+      setDiskDrives(await queryDiskDrives());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadMemoryModules() {
+    setLoading(true);
+    setError(null);
+    try {
+      setMemoryModules(await queryMemoryModules());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadNetworkShares() {
+    setLoading(true);
+    setError(null);
+    try {
+      setNetworkShares(await queryNetworkShares());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadMonitors() {
+    setLoading(true);
+    setError(null);
+    try {
+      setMonitors(await queryMonitors());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadPrograms() {
+    setLoading(true);
+    setError(null);
+    try {
+      setPrograms(await queryInstalledPrograms());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function runNetworkProbe() {
+    const port = Number.parseInt(netPort, 10);
+    if (!netHost.trim() || Number.isNaN(port) || port < 1 || port > 65535) {
+      setError(t("tools.netInvalid"));
+      return;
+    }
+    setNetBusy(true);
+    setError(null);
+    try {
+      setNetProbe(await probeNetworkPort(netHost.trim(), port));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setNetBusy(false);
+    }
+  }
+
+  async function loadAdapters() {
+    setAdaptersBusy(true);
+    setError(null);
+    try {
+      setAdapters(await queryNetworkAdapters());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setAdaptersBusy(false);
+    }
+  }
+
+  async function loadContextMenu() {
+    setLoading(true);
+    setError(null);
+    try {
+      setMenuEntries(await queryContextMenu());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function runHash() {
+    if (!hashPath.trim()) {
+      setError(t("tools.hashInvalid"));
+      return;
+    }
+    setHashBusy(true);
+    setError(null);
+    try {
+      setHashResult(await computeFileHash(hashPath.trim(), hashAlg));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setHashBusy(false);
+    }
+  }
+
+  async function copyHash() {
+    if (!hashResult?.hash) return;
+    try {
+      await navigator.clipboard.writeText(hashResult.hash);
+      setHashCopied(true);
+      window.setTimeout(() => setHashCopied(false), 1500);
+    } catch {
+      /* clipboard unavailable; ignore */
+    }
+  }
+
+  async function runLargeFiles() {
+    const mb = Number.parseInt(lfThreshold, 10);
+    if (Number.isNaN(mb) || mb < 1) {
+      setError(t("tools.lfInvalid"));
+      return;
+    }
+    setLfBusy(true);
+    setError(null);
+    try {
+      setLfResult(await scanLargeFiles(mb * 1024 * 1024));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLfBusy(false);
+    }
+  }
+
+  async function runDuplicates() {
+    const mb = Number.parseInt(dupThreshold, 10);
+    if (Number.isNaN(mb) || mb < 1) {
+      setError(t("tools.dupInvalid"));
+      return;
+    }
+    setDupBusy(true);
+    setError(null);
+    try {
+      setDupResult(await findDuplicates(mb * 1024 * 1024));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setDupBusy(false);
+    }
+  }
+
+  async function readClipboard() {
+    setClipBusy(true);
+    setError(null);
+    try {
+      const current = await readClipboardText();
+      setClipCurrent(current);
+      if (current.has_text && current.text.trim()) {
+        setClipHistory((prev) =>
+          [current.text, ...prev.filter((x) => x !== current.text)].slice(0, 20)
+        );
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setClipBusy(false);
+    }
+  }
+
+  async function restoreClipboard(index: number, text: string) {
+    setClipBusy(true);
+    setError(null);
+    try {
+      await writeClipboardText(text);
+      setClipRestored(index);
+      window.setTimeout(() => setClipRestored(null), 1500);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setClipBusy(false);
+    }
+  }
+
+  async function loadRenameDir() {
+    if (!renDir.trim()) {
+      setError(t("tools.renInvalidDir"));
+      return;
+    }
+    setRenBusy(true);
+    setError(null);
+    try {
+      setRenEntries(await listDirectory(renDir.trim()));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRenBusy(false);
+    }
+  }
+
+  async function applyRenamePlans(plans: RenamePlan[]) {
+    if (plans.length === 0) return;
+    setRenExecBusy(true);
+    setError(null);
+    try {
+      const outcome = await applyRename(plans);
+      setRenOutcome(outcome);
+      setRenConfirm(false);
+      await loadRenameDir();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setRenExecBusy(false);
+    }
+  }
+
+  async function loadTrayToggles() {
+    setTrayBusy(true);
+    setError(null);
+    try {
+      setTrayItems(await queryTrayToggles());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTrayBusy(false);
+    }
+  }
+
+  async function toggleTray(item: TrayItem, promoted: boolean) {
+    setBusyTray(item.id);
+    try {
+      await setTrayToggle(item.id, promoted);
+      await loadTrayToggles();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyTray(null);
+    }
+  }
+
+  useEffect(() => {
+    if (view === "namespace") {
+      void load();
+    } else if (view === "policy") {
+      void loadPolicy();
+    } else if (view === "startup") {
+      void loadStartup();
+    } else if (view === "processes") {
+      void loadProcesses();
+    } else if (view === "systemInfo") {
+      void loadSystemInfo();
+    } else if (view === "uninstall") {
+      void loadPrograms();
+    } else if (view === "contextMenu") {
+      void loadContextMenu();
+    } else if (view === "trayToggles") {
+      void loadTrayToggles();
+    } else if (view === "network") {
+      void loadAdapters();
+    } else if (view === "disks") {
+      void loadVolumes();
+    } else if (view === "envVars") {
+      void loadEnvVars();
+    } else if (view === "fonts") {
+      void loadFonts();
+    } else if (view === "tasks") {
+      void loadTasks();
+    } else if (view === "power") {
+      void loadPowerSchemes();
+    } else if (view === "profiles") {
+      void loadUserProfiles();
+    } else if (view === "updates") {
+      void loadInstalledUpdates();
+    } else if (view === "graphics") {
+      void loadGraphicsAdapters();
+    } else if (view === "diskDrives") {
+      void loadDiskDrives();
+    } else if (view === "memoryModules") {
+      void loadMemoryModules();
+    } else if (view === "networkShares") {
+      void loadNetworkShares();
+    } else if (view === "monitors") {
+      void loadMonitors();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  async function removeStartup(item: StartupItem) {
+    setBusyStartup(item.id);
+    try {
+      await removeStartupItem(item.id);
+      await loadStartup();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyStartup(null);
+    }
+  }
+
+  async function toggleStartupEnabled(item: StartupItem) {
+    setBusyStartup(item.id);
+    try {
+      await setStartupEnabled(item.id, !item.disabled);
+      await loadStartup();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyStartup(null);
+    }
+  }
+
+  async function toggleTweak(tweak: PolicyTweak, enabled: boolean) {
+    setBusyTweak(tweak.id);
+    try {
+      await applyPolicyTweak(tweak.id, enabled);
+      await loadPolicy();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyTweak(null);
+    }
+  }
+
+  async function toggleAllow(icon: NamespaceIcon, allow: boolean) {
+    setBusyClsid(icon.clsid);
+    const next = allow
+      ? blocklist.filter((c) => !sameClsid(c, icon.clsid))
+      : [...blocklist.filter((c) => !sameClsid(c, icon.clsid)), icon.clsid];
+    try {
+      await updateBlockedNamespace(next);
+      // Blocked: remove the current per-user entry right away; the scheduler
+      // keeps it removed on later polls. Allowed: the existing entry stays.
+      if (!allow && icon.deletable) {
+        await deleteNamespaceIcon(icon.clsid, icon.scope).catch(() => undefined);
+      }
+      await load();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyClsid(null);
+    }
+  }
+
+  if (view === "policy") {
+    const userTweaks = tweaks.filter((x) => x.scope === "hkcu");
+    const machineTweaks = tweaks.filter((x) => x.scope === "hklm");
+    const groups = [
+      { title: t("tools.policyGroupUser"), items: userTweaks },
+      { title: t("tools.policyGroupMachine"), items: machineTweaks },
+    ];
+
+    return (
+      <div>
+        <PageHeader title={t("tools.policy")} subtitle={t("tools.policySubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.policyBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadPolicy()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.policyRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : (
+            <div className="flex flex-col gap-6">
+              {groups.map((group) => (
+                <div key={group.title} className="flex flex-col gap-2">
+                  <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
+                    {group.title}
+                  </div>
+                  {group.items.map((tweak) => (
+                    <div
+                      key={tweak.id}
+                      className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-body text-primary">
+                          {t(`tools.policyItem.${tweak.id}`)}
+                        </div>
+                        <div className="text-footnote text-secondary">
+                          {t(`tools.policyDesc.${tweak.id}`)}
+                        </div>
+                      </div>
+                      {tweak.locked ? (
+                        <span className="inline-flex items-center gap-1 text-footnote text-secondary">
+                          <Lock className="h-4 w-4" />
+                          {t("tools.policyMachineLocked")}
+                        </span>
+                      ) : (
+                        <Switch
+                          checked={tweak.enabled}
+                          disabled={busyTweak === tweak.id}
+                          onChange={(on) => void toggleTweak(tweak, on)}
+                          label={t(`tools.policyItem.${tweak.id}`)}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ))}
+              <div className="text-footnote text-tertiary">{t("tools.policyHint")}</div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "namespace") {
+    const thirdParty = icons.filter((i) => !i.is_system);
+    const systemItems = icons.filter((i) => i.is_system);
+
+    function titleOf(icon: NamespaceIcon): string {
+      const kindKey = icon.kind ? `tools.nsKind.${icon.kind}` : "";
+      return kindKey && i18n.exists(kindKey) ? t(kindKey) : icon.name || icon.clsid;
+    }
+
+    function iconThumb(icon: NamespaceIcon) {
+      return icon.icon ? (
+        <img src={icon.icon} alt="" className="h-8 w-8 object-contain" />
+      ) : (
+        <div className="tile tile-violet tile-sm">
+          <Monitor className="h-4 w-4" />
+        </div>
+      );
+    }
+
+    return (
+      <div>
+        <PageHeader
+          title={t("tools.thisPc")}
+          subtitle={t("tools.nsSubtitle")}
+          action={
+            <div className="flex items-center gap-2">
+              <button className="btn btn-secondary" onClick={() => setView("grid")}>
+                <ArrowLeft className="h-4 w-4" />
+                {t("tools.nsBack")}
+              </button>
+              <button className="btn btn-accent" onClick={() => void load()} disabled={loading}>
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                {t("tools.nsRefresh")}
+              </button>
+            </div>
+          }
+        />
+
+        {error && <div className="alert mb-4">{error}</div>}
+
+        {loading ? (
+          <div className="card text-body text-secondary">{t("common.loading")}</div>
+        ) : thirdParty.length === 0 && systemItems.length === 0 ? (
+          <div className="card text-body text-secondary">{t("tools.nsEmpty")}</div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <div className="card p-0">
+              <div className="flex items-center gap-2.5 border-b border-border px-5 py-4">
+                <div className="tile tile-violet tile-sm">
+                  <Wrench className="h-4 w-4" />
+                </div>
+                <span className="text-subhead font-semibold text-primary">
+                  {t("tools.nsThirdPartyTitle")}
+                </span>
+                <span className="text-footnote text-tertiary">
+                  {t("tools.nsThirdPartyCount", { count: thirdParty.length })}
+                </span>
+              </div>
+              <div className="flex flex-col divide-y divide-border">
+                {thirdParty.length === 0 ? (
+                  <div className="px-5 py-5 text-body text-tertiary">{t("tools.nsThirdPartyEmpty")}</div>
+                ) : (
+                  thirdParty.map((icon) => {
+                    const blocked = blocklist.some((c) => sameClsid(c, icon.clsid));
+                    const owner =
+                      icon.app || (!icon.deletable ? t("tools.nsMachineLocked") : "");
+                    return (
+                      <div
+                        key={`${icon.scope}:${icon.clsid}`}
+                        className="flex items-center gap-3 px-5 py-3.5 row-hover"
+                      >
+                        {iconThumb(icon)}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-body font-medium text-primary">
+                            {titleOf(icon)}
+                          </div>
+                          <div className="truncate text-footnote text-secondary">
+                            {owner && <span>{owner}</span>}
+                            {owner && <span className="mx-1 text-tertiary">·</span>}
+                            <span className="font-mono text-tertiary">{icon.clsid}</span>
+                          </div>
+                        </div>
+                        <span className="badge">{t(scopeLabelKey(icon.scope))}</span>
+                        {icon.deletable ? (
+                          <Switch
+                            checked={!blocked}
+                            disabled={busyClsid === icon.clsid}
+                            onChange={(allow) => void toggleAllow(icon, allow)}
+                            label={blocked ? t("tools.nsBlock") : t("tools.nsAllow")}
+                          />
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-footnote text-secondary">
+                            <Lock className="h-4 w-4" />
+                            {t("tools.nsMachineLocked")}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {systemItems.length > 0 && (
+              <div className="card p-0">
+                <button
+                  className="flex w-full items-center gap-2.5 px-5 py-4 text-left row-hover"
+                  onClick={() => setShowSystem((v) => !v)}
+                >
+                  <div className="tile tile-blue tile-sm">
+                    <Lock className="h-4 w-4" />
+                  </div>
+                  <span className="text-subhead font-semibold text-primary">
+                    {t("tools.nsSystemGroup")}
+                  </span>
+                  <span className="text-footnote text-tertiary">({systemItems.length})</span>
+                  <span className="ml-auto inline-flex items-center gap-1 text-footnote text-secondary">
+                    {t("tools.nsSystemComponent")}
+                  </span>
+                  {showSystem ? (
+                    <ChevronDown className="h-4 w-4 text-secondary" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 text-secondary" />
+                  )}
+                </button>
+                {showSystem && (
+                  <div className="flex flex-col divide-y divide-border border-t border-border">
+                    {systemItems.map((icon) => (
+                      <div
+                        key={`${icon.scope}:${icon.clsid}`}
+                        className="flex items-center gap-3 px-5 py-3.5 row-hover"
+                      >
+                        <div className="opacity-80">{iconThumb(icon)}</div>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-body text-primary">{titleOf(icon)}</div>
+                          <div className="truncate text-footnote text-secondary">
+                            <span>{t("tools.nsSystemComponent")}</span>
+                            <span className="mx-1 text-tertiary">·</span>
+                            <span className="font-mono text-tertiary">{icon.clsid}</span>
+                          </div>
+                        </div>
+                        <span className="badge">{t(scopeLabelKey(icon.scope))}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (view === "startup") {
+    return (
+      <div>
+        <PageHeader title={t("tools.startup")} subtitle={t("tools.startupSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.startupBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadStartup()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.startupRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : startupItems.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.startupEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {startupItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                >
+                  <div className="icon-chip text-accent">
+                    <Rocket className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-body text-primary">{item.name}</div>
+                    <div className="truncate font-mono text-footnote text-secondary">
+                      {item.command}
+                    </div>
+                  </div>
+                  <span className="badge">
+                    {t(startupSourceKey(item.source))}
+                  </span>
+                  <span
+                    className={`rounded-sm border px-2 py-1 text-footnote ${
+                      item.disabled
+                        ? "border-danger/30 text-danger"
+                        : "border-border text-secondary"
+                    }`}
+                  >
+                    {item.disabled
+                      ? t("tools.startupDisabled")
+                      : t("tools.startupEnabled")}
+                  </span>
+                  {item.deletable ? (
+                    <>
+                      <button
+                        className="btn-secondary"
+                        disabled={busyStartup === item.id}
+                        onClick={() => void toggleStartupEnabled(item)}
+                        title={t(
+                          item.disabled
+                            ? "tools.startupEnable"
+                            : "tools.startupDisable"
+                        )}
+                      >
+                        {item.disabled
+                          ? t("tools.startupEnable")
+                          : t("tools.startupDisable")}
+                      </button>
+                      <button
+                        className="btn-danger"
+                        disabled={busyStartup === item.id}
+                        onClick={() => void removeStartup(item)}
+                        title={t("tools.startupRemove")}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        {t("tools.startupRemove")}
+                      </button>
+                    </>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-footnote text-secondary">
+                      <Lock className="h-4 w-4" />
+                      {t("tools.startupLocked")}
+                    </span>
+                  )}
+                </div>
+              ))}
+              <div className="text-footnote text-tertiary">{t("tools.startupHint")}</div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "processes") {
+    const refreshCurrent = () =>
+      procTab === "process" ? void loadProcesses() : void loadServices();
+    const stateClass = (s: string) =>
+      s === "running"
+        ? "text-success"
+        : s === "pending"
+          ? "text-warning"
+          : s === "paused"
+            ? "text-secondary"
+            : "text-tertiary";
+    return (
+      <div>
+        <PageHeader title={t("tools.processes")} subtitle={t("tools.processesSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.processesBack")}
+            </button>
+            <div className="flex items-center gap-2">
+              <div className="flex gap-1 rounded-lg border border-border p-0.5">
+                <button
+                  className={`btn ${procTab === "process" ? "btn-accent" : "btn-ghost"}`}
+                  onClick={() => setProcTab("process")}
+                >
+                  {t("tools.procTabProcess")}
+                </button>
+                <button
+                  className={`btn ${procTab === "service" ? "btn-accent" : "btn-ghost"}`}
+                  onClick={() => {
+                    setProcTab("service");
+                    if (services.length === 0) void loadServices();
+                  }}
+                >
+                  {t("tools.procTabService")}
+                </button>
+              </div>
+              <button
+                className="btn btn-secondary"
+                onClick={refreshCurrent}
+                disabled={loading}
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                {t("tools.processesRefresh")}
+              </button>
+            </div>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {procTab === "process" ? (
+            loading ? (
+              <div className="text-body text-secondary">{t("common.loading")}</div>
+            ) : processes.length === 0 ? (
+              <div className="text-body text-secondary">{t("tools.processesEmpty")}</div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                <div className="text-footnote text-tertiary">
+                  {t("tools.processesCount", { count: processes.length })}
+                </div>
+                {processes.map((proc) => (
+                  <div
+                    key={proc.pid}
+                    className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                  >
+                    <div className="icon-chip text-secondary">
+                      <Activity className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-body text-primary">{proc.name}</div>
+                      <div className="text-footnote text-secondary">
+                        PID {proc.pid}
+                        <span className="mx-1 text-tertiary">·</span>
+                        {t("tools.processesThreads", { count: proc.threads })}
+                      </div>
+                    </div>
+                    <span className="font-mono text-footnote text-secondary">
+                      {formatBytes(proc.memory_bytes)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : services.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.svcEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="text-footnote text-tertiary">
+                {t("tools.svcCount", { count: services.length })}
+              </div>
+              {services.map((svc) => (
+                <div
+                  key={svc.name}
+                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-body text-primary">
+                      {svc.display_name || svc.name}
+                    </div>
+                    <div className="truncate text-footnote text-secondary">
+                      {svc.binary_path || svc.name}
+                    </div>
+                  </div>
+                  <span
+                    className={`badge ${stateClass(svc.state)}`}
+                  >
+                    {t(`tools.svcState.${svc.state}`)}
+                  </span>
+                  <span className="badge text-tertiary">
+                    {t(`tools.svcStart.${svc.start_type}`)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "systemInfo") {
+    const dash = (v: string) => (v && v.trim() ? v : "—");
+    const groups = systemInfo
+      ? [
+          {
+            title: t("tools.sysGroupSystem"),
+            rows: [
+              { label: t("tools.sysComputerName"), value: dash(systemInfo.computer_name) },
+              { label: t("tools.sysOsName"), value: dash(systemInfo.os_name) },
+              { label: t("tools.sysOsVersion"), value: dash(systemInfo.os_version) },
+              { label: t("tools.sysOsBuild"), value: dash(systemInfo.os_build) },
+              { label: t("tools.sysArchitecture"), value: dash(systemInfo.architecture) },
+            ],
+          },
+          {
+            title: t("tools.sysGroupCpu"),
+            rows: [
+              { label: t("tools.sysCpuName"), value: dash(systemInfo.cpu_name) },
+              {
+                label: t("tools.sysCpuCores"),
+                value: systemInfo.cpu_cores > 0 ? String(systemInfo.cpu_cores) : "—",
+              },
+            ],
+          },
+          {
+            title: t("tools.sysGroupMemory"),
+            rows: [
+              {
+                label: t("tools.sysMemory"),
+                value:
+                  systemInfo.memory_total_bytes > 0
+                    ? formatBytes(systemInfo.memory_total_bytes)
+                    : "—",
+              },
+              {
+                label: t("tools.sysDisk"),
+                value:
+                  systemInfo.disk_total_bytes > 0
+                    ? `${formatBytes(systemInfo.disk_free_bytes)} / ${formatBytes(
+                        systemInfo.disk_total_bytes
+                      )}`
+                    : "—",
+              },
+            ],
+          },
+        ]
+      : [];
+
+    return (
+      <div>
+        <PageHeader title={t("tools.systemInfo")} subtitle={t("tools.sysSubtitle")} />
+        <HardwareTabs current={view} onSelect={setView} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.sysBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadSystemInfo()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.sysRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : !systemInfo ? (
+            <div className="text-body text-secondary">{t("tools.sysEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-6">
+              {groups.map((group) => (
+                <div key={group.title} className="flex flex-col gap-2">
+                  <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
+                    {group.title}
+                  </div>
+                  <div className="flex flex-col rounded-lg border border-border">
+                    {group.rows.map((row, i) => (
+                      <div
+                        key={row.label}
+                        className={`flex items-center justify-between gap-4 px-4 py-2.5 row-hover ${
+                          i > 0 ? "border-t border-border" : ""
+                        }`}
+                      >
+                        <span className="text-body text-secondary">{row.label}</span>
+                        <span className="truncate text-right text-body text-primary">
+                          {row.value}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "disks") {
+    const usageClass = (pct: number) =>
+      pct >= 90 ? "bg-danger" : pct >= 70 ? "bg-warning" : "bg-success";
+    return (
+      <div>
+        <PageHeader title={t("tools.disks")} subtitle={t("tools.disksSubtitle")} />
+        <HardwareTabs current={view} onSelect={setView} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.disksBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadVolumes()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.disksRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : volumes.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.disksEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {volumes.map((v) => {
+                const used = v.total_bytes > 0 ? v.total_bytes - v.free_bytes : 0;
+                const pct = v.total_bytes > 0 ? Math.round((used / v.total_bytes) * 100) : 0;
+                const meta = [v.filesystem, t(`tools.diskType.${v.drive_type}`)]
+                  .filter((x) => x && x.trim())
+                  .join(" · ");
+                return (
+                  <div
+                    key={v.root}
+                    className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 row-hover"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-body text-primary">
+                          {v.label || v.root}
+                          <span className="ml-2 font-mono text-footnote text-tertiary">{v.root}</span>
+                        </div>
+                        <div className="truncate text-footnote text-secondary">{meta}</div>
+                      </div>
+                      {v.total_bytes > 0 && (
+                        <span className="whitespace-nowrap text-footnote text-secondary">
+                          {formatBytes(v.free_bytes)} / {formatBytes(v.total_bytes)}
+                        </span>
+                      )}
+                    </div>
+                    {v.total_bytes > 0 ? (
+                      <div className="flex items-center gap-2">
+                        <div className="h-1.5 w-full rounded-full bg-border">
+                          <div
+                            className={`h-1.5 rounded-full ${usageClass(pct)}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-10 text-right text-footnote text-tertiary">{pct}%</span>
+                      </div>
+                    ) : (
+                      <div className="text-footnote text-tertiary">{t("tools.diskNoMedia")}</div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "envVars") {
+    const groups = [
+      {
+        scope: "user",
+        label: t("tools.envScopeUser"),
+        items: envVars.filter((v) => v.scope === "user"),
+      },
+      {
+        scope: "system",
+        label: t("tools.envScopeSystem"),
+        items: envVars.filter((v) => v.scope === "system"),
+      },
+    ];
+    return (
+      <div>
+        <PageHeader title={t("tools.envVars")} subtitle={t("tools.envSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.envBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadEnvVars()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.envRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : envVars.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.envEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-6">
+              {groups.map((g) =>
+                g.items.length === 0 ? null : (
+                  <div key={g.scope} className="flex flex-col gap-2">
+                    <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
+                      {g.label} · {g.items.length}
+                    </div>
+                    <div className="flex flex-col rounded-lg border border-border">
+                      {g.items.map((v, i) => (
+                        <div
+                          key={v.name}
+                          className={`grid grid-cols-[180px_1fr] gap-3 px-4 py-2.5 row-hover ${
+                            i > 0 ? "border-t border-border" : ""
+                          }`}
+                        >
+                          <span className="truncate font-mono text-footnote text-primary">
+                            {v.name}
+                          </span>
+                          <span className="break-all font-mono text-footnote text-secondary">
+                            {v.value || "—"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "fonts") {
+    const groups = [
+      {
+        scope: "system",
+        label: t("tools.fontScopeSystem"),
+        items: fonts.filter((f) => f.scope === "system"),
+      },
+      {
+        scope: "user",
+        label: t("tools.fontScopeUser"),
+        items: fonts.filter((f) => f.scope === "user"),
+      },
+    ];
+    return (
+      <div>
+        <PageHeader title={t("tools.fonts")} subtitle={t("tools.fontsSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.fontsBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadFonts()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.fontsRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : fonts.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.fontsEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-6">
+              {groups.map((g) =>
+                g.items.length === 0 ? null : (
+                  <div key={g.scope} className="flex flex-col gap-2">
+                    <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
+                      {g.label} · {g.items.length}
+                    </div>
+                    <div className="flex flex-col rounded-lg border border-border">
+                      {g.items.map((f, i) => (
+                        <div
+                          key={f.name}
+                          className={`grid grid-cols-[1fr_220px] gap-3 px-4 py-2.5 row-hover ${
+                            i > 0 ? "border-t border-border" : ""
+                          }`}
+                        >
+                          <span className="truncate text-footnote text-primary">{f.name}</span>
+                          <span className="break-all font-mono text-footnote text-secondary">
+                            {f.file || "—"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "tasks") {
+    const stateClass = (s: string) =>
+      s === "Running"
+        ? "text-success"
+        : s === "Queued"
+          ? "text-warning"
+          : s === "Disabled"
+            ? "text-tertiary"
+            : "text-secondary";
+    return (
+      <div>
+        <PageHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.tasksBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadTasks()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.tasksRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : tasks.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.tasksEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[1fr_300px_110px_100px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.taskColName")}</span>
+                <span>{t("tools.taskColPath")}</span>
+                <span>{t("tools.taskColState")}</span>
+                <span>{t("tools.taskColEnabled")}</span>
+              </div>
+              {tasks.map((task, i) => (
+                <div
+                  key={task.path}
+                  className={`grid grid-cols-[1fr_300px_110px_100px] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate text-footnote text-primary">{task.name}</span>
+                  <span className="break-all font-mono text-footnote text-secondary">
+                    {task.path}
+                  </span>
+                  <span className={`text-footnote ${stateClass(task.state)}`}>
+                    {t(`tools.taskState.${task.state}`)}
+                  </span>
+                  <span className="text-footnote text-secondary">
+                    {task.enabled ? t("tools.taskEnabled") : t("tools.taskDisabled")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "power") {
+    return (
+      <div>
+        <PageHeader title={t("tools.powerSchemes")} subtitle={t("tools.powerSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.powerBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadPowerSchemes()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.powerRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : powerSchemes.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.powerEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[1fr_320px_110px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.powerColName")}</span>
+                <span>{t("tools.powerColGuid")}</span>
+                <span>{t("tools.powerColStatus")}</span>
+              </div>
+              {powerSchemes.map((scheme, i) => (
+                <div
+                  key={scheme.guid}
+                  className={`grid grid-cols-[1fr_320px_110px] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate text-footnote text-primary">{scheme.name}</span>
+                  <span className="break-all font-mono text-footnote text-secondary">
+                    {scheme.guid}
+                  </span>
+                  <span
+                    className={`text-footnote ${scheme.active ? "text-success" : "text-tertiary"}`}
+                  >
+                    {scheme.active ? t("tools.powerActive") : t("tools.powerInactive")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "profiles") {
+    return (
+      <div>
+        <PageHeader title={t("tools.userProfiles")} subtitle={t("tools.profilesSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.profilesBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadUserProfiles()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.profilesRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : profiles.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.profilesEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[1fr_280px_1fr_100px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.profilesColAccount")}</span>
+                <span>{t("tools.profilesColSid")}</span>
+                <span>{t("tools.profilesColPath")}</span>
+                <span>{t("tools.profilesColBuiltin")}</span>
+              </div>
+              {profiles.map((profile, i) => (
+                <div
+                  key={profile.sid}
+                  className={`grid grid-cols-[1fr_280px_1fr_100px] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate text-footnote text-primary">{profile.account}</span>
+                  <span className="break-all font-mono text-footnote text-secondary">{profile.sid}</span>
+                  <span className="break-all text-footnote text-secondary">{profile.image_path}</span>
+                  <span
+                    className={`text-footnote ${profile.builtin ? "text-success" : "text-tertiary"}`}
+                  >
+                    {profile.builtin ? t("tools.profilesBuiltin") : t("tools.profilesUser")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "updates") {
+    return (
+      <div>
+        <PageHeader title={t("tools.installedUpdates")} subtitle={t("tools.updatesSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.updatesBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadInstalledUpdates()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.updatesRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : updates.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.updatesEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[160px_1fr_140px_1fr] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.updatesColHotfix")}</span>
+                <span>{t("tools.updatesColDescription")}</span>
+                <span>{t("tools.updatesColDate")}</span>
+                <span>{t("tools.updatesColBy")}</span>
+              </div>
+              {updates.map((update, i) => (
+                <div
+                  key={update.hotfix_id}
+                  className={`grid grid-cols-[160px_1fr_140px_1fr] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate font-mono text-footnote text-primary">{update.hotfix_id}</span>
+                  <span className="truncate text-footnote text-secondary">{update.description}</span>
+                  <span className="truncate text-footnote text-secondary">{update.installed_on}</span>
+                  <span className="truncate text-footnote text-tertiary">{update.installed_by}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "graphics") {
+    return (
+      <div>
+        <PageHeader title={t("tools.graphicsAdapters")} subtitle={t("tools.graphicsSubtitle")} />
+        <HardwareTabs current={view} onSelect={setView} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.graphicsBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadGraphicsAdapters()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.graphicsRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : graphicsAdapters.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.graphicsEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[1fr_1fr_150px_1fr_90px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.graphicsColName")}</span>
+                <span>{t("tools.graphicsColProcessor")}</span>
+                <span>{t("tools.graphicsColDriver")}</span>
+                <span>{t("tools.graphicsColMode")}</span>
+                <span>{t("tools.graphicsColStatus")}</span>
+              </div>
+              {graphicsAdapters.map((adapter, i) => (
+                <div
+                  key={adapter.name}
+                  className={`grid grid-cols-[1fr_1fr_150px_1fr_90px] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate text-footnote text-primary">{adapter.name}</span>
+                  <span className="truncate text-footnote text-secondary">{adapter.processor}</span>
+                  <span className="truncate font-mono text-footnote text-secondary">{adapter.driver_version}</span>
+                  <span className="truncate text-footnote text-secondary">{adapter.mode}</span>
+                  <span
+                    className={`text-footnote ${adapter.status === "OK" ? "text-success" : "text-tertiary"}`}
+                  >
+                    {adapter.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "diskDrives") {
+    return (
+      <div>
+        <PageHeader title={t("tools.diskDrives")} subtitle={t("tools.diskDrivesSubtitle")} />
+        <HardwareTabs current={view} onSelect={setView} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.diskDrivesBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadDiskDrives()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.diskDrivesRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : diskDrives.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.diskDrivesEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[1fr_110px_1fr_90px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.diskDrivesColModel")}</span>
+                <span>{t("tools.diskDrivesColInterface")}</span>
+                <span>{t("tools.diskDrivesColSerial")}</span>
+                <span>{t("tools.diskDrivesColStatus")}</span>
+              </div>
+              {diskDrives.map((drive, i) => (
+                <div
+                  key={`${drive.model}-${drive.serial}`}
+                  className={`grid grid-cols-[1fr_110px_1fr_90px] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate text-footnote text-primary">{drive.model}</span>
+                  <span className="truncate text-footnote text-secondary">{drive.interface}</span>
+                  <span className="truncate font-mono text-footnote text-secondary">{drive.serial}</span>
+                  <span
+                    className={`text-footnote ${drive.status === "OK" ? "text-success" : "text-tertiary"}`}
+                  >
+                    {drive.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "memoryModules") {
+    return (
+      <div>
+        <PageHeader title={t("tools.memoryModules")} subtitle={t("tools.memoryModulesSubtitle")} />
+        <HardwareTabs current={view} onSelect={setView} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.memoryModulesBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadMemoryModules()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.memoryModulesRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : memoryModules.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.memoryModulesEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[120px_1fr_1fr_1fr] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.memoryModulesColManufacturer")}</span>
+                <span>{t("tools.memoryModulesColPartNumber")}</span>
+                <span>{t("tools.memoryModulesColSerial")}</span>
+                <span>{t("tools.memoryModulesColSlot")}</span>
+              </div>
+              {memoryModules.map((mod, i) => (
+                <div
+                  key={mod.slot || mod.serial}
+                  className={`grid grid-cols-[120px_1fr_1fr_1fr] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate text-footnote text-secondary">{mod.manufacturer}</span>
+                  <span className="truncate font-mono text-footnote text-primary">{mod.part_number}</span>
+                  <span className="truncate font-mono text-footnote text-secondary">{mod.serial}</span>
+                  <span className="truncate text-footnote text-secondary">{mod.slot}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "networkShares") {
+    return (
+      <div>
+        <PageHeader title={t("tools.networkShares")} subtitle={t("tools.networkSharesSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.networkSharesBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadNetworkShares()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.networkSharesRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : networkShares.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.networkSharesEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[120px_1fr_1fr_90px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.networkSharesColName")}</span>
+                <span>{t("tools.networkSharesColPath")}</span>
+                <span>{t("tools.networkSharesColDescription")}</span>
+                <span>{t("tools.networkSharesColStatus")}</span>
+              </div>
+              {networkShares.map((share, i) => (
+                <div
+                  key={share.name}
+                  className={`grid grid-cols-[120px_1fr_1fr_90px] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate font-mono text-footnote text-primary">{share.name}</span>
+                  <span className="truncate font-mono text-footnote text-secondary">{share.path}</span>
+                  <span className="truncate text-footnote text-secondary">{share.description}</span>
+                  <span
+                    className={`text-footnote ${share.status === "OK" ? "text-success" : "text-tertiary"}`}
+                  >
+                    {share.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "monitors") {
+    return (
+      <div>
+        <PageHeader title={t("tools.monitors")} subtitle={t("tools.monitorsSubtitle")} />
+        <HardwareTabs current={view} onSelect={setView} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.monitorsBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadMonitors()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.monitorsRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : monitors.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.monitorsEmpty")}</div>
+          ) : (
+            <div className="flex flex-col">
+              <div className="grid grid-cols-[1fr_1fr_1fr] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                <span>{t("tools.monitorsColName")}</span>
+                <span>{t("tools.monitorsColManufacturer")}</span>
+                <span>{t("tools.monitorsColType")}</span>
+              </div>
+              {monitors.map((monitor, i) => (
+                <div
+                  key={`${monitor.name}-${monitor.kind}`}
+                  className={`grid grid-cols-[1fr_1fr_1fr] gap-3 px-4 py-2.5 row-hover ${
+                    i > 0 ? "border-t border-border" : ""
+                  }`}
+                >
+                  <span className="truncate text-footnote text-primary">{monitor.name}</span>
+                  <span className="truncate text-footnote text-secondary">{monitor.manufacturer}</span>
+                  <span className="truncate text-footnote text-secondary">{monitor.kind}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "uninstall") {
+    return (
+      <div>
+        <PageHeader title={t("tools.uninstall")} subtitle={t("tools.uninstallSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.uninstallBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadPrograms()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.uninstallRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : programs.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.uninstallEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="text-footnote text-tertiary">
+                {t("tools.uninstallCount", { count: programs.length })}
+              </div>
+              {programs.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                >
+                  <div className="icon-chip text-secondary">
+                    <PackageX className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-body text-primary">{p.name}</div>
+                    <div className="truncate text-footnote text-secondary">
+                      {[p.version, p.publisher, formatInstallDate(p.install_date)]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                    {p.install_location && (
+                      <div className="truncate font-mono text-footnote text-tertiary">
+                        {p.install_location}
+                      </div>
+                    )}
+                  </div>
+                  <span className="badge">
+                    {p.scope === "hkcu"
+                      ? t("tools.uninstallScopeHkcu")
+                      : t("tools.uninstallScopeHklm")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-3 text-footnote text-tertiary">{t("tools.uninstallHint")}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "network") {
+    const adapterStatusClass = (s: string) =>
+      s === "up" ? "text-success" : s === "down" ? "text-danger" : "text-tertiary";
+    const renderChips = (list: string[]) =>
+      list.length === 0 ? (
+        <span className="text-footnote text-tertiary">—</span>
+      ) : (
+        <div className="flex flex-wrap gap-1">
+          {list.map((a) => (
+            <span
+              key={a}
+              className="badge font-mono"
+            >
+              {a}
+            </span>
+          ))}
+        </div>
+      );
+    return (
+      <div>
+        <PageHeader title={t("tools.network")} subtitle={t("tools.netSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.netBack")}
+            </button>
+            <div className="flex items-center gap-2">
+              <div className="flex gap-1 rounded-lg border border-border p-0.5">
+                <button
+                  className={`btn ${netTab === "adapters" ? "btn-accent" : "btn-ghost"}`}
+                  onClick={() => setNetTab("adapters")}
+                >
+                  {t("tools.netTabAdapters")}
+                </button>
+                <button
+                  className={`btn ${netTab === "probe" ? "btn-accent" : "btn-ghost"}`}
+                  onClick={() => setNetTab("probe")}
+                >
+                  {t("tools.netTabProbe")}
+                </button>
+              </div>
+              {netTab === "adapters" && (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => void loadAdapters()}
+                  disabled={adaptersBusy}
+                >
+                  <RefreshCw className={`h-4 w-4 ${adaptersBusy ? "animate-spin" : ""}`} />
+                  {t("tools.netRefresh")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {netTab === "adapters" ? (
+            adaptersBusy ? (
+              <div className="text-body text-secondary">{t("common.loading")}</div>
+            ) : adapters.length === 0 ? (
+              <div className="text-body text-secondary">{t("tools.adapterEmpty")}</div>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="text-footnote text-tertiary">
+                  {t("tools.adapterCount", { count: adapters.length })}
+                </div>
+                {adapters.map((a) => (
+                  <div
+                    key={a.name}
+                    className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 row-hover"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="truncate text-body text-primary">{a.name}</div>
+                        <div className="truncate text-footnote text-secondary">{a.description}</div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {a.mac && (
+                          <span className="font-mono text-footnote text-tertiary">{a.mac}</span>
+                        )}
+                        <span
+                          className={`badge ${adapterStatusClass(a.status)}`}
+                        >
+                          {t(`tools.adapterStatus.${a.status}`)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="grid gap-1.5">
+                      <div className="flex gap-2">
+                        <span className="w-16 shrink-0 text-footnote text-tertiary">
+                          {t("tools.adapterAddress")}
+                        </span>
+                        {renderChips(a.addresses)}
+                      </div>
+                      <div className="flex gap-2">
+                        <span className="w-16 shrink-0 text-footnote text-tertiary">
+                          {t("tools.adapterGateway")}
+                        </span>
+                        {renderChips(a.gateways)}
+                      </div>
+                      <div className="flex gap-2">
+                        <span className="w-16 shrink-0 text-footnote text-tertiary">
+                          {t("tools.adapterDns")}
+                        </span>
+                        {renderChips(a.dns)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : (
+            <div className="flex flex-col gap-4">
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="flex flex-col gap-1 text-footnote text-secondary">
+                  {t("tools.netHost")}
+                  <input
+                    className="input"
+                    value={netHost}
+                    onChange={(e) => setNetHost(e.target.value)}
+                    placeholder="example.com"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-footnote text-secondary">
+                  {t("tools.netPort")}
+                  <input
+                    className="input w-24"
+                    value={netPort}
+                    onChange={(e) => setNetPort(e.target.value)}
+                    inputMode="numeric"
+                  />
+                </label>
+                <button
+                  className="btn btn-secondary"
+                  disabled={netBusy}
+                  onClick={() => void runNetworkProbe()}
+                >
+                  {netBusy ? (
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Globe className="h-4 w-4" />
+                  )}
+                  {t("tools.netProbe")}
+                </button>
+              </div>
+
+              {netProbe && (
+                <div className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 row-hover">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex h-2.5 w-2.5 rounded-full ${
+                        netProbe.reachable ? "bg-success" : "bg-danger"
+                      }`}
+                    />
+                    <span className="text-body text-primary">
+                      {netProbe.reachable
+                        ? t("tools.netReachable")
+                        : t("tools.netUnreachable")}
+                    </span>
+                    <span className="text-footnote text-secondary">
+                      {netProbe.host}:{netProbe.port}
+                    </span>
+                  </div>
+                  {netProbe.reachable ? (
+                    <div className="text-footnote text-secondary">
+                      {t("tools.netLatency", { ms: netProbe.latency_ms ?? 0 })}
+                    </div>
+                  ) : (
+                    <div className="truncate text-footnote text-danger">{netProbe.error}</div>
+                  )}
+                </div>
+              )}
+
+              <div className="text-footnote text-tertiary">{t("tools.netHint")}</div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "contextMenu") {
+    return (
+      <div>
+        <PageHeader title={t("tools.contextMenu")} subtitle={t("tools.menuSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.menuBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void loadContextMenu()}
+              disabled={loading}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              {t("tools.menuRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : menuEntries.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.menuEmpty")}</div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <div className="text-footnote text-tertiary">
+                {t("tools.menuCount", { count: menuEntries.length })}
+              </div>
+              {menuEntries.map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                >
+                  <div className="icon-chip text-accent">
+                    <MousePointerClick className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-body text-primary">{m.name}</div>
+                    <div className="truncate font-mono text-footnote text-secondary">
+                      {m.command || "—"}
+                    </div>
+                  </div>
+                  <span className="badge">
+                    {t(menuMountKey(m.mount))}
+                  </span>
+                  <span className="badge">
+                    {m.scope === "hkcu"
+                      ? t("tools.menuScopeHkcu")
+                      : t("tools.menuScopeHklm")}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mt-3 text-footnote text-tertiary">{t("tools.menuHint")}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "hash") {
+    return (
+      <div>
+        <PageHeader title={t("tools.hash")} subtitle={t("tools.hashSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.hashBack")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <label
+                className="flex flex-col gap-1 text-footnote text-secondary"
+                style={{ minWidth: 240, flex: 1 }}
+              >
+                {t("tools.hashPath")}
+                <input
+                  className="input"
+                  value={hashPath}
+                  onChange={(e) => setHashPath(e.target.value)}
+                  placeholder="C:\path\to\file"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-footnote text-secondary">
+                {t("tools.hashAlgorithm")}
+                <select
+                  className="input"
+                  value={hashAlg}
+                  onChange={(e) => setHashAlg(e.target.value)}
+                >
+                  <option value="sha256">SHA-256</option>
+                </select>
+              </label>
+              <button
+                className="btn btn-secondary"
+                disabled={hashBusy}
+                onClick={() => void runHash()}
+              >
+                {hashBusy ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Hash className="h-4 w-4" />
+                )}
+                {t("tools.hashCompute")}
+              </button>
+            </div>
+
+            {hashResult &&
+              (hashResult.ok ? (
+                <div className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 row-hover">
+                  <div className="flex items-center gap-2">
+                    <span className="badge">
+                      SHA-256
+                    </span>
+                    <span className="text-footnote text-secondary">
+                      {formatBytes(hashResult.size_bytes)}
+                    </span>
+                    <button
+                      className="btn btn-ghost ml-auto"
+                      onClick={() => void copyHash()}
+                    >
+                      <Copy className="h-4 w-4" />
+                      {hashCopied ? t("tools.hashCopied") : t("tools.hashCopy")}
+                    </button>
+                  </div>
+                  <div className="break-all font-mono text-footnote text-primary">
+                    {hashResult.hash}
+                  </div>
+                  <div className="truncate font-mono text-footnote text-tertiary">
+                    {hashResult.path}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-footnote text-danger">{hashResult.error}</div>
+              ))}
+
+            <div className="text-footnote text-tertiary">{t("tools.hashHint")}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "largeFiles") {
+    return (
+      <div>
+        <PageHeader title={t("tools.largeFiles")} subtitle={t("tools.lfSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.lfBack")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex flex-col gap-1 text-footnote text-secondary">
+                {t("tools.lfThreshold")}
+                <input
+                  className="input w-24"
+                  value={lfThreshold}
+                  onChange={(e) => setLfThreshold(e.target.value)}
+                  inputMode="numeric"
+                />
+              </label>
+              <button
+                className="btn btn-secondary"
+                disabled={lfBusy}
+                onClick={() => void runLargeFiles()}
+              >
+                {lfBusy ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <FileSearch className="h-4 w-4" />
+                )}
+                {t("tools.lfScan")}
+              </button>
+            </div>
+
+            {lfResult &&
+              (lfResult.entries.length === 0 ? (
+                <div className="text-body text-secondary">{t("tools.lfEmpty")}</div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="text-footnote text-tertiary">
+                    {t("tools.lfCount", {
+                      count: lfResult.entries.length,
+                      scanned: lfResult.scanned_files,
+                    })}
+                  </div>
+                  {lfResult.entries.map((f, i) => (
+                    <div
+                      key={`${f.path}-${i}`}
+                      className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                    >
+                      <div className="icon-chip text-secondary">
+                        <FileSearch className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body text-primary">{f.name}</div>
+                        <div className="truncate font-mono text-footnote text-secondary">
+                          {f.path}
+                        </div>
+                      </div>
+                      <span className="text-footnote text-tertiary">
+                        {formatModified(f.modified_ms)}
+                      </span>
+                      <span className="font-mono text-footnote text-secondary">
+                        {formatBytes(f.size_bytes)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+
+            <div className="text-footnote text-tertiary">{t("tools.lfHint")}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "duplicates") {
+    const totalReclaim = dupResult
+      ? dupResult.groups.reduce(
+          (sum, g) => sum + g.size_bytes * (g.entries.length - 1),
+          0
+        )
+      : 0;
+
+    return (
+      <div>
+        <PageHeader title={t("tools.duplicates")} subtitle={t("tools.dupSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.dupBack")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex flex-col gap-1 text-footnote text-secondary">
+                {t("tools.dupThreshold")}
+                <input
+                  className="input w-24"
+                  value={dupThreshold}
+                  onChange={(e) => setDupThreshold(e.target.value)}
+                  inputMode="numeric"
+                />
+              </label>
+              <button
+                className="btn btn-secondary"
+                disabled={dupBusy}
+                onClick={() => void runDuplicates()}
+              >
+                {dupBusy ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Copy className="h-4 w-4" />
+                )}
+                {t("tools.dupScan")}
+              </button>
+            </div>
+
+            {dupResult &&
+              (dupResult.groups.length === 0 ? (
+                <div className="text-body text-secondary">{t("tools.dupEmpty")}</div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  <div className="text-footnote text-tertiary">
+                    {t("tools.dupSummary", {
+                      groups: dupResult.groups.length,
+                      scanned: dupResult.scanned_files,
+                      reclaim: formatBytes(totalReclaim),
+                    })}
+                  </div>
+                  {dupResult.groups.map((g, gi) => (
+                    <div
+                      key={`${g.hash}-${gi}`}
+                      className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 row-hover"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-footnote text-secondary">
+                          {formatBytes(g.size_bytes)}
+                        </span>
+                        <span className="badge">
+                          {t("tools.dupCopies", { count: g.entries.length })}
+                        </span>
+                        <span className="ml-auto text-footnote text-tertiary">
+                          {t("tools.dupReclaim", {
+                            size: formatBytes(g.size_bytes * (g.entries.length - 1)),
+                          })}
+                        </span>
+                      </div>
+                      {g.entries.map((f, fi) => (
+                        <div key={`${f.path}-${fi}`} className="flex items-center gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-body text-primary">{f.name}</div>
+                            <div className="truncate font-mono text-footnote text-secondary">
+                              {f.path}
+                            </div>
+                          </div>
+                          <span className="font-mono text-footnote text-tertiary">
+                            {formatBytes(f.size_bytes)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              ))}
+
+            <div className="text-footnote text-tertiary">{t("tools.dupHint")}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "clipboard") {
+    return (
+      <div>
+        <PageHeader title={t("tools.clipboard")} subtitle={t("tools.clipSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.clipBack")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              disabled={clipBusy}
+              onClick={() => void readClipboard()}
+            >
+              {clipBusy ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <ClipboardList className="h-4 w-4" />
+              )}
+              {t("tools.clipRead")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 row-hover">
+              <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
+                {t("tools.clipCurrent")}
+              </div>
+              {clipCurrent == null ? (
+                <div className="text-body text-secondary">{t("tools.clipNotRead")}</div>
+              ) : clipCurrent.has_text ? (
+                <div className="whitespace-pre-wrap break-all text-body text-primary">
+                  {clipCurrent.text}
+                </div>
+              ) : (
+                <div className="text-body text-secondary">
+                  {clipCurrent.error || t("tools.clipNoText")}
+                </div>
+              )}
+            </div>
+
+            {clipHistory.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
+                  {t("tools.clipHistory", { count: clipHistory.length })}
+                </div>
+                {clipHistory.map((text, i) => (
+                  <div
+                    key={`${i}-${text.slice(0, 12)}`}
+                    className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate break-all text-body text-primary">{text}</div>
+                    </div>
+                    <button
+                      className="btn btn-secondary"
+                      disabled={clipBusy}
+                      onClick={() => void restoreClipboard(i, text)}
+                    >
+                      {clipRestored === i
+                        ? t("tools.clipRestored")
+                        : t("tools.clipRestore")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="text-footnote text-tertiary">{t("tools.clipHint")}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "rename") {
+    const start = Number.parseInt(renStart, 10) || 1;
+    const digits = Math.max(1, Number.parseInt(renDigits, 10) || 3);
+    const existing = new Set(renEntries.map((e) => e.name.toLowerCase()));
+    const planned = renEntries.map((entry, i) => {
+      const { stem, ext } = splitName(entry.name);
+      let nextStem = stem;
+      if (renMode === "replace") {
+        nextStem = renFind ? stem.split(renFind).join(renReplace) : stem;
+      } else if (renMode === "prefix") {
+        nextStem = renPrefix + stem;
+      } else {
+        nextStem = `${renPrefix}${String(start + i).padStart(digits, "0")}`;
+      }
+      return { entry, newName: nextStem + ext };
+    });
+    const used = new Map<string, number>();
+    planned.forEach((p) => {
+      const k = p.newName.toLowerCase();
+      used.set(k, (used.get(k) ?? 0) + 1);
+    });
+    const plans = planned.map((p) => {
+      const lower = p.newName.toLowerCase();
+      const duplicated = (used.get(lower) ?? 0) > 1;
+      const collidesExisting =
+        existing.has(lower) && lower !== p.entry.name.toLowerCase();
+      const unchanged = p.newName === p.entry.name;
+      const status: "ok" | "unchanged" | "conflict" = unchanged
+        ? "unchanged"
+        : duplicated || collidesExisting
+          ? "conflict"
+          : "ok";
+      return { ...p, status };
+    });
+    const changeCount = plans.filter((p) => p.status === "ok").length;
+    const okPlans: RenamePlan[] = plans
+      .filter((p) => p.status === "ok")
+      .map((p) => ({ old_path: p.entry.path, new_name: p.newName }));
+
+    return (
+      <div>
+        <PageHeader title={t("tools.rename")} subtitle={t("tools.renSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.renBack")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-end gap-3">
+              <label
+                className="flex flex-col gap-1 text-footnote text-secondary"
+                style={{ minWidth: 240, flex: 1 }}
+              >
+                {t("tools.renDir")}
+                <input
+                  className="input"
+                  value={renDir}
+                  onChange={(e) => setRenDir(e.target.value)}
+                  placeholder="C:\path\to\folder"
+                />
+              </label>
+              <button
+                className="btn btn-secondary"
+                disabled={renBusy}
+                onClick={() => void loadRenameDir()}
+              >
+                {renBusy ? (
+                  <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Shuffle className="h-4 w-4" />
+                )}
+                {t("tools.renList")}
+              </button>
+            </div>
+
+            {renEntries.length > 0 && (
+              <>
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="flex flex-col gap-1 text-footnote text-secondary">
+                    {t("tools.renMode")}
+                    <select
+                      className="input"
+                      value={renMode}
+                      onChange={(e) =>
+                        setRenMode(e.target.value as typeof renMode)
+                      }
+                    >
+                      <option value="replace">{t("tools.renModeReplace")}</option>
+                      <option value="prefix">{t("tools.renModePrefix")}</option>
+                      <option value="number">{t("tools.renModeNumber")}</option>
+                    </select>
+                  </label>
+                  {renMode === "replace" && (
+                    <>
+                      <label className="flex flex-col gap-1 text-footnote text-secondary">
+                        {t("tools.renFind")}
+                        <input
+                          className="input"
+                          value={renFind}
+                          onChange={(e) => setRenFind(e.target.value)}
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-footnote text-secondary">
+                        {t("tools.renReplace")}
+                        <input
+                          className="input"
+                          value={renReplace}
+                          onChange={(e) => setRenReplace(e.target.value)}
+                        />
+                      </label>
+                    </>
+                  )}
+                  {(renMode === "prefix" || renMode === "number") && (
+                    <label className="flex flex-col gap-1 text-footnote text-secondary">
+                      {t("tools.renPrefix")}
+                      <input
+                        className="input"
+                        value={renPrefix}
+                        onChange={(e) => setRenPrefix(e.target.value)}
+                      />
+                    </label>
+                  )}
+                  {renMode === "number" && (
+                    <>
+                      <label className="flex flex-col gap-1 text-footnote text-secondary">
+                        {t("tools.renStart")}
+                        <input
+                          className="input w-20"
+                          value={renStart}
+                          onChange={(e) => setRenStart(e.target.value)}
+                          inputMode="numeric"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-footnote text-secondary">
+                        {t("tools.renDigits")}
+                        <input
+                          className="input w-20"
+                          value={renDigits}
+                          onChange={(e) => setRenDigits(e.target.value)}
+                          inputMode="numeric"
+                        />
+                      </label>
+                    </>
+                  )}
+                </div>
+
+                <div className="text-footnote text-tertiary">
+                  {t("tools.renSummary", { count: changeCount, total: plans.length })}
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  {plans.map((p, i) => (
+                    <div
+                      key={`${p.entry.path}-${i}`}
+                      className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body text-secondary">
+                          {p.entry.name}
+                        </div>
+                        <div className="truncate text-body text-primary">
+                          {p.newName}
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-sm border px-2 py-1 text-footnote ${
+                          p.status === "conflict"
+                            ? "border-danger/30 text-danger"
+                            : p.status === "unchanged"
+                              ? "border-border text-tertiary"
+                              : "border-border text-success"
+                        }`}
+                      >
+                        {t(`tools.renStatus.${p.status}`)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+
+                {renOutcome && (
+                  <div className="rounded-lg border border-border px-4 py-3 row-hover">
+                    <div className="text-body text-secondary">
+                      {t("tools.renDone", {
+                        renamed: renOutcome.renamed,
+                        skipped: renOutcome.skipped,
+                      })}
+                    </div>
+                    {renOutcome.failures.length > 0 && (
+                      <div className="mt-2 flex flex-col gap-1">
+                        {renOutcome.failures.map((f, i) => (
+                          <div key={i} className="truncate text-footnote text-danger">
+                            {f.old_name} — {f.reason}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {okPlans.length > 0 && !renConfirm && (
+                  <button
+                    className="btn btn-secondary"
+                    disabled={renExecBusy}
+                    onClick={() => setRenConfirm(true)}
+                  >
+                    <Shuffle className="h-4 w-4" />
+                    {t("tools.renApply", { count: okPlans.length })}
+                  </button>
+                )}
+
+                {okPlans.length > 0 && renConfirm && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover">
+                    <span className="text-body text-secondary">
+                      {t("tools.renConfirmPrompt", { count: okPlans.length })}
+                    </span>
+                    <button
+                      className="btn btn-danger"
+                      disabled={renExecBusy}
+                      onClick={() => void applyRenamePlans(okPlans)}
+                    >
+                      {renExecBusy && (
+                        <RefreshCw className="h-4 w-4 animate-spin" />
+                      )}
+                      {t("tools.renConfirm")}
+                    </button>
+                    <button
+                      className="btn btn-ghost"
+                      disabled={renExecBusy}
+                      onClick={() => setRenConfirm(false)}
+                    >
+                      {t("tools.renCancel")}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="text-footnote text-tertiary">{t("tools.renHint")}</div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "trayToggles") {
+    return (
+      <div>
+        <PageHeader title={t("tools.trayToggles")} subtitle={t("tools.traySubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.back")}
+            </button>
+            <button
+              className="btn btn-secondary"
+              disabled={trayBusy}
+              onClick={() => void loadTrayToggles()}
+            >
+              {trayBusy ? (
+                <RefreshCw className="h-4 w-4 animate-spin" />
+              ) : (
+                <RefreshCw className="h-4 w-4" />
+              )}
+              {t("tools.trayRefresh")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {trayItems.length === 0 && !trayBusy ? (
+            <div className="py-8 text-center text-body text-tertiary">
+              {t("tools.trayEmpty")}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {trayItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-body text-primary">{item.name}</span>
+                      {item.packaged && (
+                        <span className="badge text-tertiary">
+                          {t("tools.trayPackaged")}
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate text-footnote text-secondary">
+                      {item.executable || item.id}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={item.promoted}
+                    disabled={busyTray === item.id}
+                    onChange={(on) => void toggleTray(item, on)}
+                    label={item.name}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-4 text-footnote text-tertiary">{t("tools.trayHint")}</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title={t("tools.title")}
+        subtitle={t("tools.subtitle")}
+        action={
+          <div className="flex items-center gap-2">
+            <button className="btn btn-secondary" onClick={() => setView("updates")}>
+              <RefreshCw className="h-4 w-4" />
+              {t("tools.updateEntry")}
+            </button>
+            <button className="btn btn-secondary" onClick={() => navigate("/settings")}>
+              <Settings className="h-4 w-4" />
+              {t("nav.settings")}
+            </button>
+          </div>
+        }
+      />
+      {/* design-04: one flat 4-up grid of cards, no section headings — tools
+          stay ordered by catalogue group so related entries sit together. */}
+      <div className="grid grid-cols-3 gap-x-4 gap-y-10 xl:grid-cols-4">
+        {TOOL_GROUPS.flatMap((group) => gridToolsInGroup(group)).map(
+          ({ key, view: target, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setView(target)}
+              className="tool-card"
+            >
+              <div className={`tile tile-${toneForTool(key)}`}>
+                <Icon className="h-9 w-9" strokeWidth={1.9} />
+              </div>
+              <div className="min-w-0">
+                <div className="truncate text-[20px] font-semibold leading-7 text-primary">
+                  {t(`tools.${key}`)}
+                </div>
+                <div className="mt-1.5 line-clamp-2 text-[13px] leading-5 text-secondary">
+                  {t(`tools.desc.${key}`)}
+                </div>
+              </div>
+            </button>
+          ),
+        )}
+      </div>
+
+      <div className="banner mt-8 items-center px-8">
+        <div className="flex items-center gap-4">
+          <div className="tile tile-blue tile-sm">
+            <Sparkles className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-[22px] font-bold tracking-tight text-white">
+              {t("tools.bannerTitle")}
+            </div>
+            <div className="mt-1 text-callout text-white/70">{t("tools.bannerSubtitle")}</div>
+          </div>
+        </div>
+        <div className="banner-quote ml-auto hidden text-right text-[22px] leading-9 text-white/85 sm:block">
+          <div>{t("tools.bannerQuote1")}</div>
+          <div>{t("tools.bannerQuote2")}</div>
+        </div>
+      </div>
+    </div>
+  );
+}

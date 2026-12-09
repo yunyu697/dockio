@@ -1,0 +1,772 @@
+// Thin bridge over Tauri commands. Kept isolated so pages never call `invoke` directly.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface RecycleBinInfo {
+  size_bytes: number;
+  item_count: number;
+}
+
+export interface EmptyBinResult {
+  freed_bytes: number;
+  item_count: number;
+}
+
+export interface SearchIndexInfo {
+  edb_size_bytes: number;
+  item_count: number;
+  items_to_index: number;
+  status: string;
+}
+
+export interface ThumbnailCacheEntry {
+  name: string;
+  size_bytes: number;
+}
+
+export interface ThumbnailCacheInfo {
+  file_count: number;
+  size_bytes: number;
+  entries: ThumbnailCacheEntry[];
+}
+
+export interface ThumbnailCleanupResult {
+  freed_bytes: number;
+  removed_count: number;
+  locked_names: string[];
+}
+
+/** F-01 Query Recycle Bin total size and item count across all drives. */
+export function queryRecycleBin(): Promise<RecycleBinInfo> {
+  return invoke<RecycleBinInfo>("query_recycle_bin");
+}
+
+/** F-01 Empty the Recycle Bin silently. */
+export function emptyRecycleBin(): Promise<EmptyBinResult> {
+  return invoke<EmptyBinResult>("empty_recycle_bin");
+}
+
+/** F-02 Query Windows Search index size, counts and catalog status. */
+export function querySearchIndex(): Promise<SearchIndexInfo> {
+  return invoke<SearchIndexInfo>("query_search_index");
+}
+
+/** F-02 Rebuild the index. mode: "reindex" (re-crawl) or "reset" (database rebuild). */
+export function rebuildSearchIndex(mode: "reindex" | "reset"): Promise<void> {
+  return invoke("rebuild_search_index", { mode });
+}
+
+/** F-03 Scan thumbnail / icon cache databases and report size and counts. */
+export function queryThumbnailCache(): Promise<ThumbnailCacheInfo> {
+  return invoke<ThumbnailCacheInfo>("query_thumbnail_cache");
+}
+
+/** F-03 Delete unlocked thumbnail / icon cache databases. */
+export function cleanupThumbnailCache(): Promise<ThumbnailCleanupResult> {
+  return invoke<ThumbnailCleanupResult>("cleanup_thumbnail_cache");
+}
+
+/** A CLSID icon registered under This PC. */
+export interface NamespaceIcon {
+  clsid: string;
+  /** Display name read from the CLSID registration, or a built-in fallback. */
+  name: string;
+  /** Owning application name inferred from the server EXE path; empty for system components. */
+  app: string;
+  /** Stable i18n kind key for built-in shell folders; empty otherwise. */
+  kind: string;
+  /** Base64 PNG data URL of the Shell icon; empty when extraction failed. */
+  icon: string;
+  /** Built-in Windows shell item, not added by third-party software. */
+  is_system: boolean;
+  /** hkcu | hklm | hklm_wow64 */
+  scope: string;
+  /** Only HKCU entries can be removed without elevation. */
+  deletable: boolean;
+  /** Whether this CLSID is on the persisted blocklist. */
+  blocked: boolean;
+}
+
+/** Enumerate CLSID icons registered under This PC, annotated with blocklist state. */
+export function queryNamespaceIcons(blocklist: string[]): Promise<NamespaceIcon[]> {
+  return invoke<NamespaceIcon[]>("query_namespace_icons", { blocklist });
+}
+
+/** Guard pass: remove HKCU entries on the persisted blocklist. */
+export function applyNamespaceBlocklist(): Promise<{ removed: number; skipped_machine: number }> {
+  return invoke<{ removed: number; skipped_machine: number }>("apply_namespace_blocklist");
+}
+
+/** Remove a per-user (HKCU) This PC namespace entry immediately, without changing the blocklist. */
+export function deleteNamespaceIcon(clsid: string, scope: string): Promise<void> {
+  return invoke("delete_namespace_icon", { clsid, scope });
+}
+
+/** A curated everyday policy tweak surfaced under Tools. */
+export interface PolicyTweak {
+  id: string;
+  /** hkcu | hklm */
+  scope: string;
+  /** Optimization currently applied. */
+  enabled: boolean;
+  /** Machine-wide tweak the current process cannot write without elevation. */
+  locked: boolean;
+}
+
+/** List policy tweaks and whether each optimization is currently on. */
+export function queryPolicyTweaks(): Promise<PolicyTweak[]> {
+  return invoke<PolicyTweak[]>("query_policy_tweaks");
+}
+
+/** Apply or clear one policy tweak; turning off restores the system default. */
+export function applyPolicyTweak(id: string, enabled: boolean): Promise<void> {
+  return invoke("apply_policy_tweak", { id, enabled });
+}
+
+/** One autostart entry registered to run at logon. */
+export interface StartupItem {
+  /** Stable identifier: `<source>:<name>`. */
+  id: string;
+  /** Registry value name, or shortcut file stem for folder entries. */
+  name: string;
+  /** Command line (Run keys) or shortcut file name (folders). */
+  command: string;
+  /** hkcu_run | hklm_run | hklm_wow_run | hkcu_startup | hklm_startup */
+  source: string;
+  /** hkcu | hklm */
+  scope: string;
+  /** Whether the current process can remove this entry. */
+  deletable: boolean;
+  /** Whether the entry is disabled via StartupApproved (not deleted). */
+  disabled: boolean;
+}
+
+/** List all autostart entries (Run keys and Startup folders). */
+export function queryStartupItems(): Promise<StartupItem[]> {
+  return invoke<StartupItem[]>("query_startup_items");
+}
+
+/** Remove one autostart entry by its id. Machine-wide entries need elevation. */
+export function removeStartupItem(id: string): Promise<void> {
+  return invoke("remove_startup_item", { id });
+}
+
+/** Enable or disable an entry via StartupApproved; the entry is retained. */
+export function setStartupEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke("set_startup_enabled", { id, enabled });
+}
+
+/** One running process, as enumerated from the Toolhelp32 snapshot. */
+export interface ProcessInfo {
+  pid: number;
+  name: string;
+  parent_pid: number;
+  threads: number;
+  /** Working set size in bytes; 0 when it could not be read. */
+  memory_bytes: number;
+}
+
+/** List all running processes, sorted by working-set size descending. */
+export function queryProcesses(): Promise<ProcessInfo[]> {
+  return invoke<ProcessInfo[]>("query_processes");
+}
+
+/** One registered Windows service, enumerated from the SCM (read-only). */
+export interface ServiceInfo {
+  name: string;
+  display_name: string;
+  /** running | stopped | pending | paused | unknown */
+  state: string;
+  /** boot | system | auto | demand | disabled | unknown */
+  start_type: string;
+  binary_path: string;
+}
+
+/** List registered Win32 services with state and config. Read-only. */
+export function queryServices(): Promise<ServiceInfo[]> {
+  return invoke<ServiceInfo[]>("query_services");
+}
+
+export interface RuleConfig {
+  id: string;
+  enabled: boolean;
+  /** recycle_bin | search_index | thumbnail_cache | temp_files | disk */
+  target: string;
+  threshold_bytes: number | null;
+  schedule: string | null;
+  /** auto_execute | notify_only */
+  action: string;
+}
+
+export interface AppSettings {
+  theme: string;
+  locale: string;
+  elevation: string;
+  /** Whether the user explicitly picked an elevation mode. */
+  elevation_chosen?: boolean;
+  autostart: boolean;
+  rules: RuleConfig[];
+  /** CLSIDs blocked from showing under This PC. */
+  blocked_namespace: string[];
+}
+
+/** Whether the app was installed machine-wide (for all users). */
+export interface InstallScope {
+  machine_wide: boolean;
+}
+
+/** Query the install scope detected from the current executable path. */
+export function getInstallScope(): Promise<InstallScope> {
+  return invoke<InstallScope>("get_install_scope");
+}
+
+/** Result of asking Windows to relaunch Dockio elevated. */
+export interface ElevationResult {
+  /** False when the UAC prompt was dismissed; this instance keeps running. */
+  elevated: boolean;
+}
+
+/**
+ * Relaunch this executable through the UAC prompt. On success the current
+ * process exits, so callers must not rely on any code after the await.
+ */
+export function relaunchElevated(): Promise<ElevationResult> {
+  return invoke<ElevationResult>("relaunch_elevated");
+}
+
+/** Whether the OS currently has Dockio registered to run at logon. */
+export interface AutostartState {
+  enabled: boolean;
+}
+
+/** Read the real logon entry state (not the persisted preference). */
+export function getAutostart(): Promise<AutostartState> {
+  return invoke<AutostartState>("get_autostart");
+}
+
+/** Add or remove the logon entry. Launches with `--autostart` (tray only). */
+export function setAutostart(enabled: boolean): Promise<void> {
+  return invoke<void>("set_autostart", { enabled });
+}
+
+/** Live CPU / memory / system-disk snapshot. */
+export interface SystemMetrics {
+  /** CPU busy fraction 0..=100; -1 before the first baseline sample. */
+  cpu_percent: number;
+  mem_total_bytes: number;
+  mem_available_bytes: number;
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+  /** Drive root the disk figures belong to, e.g. "C:". */
+  disk_root: string;
+}
+
+/** Query live system metrics. */
+export function querySystemMetrics(): Promise<SystemMetrics> {
+  return invoke<SystemMetrics>("query_system_metrics");
+}
+
+/** Static system information snapshot. */
+export interface SystemInfo {
+  computer_name: string;
+  os_name: string;
+  os_version: string;
+  os_build: string;
+  architecture: string;
+  cpu_name: string;
+  cpu_cores: number;
+  memory_total_bytes: number;
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+}
+
+/** Query static system information (OS, CPU, memory, system disk). */
+export function querySystemInfo(): Promise<SystemInfo> {
+  return invoke<SystemInfo>("query_system_info");
+}
+
+/** One registered installed program (read-only enumeration). */
+export interface InstalledProgram {
+  id: string;
+  name: string;
+  version: string;
+  publisher: string;
+  install_date: string;
+  install_location: string;
+  scope: string;
+}
+
+/** List installed programs registered under the Uninstall keys. */
+export function queryInstalledPrograms(): Promise<InstalledProgram[]> {
+  return invoke<InstalledProgram[]>("query_installed_programs");
+}
+
+/** Result of one TCP connect probe. */
+export interface PortProbe {
+  host: string;
+  port: number;
+  reachable: boolean;
+  latency_ms: number | null;
+  error: string;
+}
+
+/** Probe a TCP host:port for reachability and handshake latency. */
+export function probeNetworkPort(host: string, port: number): Promise<PortProbe> {
+  return invoke<PortProbe>("probe_network_port", { host, port });
+}
+
+/** One local network adapter with its configuration (read-only). */
+export interface AdapterInfo {
+  name: string;
+  description: string;
+  mac: string;
+  /** up | down | unknown */
+  status: string;
+  addresses: string[];
+  gateways: string[];
+  dns: string[];
+  mtu: number;
+}
+
+/** List local network adapters with addresses, gateway and DNS. Read-only. */
+export function queryNetworkAdapters(): Promise<AdapterInfo[]> {
+  return invoke<AdapterInfo[]>("query_network_adapters");
+}
+
+/** One logical drive / volume (read-only). */
+export interface VolumeInfo {
+  root: string;
+  label: string;
+  filesystem: string;
+  /** fixed | removable | remote | cdrom | ramdisk | unknown */
+  drive_type: string;
+  total_bytes: number;
+  free_bytes: number;
+}
+
+/** List logical volumes with capacity, file system and drive type. Read-only. */
+export function queryDiskVolumes(): Promise<VolumeInfo[]> {
+  return invoke<VolumeInfo[]>("query_disk_volumes");
+}
+
+/** One persistent environment variable (read-only). */
+export interface EnvVar {
+  name: string;
+  value: string;
+  /** user | system */
+  scope: string;
+}
+
+/** List persistent user and system environment variables. Read-only. */
+export function queryEnvVars(): Promise<EnvVar[]> {
+  return invoke<EnvVar[]>("query_env_vars");
+}
+
+/** One registered font (read-only). */
+export interface FontEntry {
+  name: string;
+  file: string;
+  /** system | user */
+  scope: string;
+}
+
+/** List registered system and user fonts. Read-only. */
+export function queryFonts(): Promise<FontEntry[]> {
+  return invoke<FontEntry[]>("query_fonts");
+}
+
+/** One registered scheduled task (read-only). */
+export interface ScheduledTask {
+  name: string;
+  path: string;
+  /** Disabled | Queued | Ready | Running | Unknown */
+  state: string;
+  enabled: boolean;
+}
+
+/** List scheduled tasks across the Task Scheduler folder tree. Read-only. */
+export function queryScheduledTasks(): Promise<ScheduledTask[]> {
+  return invoke<ScheduledTask[]>("query_scheduled_tasks");
+}
+
+/** One registered power plan (read-only). */
+export interface PowerScheme {
+  guid: string;
+  name: string;
+  active: boolean;
+}
+
+/** List registered power plans and mark the active one. Read-only. */
+export function queryPowerSchemes(): Promise<PowerScheme[]> {
+  return invoke<PowerScheme[]>("query_power_schemes");
+}
+
+/** One registered user profile (read-only). */
+export interface UserProfile {
+  account: string;
+  sid: string;
+  image_path: string;
+  builtin: boolean;
+}
+
+/** List registered user profiles with resolved account names. Read-only. */
+export function queryUserProfiles(): Promise<UserProfile[]> {
+  return invoke<UserProfile[]>("query_user_profiles");
+}
+
+/** One installed hotfix / quick-fix engineering entry (read-only). */
+export interface InstalledUpdate {
+  /** Hotfix identifier, e.g. `KB5127694`. */
+  hotfix_id: string;
+  /** Update category, e.g. `Update`, `Security Update`. */
+  description: string;
+  /** Install date formatted `yyyy-MM-dd`; empty when unavailable. */
+  installed_on: string;
+  /** Installing account; empty when unavailable. */
+  installed_by: string;
+}
+
+/** List installed hotfixes via WMI. Read-only. */
+export function queryInstalledUpdates(): Promise<InstalledUpdate[]> {
+  return invoke<InstalledUpdate[]>("query_installed_updates");
+}
+
+/** One display adapter (read-only). */
+export interface GraphicsAdapter {
+  /** Adapter / product name. */
+  name: string;
+  /** Driver version string; empty when unavailable. */
+  driver_version: string;
+  /** GPU processor description; empty when unavailable. */
+  processor: string;
+  /** Video mode description (resolution / color depth); empty when inactive. */
+  mode: string;
+  /** Adapter status, e.g. `OK`; empty when unavailable. */
+  status: string;
+}
+
+/** List display adapters via WMI. Read-only. */
+export function queryGraphicsAdapters(): Promise<GraphicsAdapter[]> {
+  return invoke<GraphicsAdapter[]>("query_graphics_adapters");
+}
+
+/** One physical disk drive (read-only). */
+export interface DiskDrive {
+  /** Drive model / product name. */
+  model: string;
+  /** Bus / interface type, e.g. `IDE`, `SCSI`; empty when unavailable. */
+  interface: string;
+  /** Drive serial number; empty when unavailable. */
+  serial: string;
+  /** Drive status, e.g. `OK`; empty when unavailable. */
+  status: string;
+}
+
+/** List physical disk drives via WMI. Read-only. */
+export function queryDiskDrives(): Promise<DiskDrive[]> {
+  return invoke<DiskDrive[]>("query_disk_drives");
+}
+
+/** One installed memory stick (read-only). */
+export interface MemoryModule {
+  /** Module manufacturer code; empty when unavailable. */
+  manufacturer: string;
+  /** Part number / model; empty when unavailable. */
+  part_number: string;
+  /** Module serial number; empty when unavailable. */
+  serial: string;
+  /** Slot locator, e.g. `ChannelA-DIMM0`; empty when unavailable. */
+  slot: string;
+}
+
+/** List installed memory sticks via WMI. Read-only. */
+export function queryMemoryModules(): Promise<MemoryModule[]> {
+  return invoke<MemoryModule[]>("query_memory_modules");
+}
+
+/** One network share (read-only). */
+export interface NetworkShare {
+  /** Share name, e.g. `C$` or `Data1`. */
+  name: string;
+  /** Local path the share maps to; empty for IPC shares. */
+  path: string;
+  /** Share description / comment; empty when unavailable. */
+  description: string;
+  /** Share status, e.g. `OK`; empty when unavailable. */
+  status: string;
+}
+
+/** List network shares via WMI. Read-only. */
+export function queryNetworkShares(): Promise<NetworkShare[]> {
+  return invoke<NetworkShare[]>("query_network_shares");
+}
+
+/** One attached monitor (read-only). */
+export interface MonitorInfo {
+  /** Monitor name / description. */
+  name: string;
+  /** Manufacturer label; empty or a generic placeholder when unavailable. */
+  manufacturer: string;
+  /** Monitor type description; empty when unavailable. */
+  kind: string;
+}
+
+/** List attached monitors via WMI. Read-only. */
+export function queryMonitors(): Promise<MonitorInfo[]> {
+  return invoke<MonitorInfo[]>("query_monitors");
+}
+
+/** One registered Explorer context menu verb (read-only). */
+export interface ContextMenuEntry {
+  id: string;
+  name: string;
+  command: string;
+  mount: string;
+  scope: string;
+}
+
+/** List registered Explorer context menu verbs. */
+export function queryContextMenu(): Promise<ContextMenuEntry[]> {
+  return invoke<ContextMenuEntry[]>("query_context_menu");
+}
+
+/** Outcome of hashing one file. */
+export interface FileHashResult {
+  path: string;
+  algorithm: string;
+  /** Lowercase hex digest; empty when `ok` is false. */
+  hash: string;
+  size_bytes: number;
+  ok: boolean;
+  /** Human-readable error when not ok; empty on success. */
+  error: string;
+}
+
+/** Stream-hash one file (SHA-256). Read-only; the file is not modified. */
+export function computeFileHash(path: string, algorithm: string): Promise<FileHashResult> {
+  return invoke<FileHashResult>("compute_file_hash", { path, algorithm });
+}
+
+/** One qualifying large file found in the personal folders. */
+export interface LargeFile {
+  name: string;
+  path: string;
+  size_bytes: number;
+  modified_ms: number;
+}
+
+/** Result of a large-file scan. */
+export interface LargeFilesResult {
+  threshold_bytes: number;
+  scanned_files: number;
+  entries: LargeFile[];
+}
+
+/** Scan the user's personal folders for files at or above a size threshold. Read-only. */
+export function scanLargeFiles(thresholdBytes: number): Promise<LargeFilesResult> {
+  return invoke<LargeFilesResult>("scan_large_files", { threshold_bytes: thresholdBytes });
+}
+
+/** One file inside a duplicate group. */
+export interface DuplicateEntry {
+  name: string;
+  path: string;
+  size_bytes: number;
+}
+
+/** A group of files with identical content (same size and SHA-256). */
+export interface DuplicateGroup {
+  hash: string;
+  size_bytes: number;
+  entries: DuplicateEntry[];
+}
+
+/** Result of a duplicate-file scan. */
+export interface DuplicatesResult {
+  threshold_bytes: number;
+  scanned_files: number;
+  groups: DuplicateGroup[];
+}
+
+/** Find duplicate files above a size threshold, matched by size then SHA-256. Read-only. */
+export function findDuplicates(thresholdBytes: number): Promise<DuplicatesResult> {
+  return invoke<DuplicatesResult>("find_duplicates", { threshold_bytes: thresholdBytes });
+}
+
+/** Current Unicode text on the system clipboard. */
+export interface ClipboardText {
+  text: string;
+  has_text: boolean;
+  error: string;
+}
+
+/** Read the current Unicode text on the system clipboard. */
+export function readClipboardText(): Promise<ClipboardText> {
+  return invoke<ClipboardText>("read_clipboard_text");
+}
+
+/** Replace the clipboard Unicode text. */
+export function writeClipboardText(text: string): Promise<void> {
+  return invoke("write_clipboard_text", { text });
+}
+
+/** One direct child of a directory, for the rename preview (read-only). */
+export interface RenameEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+}
+
+/** List the direct children of a directory for the rename preview. Read-only. */
+export function listDirectory(dir: string): Promise<RenameEntry[]> {
+  return invoke<RenameEntry[]>("list_directory", { dir });
+}
+
+/** One planned rename, sent to the backend only for preview `ok` items. */
+export interface RenamePlan {
+  old_path: string;
+  new_name: string;
+}
+
+export interface RenameFailure {
+  old_name: string;
+  reason: string;
+}
+
+export interface RenameOutcome {
+  renamed: number;
+  skipped: number;
+  failures: RenameFailure[];
+}
+
+/** Apply the safe subset of planned renames. The backend re-validates each item. */
+export function applyRename(plans: RenamePlan[]): Promise<RenameOutcome> {
+  return invoke<RenameOutcome>("apply_rename", { plans });
+}
+
+/** One recorded notification-area (tray) icon and its visibility state. */
+export interface TrayItem {
+  id: string;
+  name: string;
+  executable: string;
+  promoted: boolean;
+  packaged: boolean;
+}
+
+/** Enumerate recorded tray icons with their current visibility. Read-only. */
+export function queryTrayToggles(): Promise<TrayItem[]> {
+  return invoke<TrayItem[]>("query_tray_toggles");
+}
+
+/** Toggle one tray icon's corner visibility (per-user HKCU write). */
+export function setTrayToggle(id: string, promoted: boolean): Promise<void> {
+  return invoke<void>("set_tray_toggle", { id, promoted });
+}
+
+/** Scanned reclaimable entries under the temp directories. */
+export interface TempFilesInfo {
+  size_bytes: number;
+  file_count: number;
+  entries: { name: string; size_bytes: number }[];
+}
+
+/** Read the cached temp-size snapshot without walking the disk. Null until the
+ *  first background scan completes. */
+export function queryTempFiles(): Promise<TempFilesInfo | null> {
+  return invoke<TempFilesInfo | null>("query_temp_files");
+}
+
+/** Re-scan temp directories in the background and refresh the cache. Heavy. */
+export function scanTempFiles(): Promise<TempFilesInfo> {
+  return invoke<TempFilesInfo>("scan_temp_files");
+}
+
+/** Outcome of a temp cleanup pass. */
+export interface TempCleanupResult {
+  freed_bytes: number;
+  removed_count: number;
+  /** Files held open or otherwise not deletable; left in place. */
+  locked_count: number;
+  /** Files skipped because they were modified recently. */
+  skipped_age: number;
+  /** Other entries skipped: symlinks, directories, unreadable metadata. */
+  skipped_other: number;
+}
+
+/** Safely clear eligible temp files, then refresh the cached snapshot. */
+export function cleanupTempFiles(): Promise<TempCleanupResult> {
+  return invoke<TempCleanupResult>("cleanup_temp_files");
+}
+
+/** Read persisted settings and rules. */
+export function getSettings(): Promise<AppSettings> {
+  return invoke<AppSettings>("get_settings");
+}
+
+/** Persist settings and rules. */
+export function saveSettings(settings: AppSettings): Promise<void> {
+  return invoke("save_settings", { settings });
+}
+
+/** One retained metric snapshot, in bytes. -1 means collection failed. */
+export interface MetricSample {
+  timestamp: number;
+  recycle_bin: number;
+  search_index: number;
+  thumbnail_cache: number;
+  /** CPU busy fraction 0..=100; -1 when unavailable. */
+  cpu_percent: number;
+  /** Memory used fraction 0..=100; -1 when unavailable. */
+  mem_percent: number;
+}
+
+/** Return retained metric samples for the trend charts. */
+export function getMetricHistory(): Promise<MetricSample[]> {
+  return invoke<MetricSample[]>("get_metric_history");
+}
+
+/** Payload pushed by the scheduler when a rule crosses its threshold. */
+export interface RuleFiredEvent {
+  rule_id: string;
+  target: string;
+  action: string;
+  metric_bytes: number;
+  threshold_bytes: number;
+  /// Whether the background action actually ran.
+  executed: boolean;
+  message: string;
+}
+
+/** Scheduler event name. Must match `core::scheduler::RULE_FIRED_EVENT`. */
+export const RULE_FIRED_EVENT = "dockio://rule-fired";
+
+/** Maps a rule target to its i18n message key under the `rules` namespace. */
+export const RULE_TARGET_KEYS: Record<string, string> = {
+  recycle_bin: "ruleBin",
+  search_index: "ruleIndex",
+  thumbnail_cache: "ruleThumb",
+  temp_files: "ruleTemp",
+};
+
+/**
+ * Targets the scheduler can act on in the background. Kept in sync with
+ * `core::scheduler::execute_action`; anything else is notify-only.
+ */
+export const AUTO_EXEC_RULE_TARGETS = ["recycle_bin", "thumbnail_cache"] as const;
+
+/** Subscribe to rule-fired events. Returns the unlisten function. */
+export function onRuleFired(
+  handler: (event: RuleFiredEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<RuleFiredEvent>(RULE_FIRED_EVENT, (ev) => handler(ev.payload));
+}
+
+/** Utility: format bytes to human readable string. */
+export function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / Math.pow(1024, i);
+  return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+}

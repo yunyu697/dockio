@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""version.py 规则单测：进位、封顶进位、阶段单向、大小写、v 前缀。"""
+from __future__ import annotations
+
+import unittest
+
+from version import VersionError, bump_minor, bump_patch, next_version, parse
+
+
+def nxt(text: str, kind: str, stage: str | None = None) -> str:
+    return str(next_version(parse(text), kind, stage))
+
+
+class TestParse(unittest.TestCase):
+    def test_parse_final(self):
+        v = parse("1.0.0")
+        self.assertEqual((v.major, v.minor, v.patch), (1, 0, 0))
+        self.assertIsNone(v.stage)
+
+    def test_parse_alpha_rc(self):
+        self.assertEqual(str(parse("1.0.0-Alpha1")), "1.0.0-Alpha1")
+        self.assertEqual(str(parse("1.0.0-RC3")), "1.0.0-RC3")
+
+    def test_v_prefix_is_accepted(self):
+        self.assertEqual(str(parse("v1.0.0-Alpha1")), "1.0.0-Alpha1")
+
+    def test_lowercase_stage_is_normalized(self):
+        self.assertEqual(str(parse("1.0.0-alpha1")), "1.0.0-Alpha1")
+        self.assertEqual(str(parse("1.0.0-rc2")), "1.0.0-RC2")
+
+    def test_unknown_stage_rejected(self):
+        with self.assertRaises(VersionError):
+            parse("1.0.0-beta1")
+
+    def test_minor_11_rejected(self):
+        with self.assertRaises(VersionError):
+            parse("1.11.0")
+
+    def test_patch_11_rejected(self):
+        with self.assertRaises(VersionError):
+            parse("1.0.11")
+
+    def test_count_out_of_range_rejected(self):
+        with self.assertRaises(VersionError):
+            parse("1.0.0-Alpha0")
+        with self.assertRaises(VersionError):
+            parse("1.0.0-RC11")
+
+
+class TestCarry(unittest.TestCase):
+    def test_patch_bump_normal(self):
+        self.assertEqual(str(bump_patch(parse("1.2.9"))), "1.2.10")
+
+    def test_patch_carry_to_minor(self):
+        self.assertEqual(str(bump_patch(parse("1.2.10"))), "1.3.0")
+
+    def test_minor_bump_normal(self):
+        self.assertEqual(str(bump_minor(parse("1.9.3"))), "1.10.0")
+
+    def test_minor_carry_to_major(self):
+        self.assertEqual(str(bump_minor(parse("1.10.3"))), "2.0.0")
+
+    def test_major_bump(self):
+        self.assertEqual(nxt("1.10.10", "major"), "2.0.0")
+
+    def test_bump_strips_prerelease(self):
+        self.assertEqual(nxt("1.0.0-Alpha3", "patch"), "1.0.1")
+
+
+class TestStage(unittest.TestCase):
+    def test_final_to_alpha1(self):
+        self.assertEqual(nxt("1.2.3", "stage", "Alpha"), "1.2.3-Alpha1")
+
+    def test_alpha_to_rc1(self):
+        self.assertEqual(nxt("1.2.3-Alpha2", "stage", "RC"), "1.2.3-RC1")
+
+    def test_alpha_count_increment(self):
+        self.assertEqual(nxt("1.2.3-Alpha2", "stage", "Alpha"), "1.2.3-Alpha3")
+
+    def test_alpha_count_carries_to_next_patch(self):
+        self.assertEqual(nxt("1.2.3-Alpha10", "stage", "Alpha"), "1.2.4-Alpha1")
+
+    def test_rc_count_increment(self):
+        self.assertEqual(nxt("1.2.3-RC1", "stage", "RC"), "1.2.3-RC2")
+
+    def test_rc_count_carries_to_next_patch(self):
+        self.assertEqual(nxt("1.2.3-RC10", "stage", "RC"), "1.2.4-RC1")
+
+    def test_rc_to_alpha_rejected(self):
+        with self.assertRaises(VersionError):
+            nxt("1.2.3-RC1", "stage", "Alpha")
+
+    def test_rc_to_final(self):
+        self.assertEqual(nxt("1.2.3-RC3", "final"), "1.2.3")
+
+    def test_final_already_final(self):
+        with self.assertRaises(VersionError):
+            nxt("1.2.3", "final")
+
+
+if __name__ == "__main__":
+    unittest.main()

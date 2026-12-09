@@ -1,0 +1,46 @@
+{
+  "name": "dockio",
+  "version": "1.0.5-Alpha5",
+  "private": true,
+  "description": "Dockio — Windows system utility suite",
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "python scripts/check_versions.py && tauri build && python scripts/cleanup_bundles.py",
+    "frontend:dev": "vite",
+    "frontend:build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "version:check": "python scripts/check_versions.py",
+    "version:set": "python scripts/set_version.py",
+    "version:test": "python scripts/test_version.py",
+    "bundle:clean": "python scripts/cleanup_bundles.py",
+    "bundle:clean:dry": "python scripts/cleanup_bundles.py --dry-run",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.1.0",
+    "@tauri-apps/plugin-autostart": "^2.0.0",
+    "@tauri-apps/plugin-notification": "^2.0.0",
+    "@tauri-apps/plugin-store": "^2.0.0",
+    "i18next": "^23.16.0",
+    "lucide-react": "^0.454.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-i18next": "^15.1.0",
+    "react-router-dom": "^6.27.0",
+    "recharts": "^2.15.4",
+    "zustand": "^4.5.5"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0",
+    "@types/react": "^18.3.11",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.2",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.13",
+    "typescript": "~5.6.3",
+    "vite": "^5.4.8"
+  },
+  "license": "MIT"
+}

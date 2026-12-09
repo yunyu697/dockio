@@ -1,0 +1,305 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background: var(--shell-gradient);
+    background-attachment: fixed;
+    color: var(--color-text-primary);
+    font-family: theme("fontFamily.sans");
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  /* Slim, theme-aware scrollbars */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--color-border-strong);
+    border: 3px solid transparent;
+    border-radius: var(--radius-pill);
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer components {
+  /* ---- Surfaces ---- */
+  .card {
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--color-border);
+    background: var(--surface-gradient);
+    box-shadow: var(--shadow-card);
+    padding: 1.25rem;
+  }
+
+  .card-interactive {
+    @apply transition-all duration-150;
+  }
+  .card-interactive:hover {
+    border-color: var(--color-border-strong);
+    background: var(--surface-gradient-raised);
+    box-shadow: var(--shadow-raised);
+  }
+
+  /* Tool card: 80px gradient glyph tile + 20px title + 2-line 13px note.
+     Geometry read off design-04: 355x130 card, 22px padding, 16px gap. */
+  .tool-card {
+    @apply card card-interactive flex h-full min-h-[130px] items-center gap-4 text-left;
+    padding: 1.375rem;
+  }
+
+  /* Gradient glyph tile — one saturated pair per tool (see .tile-* below). */
+  .tile {
+    @apply relative flex shrink-0 items-center justify-center;
+    width: 80px;
+    height: 80px;
+    border-radius: 22px;
+    color: #fff;
+    background-image: linear-gradient(150deg, var(--tile-from), var(--tile-to));
+    box-shadow: 0 16px 30px -14px var(--tile-glow), 0 0 0 1px rgba(255, 255, 255, 0.1) inset,
+      0 1px 0 rgba(255, 255, 255, 0.32) inset;
+  }
+
+  .tile-sm {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+  }
+
+  .tile-blue {
+    --tile-from: #38bdf8;
+    --tile-to: #2563eb;
+    --tile-glow: rgba(56, 189, 248, 0.55);
+  }
+  .tile-teal {
+    --tile-from: #2dd4bf;
+    --tile-to: #0d9488;
+    --tile-glow: rgba(45, 212, 191, 0.5);
+  }
+  .tile-green {
+    --tile-from: #4ade80;
+    --tile-to: #15803d;
+    --tile-glow: rgba(74, 222, 128, 0.45);
+  }
+  .tile-orange {
+    --tile-from: #fbbf24;
+    --tile-to: #ea580c;
+    --tile-glow: rgba(251, 191, 36, 0.5);
+  }
+  .tile-red {
+    --tile-from: #fb7185;
+    --tile-to: #dc2626;
+    --tile-glow: rgba(251, 113, 133, 0.5);
+  }
+  .tile-violet {
+    --tile-from: #a78bfa;
+    --tile-to: #6d28d9;
+    --tile-glow: rgba(167, 139, 250, 0.5);
+  }
+  .tile-amber {
+    --tile-from: #fcd34d;
+    --tile-to: #d97706;
+    --tile-glow: rgba(252, 211, 77, 0.45);
+  }
+  .tile-cyan {
+    --tile-from: #67e8f9;
+    --tile-to: #0891b2;
+    --tile-glow: rgba(103, 232, 249, 0.45);
+  }
+
+  /* ---- Navigation ---- */
+  .nav-item {
+    @apply flex h-[60px] items-center gap-3 rounded-xl px-3.5 text-[15px] font-medium transition-all duration-150;
+    color: var(--color-text-secondary);
+  }
+  .nav-item:hover {
+    background: color-mix(in srgb, var(--color-surface-hover) 70%, transparent);
+    color: var(--color-text-primary);
+  }
+  .nav-item-active,
+  .nav-item-active:hover {
+    background-image: linear-gradient(135deg, #4a76d8 0%, #3a5fae 100%);
+    color: #fff;
+    font-weight: 500;
+    box-shadow: 0 10px 24px -12px rgba(63, 124, 246, 0.9), 0 1px 0 rgba(255, 255, 255, 0.22) inset;
+  }
+
+  /* ---- Buttons ----
+     Spec §8.1: default height 36px; small variant 28px for compact inline
+     rows. Role is conveyed by style, not size; buttons in a row share height. */
+  .btn {
+    @apply inline-flex h-9 items-center justify-center gap-2 rounded-md px-4 text-body font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-focus;
+  }
+
+  .btn-sm {
+    @apply inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2.5 text-callout font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-focus;
+  }
+
+  .btn-accent {
+    @apply btn text-on-accent;
+    background: var(--gradient-accent);
+    box-shadow: 0 10px 24px -12px rgba(63, 124, 246, 0.9), 0 1px 0 rgba(255, 255, 255, 0.25) inset;
+  }
+  .btn-accent:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .btn-secondary {
+    @apply btn text-primary;
+    border: 1px solid var(--color-border);
+    background: color-mix(in srgb, var(--color-surface-raised) 70%, transparent);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    border-color: var(--color-border-strong);
+    background: var(--color-surface-raised);
+  }
+
+  .btn-ghost {
+    @apply btn text-secondary;
+    border: 1px solid transparent;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    @apply text-primary;
+    background: color-mix(in srgb, var(--color-surface-hover) 70%, transparent);
+  }
+
+  .btn-danger {
+    @apply btn bg-danger text-on-accent;
+  }
+  .btn-danger:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+
+  .icon-btn {
+    @apply btn h-9 w-9 px-0;
+  }
+
+  /* ---- Form controls ---- */
+  .input {
+    @apply h-9 rounded-md px-3 text-body text-primary outline-none transition-colors duration-150 placeholder:text-tertiary;
+    border: 1px solid var(--color-border);
+    background: var(--color-inset);
+  }
+  .input:hover {
+    border-color: var(--color-border-strong);
+  }
+  .input:focus,
+  .input:focus-within {
+    border-color: var(--color-accent);
+    box-shadow: var(--shadow-focus);
+  }
+
+  select.input {
+    @apply pr-8;
+  }
+
+  /* Search pill in the shell header — 44px tall, 12px radius (design-04). */
+  .search-pill {
+    @apply flex h-11 items-center gap-2 rounded-xl px-3.5;
+    border: 1px solid var(--color-border);
+    background: color-mix(in srgb, var(--color-bg) 55%, transparent);
+  }
+
+  /* ---- Badges & chips ---- */
+  .badge {
+    @apply inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 text-footnote text-secondary;
+    background: color-mix(in srgb, var(--color-surface-hover) 85%, transparent);
+  }
+
+  .badge-accent {
+    @apply badge text-accent;
+    background: var(--color-accent-soft);
+  }
+
+  .icon-chip {
+    @apply flex h-10 w-10 items-center justify-center rounded-md;
+    background: color-mix(in srgb, var(--color-surface-hover) 85%, transparent);
+  }
+
+  /* Read-only list row: soft surface hover for scanability. */
+  .row-hover {
+    @apply transition-colors duration-150;
+  }
+  .row-hover:hover {
+    background: color-mix(in srgb, var(--color-surface-hover) 55%, transparent);
+  }
+
+  /* ---- Section headings ---- */
+  .page-title {
+    font-size: 40px;
+    line-height: 48px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--color-text-primary);
+  }
+  .section-title {
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 600;
+    color: var(--color-text-primary);
+  }
+  .kpi-value {
+    font-size: 30px;
+    line-height: 36px;
+    font-weight: 700;
+    color: var(--color-text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---- Welcome banner — 186px tall, 20px radius, full content width ---- */
+  .banner {
+    @apply relative flex items-center overflow-hidden;
+    min-height: 186px;
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--color-border);
+    background-image: linear-gradient(
+        100deg,
+        rgba(16, 19, 31, 0.92) 0%,
+        rgba(16, 19, 31, 0.55) 46%,
+        rgba(16, 19, 31, 0.15) 100%
+      ),
+      url("../assets/banner-mountain.jpg");
+    background-size: cover;
+    background-position: center 62%;
+    box-shadow: var(--shadow-card);
+  }
+
+  .banner-quote {
+    font-family: "STKaiti", "KaiTi", "Songti SC", serif;
+    letter-spacing: 0.08em;
+    transform: rotate(-4deg);
+  }
+
+  /* ---- Inline alert ---- */
+  .alert {
+    margin-top: 0.75rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    border-radius: var(--radius-md);
+    border: 1px solid color-mix(in srgb, var(--color-danger) 30%, transparent);
+    background: color-mix(in srgb, var(--color-danger) 10%, transparent);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.75rem;
+    color: var(--color-danger);
+  }
+
+  .alert-success {
+    border-color: color-mix(in srgb, var(--color-success) 30%, transparent);
+    background: color-mix(in srgb, var(--color-success) 10%, transparent);
+    color: var(--color-success);
+  }
+}

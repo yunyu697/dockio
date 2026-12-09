@@ -1,0 +1,256 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Trash2,
+  ImageIcon,
+  FolderX,
+  RefreshCw,
+  Sparkles,
+  ShieldCheck,
+  Check,
+  type LucideIcon,
+} from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { PageHeader } from "@/components/PageHeader";
+import { ConfirmButton } from "@/components/ConfirmButton";
+import {
+  queryRecycleBin,
+  emptyRecycleBin,
+  queryThumbnailCache,
+  cleanupThumbnailCache,
+  queryTempFiles,
+  scanTempFiles,
+  cleanupTempFiles,
+  formatBytes,
+  type RecycleBinInfo,
+  type ThumbnailCacheInfo,
+  type TempFilesInfo,
+} from "@/bridge/tauri";
+
+type CleanupKey = "recycleBin" | "thumbnail" | "temp";
+
+interface CleanupRow {
+  key: CleanupKey;
+  titleKey: string;
+  descKey: string;
+  icon: LucideIcon;
+  tone: string;
+  size: number | null;
+  count: number | null;
+  cleanable: boolean;
+}
+
+export function Cleanup() {
+  const { t } = useTranslation();
+  const [bin, setBin] = useState<RecycleBinInfo | null>(null);
+  const [thumb, setThumb] = useState<ThumbnailCacheInfo | null>(null);
+  const [temp, setTemp] = useState<TempFilesInfo | null>(null);
+  const [selected, setSelected] = useState<Record<CleanupKey, boolean>>({
+    recycleBin: true,
+    thumbnail: true,
+    temp: false,
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setError(null);
+    // Load each target on its own so one blocked probe cannot freeze the page.
+    await Promise.allSettled([
+      queryRecycleBin()
+        .then(setBin)
+        .catch((e) => setError(String(e))),
+      queryThumbnailCache()
+        .then(setThumb)
+        .catch((e) => setError(String(e))),
+    ]);
+  }, []);
+
+  // Temp size is a heavy background walk: seed from cache, then refill once the
+  // scan finishes. It does not block the rest of the page.
+  useEffect(() => {
+    let cancelled = false;
+    void refresh();
+    queryTempFiles()
+      .then((cached) => {
+        if (!cancelled && cached) setTemp(cached);
+      })
+      .catch(() => {});
+    scanTempFiles()
+      .then((info) => {
+        if (!cancelled) setTemp(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [refresh]);
+
+  const rows: CleanupRow[] = [
+    {
+      key: "recycleBin",
+      titleKey: "cleanup.recycleBin",
+      descKey: "cleanup.recycleBinDesc",
+      icon: Trash2,
+      tone: "teal",
+      size: bin?.size_bytes ?? null,
+      count: bin?.item_count ?? null,
+      cleanable: true,
+    },
+    {
+      key: "thumbnail",
+      titleKey: "cleanup.thumbnail",
+      descKey: "cleanup.thumbnailDesc",
+      icon: ImageIcon,
+      tone: "violet",
+      size: thumb?.size_bytes ?? null,
+      count: thumb?.file_count ?? null,
+      cleanable: true,
+    },
+    {
+      key: "temp",
+      titleKey: "cleanup.temp",
+      descKey: "cleanup.tempDesc",
+      icon: FolderX,
+      tone: "orange",
+      size: temp?.size_bytes ?? null,
+      count: temp?.file_count ?? null,
+      cleanable: true,
+    },
+  ];
+
+  const selectedCleanable = rows.filter((r) => r.cleanable && selected[r.key]);
+  const reclaimable = selectedCleanable.reduce((sum, r) => sum + (r.size ?? 0), 0);
+
+  const toggle = (key: CleanupKey) => setSelected((s) => ({ ...s, [key]: !s[key] }));
+
+  const onClean = async () => {
+    if (selectedCleanable.length === 0) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let locked = 0;
+      if (selected.recycleBin) await emptyRecycleBin();
+      if (selected.thumbnail) await cleanupThumbnailCache();
+      if (selected.temp) {
+        const res = await cleanupTempFiles();
+        locked += res.locked_count;
+      }
+      await refresh();
+      const refreshed = await queryTempFiles();
+      setTemp(refreshed);
+      setNotice(locked > 0 ? t("cleanup.tempPartial", { locked }) : t("cleanup.done"));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title={t("cleanup.title")}
+        subtitle={t("cleanup.subtitle")}
+        action={
+          <button className="btn btn-secondary" onClick={refresh} disabled={busy}>
+            <RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} />
+            {t("cleanup.scan")}
+          </button>
+        }
+      />
+
+      <div className="grid grid-cols-3 gap-4">
+        <div className="col-span-2 space-y-4">
+          {rows.map(({ key, titleKey, descKey, icon: Icon, tone, size, count, cleanable }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => cleanable && toggle(key)}
+              className={`card card-interactive flex w-full items-center gap-4 text-left ${
+                selected[key] ? "border-accent-line" : ""
+              }`}
+            >
+              <div className={`tile tile-${tone}`}>
+                <Icon className="h-6 w-6" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-subhead font-medium text-primary">{t(titleKey)}</div>
+                <div className="mt-1 text-footnote text-secondary">{t(descKey)}</div>
+                {!cleanable && (
+                  <div className="mt-1 text-caption text-tertiary">
+                    {t("cleanup.notSupported")}
+                  </div>
+                )}
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="text-title-3 text-primary">
+                  {size === null ? "—" : formatBytes(size)}
+                </div>
+                <div className="mt-0.5 text-caption text-tertiary">
+                  {count !== null ? `${count} ${t("common.items")}` : t("common.loading")}
+                </div>
+              </div>
+              <span
+                className={`ml-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border ${
+                  selected[key]
+                    ? "border-accent bg-accent text-on-accent"
+                    : "border-border-strong bg-transparent"
+                }`}
+              >
+                {selected[key] && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+              </span>
+            </button>
+          ))}
+
+          <div className="card flex items-start gap-3">
+            <div className="tile tile-green tile-sm">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-footnote font-medium text-primary">{t("cleanup.safeTitle")}</div>
+              <div className="mt-1 text-footnote text-secondary">{t("cleanup.safeHint")}</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="card flex h-fit flex-col">
+          <div className="flex items-center gap-2.5">
+            <div className="tile tile-blue tile-sm">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <span className="text-callout font-medium text-primary">{t("cleanup.summaryTitle")}</span>
+          </div>
+          <div className="mt-6 text-caption text-tertiary">{t("cleanup.reclaimable")}</div>
+          <div className="kpi-value mt-1">{formatBytes(reclaimable)}</div>
+          <div className="mt-2 text-footnote text-secondary">
+            {t("cleanup.selectedCount", { count: selectedCleanable.length })}
+          </div>
+          <div className="mt-5 space-y-2 border-t border-border pt-4">
+            {rows.map((row) => (
+              <div key={row.key} className="flex items-center justify-between text-footnote">
+                <span className="text-secondary">{t(row.titleKey)}</span>
+                <span className={selected[row.key] ? "text-primary" : "text-tertiary"}>
+                  {row.size === null ? "—" : formatBytes(row.size)}
+                </span>
+              </div>
+            ))}
+          </div>
+          <ConfirmButton
+            label={busy ? t("cleanup.cleaning") : t("cleanup.cleanAll")}
+            confirmLabel={t("cleanup.cleanConfirm")}
+            cancelLabel={t("common.cancel")}
+            onConfirm={onClean}
+            disabled={busy || selectedCleanable.length === 0}
+            className="btn-accent mt-6 w-full"
+          />
+          <div className="mt-3 text-center text-caption text-tertiary">{t("cleanup.irreversible")}</div>
+        </div>
+      </div>
+
+      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && <div className="alert">{error}</div>}
+    </div>
+  );
+}

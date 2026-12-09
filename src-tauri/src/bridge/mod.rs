@@ -1,0 +1,463 @@
+use serde::Serialize;
+use tauri::AppHandle;
+use crate::core::config::AppSettings;
+use crate::core::metrics::{self, MetricSample};
+use crate::core::settings;
+use crate::modules::recycle_bin::{self, RecycleBinInfo};
+use crate::modules::service::{self, ServiceInfo};
+use crate::modules::search_index::{self, RebuildMode, SearchIndexInfo};
+use crate::modules::thumbnail_cache::{self, CleanupResult, ThumbnailCacheInfo};
+use crate::modules::context_menu::{self, ContextMenuEntry};
+use crate::modules::clipboard::{self, ClipboardText};
+use crate::modules::disk_volumes::{self, VolumeInfo};
+use crate::modules::duplicates::{self, DuplicatesResult};
+use crate::modules::file_hash::{self, FileHashResult};
+use crate::modules::env_vars::{self, EnvVar};
+use crate::modules::fonts::{self, FontEntry};
+use crate::modules::installed_programs::{self, InstalledProgram};
+use crate::modules::installed_updates::{self, InstalledUpdate};
+use crate::modules::graphics_adapters::{self, GraphicsAdapter};
+use crate::modules::disk_drives::{self, DiskDrive};
+use crate::modules::memory_modules::{self, MemoryModule};
+use crate::modules::network_shares::{self, NetworkShare};
+use crate::modules::monitors::{self, Monitor};
+use crate::modules::large_files::{self, LargeFilesResult};
+use crate::modules::network_adapters::{self, AdapterInfo};
+use crate::modules::network_check::{self, PortProbe};
+use crate::modules::namespace_icons::{self, GuardResult, NamespaceIcon};
+use crate::modules::policy_tweaks::{self, PolicyTweak};
+use crate::modules::power_schemes::{self, PowerScheme};
+use crate::modules::user_profiles::{self, UserProfile};
+use crate::modules::processes::{self, ProcessInfo};
+use crate::modules::rename::{self, RenameEntry, RenameOutcome, RenamePlan};
+use crate::modules::startup::{self, StartupItem};
+use crate::modules::scheduled_tasks::{self, ScheduledTask};
+use crate::modules::system::{self, SystemMetrics};
+use crate::modules::system_info::{self, SystemInfo};
+use crate::modules::temp_files::{self, TempCleanupResult, TempFilesInfo};
+use crate::modules::tray_toggles::{self, TrayItem};
+
+#[derive(Debug, Serialize)]
+pub struct EmptyBinResult {
+    pub freed_bytes: i64,
+    pub item_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstallScope {
+    /// Installed machine-wide under Program Files, otherwise per-user.
+    pub machine_wide: bool,
+}
+
+/// Run a blocking Win32 / COM / registry / filesystem operation on the
+/// async runtime's blocking thread pool. Tauri runs non-async commands on the
+/// main thread, so any heavy call there freezes the WebView and marks the
+/// window "Not Responding"; these commands are `async` and offloaded here.
+async fn run_blocking<T, F>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// F-01: Query Recycle Bin size and item count.
+#[tauri::command]
+pub async fn query_recycle_bin() -> Result<RecycleBinInfo, String> {
+    run_blocking(|| recycle_bin::query().map_err(|e| e.to_string())).await
+}
+
+/// F-01: Empty the Recycle Bin silently.
+#[tauri::command]
+pub async fn empty_recycle_bin() -> Result<EmptyBinResult, String> {
+    run_blocking(|| {
+        let before = recycle_bin::empty().map_err(|e| e.to_string())?;
+        Ok(EmptyBinResult {
+            freed_bytes: before.size_bytes,
+            item_count: before.item_count,
+        })
+    })
+    .await
+}
+
+/// F-02: Query Windows Search index size, counts and catalog status.
+#[tauri::command]
+pub async fn query_search_index() -> Result<SearchIndexInfo, String> {
+    run_blocking(|| search_index::query().map_err(|e| e.to_string())).await
+}
+
+/// F-02: Rebuild the index. `mode` is `reindex` (full re-crawl) or
+/// `reset` (database rebuild, last resort).
+#[tauri::command]
+pub async fn rebuild_search_index(mode: String) -> Result<(), String> {
+    let parsed = RebuildMode::parse(&mode)
+        .ok_or_else(|| format!("unknown rebuild mode: {mode}"))?;
+    run_blocking(move || search_index::rebuild(parsed).map_err(|e| e.to_string())).await
+}
+
+/// F-03: Scan thumbnail / icon cache databases and report size and counts.
+#[tauri::command]
+pub async fn query_thumbnail_cache() -> Result<ThumbnailCacheInfo, String> {
+    run_blocking(|| thumbnail_cache::scan().map_err(|e| e.to_string())).await
+}
+
+/// F-03: Delete unlocked thumbnail / icon cache databases.
+#[tauri::command]
+pub async fn cleanup_thumbnail_cache() -> Result<CleanupResult, String> {
+    run_blocking(|| thumbnail_cache::cleanup().map_err(|e| e.to_string())).await
+}
+
+/// Read persisted settings and automation rules. Light store read; stays sync.
+#[tauri::command]
+pub fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
+    Ok(settings::load_settings(&app))
+}
+
+/// Persist settings and automation rules. Light store write; stays sync.
+#[tauri::command]
+pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
+    settings::save_settings(&app, settings)
+}
+
+/// Report whether the app was installed machine-wide (for all users).
+#[tauri::command]
+pub fn get_install_scope() -> InstallScope {
+    InstallScope {
+        machine_wide: settings::installed_machine_wide(),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct ElevationResult {
+    /// True when the elevated copy was launched (and this instance is exiting).
+    pub elevated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AutostartState {
+    pub enabled: bool,
+}
+
+/// Report whether the OS actually has Dockio registered to run at logon. The
+/// settings flag alone is not authoritative: the user can remove the entry.
+#[tauri::command]
+pub fn get_autostart(app: AppHandle) -> Result<AutostartState, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch()
+        .is_enabled()
+        .map(|enabled| AutostartState { enabled })
+        .map_err(|e| e.to_string())
+}
+
+/// Register or remove the logon entry. The entry launches the app with
+/// `--autostart`, which keeps it in the tray instead of opening a window.
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let autolaunch = app.autolaunch();
+    let result = if enabled {
+        autolaunch.enable()
+    } else {
+        autolaunch.disable()
+    };
+    result.map_err(|e| e.to_string())
+}
+
+/// Start a new copy of this executable through the UAC prompt.
+fn launch_elevated() -> Result<bool, String> {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let verb = HSTRING::from("runas");
+    let file = HSTRING::from(exe.as_os_str());
+    let directory = exe
+        .parent()
+        .map(|p| HSTRING::from(p.as_os_str()))
+        .unwrap_or_default();
+
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::PCWSTR::from_raw(verb.as_ptr()),
+            windows::core::PCWSTR::from_raw(file.as_ptr()),
+            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR::from_raw(directory.as_ptr()),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW documents a return value > 32 as success; anything else is
+    // an error code (5 = ACCESS_DENIED, i.e. the user dismissed the UAC prompt).
+    Ok(result.0 as isize > 32)
+}
+
+/// Relaunch Dockio elevated so elevation-dependent actions take effect.
+/// The current instance exits only after the elevated copy started; a dismissed
+/// UAC prompt returns `elevated: false` and leaves the app running as-is.
+#[tauri::command]
+pub async fn relaunch_elevated(app: AppHandle) -> Result<ElevationResult, String> {
+    let elevated = run_blocking(launch_elevated).await?;
+    if elevated {
+        app.exit(0);
+    }
+    Ok(ElevationResult { elevated })
+}
+
+/// Return retained metric samples for the Monitor trend charts.
+#[tauri::command]
+pub fn get_metric_history() -> Result<Vec<MetricSample>, String> {
+    Ok(metrics::snapshot())
+}
+
+/// Enumerate CLSID icons registered under This PC, annotated with blocklist state.
+#[tauri::command]
+pub async fn query_namespace_icons(blocklist: Vec<String>) -> Result<Vec<NamespaceIcon>, String> {
+    run_blocking(move || namespace_icons::query(&blocklist)).await
+}
+
+/// Run the guard pass: remove HKCU entries on the persisted blocklist.
+#[tauri::command]
+pub async fn apply_namespace_blocklist(app: AppHandle) -> Result<GuardResult, String> {
+    run_blocking(move || {
+        let settings = settings::load_settings(&app);
+        namespace_icons::apply_blocklist(&settings.blocked_namespace)
+    })
+    .await
+}
+
+/// Remove a per-user (HKCU) This PC namespace entry immediately, without
+/// changing the blocklist.
+#[tauri::command]
+pub async fn delete_namespace_icon(clsid: String, scope: String) -> Result<(), String> {
+    run_blocking(move || namespace_icons::delete(&clsid, &scope)).await
+}
+
+/// List curated everyday policy tweaks and whether each optimization is on.
+#[tauri::command]
+pub async fn query_policy_tweaks() -> Result<Vec<PolicyTweak>, String> {
+    run_blocking(|| policy_tweaks::query()).await
+}
+
+/// Apply or clear one policy tweak. Turning off restores the system default.
+#[tauri::command]
+pub async fn apply_policy_tweak(id: String, enabled: bool) -> Result<(), String> {
+    run_blocking(move || policy_tweaks::apply(&id, enabled)).await
+}
+
+/// List all autostart entries (Run keys and Startup folders).
+#[tauri::command]
+pub async fn query_startup_items() -> Result<Vec<StartupItem>, String> {
+    run_blocking(|| startup::query()).await
+}
+
+/// Remove one autostart entry by its id. Machine-wide entries need elevation.
+#[tauri::command]
+pub async fn remove_startup_item(id: String) -> Result<(), String> {
+    run_blocking(move || startup::remove(&id)).await
+}
+
+/// Enable or disable an autostart entry via StartupApproved, retaining it.
+#[tauri::command]
+pub async fn set_startup_enabled(id: String, enabled: bool) -> Result<(), String> {
+    run_blocking(move || startup::set_enabled(&id, enabled)).await
+}
+
+/// List all running processes, sorted by working-set size descending.
+#[tauri::command]
+pub async fn query_processes() -> Result<Vec<ProcessInfo>, String> {
+    run_blocking(|| processes::query()).await
+}
+
+/// List registered Win32 services with state and config. Read-only.
+#[tauri::command]
+pub async fn query_services() -> Result<Vec<ServiceInfo>, String> {
+    run_blocking(|| service::query()).await
+}
+
+/// F-04: Query live CPU / memory / system-disk metrics.
+#[tauri::command]
+pub async fn query_system_metrics() -> Result<SystemMetrics, String> {
+    run_blocking(|| Ok(system::query())).await
+}
+
+/// Query static system information (OS, CPU, memory, system disk).
+#[tauri::command]
+pub async fn query_system_info() -> Result<SystemInfo, String> {
+    run_blocking(|| Ok(system_info::query())).await
+}
+
+/// List installed programs registered under the Uninstall keys (read-only).
+#[tauri::command]
+pub async fn query_installed_programs() -> Result<Vec<InstalledProgram>, String> {
+    run_blocking(|| Ok(installed_programs::query())).await
+}
+
+/// List registered Explorer context menu verbs (read-only).
+#[tauri::command]
+pub async fn query_context_menu() -> Result<Vec<ContextMenuEntry>, String> {
+    run_blocking(|| Ok(context_menu::query())).await
+}
+
+/// Probe a TCP host:port for reachability and handshake latency.
+#[tauri::command]
+pub async fn probe_network_port(host: String, port: u16) -> Result<PortProbe, String> {
+    run_blocking(move || Ok(network_check::probe(&host, port, 3000))).await
+}
+
+/// List local network adapters with addresses, gateway and DNS. Read-only.
+#[tauri::command]
+pub async fn query_network_adapters() -> Result<Vec<AdapterInfo>, String> {
+    run_blocking(|| network_adapters::query()).await
+}
+
+/// List logical volumes with capacity, file system and drive type. Read-only.
+#[tauri::command]
+pub async fn query_disk_volumes() -> Result<Vec<VolumeInfo>, String> {
+    run_blocking(|| disk_volumes::query()).await
+}
+
+/// List persistent user and system environment variables. Read-only.
+#[tauri::command]
+pub async fn query_env_vars() -> Result<Vec<EnvVar>, String> {
+    run_blocking(|| env_vars::query()).await
+}
+
+/// List registered system and user fonts. Read-only.
+#[tauri::command]
+pub async fn query_fonts() -> Result<Vec<FontEntry>, String> {
+    run_blocking(|| fonts::query()).await
+}
+
+/// List scheduled tasks across the Task Scheduler folder tree. Read-only.
+#[tauri::command]
+pub async fn query_scheduled_tasks() -> Result<Vec<ScheduledTask>, String> {
+    run_blocking(|| scheduled_tasks::query().map_err(|e| e.to_string())).await
+}
+
+/// List registered power plans and mark the active one. Read-only.
+#[tauri::command]
+pub async fn query_power_schemes() -> Result<Vec<PowerScheme>, String> {
+    run_blocking(|| Ok(power_schemes::query())).await
+}
+
+/// List registered user profiles with resolved account names. Read-only.
+#[tauri::command]
+pub async fn query_user_profiles() -> Result<Vec<UserProfile>, String> {
+    run_blocking(|| Ok(user_profiles::query())).await
+}
+
+/// List installed hotfixes via WMI. Read-only.
+#[tauri::command]
+pub async fn query_installed_updates() -> Result<Vec<InstalledUpdate>, String> {
+    run_blocking(|| installed_updates::query().map_err(|e| e.to_string())).await
+}
+
+/// List display adapters via WMI. Read-only.
+#[tauri::command]
+pub async fn query_graphics_adapters() -> Result<Vec<GraphicsAdapter>, String> {
+    run_blocking(|| graphics_adapters::query().map_err(|e| e.to_string())).await
+}
+
+/// List physical disk drives via WMI. Read-only.
+#[tauri::command]
+pub async fn query_disk_drives() -> Result<Vec<DiskDrive>, String> {
+    run_blocking(|| disk_drives::query().map_err(|e| e.to_string())).await
+}
+
+/// List installed memory sticks via WMI. Read-only.
+#[tauri::command]
+pub async fn query_memory_modules() -> Result<Vec<MemoryModule>, String> {
+    run_blocking(|| memory_modules::query().map_err(|e| e.to_string())).await
+}
+
+/// List network shares via WMI. Read-only.
+#[tauri::command]
+pub async fn query_network_shares() -> Result<Vec<NetworkShare>, String> {
+    run_blocking(|| network_shares::query().map_err(|e| e.to_string())).await
+}
+
+/// List attached monitors via WMI. Read-only.
+#[tauri::command]
+pub async fn query_monitors() -> Result<Vec<Monitor>, String> {
+    run_blocking(|| monitors::query().map_err(|e| e.to_string())).await
+}
+
+/// Stream-hash one file (SHA-256). Read-only; the file is not modified.
+#[tauri::command]
+pub async fn compute_file_hash(path: String, algorithm: String) -> Result<FileHashResult, String> {
+    run_blocking(move || Ok(file_hash::compute(&path, &algorithm))).await
+}
+
+/// Scan the user's personal folders for files at or above a size threshold.
+/// Read-only; nothing is deleted.
+#[tauri::command]
+pub async fn scan_large_files(threshold_bytes: u64) -> Result<LargeFilesResult, String> {
+    run_blocking(move || Ok(large_files::scan(threshold_bytes))).await
+}
+
+/// Find duplicate files above a size threshold, matched by size then SHA-256.
+/// Read-only; nothing is deleted or moved.
+#[tauri::command]
+pub async fn find_duplicates(threshold_bytes: u64) -> Result<DuplicatesResult, String> {
+    run_blocking(move || Ok(duplicates::find(threshold_bytes))).await
+}
+
+/// Read the current Unicode text on the system clipboard.
+#[tauri::command]
+pub async fn read_clipboard_text() -> Result<ClipboardText, String> {
+    run_blocking(|| Ok(clipboard::read_text())).await
+}
+
+/// Replace the clipboard Unicode text.
+#[tauri::command]
+pub async fn write_clipboard_text(text: String) -> Result<(), String> {
+    run_blocking(move || clipboard::write_text(&text)).await
+}
+
+/// List the direct children of a directory for the rename preview. Read-only.
+#[tauri::command]
+pub async fn list_directory(dir: String) -> Result<Vec<RenameEntry>, String> {
+    run_blocking(move || rename::list_dir(&dir)).await
+}
+
+/// Apply the safe subset of planned renames. Only `ok` preview items are sent;
+/// the backend re-validates each and never overwrites an existing target.
+#[tauri::command]
+pub async fn apply_rename(plans: Vec<RenamePlan>) -> Result<RenameOutcome, String> {
+    run_blocking(move || rename::apply(&plans)).await
+}
+
+/// Enumerate recorded notification-area icons and their visibility state.
+/// Read-only.
+#[tauri::command]
+pub async fn query_tray_toggles() -> Result<Vec<TrayItem>, String> {
+    run_blocking(|| tray_toggles::query()).await
+}
+
+/// Toggle one tray icon's corner visibility (per-user HKCU write).
+#[tauri::command]
+pub async fn set_tray_toggle(id: String, promoted: bool) -> Result<(), String> {
+    run_blocking(move || tray_toggles::set_promoted(&id, promoted)).await
+}
+
+/// F-05: Return the cached temp-size snapshot without walking the disk.
+#[tauri::command]
+pub async fn query_temp_files() -> Result<Option<TempFilesInfo>, String> {
+    run_blocking(|| Ok(temp_files::cached())).await
+}
+
+/// F-05: Re-scan the temp directories in the background and refresh the cache.
+#[tauri::command]
+pub async fn scan_temp_files() -> Result<TempFilesInfo, String> {
+    run_blocking(|| Ok(temp_files::refresh())).await
+}
+
+/// F-05: Safely clear eligible temp files (skipping in-use, locked and recent
+/// entries), then refresh the cached snapshot.
+#[tauri::command]
+pub async fn cleanup_temp_files() -> Result<TempCleanupResult, String> {
+    run_blocking(|| Ok(temp_files::cleanup())).await
+}

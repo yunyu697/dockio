@@ -1,0 +1,133 @@
+/* Dockio design tokens — dark theme (default) / light theme override.
+   Values are transcribed from the approved mockups (archive-v1/design-01…
+   design-04): deep navy aurora shell, translucent raised cards, blue→cyan
+   accent, and one saturated gradient tile per tool. Only tokens are allowed in
+   components; no ad-hoc hex, radius or font size. */
+
+:root,
+[data-theme="dark"] {
+  /* Surface scale — page → sidebar → card → hover → raised → inset
+     Sampled from design-04: page #202534, sidebar #262a3a, card #292c39.
+     design-01 sits one step darker on the sidebar; the tools shell wins. */
+  --color-bg: #202534;
+  --color-sidebar: #262a3a;
+  --color-surface: #272c3a;
+  --color-surface-hover: #2e3444;
+  --color-surface-raised: #333a4c;
+  --color-inset: #1c2130;
+
+  /* Card surface is a subtle top-down gradient, not a flat fill. */
+  --surface-gradient: linear-gradient(
+    165deg,
+    rgba(45, 50, 66, 0.98) 0%,
+    rgba(41, 45, 59, 0.98) 54%,
+    rgba(35, 39, 52, 0.99) 100%
+  );
+  --surface-gradient-raised: linear-gradient(
+    165deg,
+    rgba(52, 58, 76, 0.98) 0%,
+    rgba(46, 51, 67, 0.98) 56%,
+    rgba(39, 44, 58, 0.99) 100%
+  );
+
+  /* Borders */
+  --color-border: rgba(255, 255, 255, 0.06);
+  --color-border-strong: rgba(255, 255, 255, 0.14);
+
+  /* Text scale */
+  --color-text-primary: #eef2f9;
+  --color-text-secondary: #9aa7bf;
+  --color-text-tertiary: #6d7a92;
+
+  /* Accent + derived (color-mix from --color-accent) */
+  --color-accent: #4c86f7;
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 18%, transparent);
+  --color-accent-line: color-mix(in srgb, var(--color-accent) 42%, transparent);
+  --color-accent-ring: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  --color-on-accent: #ffffff;
+  --gradient-accent: linear-gradient(135deg, #3f7cf6 0%, #22d3ee 100%);
+
+  /* Semantic */
+  --color-success: #34d399;
+  --color-warning: #f5b544;
+  --color-danger: #f87171;
+  --color-violet: #a78bfa;
+
+  /* Elevation */
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 10px 26px rgba(4, 8, 18, 0.42);
+  --shadow-raised: 0 1px 0 rgba(255, 255, 255, 0.07) inset,
+    0 18px 40px rgba(4, 8, 18, 0.5);
+  --shadow-pop: 0 18px 44px rgba(3, 6, 14, 0.62), 0 2px 8px rgba(3, 6, 14, 0.45);
+  --shadow-focus: 0 0 0 3px var(--color-accent-ring);
+
+  /* Aurora shell: the mockups read as a near-flat navy page (#202534) with one
+     faint cold glow top-left, not a saturated teal wash. Keep it subtle so the
+     sampled page colour stays within a few units of the design. */
+  --shell-gradient: radial-gradient(
+      120% 70% at 6% -14%,
+      rgba(70, 112, 196, 0.16) 0%,
+      rgba(70, 112, 196, 0) 56%
+    ),
+    radial-gradient(80% 60% at 100% -6%, rgba(34, 211, 238, 0.05) 0%, rgba(34, 211, 238, 0) 60%),
+    #202534;
+
+  /* Radius scale — 6 / 8 / 12 / 16 / pill */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+}
+
+[data-theme="light"] {
+  --color-bg: #eef2f9;
+  --color-sidebar: #e7ecf5;
+  --color-surface: #ffffff;
+  --color-surface-hover: #eef2f9;
+  --color-surface-raised: #f7f9fc;
+  --color-inset: #f1f4fa;
+
+  --surface-gradient: linear-gradient(160deg, #ffffff 0%, #f8fafd 100%);
+  --surface-gradient-raised: linear-gradient(160deg, #ffffff 0%, #f2f6fc 100%);
+
+  --color-border: rgba(19, 33, 58, 0.09);
+  --color-border-strong: rgba(19, 33, 58, 0.18);
+
+  --color-text-primary: #161c2b;
+  --color-text-secondary: #55617a;
+  --color-text-tertiary: #8792a8;
+
+  --color-accent: #2563d9;
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  --color-accent-line: color-mix(in srgb, var(--color-accent) 36%, transparent);
+  --color-accent-ring: color-mix(in srgb, var(--color-accent) 22%, transparent);
+  --color-on-accent: #ffffff;
+  --gradient-accent: linear-gradient(135deg, #2563d9 0%, #0ea5c6 100%);
+
+  --color-success: #0ea5a0;
+  --color-warning: #d98e04;
+  --color-danger: #dc4c4c;
+  --color-violet: #7c5cd6;
+
+  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 6px 20px rgba(22, 34, 58, 0.08);
+  --shadow-raised: 0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 14px 34px rgba(22, 34, 58, 0.12);
+  --shadow-pop: 0 16px 40px rgba(22, 34, 58, 0.16), 0 2px 8px rgba(22, 34, 58, 0.08);
+  --shadow-focus: 0 0 0 3px var(--color-accent-ring);
+
+  --shell-gradient: radial-gradient(
+      120% 80% at 10% -14%,
+      rgba(120, 168, 240, 0.4) 0%,
+      rgba(120, 168, 240, 0) 58%
+    ),
+    radial-gradient(90% 70% at 95% 4%, rgba(34, 211, 238, 0.18) 0%, rgba(34, 211, 238, 0) 60%),
+    #eef2f9;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+}
