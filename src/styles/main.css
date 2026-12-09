@@ -131,14 +131,14 @@
     background: color-mix(in srgb, var(--color-surface-hover) 70%, transparent);
     color: var(--color-text-primary);
   }
-  /* The active pill carries the icon's black-gold identity instead of the old
-     blue-cyan gradient, so the shell and the taskbar icon agree. */
+  /* The active pill stays on the shell accent (blue → cyan family). Gold is the
+     application icon's identity and never a UI colour. */
   .nav-item-active,
   .nav-item-active:hover {
-    background-image: linear-gradient(135deg, #b8862a 0%, #7d5a17 100%);
+    background-image: linear-gradient(135deg, #4a76d8 0%, #3a5fae 100%);
     color: #fff;
     font-weight: 500;
-    box-shadow: 0 8px 18px -12px rgba(184, 134, 42, 0.9), 0 1px 0 rgba(255, 255, 255, 0.18) inset;
+    box-shadow: 0 8px 18px -12px rgba(58, 95, 174, 0.9), 0 1px 0 rgba(255, 255, 255, 0.18) inset;
   }
 
   /* ---- Buttons ----

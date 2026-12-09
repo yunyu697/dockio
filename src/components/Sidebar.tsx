@@ -8,7 +8,6 @@ import {
   Settings,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import dockioIcon from "@/assets/dockio-icon.svg";
 
 const items = [
   { to: "/", icon: LayoutDashboard, key: "dashboard" },
@@ -27,17 +26,7 @@ export function Sidebar() {
       className="flex h-full w-[248px] shrink-0 flex-col border-r border-border px-3 pb-3 pt-4"
       style={{ background: "var(--color-sidebar)" }}
     >
-      <div className="mb-5 flex items-center gap-2.5 px-1">
-        {/* Brand mark is the shipped application icon, not a stand-in glyph, so
-            the sidebar and the taskbar can never disagree about what Dockio is. */}
-        <img
-          src={dockioIcon}
-          alt=""
-          width={40}
-          height={40}
-          className="shrink-0 select-none"
-          draggable={false}
-        />
+      <div className="mb-5 flex items-center px-2.5">
         <div className="leading-tight">
           <div className="text-[17px] font-semibold tracking-tight text-primary">Dockio</div>
           <div className="mt-0.5 text-caption text-tertiary">{t("app.tagline")}</div>
