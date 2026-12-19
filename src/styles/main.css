@@ -271,11 +271,21 @@
     @apply card flex min-h-0 flex-col;
     max-height: 100%;
   }
+  /* `flex: 1 1 auto` (basis auto), not `flex-1` (basis 0): the content height
+     still counts toward the card's own height, so a short list hugs it, while
+     a long one shrinks under the card's max-height and scrolls. With basis 0
+     the scroller contributes nothing and a short/long list both collapse. */
   .write-pane-body {
-    @apply flex min-h-0 flex-1 flex-col gap-2;
+    @apply flex min-h-0 flex-auto flex-col gap-2;
   }
   .write-pane-list {
-    @apply flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto;
+    @apply flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto;
+    scrollbar-gutter: stable;
+  }
+  /* Dense table rows (divide-y stacks) scroll the same way as lists, but
+     without the row gap — the separator is the row border. */
+  .write-pane-rows {
+    @apply min-h-0 flex-auto overflow-y-auto;
     scrollbar-gutter: stable;
   }
   /* Column headers live outside the scroller (they must not scroll away), so

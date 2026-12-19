@@ -1376,10 +1376,21 @@ export function Tools() {
         <PageHeader title={t("tools.processes")} subtitle={t("tools.processesSubtitle")} />
         <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.processesBack")}
-            </button>
+            <div className="flex min-w-0 items-center gap-3">
+              <button className="btn btn-ghost" onClick={() => setView("grid")}>
+                <ArrowLeft className="h-4 w-4" />
+                {t("tools.processesBack")}
+              </button>
+              <span className="truncate text-footnote text-tertiary" data-proc-count="">
+                {procTab === "process"
+                  ? loading
+                    ? ""
+                    : t("tools.processesCount", { count: processes.length })
+                  : loading
+                    ? ""
+                    : t("tools.svcCount", { count: services.length })}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
               <div className="flex gap-1 rounded-lg border border-border p-0.5">
                 <button
@@ -1418,9 +1429,6 @@ export function Tools() {
               <div className="text-body text-secondary">{t("tools.processesEmpty")}</div>
             ) : (
               <div className="write-pane-body">
-                <div className="text-footnote text-tertiary">
-                  {t("tools.processesCount", { count: processes.length })}
-                </div>
                 {procMsg && (
                   <div
                     className={`text-footnote ${procMsg.ok ? "text-success" : "text-danger"}`}
@@ -1505,9 +1513,6 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.svcEmpty")}</div>
           ) : (
             <div className="write-pane-body">
-              <div className="text-footnote text-tertiary">
-                {t("tools.svcCount", { count: services.length })}
-              </div>
               <div className="write-pane-list" data-svc-list="">
                 {services.map((svc) => (
                   <div
@@ -2683,14 +2688,23 @@ export function Tools() {
         </div>
       );
     return (
-      <div>
+      <div className="write-shell">
         <PageHeader title={t("tools.network")} subtitle={t("tools.netSubtitle")} />
-        <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.netBack")}
-            </button>
+        <div className="card write-pane">
+          <div className="mb-4 flex shrink-0 items-center justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <button className="btn btn-ghost" onClick={() => setView("grid")}>
+                <ArrowLeft className="h-4 w-4" />
+                {t("tools.netBack")}
+              </button>
+              <span className="truncate text-footnote text-tertiary" data-net-count="">
+                {netTab === "adapters"
+                  ? adaptersBusy
+                    ? ""
+                    : t("tools.adapterCount", { count: adapters.length })
+                  : ""}
+              </span>
+            </div>
             <div className="flex items-center gap-2">
               <div className="flex gap-1 rounded-lg border border-border p-0.5">
                 <button
@@ -2745,10 +2759,8 @@ export function Tools() {
             ) : adapters.length === 0 ? (
               <div className="text-body text-secondary">{t("tools.adapterEmpty")}</div>
             ) : (
-              <div className="flex flex-col gap-3">
-                <div className="text-footnote text-tertiary">
-                  {t("tools.adapterCount", { count: adapters.length })}
-                </div>
+              <div className="write-pane-body">
+                <div className="write-pane-list" data-adapter-list="">
                 {adapters.map((a) => (
                   <div
                     key={a.name}
@@ -2792,10 +2804,11 @@ export function Tools() {
                     </div>
                   </div>
                 ))}
+                </div>
               </div>
             )
           ) : netTab === "probe" ? (
-            <div className="flex flex-col gap-4">
+            <div className="write-pane-list" data-probe-list="">
               <div className="flex flex-wrap items-end gap-3">
                 <label className="flex flex-col gap-1 text-footnote text-secondary">
                   {t("tools.netHost")}
@@ -2859,8 +2872,8 @@ export function Tools() {
               <div className="text-footnote text-tertiary">{t("tools.netHint")}</div>
             </div>
           ) : (
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center gap-3">
+            <div className="write-pane-body">
+              <div className="flex shrink-0 flex-wrap items-center gap-3">
                 <input
                   className="input min-w-[200px] flex-1"
                   value={portsQuery}
@@ -2902,16 +2915,9 @@ export function Tools() {
                     </button>
                   ))}
                 </div>
-              </div>
-
-              {portsBusy ? (
-                <div className="text-body text-secondary">{t("common.loading")}</div>
-              ) : portRows.length === 0 ? (
-                <div className="text-body text-secondary">{t("tools.portsEmpty")}</div>
-              ) : (
-                <div className="flex flex-col gap-2">
+                {!portsBusy && portRows.length > 0 && (
                   <div
-                    className="flex flex-wrap items-baseline gap-x-2 text-footnote text-tertiary"
+                    className="ml-auto flex flex-wrap items-baseline gap-x-2 text-footnote text-tertiary"
                     data-ports-count=""
                   >
                     <span>
@@ -2937,6 +2943,15 @@ export function Tools() {
                       </span>
                     )}
                   </div>
+                )}
+              </div>
+
+              {portsBusy ? (
+                <div className="text-body text-secondary">{t("common.loading")}</div>
+              ) : portRows.length === 0 ? (
+                <div className="text-body text-secondary">{t("tools.portsEmpty")}</div>
+              ) : (
+                <div className="flex min-h-0 flex-auto flex-col gap-2">
 
                   {portsKillMsg && (
                     <div
@@ -2986,11 +3001,11 @@ export function Tools() {
 
                   {portsView === "port" ? (
                     <div
-                      className="overflow-hidden rounded-lg border border-border"
+                      className="flex min-h-0 flex-auto flex-col overflow-hidden rounded-lg border border-border"
                       data-ports-table=""
                     >
                       <div
-                        className="flex items-center gap-3 border-b border-border bg-surface-raised px-4 py-2 text-footnote text-tertiary"
+                        className="write-pane-head flex shrink-0 items-center gap-3 border-b border-border bg-surface-raised py-2 text-footnote text-tertiary"
                         data-ports-head=""
                       >
                         <SortHeader
@@ -3034,7 +3049,7 @@ export function Tools() {
                           {t("tools.portsNoMatch")}
                         </div>
                       ) : (
-                        <div className="divide-y divide-border">
+                        <div className="write-pane-rows divide-y divide-border" data-ports-rows="">
                           {portsOrdered.map((r, i) => (
                             <button
                               type="button"
@@ -3106,11 +3121,11 @@ export function Tools() {
                     </div>
                   ) : (
                     <div
-                      className="overflow-hidden rounded-lg border border-border"
+                      className="flex min-h-0 flex-auto flex-col overflow-hidden rounded-lg border border-border"
                       data-ports-groups=""
                     >
                       <div
-                        className="flex items-center gap-3 border-b border-border bg-surface-raised px-4 py-2 text-footnote text-tertiary"
+                        className="write-pane-head flex shrink-0 items-center gap-3 border-b border-border bg-surface-raised py-2 text-footnote text-tertiary"
                         data-ports-grouphead=""
                       >
                         <SortHeader
@@ -3144,7 +3159,7 @@ export function Tools() {
                           {t("tools.portsGroupEmpty")}
                         </div>
                       ) : (
-                        <div className="divide-y divide-border">
+                        <div className="write-pane-rows divide-y divide-border" data-ports-grows="">
                           {portGroups.map((g) => (
                             <button
                               type="button"
@@ -3199,7 +3214,7 @@ export function Tools() {
                     </div>
                   )}
 
-                  <div className="text-footnote text-tertiary" data-ports-hint="">
+                  <div className="shrink-0 text-footnote text-tertiary" data-ports-hint="">
                     {t("tools.portsHint")}
                     {portRows.some((r) => r.protocol === "UDP") && (
                       <span className="ml-2">{t("tools.portsUdpNote")}</span>
