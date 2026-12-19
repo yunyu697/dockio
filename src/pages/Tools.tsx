@@ -21,6 +21,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { ConfirmButton } from "@/components/ConfirmButton";
 import { DiskUsageView } from "@/components/DiskUsageView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
@@ -40,6 +41,7 @@ import {
   probeNetworkPort,
   queryNetworkAdapters,
   queryPortUsage,
+  terminatePortOwner,
   queryDiskVolumes,
   queryEnvVars,
   queryFonts,
@@ -218,6 +220,50 @@ function HardwareTabs({
   );
 }
 
+type PortSortKey = "port" | "proto" | "addr" | "owner" | "state";
+type PortSortState = { key: PortSortKey; dir: "asc" | "desc" };
+type PortGroupSortKey = "count" | "listen" | "process";
+type PortGroupSortState = { key: PortGroupSortKey; dir: "asc" | "desc" };
+
+/**
+ * One declaration per column width, read by the header, the row and the grouped
+ * view alike. Fixed widths are the column's longest legal value plus its
+ * padding; the two text columns split what is left by ratio, so slack lands to
+ * the right of the last text column instead of punching a hole mid-table.
+ */
+const PORT_COL_PORT = "w-[72px] shrink-0";
+const PORT_COL_PROTO = "w-[52px] shrink-0";
+const PORT_COL_STATE = "w-[84px] shrink-0";
+const PORT_COL_ENDPOINT = "min-w-0 shrink truncate [flex:0.85_1_0%]";
+const PORT_COL_OWNER = "min-w-0 [flex:1.15_1_0%]";
+const PORT_COL_SAMPLE = "min-w-0 [flex:1.6_1_0%]";
+
+/** Header cell that also carries the sort state (none / asc / desc). */
+function SortHeader({
+  label,
+  className,
+  sorting,
+  hint,
+  onClick,
+}: {
+  label: string;
+  className: string;
+  sorting: "asc" | "desc" | null;
+  hint: string;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className={className} onClick={onClick} title={hint} data-sort={sorting ?? ""}>
+      <span className="truncate">{label}</span>
+      <ChevronDown
+        className={`h-3 w-3 shrink-0 ${sorting ? "" : "opacity-30"} ${
+          sorting === "asc" ? "rotate-180" : ""
+        }`}
+      />
+    </button>
+  );
+}
+
 export function Tools() {
   const { t, i18n } = useTranslation();
   const location = useLocation();
@@ -264,6 +310,12 @@ export function Tools() {
   const [portsBusy, setPortsBusy] = useState(false);
   const [portsQuery, setPortsQuery] = useState("");
   const [portsFilter, setPortsFilter] = useState<"all" | "listen" | "established">("all");
+  const [portsView, setPortsView] = useState<"port" | "process">("port");
+  const [portsSort, setPortsSort] = useState<PortSortState | null>(null);
+  const [portsGroupSort, setPortsGroupSort] = useState<PortGroupSortState | null>(null);
+  const [portsPicked, setPortsPicked] = useState<PortEntry | null>(null);
+  const [portsKillBusy, setPortsKillBusy] = useState(false);
+  const [portsKillMsg, setPortsKillMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [menuEntries, setMenuEntries] = useState<ContextMenuEntry[]>([]);
   const [hashPath, setHashPath] = useState("");
   const [hashAlg, setHashAlg] = useState("sha256");
@@ -571,6 +623,43 @@ export function Tools() {
       setError(String(e));
     } finally {
       setPortsBusy(false);
+    }
+  }
+
+  /** asc -> desc -> backend order, so the third click always gives you back
+   *  the default "listeners first, smallest port first" reading. */
+  function sortPorts(key: PortSortKey) {
+    setPortsSort((cur) =>
+      cur?.key !== key ? { key, dir: "asc" } : cur.dir === "asc" ? { key, dir: "desc" } : null
+    );
+  }
+
+  function sortPortGroups(key: PortGroupSortKey) {
+    setPortsGroupSort((cur) =>
+      cur?.key !== key ? { key, dir: "asc" } : cur.dir === "asc" ? { key, dir: "desc" } : null
+    );
+  }
+
+  async function killPickedOwner() {
+    if (!portsPicked) return;
+    setPortsKillBusy(true);
+    setPortsKillMsg(null);
+    try {
+      const out = await terminatePortOwner(portsPicked.pid, portsPicked.process);
+      setPortsKillMsg({
+        ok: true,
+        text: t("tools.portsKilled", {
+          process: out.process,
+          pid: out.pid,
+          freed: Math.max(0, out.ports_before - out.ports_after),
+        }),
+      });
+      setPortsPicked(null);
+      await loadPorts();
+    } catch (e) {
+      setPortsKillMsg({ ok: false, text: t("tools.portsKillFailed", { reason: String(e) }) });
+    } finally {
+      setPortsKillBusy(false);
     }
   }
 
@@ -2234,6 +2323,72 @@ export function Tools() {
     const portsListening = portRows.filter((r) => r.state === "listen").length;
     const portsConnected = portRows.filter((r) => r.state === "established").length;
     const portsOther = portRows.length - portsListening - portsConnected;
+    const portStateRank = (state: string) =>
+      state === "listen" ? 0 : state === "established" ? 1 : 2;
+    const portsOrdered =
+      portsSort === null
+        ? portsFiltered
+        : [...portsFiltered].sort((a, b) => {
+            const dir = portsSort.dir === "asc" ? 1 : -1;
+            let diff = 0;
+            switch (portsSort.key) {
+              case "port":
+                diff = a.local_port - b.local_port;
+                break;
+              case "proto":
+                diff = `${a.protocol} ${a.family}`.localeCompare(`${b.protocol} ${b.family}`);
+                break;
+              case "addr":
+                diff = a.local_addr.localeCompare(b.local_addr);
+                break;
+              case "owner":
+                diff =
+                  a.process.toLowerCase().localeCompare(b.process.toLowerCase()) || a.pid - b.pid;
+                break;
+              case "state":
+                diff = portStateRank(a.state) - portStateRank(b.state);
+                break;
+            }
+            // Ties fall back to the port number so the list never reshuffles
+            // between two renders with equal keys.
+            return diff * dir || a.local_port - b.local_port;
+          });
+    const portGroups = (() => {
+      const map = new Map<number, { pid: number; process: string; rows: PortEntry[] }>();
+      for (const r of portsFiltered) {
+        const g = map.get(r.pid) ?? { pid: r.pid, process: r.process, rows: [] as PortEntry[] };
+        g.rows.push(r);
+        map.set(r.pid, g);
+      }
+      const list = [...map.values()].map((g) => ({
+        ...g,
+        count: g.rows.length,
+        listen: g.rows.filter((r) => r.state === "listen").length,
+        established: g.rows.filter((r) => r.state === "established").length,
+        ports: [...new Set(g.rows.map((r) => r.local_port))].sort((a, b) => a - b),
+        terminable: g.rows.some((r) => r.terminable),
+      }));
+      if (portsGroupSort === null) {
+        // Biggest holder first: that is the question this view answers.
+        return list.sort(
+          (a, b) => b.count - a.count || b.listen - a.listen || a.process.localeCompare(b.process)
+        );
+      }
+      const dir = portsGroupSort.dir === "asc" ? 1 : -1;
+      return list.sort((a, b) => {
+        const diff =
+          portsGroupSort.key === "count"
+            ? a.count - b.count
+            : portsGroupSort.key === "listen"
+              ? a.listen - b.listen
+              : `${a.process} ${a.pid}`
+                  .toLowerCase()
+                  .localeCompare(`${b.process} ${b.pid}`.toLowerCase());
+        return diff * dir || b.count - a.count;
+      });
+    })();
+    const pickedPorts = portsPicked ? portRows.filter((r) => r.pid === portsPicked.pid) : [];
+    const pickedListen = pickedPorts.filter((r) => r.state === "listen").length;
     const renderChips = (list: string[]) =>
       list.length === 0 ? (
         <span className="text-footnote text-tertiary">—</span>
@@ -2436,6 +2591,22 @@ export function Tools() {
                   aria-label={t("tools.portsSearch")}
                   data-ports-search=""
                 />
+                <div className="flex gap-1 rounded-lg border border-border p-0.5" data-ports-view="">
+                  {(
+                    [
+                      ["port", "tools.portsViewByPort"],
+                      ["process", "tools.portsViewByProcess"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      className={`btn ${portsView === key ? "btn-accent" : "btn-ghost"}`}
+                      onClick={() => setPortsView(key)}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
                 <div className="flex gap-1 rounded-lg border border-border p-0.5">
                   {(
                     [
@@ -2461,99 +2632,294 @@ export function Tools() {
                 <div className="text-body text-secondary">{t("tools.portsEmpty")}</div>
               ) : (
                 <div className="flex flex-col gap-2">
-                  <div className="text-footnote text-tertiary" data-ports-count="">
-                    {t("tools.portsCount", {
-                      count: portRows.length,
-                      listen: portsListening,
-                      established: portsConnected,
-                    })}
-                    {portsOther > 0 && (
-                      <span className="ml-2 text-tertiary">
-                        {t("tools.portsOtherCount", { count: portsOther })}
-                      </span>
+                  <div
+                    className="flex flex-wrap items-baseline gap-x-2 text-footnote text-tertiary"
+                    data-ports-count=""
+                  >
+                    <span>
+                      {portsView === "port"
+                        ? t("tools.portsCount", {
+                            count: portRows.length,
+                            listen: portsListening,
+                            established: portsConnected,
+                          })
+                        : t("tools.portsGroupCount", {
+                            processes: portGroups.length,
+                            ports: portRows.length,
+                          })}
+                    </span>
+                    {portsView === "port" && portsOther > 0 && (
+                      <span>{t("tools.portsOtherCount", { count: portsOther })}</span>
                     )}
                     {portsFiltered.length !== portRows.length && (
-                      <span className="ml-2 text-secondary">
-                        {t("tools.portsMatched", { count: portsFiltered.length })}
+                      <span className="text-secondary">
+                        {portsView === "port"
+                          ? t("tools.portsMatched", { count: portsFiltered.length })
+                          : t("tools.portsGroupMatched", { count: portGroups.length })}
                       </span>
                     )}
                   </div>
 
-                  <div
-                    className="overflow-hidden rounded-lg border border-border"
-                    data-ports-table=""
-                  >
+                  {portsKillMsg && (
                     <div
-                      className="flex items-center gap-3 border-b border-border bg-surface-raised px-4 py-2 text-footnote text-tertiary"
-                      data-ports-head=""
+                      className={`text-footnote ${portsKillMsg.ok ? "text-success" : "text-danger"}`}
+                      data-ports-killmsg=""
                     >
-                      <span className="w-[72px] shrink-0">{t("tools.portsColPort")}</span>
-                      <span className="w-[52px] shrink-0">{t("tools.portsColProto")}</span>
-                      <span className="min-w-0 shrink truncate [flex:0.85_1_0%]">
-                        {t("tools.portsColEndpoint")}
-                      </span>
-                      <span className="min-w-0 truncate [flex:1.15_1_0%]">
-                        {t("tools.portsColOwner")}
-                      </span>
-                      <span className="w-[84px] shrink-0">{t("tools.portsColState")}</span>
+                      {portsKillMsg.text}
                     </div>
-                    {portsFiltered.length === 0 ? (
-                      <div className="px-4 py-6 text-body text-secondary">
-                        {t("tools.portsNoMatch")}
+                  )}
+
+                  {portsPicked && (
+                    <div
+                      className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                      data-ports-picked=""
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-footnote text-primary">
+                          {t("tools.portsPicked", {
+                            process: portsPicked.process || t("tools.portsUnknownOwner"),
+                            pid: portsPicked.pid,
+                            ports: pickedPorts.length,
+                            listen: pickedListen,
+                          })}
+                        </div>
+                        <div className="text-footnote text-tertiary">
+                          {portsPicked.pid === 0
+                            ? t("tools.portsKillUnknown")
+                            : !portsPicked.terminable
+                              ? t("tools.portsKillBlocked")
+                              : t("tools.portsKillWarn")}
+                        </div>
                       </div>
-                    ) : (
-                      <div className="divide-y divide-border">
-                        {portsFiltered.map((r, i) => (
-                          <div
-                            key={`${r.protocol}-${r.family}-${r.local_addr}-${r.local_port}-${r.remote_addr}-${r.pid}-${i}`}
-                            className="flex items-center gap-3 px-4 py-2 row-hover"
-                            data-port-row=""
-                          >
-                            <span className="w-[72px] shrink-0 font-mono text-body text-primary">
-                              {r.local_port}
-                            </span>
-                            <span
-                              className="w-[52px] shrink-0 text-footnote text-secondary"
-                              title={r.family}
-                            >
-                              {r.protocol}
-                            </span>
-                            <div
-                              className="min-w-0 shrink truncate font-mono text-footnote text-secondary [flex:0.85_1_0%]"
-                              title={
-                                r.state === "established" && r.remote_addr
-                                  ? `${r.local_addr} → ${r.remote_addr}:${r.remote_port}`
-                                  : r.local_addr
+                      {portsPicked.pid !== 0 && portsPicked.terminable && (
+                        <ConfirmButton
+                          label={portsKillBusy ? t("tools.portsKillBusy") : t("tools.portsKill")}
+                          confirmLabel={t("tools.portsConfirmKill")}
+                          cancelLabel={t("tools.portsKillCancel")}
+                          onConfirm={() => void killPickedOwner()}
+                          disabled={portsKillBusy}
+                        />
+                      )}
+                      <button className="btn btn-ghost" onClick={() => setPortsPicked(null)}>
+                        {t("tools.portsDeselect")}
+                      </button>
+                    </div>
+                  )}
+
+                  {portsView === "port" ? (
+                    <div
+                      className="overflow-hidden rounded-lg border border-border"
+                      data-ports-table=""
+                    >
+                      <div
+                        className="flex items-center gap-3 border-b border-border bg-surface-raised px-4 py-2 text-footnote text-tertiary"
+                        data-ports-head=""
+                      >
+                        <SortHeader
+                          label={t("tools.portsColPort")}
+                          className={`${PORT_COL_PORT} flex items-center gap-1 text-left`}
+                          sorting={portsSort?.key === "port" ? portsSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPorts("port")}
+                        />
+                        <SortHeader
+                          label={t("tools.portsColProto")}
+                          className={`${PORT_COL_PROTO} flex items-center gap-1 text-left`}
+                          sorting={portsSort?.key === "proto" ? portsSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPorts("proto")}
+                        />
+                        <SortHeader
+                          label={t("tools.portsColEndpoint")}
+                          className={`${PORT_COL_ENDPOINT} flex items-center gap-1 text-left`}
+                          sorting={portsSort?.key === "addr" ? portsSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPorts("addr")}
+                        />
+                        <SortHeader
+                          label={t("tools.portsColOwner")}
+                          className={`${PORT_COL_OWNER} flex items-center gap-1 text-left`}
+                          sorting={portsSort?.key === "owner" ? portsSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPorts("owner")}
+                        />
+                        <SortHeader
+                          label={t("tools.portsColState")}
+                          className={`${PORT_COL_STATE} flex items-center gap-1 text-left`}
+                          sorting={portsSort?.key === "state" ? portsSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPorts("state")}
+                        />
+                      </div>
+                      {portsFiltered.length === 0 ? (
+                        <div className="px-4 py-6 text-body text-secondary">
+                          {t("tools.portsNoMatch")}
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-border">
+                          {portsOrdered.map((r, i) => (
+                            <button
+                              type="button"
+                              key={`${r.protocol}-${r.family}-${r.local_addr}-${r.local_port}-${r.remote_addr}-${r.pid}-${i}`}
+                              className={`flex w-full items-center gap-3 px-4 py-2 text-left ${
+                                portsPicked?.pid === r.pid && portsPicked?.local_port === r.local_port
+                                  ? "bg-surface-raised"
+                                  : "row-hover"
+                              }`}
+                              onClick={() => {
+                                setPortsPicked(r);
+                                setPortsKillMsg(null);
+                              }}
+                              data-port-row=""
+                              data-picked={
+                                portsPicked?.pid === r.pid && portsPicked?.local_port === r.local_port
+                                  ? "1"
+                                  : undefined
                               }
                             >
-                              {r.local_addr}
-                              {r.state === "established" && r.remote_addr && (
-                                <span className="text-tertiary">
-                                  {" → "}
-                                  {r.remote_addr}:{r.remote_port}
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex min-w-0 items-baseline gap-1.5 text-footnote [flex:1.15_1_0%]">
                               <span
-                                className={`min-w-0 truncate ${
-                                  r.process ? "text-primary" : "text-tertiary"
-                                }`}
+                                className={`${PORT_COL_PORT} font-mono text-body text-primary`}
                               >
-                                {r.process || t("tools.portsUnknownOwner")}
+                                {r.local_port}
                               </span>
-                              <span className="shrink-0 text-tertiary">PID {r.pid}</span>
-                            </div>
-                            <span className="w-[84px] shrink-0">
-                              <span className={`badge ${portStateClass(r.state)}`}>
-                                {t(`tools.portsState.${r.state}`)}
+                              <span
+                                className={`${PORT_COL_PROTO} text-footnote text-secondary`}
+                                title={r.family}
+                              >
+                                {r.protocol}
                               </span>
-                            </span>
-                          </div>
-                        ))}
+                              <div
+                                className={`${PORT_COL_ENDPOINT} font-mono text-footnote text-secondary`}
+                                title={
+                                  r.state === "established" && r.remote_addr
+                                    ? `${r.local_addr} → ${r.remote_addr}:${r.remote_port}`
+                                    : r.local_addr
+                                }
+                              >
+                                {r.local_addr}
+                                {r.state === "established" && r.remote_addr && (
+                                  <span className="text-tertiary">
+                                    {" → "}
+                                    {r.remote_addr}:{r.remote_port}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className={`${PORT_COL_OWNER} flex items-baseline gap-1.5 text-footnote`}
+                              >
+                                <span
+                                  className={`min-w-0 truncate ${
+                                    r.process ? "text-primary" : "text-tertiary"
+                                  }`}
+                                >
+                                  {r.process || t("tools.portsUnknownOwner")}
+                                </span>
+                                <span className="shrink-0 text-tertiary">PID {r.pid}</span>
+                              </div>
+                              <span className={PORT_COL_STATE}>
+                                <span className={`badge ${portStateClass(r.state)}`}>
+                                  {t(`tools.portsState.${r.state}`)}
+                                </span>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      className="overflow-hidden rounded-lg border border-border"
+                      data-ports-groups=""
+                    >
+                      <div
+                        className="flex items-center gap-3 border-b border-border bg-surface-raised px-4 py-2 text-footnote text-tertiary"
+                        data-ports-grouphead=""
+                      >
+                        <SortHeader
+                          label={t("tools.portsColProcess")}
+                          className={`${PORT_COL_OWNER} flex items-center gap-1 text-left`}
+                          sorting={portsGroupSort?.key === "process" ? portsGroupSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPortGroups("process")}
+                        />
+                        <SortHeader
+                          label={t("tools.portsColCount")}
+                          className={`${PORT_COL_PORT} flex items-center gap-1 text-left`}
+                          sorting={portsGroupSort?.key === "count" ? portsGroupSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPortGroups("count")}
+                        />
+                        <SortHeader
+                          label={t("tools.portsFilterListen")}
+                          className={`${PORT_COL_PROTO} flex items-center gap-1 text-left`}
+                          sorting={portsGroupSort?.key === "listen" ? portsGroupSort.dir : null}
+                          hint={t("tools.portsSortHint")}
+                          onClick={() => sortPortGroups("listen")}
+                        />
+                        <span className={PORT_COL_STATE}>{t("tools.portsFilterEstablished")}</span>
+                        <span className={`${PORT_COL_SAMPLE} truncate`}>
+                          {t("tools.portsColSample")}
+                        </span>
                       </div>
-                    )}
-                  </div>
+                      {portGroups.length === 0 ? (
+                        <div className="px-4 py-6 text-body text-secondary">
+                          {t("tools.portsGroupEmpty")}
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-border">
+                          {portGroups.map((g) => (
+                            <button
+                              type="button"
+                              key={`group-${g.pid}`}
+                              className={`flex w-full items-center gap-3 px-4 py-2 text-left ${
+                                portsPicked?.pid === g.pid ? "bg-surface-raised" : "row-hover"
+                              }`}
+                              onClick={() => {
+                                setPortsPicked(g.rows[0]);
+                                setPortsKillMsg(null);
+                              }}
+                              data-port-group=""
+                              data-group-pid={g.pid}
+                            >
+                              <div
+                                className={`${PORT_COL_OWNER} flex items-baseline gap-1.5 text-footnote`}
+                              >
+                                <span
+                                  className={`min-w-0 truncate ${
+                                    g.process ? "text-primary" : "text-tertiary"
+                                  }`}
+                                >
+                                  {g.process || t("tools.portsUnknownOwner")}
+                                </span>
+                                <span className="shrink-0 text-tertiary">PID {g.pid}</span>
+                              </div>
+                              <span className={`${PORT_COL_PORT} font-mono text-body text-primary`}>
+                                {g.count}
+                              </span>
+                              <span className={`${PORT_COL_PROTO} font-mono text-footnote text-secondary`}>
+                                {g.listen}
+                              </span>
+                              <span className={`${PORT_COL_STATE} font-mono text-footnote text-secondary`}>
+                                {g.established}
+                              </span>
+                              <span className={`${PORT_COL_SAMPLE} truncate font-mono text-footnote text-secondary`}>
+                                {g.ports
+                                  .slice(0, 5)
+                                  .map((p) => `:${p}`)
+                                  .join("  ")}
+                                {g.ports.length > 5 && (
+                                  <span className="text-tertiary">
+                                    {"  "}
+                                    {t("tools.portsGroupMore", { count: g.ports.length - 5 })}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="text-footnote text-tertiary" data-ports-hint="">
                     {t("tools.portsHint")}

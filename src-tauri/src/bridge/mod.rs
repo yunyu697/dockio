@@ -314,6 +314,16 @@ pub async fn query_port_usage() -> Result<Vec<PortEntry>, String> {
     run_blocking(|| port_usage::query()).await
 }
 
+/// End the process that owns a port. The name is passed back so the backend can
+/// refuse when the PID has been reused since the table was read.
+#[tauri::command]
+pub async fn terminate_port_owner(
+    pid: u32,
+    process: String,
+) -> Result<port_usage::TerminateOutcome, String> {
+    run_blocking(move || port_usage::terminate_owner(pid, &process)).await
+}
+
 /// List local network adapters with addresses, gateway and DNS. Read-only.
 #[tauri::command]
 pub async fn query_network_adapters() -> Result<Vec<AdapterInfo>, String> {

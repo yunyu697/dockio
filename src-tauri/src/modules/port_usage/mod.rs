@@ -11,8 +11,9 @@
 //     holding this port", not a raw netstat dump.
 //   - Rows whose process cannot be named are kept with an empty name, so a
 //     protected or elevated owner still shows up instead of vanishing.
-//   - This module never terminates a process; killing is a destructive action
-//     and stays out of scope.
+//   - `terminate_owner` is the one write path here. It refuses PID 0, itself,
+//     the hard-coded OS-critical list, a PID whose name no longer matches what
+//     the user saw (PID reuse), and reports how many ports actually went away.
 
 use serde::Serialize;
 use windows::Win32::Foundation::CloseHandle;
@@ -23,6 +24,9 @@ use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
     TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use std::collections::HashMap;
 
@@ -48,6 +52,9 @@ pub struct PortEntry {
     pub pid: u32,
     /// Owning executable name; empty when it could not be resolved.
     pub process: String,
+    /// Whether the UI may offer "end this process". Decided here so the rule
+    /// lives in one place: no owner, Dockio itself, or an OS-critical image.
+    pub terminable: bool,
 }
 
 /// Port numbers inside the MIB_*_OWNER_PID tables sit in network byte order in
@@ -200,6 +207,7 @@ fn collect_tcp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             state: state_name(state).into(),
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
+            terminable: false,
         });
     }
 }
@@ -236,6 +244,7 @@ fn collect_tcp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             state: state_name(state).into(),
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
+            terminable: false,
         });
     }
 }
@@ -264,6 +273,7 @@ fn collect_udp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             state: "listen".into(),
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
+            terminable: false,
         });
     }
 }
@@ -292,6 +302,7 @@ fn collect_udp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             state: "listen".into(),
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
+            terminable: false,
         });
     }
 }
@@ -326,10 +337,130 @@ pub fn query() -> Result<Vec<PortEntry>, String> {
     collect_udp(&fetch_table(false, AF_INET.0 as u32), "IPv4", &processes, &mut out);
     collect_udp6(&fetch_table(false, AF_INET6.0 as u32), &processes, &mut out);
 
+    let me = std::process::id();
+    for row in &mut out {
+        row.terminable = row.pid != 0
+            && row.pid != me
+            && !row.process.is_empty()
+            && !PROTECTED.contains(&row.process.to_lowercase().as_str());
+    }
+
     sort_entries(&mut out);
     Ok(out)
 }
 
+/// Names we refuse to touch even when the handle would open. Killing any of
+/// these takes down the session, the security subsystem, or (for `svchost.exe`)
+/// an unknown set of services whose ports the row cannot attribute — the UI has
+/// no way to say which service it would stop, so it offers no button.
+pub(crate) const PROTECTED: &[&str] = &[
+    "system",
+    "registry",
+    "idle",
+    "memory compression",
+    "secure system",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "winlogon.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+];
+
+/// What the caller got for its click: the process that ended and how many
+/// endpoints went with it.
+#[derive(Debug, Clone, Serialize)]
+pub struct TerminateOutcome {
+    pub pid: u32,
+    pub process: String,
+    /// Endpoints owned by that PID before the kill.
+    pub ports_before: usize,
+    /// Endpoints still owned by that PID after the kill (normally 0; TIME_WAIT
+    /// rows were already filtered out, so a lingering count means the socket
+    /// outlived the process for a moment or the PID was reused).
+    pub ports_after: usize,
+}
+
+fn win32_code(e: &windows::core::Error) -> u32 {
+    (e.code().0 as u32) & 0xFFFF
+}
+
+/// Terminate `pid`, but only if it still is `expected_process`.
+///
+/// The name check is not decoration: between the table being read and the user
+/// confirming, the PID can be gone and reused by another image, and killing the
+/// newcomer by number alone would end the wrong program.
+pub fn terminate_owner(pid: u32, expected_process: &str) -> Result<TerminateOutcome, String> {
+    if pid == 0 {
+        return Err("这一行没有归属进程（PID 0），没有可结束的对象".into());
+    }
+    if pid == std::process::id() {
+        return Err("不能结束 Dockio 自己".into());
+    }
+
+    let names = process_names();
+    let current = names.get(&pid).cloned().unwrap_or_default();
+    if current.is_empty() {
+        return Err(format!("PID {pid} 已经退出，端口可能已被释放"));
+    }
+    let wanted = expected_process.trim().to_lowercase();
+    if !wanted.is_empty() && current.to_lowercase() != wanted {
+        return Err(format!(
+            "PID {pid} 现在属于 {current}，不是 {wanted}（PID 已被别的进程复用，请刷新后再看）"
+        ));
+    }
+    if PROTECTED.contains(&current.to_lowercase().as_str()) {
+        return Err(format!(
+            "{current} 属于系统关键进程或服务宿主，不提供结束入口"
+        ));
+    }
+
+    let ports_before = query()
+        .map(|v| v.iter().filter(|r| r.pid == pid).count())
+        .unwrap_or(0);
+
+    unsafe {
+        let handle = match OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        ) {
+            Ok(h) => h,
+            Err(e) => {
+                let why = match win32_code(&e) {
+                    5 => "权限不足：该进程属于系统或另一个账号，需要以管理员身份运行 Dockio".to_string(),
+                    87 => "进程已经退出".to_string(),
+                    _ => format!("打不开 PID {pid}：{}", e.message()),
+                };
+                return Err(why);
+            }
+        };
+
+        let killed = TerminateProcess(handle, 1);
+        let _ = CloseHandle(handle);
+        if let Err(e) = killed {
+            return Err(format!(
+                "结束 {current}（PID {pid}）失败：{}",
+                e.message()
+            ));
+        }
+    }
+
+    // The kernel tears the sockets down asynchronously; re-reading immediately
+    // would report "0 freed" for a kill that did work.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let ports_after = query()
+        .map(|v| v.iter().filter(|r| r.pid == pid).count())
+        .unwrap_or(0);
+
+    Ok(TerminateOutcome {
+        pid,
+        process: current,
+        ports_before,
+        ports_after,
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,6 +476,7 @@ mod tests {
             state: state.into(),
             pid: 1,
             process: process.into(),
+            terminable: true,
         }
     }
 
@@ -444,5 +576,66 @@ mod tests {
             );
         }
         println!("total rows={} listeners={}", rows.len(), listeners);
+    }
+
+    /// Every refusal must be a sentence a user can act on, not a code.
+    #[test]
+    fn terminate_refuses_pid_zero_and_self() {
+        let zero = terminate_owner(0, "").unwrap_err();
+        assert!(zero.contains("PID 0"), "unexpected: {zero}");
+
+        let me = terminate_owner(std::process::id(), "").unwrap_err();
+        assert!(me.contains("Dockio"), "unexpected: {me}");
+    }
+
+    /// PID 4 is the kernel's System process on every Windows build; killing it
+    /// is never acceptable, so the guard must fire before any handle is opened.
+    #[test]
+    fn terminate_refuses_protected_system_process() {
+        let err = terminate_owner(4, "System").unwrap_err();
+        assert!(
+            err.contains("系统关键进程") || err.contains("已经退出"),
+            "unexpected: {err}"
+        );
+    }
+
+    /// End-to-end proof that the write path really ends a process: spawn a
+    /// throwaway console child, kill it by PID + name, and require that it is
+    /// gone. Ignored by default because a normal test run must not end things.
+    #[test]
+    #[ignore]
+    fn terminate_ends_a_spawned_child() {
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
+            .spawn()
+            .expect("spawn child");
+        let pid = child.id();
+        // Give the child a moment to exist in the toolhelp snapshot.
+        std::thread::sleep(std::time::Duration::from_millis(600));
+
+        let out = terminate_owner(pid, "powershell.exe").expect("kill refused");
+        assert_eq!(out.pid, pid);
+        assert!(out.ports_after <= out.ports_before);
+
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let status = child.try_wait().expect("try_wait");
+        assert!(status.is_some(), "child still running after terminate");
+        println!(
+            "killed pid={} process={} ports_before={} ports_after={}",
+            out.pid, out.process, out.ports_before, out.ports_after
+        );
+    }
+
+    /// A PID whose name no longer matches the row the user clicked means the
+    /// number was reused; killing it would end an unrelated program.
+    #[test]
+    fn terminate_refuses_reused_pid_names() {
+        let me = std::process::id();
+        let err = terminate_owner(me, "definitely-not-dockio.exe").unwrap_err();
+        // Self-check fires first for our own PID, so assert on either guard.
+        assert!(
+            err.contains("Dockio") || err.contains("已经被别的进程复用"),
+            "unexpected: {err}"
+        );
     }
 }

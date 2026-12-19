@@ -349,11 +349,31 @@ export interface PortEntry {
   pid: number;
   /** Empty when the owner could not be resolved. */
   process: string;
+  /** Whether the UI may offer to end this owner (the backend owns the rule). */
+  terminable: boolean;
 }
 
 /** List local TCP/UDP endpoints with their owning process. Read-only. */
 export function queryPortUsage(): Promise<PortEntry[]> {
   return invoke<PortEntry[]>("query_port_usage");
+}
+
+/** Result of ending the process behind a port. */
+export interface TerminateOutcome {
+  pid: number;
+  process: string;
+  /** Endpoints owned by that PID before the kill. */
+  ports_before: number;
+  /** Endpoints still owned by that PID right after the kill (usually 0). */
+  ports_after: number;
+}
+
+/**
+ * End the process that owns a port. `process` is checked against the live PID
+ * name, so a reused PID is refused instead of killing a stranger.
+ */
+export function terminatePortOwner(pid: number, process: string): Promise<TerminateOutcome> {
+  return invoke<TerminateOutcome>("terminate_port_owner", { pid, process });
 }
 
 /** One logical drive / volume (read-only). */

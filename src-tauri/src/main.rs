@@ -106,6 +106,7 @@ fn main() {
             bridge::query_context_menu,
             bridge::probe_network_port,
             bridge::query_port_usage,
+            bridge::terminate_port_owner,
             bridge::query_network_adapters,
             bridge::query_disk_volumes,
             bridge::query_env_vars,
