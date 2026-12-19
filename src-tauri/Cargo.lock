@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "dockio"
-version = "1.0.6-Alpha8"
+version = "1.0.7-Alpha4"
 dependencies = [
  "base64 0.23.1",
  "png",
