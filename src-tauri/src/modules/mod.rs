@@ -18,6 +18,7 @@ pub mod network_check;
 pub mod network_shares;
 pub mod namespace_icons;
 pub mod policy_tweaks;
+pub mod port_usage;
 pub mod power_schemes;
 pub mod processes;
 pub mod rename;

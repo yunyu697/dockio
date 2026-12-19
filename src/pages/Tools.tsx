@@ -39,6 +39,7 @@ import {
   queryInstalledPrograms,
   probeNetworkPort,
   queryNetworkAdapters,
+  queryPortUsage,
   queryDiskVolumes,
   queryEnvVars,
   queryFonts,
@@ -71,6 +72,7 @@ import {
   type InstalledProgram,
   type PortProbe,
   type AdapterInfo,
+  type PortEntry,
   type VolumeInfo,
   type EnvVar,
   type FontEntry,
@@ -256,8 +258,12 @@ export function Tools() {
   const [netProbe, setNetProbe] = useState<PortProbe | null>(null);
   const [netBusy, setNetBusy] = useState(false);
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
-  const [netTab, setNetTab] = useState<"adapters" | "probe">("adapters");
+  const [netTab, setNetTab] = useState<"adapters" | "probe" | "ports">("adapters");
   const [adaptersBusy, setAdaptersBusy] = useState(false);
+  const [portRows, setPortRows] = useState<PortEntry[]>([]);
+  const [portsBusy, setPortsBusy] = useState(false);
+  const [portsQuery, setPortsQuery] = useState("");
+  const [portsFilter, setPortsFilter] = useState<"all" | "listen" | "established">("all");
   const [menuEntries, setMenuEntries] = useState<ContextMenuEntry[]>([]);
   const [hashPath, setHashPath] = useState("");
   const [hashAlg, setHashAlg] = useState("sha256");
@@ -553,6 +559,18 @@ export function Tools() {
       setError(String(e));
     } finally {
       setAdaptersBusy(false);
+    }
+  }
+
+  async function loadPorts() {
+    setPortsBusy(true);
+    setError(null);
+    try {
+      setPortRows(await queryPortUsage());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPortsBusy(false);
     }
   }
 
@@ -2193,6 +2211,29 @@ export function Tools() {
   if (view === "network") {
     const adapterStatusClass = (s: string) =>
       s === "up" ? "text-success" : s === "down" ? "text-danger" : "text-tertiary";
+    const portStateClass = (s: string) =>
+      s === "listen"
+        ? "text-success"
+        : s === "established"
+          ? "text-secondary"
+          : s === "syn_sent" || s === "syn_received"
+            ? "text-warning"
+            : "text-tertiary";
+    const portQueryText = portsQuery.trim().toLowerCase();
+    const portMatches = (r: PortEntry) =>
+      portQueryText.length === 0 ||
+      r.process.toLowerCase().includes(portQueryText) ||
+      r.local_addr.toLowerCase().includes(portQueryText) ||
+      r.remote_addr.toLowerCase().includes(portQueryText) ||
+      r.protocol.toLowerCase().includes(portQueryText) ||
+      String(r.local_port).includes(portQueryText) ||
+      String(r.remote_port).includes(portQueryText);
+    const portsFiltered = portRows.filter(
+      (r) => (portsFilter === "all" || r.state === portsFilter) && portMatches(r)
+    );
+    const portsListening = portRows.filter((r) => r.state === "listen").length;
+    const portsConnected = portRows.filter((r) => r.state === "established").length;
+    const portsOther = portRows.length - portsListening - portsConnected;
     const renderChips = (list: string[]) =>
       list.length === 0 ? (
         <span className="text-footnote text-tertiary">—</span>
@@ -2231,14 +2272,32 @@ export function Tools() {
                 >
                   {t("tools.netTabProbe")}
                 </button>
+                <button
+                  className={`btn ${netTab === "ports" ? "btn-accent" : "btn-ghost"}`}
+                  onClick={() => {
+                    setNetTab("ports");
+                    if (portRows.length === 0) void loadPorts();
+                  }}
+                  data-net-tab="ports"
+                >
+                  {t("tools.netTabPorts")}
+                </button>
               </div>
-              {netTab === "adapters" && (
+              {netTab !== "probe" && (
                 <button
                   className="btn btn-secondary"
-                  onClick={() => void loadAdapters()}
-                  disabled={adaptersBusy}
+                  onClick={() =>
+                    netTab === "adapters" ? void loadAdapters() : void loadPorts()
+                  }
+                  disabled={netTab === "adapters" ? adaptersBusy : portsBusy}
                 >
-                  <RefreshCw className={`h-4 w-4 ${adaptersBusy ? "animate-spin" : ""}`} />
+                  <RefreshCw
+                    className={`h-4 w-4 ${
+                      (netTab === "adapters" ? adaptersBusy : portsBusy)
+                        ? "animate-spin"
+                        : ""
+                    }`}
+                  />
                   {t("tools.netRefresh")}
                 </button>
               )}
@@ -2302,7 +2361,7 @@ export function Tools() {
                 ))}
               </div>
             )
-          ) : (
+          ) : netTab === "probe" ? (
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-end gap-3">
                 <label className="flex flex-col gap-1 text-footnote text-secondary">
@@ -2365,6 +2424,145 @@ export function Tools() {
               )}
 
               <div className="text-footnote text-tertiary">{t("tools.netHint")}</div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  className="input min-w-[200px] flex-1"
+                  value={portsQuery}
+                  onChange={(e) => setPortsQuery(e.target.value)}
+                  placeholder={t("tools.portsSearch")}
+                  aria-label={t("tools.portsSearch")}
+                  data-ports-search=""
+                />
+                <div className="flex gap-1 rounded-lg border border-border p-0.5">
+                  {(
+                    [
+                      ["all", "tools.portsFilterAll"],
+                      ["listen", "tools.portsFilterListen"],
+                      ["established", "tools.portsFilterEstablished"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      className={`btn ${portsFilter === key ? "btn-accent" : "btn-ghost"}`}
+                      onClick={() => setPortsFilter(key)}
+                    >
+                      {t(label)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {portsBusy ? (
+                <div className="text-body text-secondary">{t("common.loading")}</div>
+              ) : portRows.length === 0 ? (
+                <div className="text-body text-secondary">{t("tools.portsEmpty")}</div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="text-footnote text-tertiary" data-ports-count="">
+                    {t("tools.portsCount", {
+                      count: portRows.length,
+                      listen: portsListening,
+                      established: portsConnected,
+                    })}
+                    {portsOther > 0 && (
+                      <span className="ml-2 text-tertiary">
+                        {t("tools.portsOtherCount", { count: portsOther })}
+                      </span>
+                    )}
+                    {portsFiltered.length !== portRows.length && (
+                      <span className="ml-2 text-secondary">
+                        {t("tools.portsMatched", { count: portsFiltered.length })}
+                      </span>
+                    )}
+                  </div>
+
+                  <div
+                    className="overflow-hidden rounded-lg border border-border"
+                    data-ports-table=""
+                  >
+                    <div
+                      className="flex items-center gap-3 border-b border-border bg-surface-raised px-4 py-2 text-footnote text-tertiary"
+                      data-ports-head=""
+                    >
+                      <span className="w-[72px] shrink-0">{t("tools.portsColPort")}</span>
+                      <span className="w-[52px] shrink-0">{t("tools.portsColProto")}</span>
+                      <span className="min-w-0 shrink truncate [flex:0.85_1_0%]">
+                        {t("tools.portsColEndpoint")}
+                      </span>
+                      <span className="min-w-0 truncate [flex:1.15_1_0%]">
+                        {t("tools.portsColOwner")}
+                      </span>
+                      <span className="w-[84px] shrink-0">{t("tools.portsColState")}</span>
+                    </div>
+                    {portsFiltered.length === 0 ? (
+                      <div className="px-4 py-6 text-body text-secondary">
+                        {t("tools.portsNoMatch")}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-border">
+                        {portsFiltered.map((r, i) => (
+                          <div
+                            key={`${r.protocol}-${r.family}-${r.local_addr}-${r.local_port}-${r.remote_addr}-${r.pid}-${i}`}
+                            className="flex items-center gap-3 px-4 py-2 row-hover"
+                            data-port-row=""
+                          >
+                            <span className="w-[72px] shrink-0 font-mono text-body text-primary">
+                              {r.local_port}
+                            </span>
+                            <span
+                              className="w-[52px] shrink-0 text-footnote text-secondary"
+                              title={r.family}
+                            >
+                              {r.protocol}
+                            </span>
+                            <div
+                              className="min-w-0 shrink truncate font-mono text-footnote text-secondary [flex:0.85_1_0%]"
+                              title={
+                                r.state === "established" && r.remote_addr
+                                  ? `${r.local_addr} → ${r.remote_addr}:${r.remote_port}`
+                                  : r.local_addr
+                              }
+                            >
+                              {r.local_addr}
+                              {r.state === "established" && r.remote_addr && (
+                                <span className="text-tertiary">
+                                  {" → "}
+                                  {r.remote_addr}:{r.remote_port}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex min-w-0 items-baseline gap-1.5 text-footnote [flex:1.15_1_0%]">
+                              <span
+                                className={`min-w-0 truncate ${
+                                  r.process ? "text-primary" : "text-tertiary"
+                                }`}
+                              >
+                                {r.process || t("tools.portsUnknownOwner")}
+                              </span>
+                              <span className="shrink-0 text-tertiary">PID {r.pid}</span>
+                            </div>
+                            <span className="w-[84px] shrink-0">
+                              <span className={`badge ${portStateClass(r.state)}`}>
+                                {t(`tools.portsState.${r.state}`)}
+                              </span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="text-footnote text-tertiary" data-ports-hint="">
+                    {t("tools.portsHint")}
+                    {portRows.some((r) => r.protocol === "UDP") && (
+                      <span className="ml-2">{t("tools.portsUdpNote")}</span>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

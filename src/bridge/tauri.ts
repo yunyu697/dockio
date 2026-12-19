@@ -333,6 +333,29 @@ export function queryNetworkAdapters(): Promise<AdapterInfo[]> {
   return invoke<AdapterInfo[]>("query_network_adapters");
 }
 
+/** One local TCP/UDP endpoint and the process that owns it (read-only). */
+export interface PortEntry {
+  /** TCP | UDP */
+  protocol: string;
+  /** IPv4 | IPv6 */
+  family: string;
+  local_addr: string;
+  local_port: number;
+  /** Empty for listeners and UDP sockets. */
+  remote_addr: string;
+  remote_port: number;
+  /** listen | established | syn_sent | syn_received | fin_wait | close_wait | closing | last_ack */
+  state: string;
+  pid: number;
+  /** Empty when the owner could not be resolved. */
+  process: string;
+}
+
+/** List local TCP/UDP endpoints with their owning process. Read-only. */
+export function queryPortUsage(): Promise<PortEntry[]> {
+  return invoke<PortEntry[]>("query_port_usage");
+}
+
 /** One logical drive / volume (read-only). */
 export interface VolumeInfo {
   root: string;
@@ -783,6 +806,9 @@ export interface DuCrumb {
   name: string;
 }
 
+/** Why a walk ended. Only `none` means the picture is complete. */
+export type DuStopReason = "none" | "cancelled" | "files" | "nodes" | "depth";
+
 export interface DuLevel {
   id: number;
   name: string;
@@ -799,7 +825,7 @@ export interface DuLevel {
   crumbs: DuCrumb[];
   /** True while the walk is still growing this tree. */
   scanning: boolean;
-  truncated: boolean;
+  stop_reason: DuStopReason;
 }
 
 export interface DuProgress {
@@ -815,8 +841,21 @@ export interface DuDone {
   files: number;
   dirs: number;
   denied: number;
-  truncated: boolean;
+  stop_reason: DuStopReason;
   elapsed_ms: number;
+}
+
+/** Backend snapshot of the current (or last) walk — used to re-attach on mount. */
+export interface DuStatus {
+  running: boolean;
+  root: string;
+  scanned: number;
+  bytes: number;
+  finished: boolean;
+  stop_reason: DuStopReason;
+  elapsed_ms: number;
+  denied: number;
+  dirs: number;
 }
 
 /** Drives that can be scanned. */
@@ -837,6 +876,11 @@ export function diskUsageLevel(id: number, top: number): Promise<DuLevel> {
 /** Ask the running scan to stop; whatever was walked so far is kept. */
 export function diskUsageCancel(): Promise<void> {
   return invoke("disk_usage_cancel");
+}
+
+/** What the backend is doing now, so a remounted view can pick a scan back up. */
+export function diskUsageStatus(): Promise<DuStatus> {
+  return invoke<DuStatus>("disk_usage_status");
 }
 
 export function onDiskUsageProgress(

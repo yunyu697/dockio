@@ -37,7 +37,10 @@
   /* Text scale */
   --color-text-primary: #eef2f9;
   --color-text-secondary: #9aa7bf;
-  --color-text-tertiary: #6d7a92;
+  /* Tertiary text is set against the lightest surface it can land on (the
+     sidebar, #262a3a), not against the card: at 4.5:1 there, it clears AA on
+     every layer above it too. */
+  --color-text-tertiary: #8b98ae;
 
   /* Accent + derived (color-mix from --color-accent) */
   --color-accent: #4c86f7;
@@ -56,7 +59,9 @@
   /* Chart ramp — one cold-blue lightness scale, rank 1 lightest. Data colour
      never borrows the accent gradient: the treemap needs a quiet, ordered ramp,
      and gold stays the app icon's identity. */
-  --chart-1: #54799c;
+  /* The first tone is the lightest block, so it sets the bar for white labels:
+     #4e7193 keeps 14px/600 text at 4.7:1 instead of 4.2:1. */
+  --chart-1: #4e7193;
   --chart-2: #47688a;
   --chart-3: #3c5875;
   --chart-4: #324a63;

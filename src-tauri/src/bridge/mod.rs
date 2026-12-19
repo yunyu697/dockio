@@ -26,6 +26,7 @@ use crate::modules::network_adapters::{self, AdapterInfo};
 use crate::modules::network_check::{self, PortProbe};
 use crate::modules::namespace_icons::{self, GuardResult, NamespaceIcon};
 use crate::modules::policy_tweaks::{self, PolicyTweak};
+use crate::modules::port_usage::{self, PortEntry};
 use crate::modules::power_schemes::{self, PowerScheme};
 use crate::modules::user_profiles::{self, UserProfile};
 use crate::modules::processes::{self, ProcessInfo};
@@ -305,6 +306,12 @@ pub async fn query_context_menu() -> Result<Vec<ContextMenuEntry>, String> {
 #[tauri::command]
 pub async fn probe_network_port(host: String, port: u16) -> Result<PortProbe, String> {
     run_blocking(move || Ok(network_check::probe(&host, port, 3000))).await
+}
+
+/// List local TCP/UDP endpoints with their owning process. Read-only.
+#[tauri::command]
+pub async fn query_port_usage() -> Result<Vec<PortEntry>, String> {
+    run_blocking(|| port_usage::query()).await
 }
 
 /// List local network adapters with addresses, gateway and DNS. Read-only.

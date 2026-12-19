@@ -46,6 +46,30 @@ const SKIP_NAMES: [&str; 6] = [
     "$SysReset",
 ];
 
+/// Why the walk ended. The UI has to say "you stopped it" and "it hit the cap"
+/// differently — both leave a partial tree, but only one needs no action from
+/// the user, and calling a manual stop "cap reached" is simply wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// Walked everything it was allowed to.
+    None,
+    /// The user pressed Stop.
+    Cancelled,
+    /// Hit `MAX_FILES`.
+    Files,
+    /// Hit `MAX_NODES`.
+    Nodes,
+    /// Ran past `MAX_DEPTH` somewhere and left that subtree out.
+    Depth,
+}
+
+impl StopReason {
+    fn incomplete(self) -> bool {
+        !matches!(self, StopReason::None)
+    }
+}
+
 struct Node {
     name: String,
     /// Bytes of the files sitting directly in this directory.
@@ -61,7 +85,7 @@ struct Live {
     nodes: Vec<Node>,
     root_path: String,
     denied: u32,
-    truncated: bool,
+    stop: StopReason,
     /// Files counted so far across the whole walk.
     files: u64,
     elapsed_ms: u64,
@@ -87,7 +111,7 @@ impl Live {
             }],
             root_path: root.to_string_lossy().to_string(),
             denied: 0,
-            truncated: false,
+            stop: StopReason::None,
             files: 0,
             elapsed_ms: 0,
             finished: false,
@@ -199,7 +223,7 @@ pub struct LevelSlice {
     /// True while the walk is still adding to this tree, so the UI knows the
     /// numbers are live rather than final.
     pub scanning: bool,
-    pub truncated: bool,
+    pub stop_reason: StopReason,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,8 +233,24 @@ pub struct ScanDone {
     pub files: u64,
     pub dirs: u64,
     pub denied: u32,
-    pub truncated: bool,
+    /// `none` only when the whole walk ran to the end.
+    pub stop_reason: StopReason,
     pub elapsed_ms: u64,
+}
+
+/// Snapshot of whatever the backend is doing, so a view that was unmounted mid
+/// scan can re-attach instead of showing "start scan" over a running walk.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanStatus {
+    pub running: bool,
+    pub root: String,
+    pub scanned: u64,
+    pub bytes: u64,
+    pub finished: bool,
+    pub stop_reason: StopReason,
+    pub elapsed_ms: u64,
+    pub denied: u32,
+    pub dirs: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -236,6 +276,10 @@ fn walk(
     let started = Instant::now();
     let mut total_bytes: u64 = 0;
     let mut last_emit = Instant::now();
+    // Folders left out because they sat past `MAX_DEPTH`. Counted rather than
+    // flagged immediately: the walk keeps going, and only the final state needs
+    // to admit that something was skipped.
+    let mut depth_cut: u32 = 0;
 
     // Breadth-first, not depth-first: the map is drawn while the walk runs, and a
     // breadth-first order keeps the shallow levels complete first, so the picture
@@ -247,7 +291,7 @@ fn walk(
         if cancel.load(Ordering::Relaxed) {
             if let Ok(mut guard) = live.lock() {
                 if let Some(t) = guard.as_mut() {
-                    t.truncated = true;
+                    t.stop = StopReason::Cancelled;
                 }
             }
             break;
@@ -264,7 +308,11 @@ fn walk(
         if nodes_full || files_full {
             if let Ok(mut guard) = live.lock() {
                 if let Some(t) = guard.as_mut() {
-                    t.truncated = true;
+                    t.stop = if nodes_full {
+                        StopReason::Nodes
+                    } else {
+                        StopReason::Files
+                    };
                 }
             }
             break;
@@ -306,7 +354,11 @@ fn walk(
                 continue;
             }
             if kind.is_dir() {
-                if depth + 1 > MAX_DEPTH || skip_dir(&name) {
+                if skip_dir(&name) {
+                    continue;
+                }
+                if depth + 1 > MAX_DEPTH {
+                    depth_cut += 1;
                     continue;
                 }
                 subdirs.push((name, item.path()));
@@ -334,7 +386,7 @@ fn walk(
             }
             for (name, path) in subdirs {
                 if t.nodes.len() >= MAX_NODES {
-                    t.truncated = true;
+                    t.stop = StopReason::Nodes;
                     break;
                 }
                 let id = t.nodes.len() as u32;
@@ -375,6 +427,9 @@ fn walk(
 
     if let Ok(mut guard) = live.lock() {
         if let Some(t) = guard.as_mut() {
+            if depth_cut > 0 && !t.stop.incomplete() {
+                t.stop = StopReason::Depth;
+            }
             t.elapsed_ms = started.elapsed().as_millis() as u64;
             t.finished = true;
         }
@@ -414,12 +469,14 @@ pub async fn disk_usage_scan(
     root: String,
 ) -> Result<(), String> {
     if state.running.swap(true, Ordering::SeqCst) {
-        return Err("scan already running".into());
+        // A code, not a sentence: the view turns it into its own language and,
+        // for this one, re-attaches to the scan that is already running.
+        return Err("busy".into());
     }
     let path = PathBuf::from(&root);
     if !path.is_dir() {
         state.running.store(false, Ordering::SeqCst);
-        return Err(format!("{root} is not a directory"));
+        return Err("not_a_dir".into());
     }
 
     let live = state.live.clone();
@@ -442,7 +499,7 @@ pub async fn disk_usage_scan(
             let _ = app_for_progress.emit("disk-usage:progress", &p);
         });
 
-        let (total_bytes, files, dirs, denied, truncated, elapsed_ms) = {
+        let (total_bytes, files, dirs, denied, stop_reason, elapsed_ms) = {
             match live.lock() {
                 Ok(guard) => match guard.as_ref() {
                     Some(t) => {
@@ -452,13 +509,13 @@ pub async fn disk_usage_scan(
                             total.files,
                             total.dirs,
                             t.denied,
-                            t.truncated,
+                            t.stop,
                             t.elapsed_ms,
                         )
                     }
-                    None => (0, 0, 0, 0, true, 0),
+                    None => (0, 0, 0, 0, StopReason::Cancelled, 0),
                 },
-                Err(_) => (0, 0, 0, 0, true, 0),
+                Err(_) => (0, 0, 0, 0, StopReason::Cancelled, 0),
             }
         };
 
@@ -471,7 +528,7 @@ pub async fn disk_usage_scan(
                 files,
                 dirs,
                 denied,
-                truncated,
+                stop_reason,
                 elapsed_ms,
             },
         );
@@ -562,7 +619,40 @@ pub fn disk_usage_level(
         other_size,
         crumbs,
         scanning: !tree.finished,
-        truncated: tree.truncated,
+        stop_reason: tree.stop,
+    })
+}
+
+/// What the backend is doing right now. Cheap enough to call on every mount:
+/// the view uses it to pick up a scan that outlived its own unmount.
+#[tauri::command]
+pub fn disk_usage_status(state: State<'_, DiskUsageState>) -> Result<ScanStatus, String> {
+    let running = state.running.load(Ordering::SeqCst);
+    let guard = state.live.lock().map_err(|e| e.to_string())?;
+    let Some(tree) = guard.as_ref() else {
+        return Ok(ScanStatus {
+            running,
+            root: String::new(),
+            scanned: 0,
+            bytes: 0,
+            finished: false,
+            stop_reason: StopReason::None,
+            elapsed_ms: 0,
+            denied: 0,
+            dirs: 0,
+        });
+    };
+    let total = tree.subtree(0);
+    Ok(ScanStatus {
+        running,
+        root: tree.root_path.clone(),
+        scanned: total.files,
+        bytes: total.bytes,
+        finished: tree.finished,
+        stop_reason: tree.stop,
+        elapsed_ms: tree.elapsed_ms,
+        denied: tree.denied,
+        dirs: total.dirs,
     })
 }
 
@@ -611,7 +701,7 @@ mod tests {
             assert_eq!(total.bytes, 1400);
             assert_eq!(total.files, 3);
             assert_eq!(total.dirs, 2);
-            assert!(!tree.truncated);
+            assert_eq!(tree.stop, StopReason::None);
             assert!(tree.finished);
 
             let alpha = tree
@@ -621,6 +711,21 @@ mod tests {
                 .expect("alpha node");
             assert_eq!(tree.subtree(alpha as u32).bytes, 1300);
         });
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Stopping on purpose is not the same event as hitting a cap: the UI has to
+    /// be able to tell them apart, so the walk must record which one happened.
+    #[test]
+    fn cancel_is_not_a_cap() {
+        let root = fixture("cancel");
+        let live = Arc::new(Mutex::new(Some(Live::new(&root))));
+        walk(&root, Arc::new(AtomicBool::new(true)), live.clone(), |_| {});
+        let guard = live.lock().unwrap();
+        let tree = guard.as_ref().expect("tree");
+        assert_eq!(tree.stop, StopReason::Cancelled);
+        assert!(tree.finished);
+        drop(guard);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -693,7 +798,7 @@ mod tests {
                 ],
                 root_path: tree.root_path.clone(),
                 denied: 0,
-                truncated: false,
+                stop: StopReason::None,
                 files: 0,
                 elapsed_ms: 0,
                 finished: false,

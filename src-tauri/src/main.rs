@@ -105,6 +105,7 @@ fn main() {
             bridge::query_installed_programs,
             bridge::query_context_menu,
             bridge::probe_network_port,
+            bridge::query_port_usage,
             bridge::query_network_adapters,
             bridge::query_disk_volumes,
             bridge::query_env_vars,
@@ -133,6 +134,7 @@ fn main() {
             modules::disk_usage::disk_usage_drives,
             modules::disk_usage::disk_usage_scan,
             modules::disk_usage::disk_usage_level,
+            modules::disk_usage::disk_usage_status,
             modules::disk_usage::disk_usage_cancel,
         ])
         .run(tauri::generate_context!())
