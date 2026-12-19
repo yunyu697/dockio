@@ -264,8 +264,12 @@
   .write-shell {
     @apply flex h-full min-h-0 flex-col;
   }
+  /* The card hugs its content and only grows to the viewport cap, so a short
+     list does not leave a screenful of empty card, while a long list stops at
+     the cap and scrolls inside. */
   .write-pane {
-    @apply card flex min-h-0 flex-1 flex-col;
+    @apply card flex min-h-0 flex-col;
+    max-height: 100%;
   }
   .write-pane-body {
     @apply flex min-h-0 flex-1 flex-col gap-2;
