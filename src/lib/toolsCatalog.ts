@@ -18,6 +18,7 @@ import {
   PieChart,
   Rocket,
   Share2,
+  Shield,
   Shuffle,
   SlidersHorizontal,
   Terminal,
@@ -44,6 +45,7 @@ export type ToolView =
   | "systemInfo"
   | "uninstall"
   | "network"
+  | "firewall"
   | "contextMenu"
   | "hash"
   | "largeFiles"
@@ -118,6 +120,7 @@ const TOOL_TONES: Record<string, ToolTone> = {
   envVars: "cyan",
   fonts: "cyan",
   network: "cyan",
+  firewall: "orange",
   networkShares: "cyan",
   hash: "cyan",
   profiles: "cyan",
@@ -170,6 +173,7 @@ export const TOOLS: readonly ToolEntry[] = [
   // 网络
   { key: "network", view: "network", icon: Globe, group: "network" },
   { key: "networkShares", view: "networkShares", icon: Share2, group: "network" },
+  { key: "firewall", view: "firewall", icon: Shield, group: "network" },
 
   // 交互与外观
   { key: "startup", view: "startup", icon: Rocket, group: "interaction" },

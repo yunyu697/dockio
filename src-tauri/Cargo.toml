@@ -1,6 +1,6 @@
 [package]
 name = "dockio"
-version = "1.0.7-Alpha9"
+version = "1.0.7-Alpha10"
 description = "Dockio — Windows system utility suite"
 edition = "2021"
 rust-version = "1.82"
@@ -48,6 +48,7 @@ windows = { version = "0.61", features = [
   "Win32_System_Power",
   "Win32_System_Wmi",
   "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_WindowsFirewall",
   "Win32_NetworkManagement_Ndis",
   "Win32_Networking_WinSock",
 ] }

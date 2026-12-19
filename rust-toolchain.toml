@@ -1,0 +1,7 @@
+# Pinned: rustc 1.99.1 cannot expand `dyn-clone 1.0.20` (pulled in by
+# schemars 0.8.22 <- tauri-utils) — it fails with "cannot determine resolution
+# for the macro `ptr::addr_of_mut`" in that crate's `ptr::addr_of_mut!` call.
+# The crate has no newer release to move to, so the toolchain stays at 1.98.0.
+# Remove this pin once tauri-utils ships a schemars that no longer depends on it.
+[toolchain]
+channel = "1.98.0"

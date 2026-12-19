@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Rocket,
   Settings,
+  Shield,
   Shuffle,
   Trash2,
   Wrench,
@@ -58,6 +59,8 @@ import {
   queryDiskDrives,
   queryMemoryModules,
   queryNetworkShares,
+  queryFirewall,
+  setFirewallScopeEnabled,
   queryMonitors,
   queryContextMenu,
   computeFileHash,
@@ -100,6 +103,9 @@ import {
   type RenameEntry,
   type RenamePlan,
   type TrayItem,
+  type FirewallSnapshot,
+  type FirewallScope,
+  type FirewallRule,
 } from "@/bridge/tauri";
 import { formatBytes } from "@/bridge/tauri";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -327,6 +333,12 @@ export function Tools() {
   const [svcPicked, setSvcPicked] = useState<ServiceInfo | null>(null);
   const [svcBusy, setSvcBusy] = useState(false);
   const [svcMsg, setSvcMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fw, setFw] = useState<FirewallSnapshot | null>(null);
+  const [fwTab, setFwTab] = useState<"scope" | "rule">("scope");
+  const [fwPicked, setFwPicked] = useState<FirewallScope | null>(null);
+  const [fwBusy, setFwBusy] = useState(false);
+  const [fwMsg, setFwMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fwFilter, setFwFilter] = useState("");
   const [powerPicked, setPowerPicked] = useState<PowerScheme | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerMsg, setPowerMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -754,6 +766,70 @@ export function Tools() {
     }
   }
 
+  async function loadFirewall(): Promise<FirewallSnapshot | null> {
+    setLoading(true);
+    setError(null);
+    try {
+      const snapshot = await queryFirewall();
+      setFw(snapshot);
+      return snapshot;
+    } catch (e) {
+      setError(String(e));
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  /** Refusal codes the firewall write can return, each with its own sentence. */
+  const FW_FAIL_CODES = ["denied", "not_found", "same_state", "failed"] as const;
+
+  function fwFailureText(e: unknown): string {
+    const fail = e as { code?: unknown; detail?: unknown } | null;
+    const code = typeof fail?.code === "string" ? fail.code : "";
+    const detail = typeof fail?.detail === "string" ? fail.detail.trim() : "";
+    const known = (FW_FAIL_CODES as readonly string[]).includes(code);
+    const base = t(known ? `tools.fwFail.${code}` : "tools.fwFail.failed");
+    return detail ? `${base}（${detail}）` : base;
+  }
+
+  /** Turn a whole scope on or off. The bar re-points at the re-read scope, so the
+   *  next click acts on the state the machine is actually in. */
+  async function setPickedScopeEnabled(enabled: boolean) {
+    if (!fwPicked) return;
+    setFwBusy(true);
+    setFwMsg(null);
+    const label = fwPicked.label || t("tools.fwNoProgram");
+    try {
+      const out = await setFirewallScopeEnabled(fwPicked.id, enabled);
+      setFwMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: t(enabled ? "tools.fwScopeEnabled" : "tools.fwScopeDisabled", {
+                label: out.label || label,
+                count: out.rules_changed,
+                seconds: (out.waited_ms / 1000).toFixed(1),
+              }),
+            }
+          : {
+              ok: false,
+              text: t("tools.fwNotSettled", {
+                label: out.label || label,
+                enabled: out.enabled_after,
+                total: out.rules_total,
+              }),
+            },
+      );
+      const snapshot = await loadFirewall();
+      setFwPicked(snapshot?.scopes.find((s) => s.id === out.scope) ?? null);
+    } catch (e) {
+      setFwMsg({ ok: false, text: t("tools.fwSetFailed", { reason: fwFailureText(e) }) });
+    } finally {
+      setFwBusy(false);
+    }
+  }
+
   async function activatePickedScheme() {    if (!powerPicked) return;
     setPowerBusy(true);
     setPowerMsg(null);
@@ -1026,6 +1102,8 @@ export function Tools() {
       void loadNetworkShares();
     } else if (view === "monitors") {
       void loadMonitors();
+    } else if (view === "firewall") {
+      void loadFirewall();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -1618,6 +1696,7 @@ export function Tools() {
                         cancelLabel={t("tools.svcCancel")}
                         onConfirm={() => void setPickedServiceState(svcPicked.state !== "running")}
                         disabled={svcBusy}
+                        className={svcPicked.state === "running" ? "btn-danger" : "btn-accent"}
                       />
                     )}
                   <button className="btn btn-ghost" onClick={() => setSvcPicked(null)}>
@@ -1665,6 +1744,289 @@ export function Tools() {
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "firewall") {
+    const profileText = (mask: number) => {
+      const parts = [1, 2, 4]
+        .filter((m) => mask & m)
+        .map((m) => t(`tools.fwProfile.${m === 1 ? "domain" : m === 2 ? "private" : "public"}`));
+      return parts.length === 0 ? t("tools.fwProfile.none") : parts.join(" + ");
+    };
+    const allRules = fw?.rules ?? [];
+    const scopes = fw?.scopes ?? [];
+    const needle = fwFilter.trim().toLowerCase();
+    const matches = (rule: FirewallRule) =>
+      !needle ||
+      `${rule.name} ${rule.group} ${rule.app} ${rule.service}`.toLowerCase().includes(needle);
+    const rules = allRules.filter(matches);
+    const scopeStateText = (scope: FirewallScope) =>
+      scope.enabled === scope.rules
+        ? t("tools.fwState.enabled")
+        : scope.enabled === 0
+          ? t("tools.fwState.disabled")
+          : t("tools.fwState.partial");
+    const scopeStateClass = (scope: FirewallScope) =>
+      scope.enabled === scope.rules
+        ? "text-success"
+        : scope.enabled === 0
+          ? "text-tertiary"
+          : "text-warning";
+    // One button does one thing: unless the scope is already fully on, it turns
+    // everything on; once it is, it turns everything off again.
+    const targetEnabled = fwPicked ? fwPicked.enabled !== fwPicked.rules : true;
+
+    return (
+      <div className="write-shell">
+        <PageHeader title={t("tools.firewall")} subtitle={t("tools.firewallSubtitle")} />
+        <div className="card write-pane">
+          <div className="mb-4 flex shrink-0 items-center justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <button className="btn btn-ghost" onClick={() => setView("grid")}>
+                <ArrowLeft className="h-4 w-4" />
+                {t("tools.fwBack")}
+              </button>
+              <span className="truncate text-footnote text-tertiary" data-fw-count="">
+                {loading && !fw
+                  ? ""
+                  : t("tools.fwCount", {
+                      scopes: scopes.length,
+                      rules: fw?.rules_total ?? 0,
+                      enabled: fw?.rules_enabled ?? 0,
+                    })}
+              </span>
+              <span className="badge flex items-center text-tertiary" data-fw-admin="">
+                <Lock className="mr-1 h-3 w-3" />
+                {t("tools.fwAdminBadge")}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex gap-1 rounded-lg border border-border p-0.5">
+                <button
+                  className={`btn ${fwTab === "scope" ? "btn-accent" : "btn-ghost"}`}
+                  onClick={() => setFwTab("scope")}
+                >
+                  {t("tools.fwTabScope")}
+                </button>
+                <button
+                  className={`btn ${fwTab === "rule" ? "btn-accent" : "btn-ghost"}`}
+                  onClick={() => setFwTab("rule")}
+                >
+                  {t("tools.fwTabRule")}
+                </button>
+              </div>
+              <button
+                className="btn btn-secondary"
+                onClick={() => void loadFirewall()}
+                disabled={loading}
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                {t("tools.fwRefresh")}
+              </button>
+            </div>
+          </div>
+
+          {fw && (
+            <div
+              className={`mb-3 shrink-0 text-footnote ${
+                fw.firewall_enabled ? "text-tertiary" : "text-warning"
+              }`}
+              data-fw-status=""
+            >
+              {t(fw.firewall_enabled ? "tools.fwStatusOn" : "tools.fwStatusOff", {
+                profiles: profileText(fw.current_profiles),
+              })}
+            </div>
+          )}
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {loading && !fw ? (
+            <div className="text-body text-secondary">{t("common.loading")}</div>
+          ) : allRules.length === 0 ? (
+            <div className="text-body text-secondary">{t("tools.fwEmpty")}</div>
+          ) : fwTab === "scope" ? (
+            <div className="write-pane-body">
+              {fwMsg && (
+                <div
+                  className={`text-footnote ${fwMsg.ok ? "text-success" : "text-danger"}`}
+                  data-fw-msg=""
+                >
+                  {fwMsg.text}
+                </div>
+              )}
+
+              {fwPicked && (
+                <div
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  data-fw-picked=""
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-footnote text-primary">
+                      {t("tools.fwPicked", {
+                        label: fwPicked.label || t("tools.fwNoProgram"),
+                        enabled: fwPicked.enabled,
+                        total: fwPicked.rules,
+                      })}
+                    </div>
+                    <div className="text-footnote text-tertiary">
+                      {fwPicked.enabled > 0 && fwPicked.enabled < fwPicked.rules
+                        ? t("tools.fwPartialConsequence", {
+                            enabled: fwPicked.enabled,
+                            disabled: fwPicked.disabled,
+                          })
+                        : targetEnabled
+                          ? t("tools.fwEnableConsequence", {
+                              count: fwPicked.rules,
+                              inbound: fwPicked.inbound,
+                              outbound: fwPicked.outbound,
+                            })
+                          : t("tools.fwDisableConsequence", {
+                              count: fwPicked.rules,
+                              inbound: fwPicked.inbound,
+                              outbound: fwPicked.outbound,
+                            })}
+                    </div>
+                    {fwPicked.builtin && (
+                      <div className="text-footnote text-warning" data-fw-builtin-warn="">
+                        {t("tools.fwBuiltinNote", { count: fwPicked.rules })}
+                      </div>
+                    )}
+                  </div>
+                  <ConfirmButton
+                    label={
+                      fwBusy
+                        ? t("tools.fwBusy")
+                        : targetEnabled
+                          ? t("tools.fwEnableAction")
+                          : t("tools.fwDisableAction")
+                    }
+                    confirmLabel={
+                      targetEnabled ? t("tools.fwConfirmEnable") : t("tools.fwConfirmDisable")
+                    }
+                    cancelLabel={t("tools.fwCancel")}
+                    onConfirm={() => void setPickedScopeEnabled(targetEnabled)}
+                    disabled={fwBusy}
+                    className={targetEnabled ? "btn-accent" : "btn-danger"}
+                  />
+                  <button className="btn btn-ghost" onClick={() => setFwPicked(null)}>
+                    {t("tools.fwDeselect")}
+                  </button>
+                </div>
+              )}
+
+              <div className="write-pane-list" data-fw-list="">
+                {scopes.map((scope) => (
+                  <button
+                    type="button"
+                    key={scope.id}
+                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
+                      fwPicked?.id === scope.id ? "bg-surface-raised" : "row-hover"
+                    }`}
+                    onClick={() => {
+                      setFwPicked(scope);
+                      setFwMsg(null);
+                    }}
+                    data-fw-row=""
+                    data-picked={fwPicked?.id === scope.id ? "1" : undefined}
+                  >
+                    <div className="icon-chip text-secondary">
+                      <Shield className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-body text-primary">
+                        {scope.label || t("tools.fwNoProgram")}
+                      </div>
+                      <div className="truncate text-footnote text-secondary">
+                        {t("tools.fwScopeMeta", {
+                          total: scope.rules,
+                          enabled: scope.enabled,
+                          inbound: scope.inbound,
+                          outbound: scope.outbound,
+                        })}
+                      </div>
+                    </div>
+                    {scope.builtin && (
+                      <span className="badge text-warning" data-fw-builtin="">
+                        {t("tools.fwBuiltinBadge")}
+                      </span>
+                    )}
+                    <span className={`badge ${scopeStateClass(scope)}`}>
+                      {scopeStateText(scope)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="write-pane-body">
+              <div className="text-footnote text-tertiary" data-fw-hint="">
+                {t("tools.fwRuleHint")}
+              </div>
+              <div className="flex shrink-0 items-center gap-3">
+                <input
+                  className="input min-w-[200px] flex-1"
+                  value={fwFilter}
+                  onChange={(e) => setFwFilter(e.target.value)}
+                  placeholder={t("tools.fwRuleFilter")}
+                  data-fw-filter=""
+                />
+                <span className="text-footnote text-tertiary" data-fw-rule-count="">
+                  {t("tools.fwRuleCount", { shown: rules.length, total: allRules.length })}
+                </span>
+              </div>
+              {rules.length === 0 ? (
+                <div className="text-body text-secondary">{t("tools.fwRuleEmpty")}</div>
+              ) : (
+                <div className="write-pane-list" data-fw-rule-list="">
+                  {rules.map((rule, index) => (
+                    <div
+                      key={`${rule.scope}|${rule.name}|${rule.direction}|${index}`}
+                      className="flex items-center gap-3 rounded-lg border border-border px-4 py-3"
+                      data-fw-rule-row=""
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body text-primary">{rule.name}</div>
+                        <div className="truncate text-footnote text-secondary">
+                          {rule.group || rule.app || t("tools.fwRuleNoGroup")}
+                          <span className="mx-1 text-tertiary">·</span>
+                          {t("tools.fwPorts", {
+                            protocol: rule.protocol,
+                            local:
+                              rule.local_ports === "any"
+                                ? t("tools.fwPortAny")
+                                : rule.local_ports,
+                            remote:
+                              rule.remote_ports === "any"
+                                ? t("tools.fwPortAny")
+                                : rule.remote_ports,
+                          })}
+                        </div>
+                      </div>
+                      <span className="badge text-tertiary">
+                        {rule.direction === "in" ? t("tools.fwDirIn") : t("tools.fwDirOut")}
+                      </span>
+                      <span
+                        className={`badge ${
+                          rule.action === "allow" ? "text-secondary" : "text-warning"
+                        }`}
+                      >
+                        {rule.action === "allow"
+                          ? t("tools.fwActionAllow")
+                          : t("tools.fwActionBlock")}
+                      </span>
+                      <span className={`badge ${rule.enabled ? "text-success" : "text-tertiary"}`}>
+                        {rule.enabled ? t("tools.fwState.enabled") : t("tools.fwState.disabled")}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -2074,6 +2436,7 @@ export function Tools() {
                     cancelLabel={t("tools.taskCancel")}
                     onConfirm={() => void setPickedTaskEnabled(!taskPicked.enabled)}
                     disabled={taskBusy}
+                    className={taskPicked.enabled ? "btn-danger" : "btn-accent"}
                   />
                   {taskPicked.enabled && (
                     <ConfirmButton
@@ -2192,6 +2555,7 @@ export function Tools() {
                       cancelLabel={t("tools.powerActivateCancel")}
                       onConfirm={() => void activatePickedScheme()}
                       disabled={powerBusy}
+                      className="btn-accent"
                     />
                   )}
                   <button className="btn btn-ghost" onClick={() => setPowerPicked(null)}>

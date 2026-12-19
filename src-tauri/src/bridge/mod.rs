@@ -4,6 +4,7 @@ use crate::core::config::AppSettings;
 use crate::core::metrics::{self, MetricSample};
 use crate::core::settings;
 use crate::modules::recycle_bin::{self, RecycleBinInfo};
+use crate::modules::firewall;
 use crate::modules::service::{self, ServiceInfo};
 use crate::modules::search_index::{self, RebuildMode, SearchIndexInfo};
 use crate::modules::thumbnail_cache::{self, CleanupResult, ThumbnailCacheInfo};
@@ -351,6 +352,23 @@ pub async fn set_service_state(
     running: bool,
 ) -> Result<service::ServiceStateOutcome, service::ServiceFailure> {
     run_blocking(move || service::set_state(&name, running)).await
+}
+
+/// Read every firewall rule, folded into the scopes the page manages. Read-only.
+#[tauri::command]
+pub async fn query_firewall() -> Result<firewall::FirewallSnapshot, String> {
+    run_blocking(|| firewall::query()).await
+}
+
+/// Turn every rule in one scope on or off, then report the aggregate read back.
+/// Refusals carry a code (`denied` / `not_found` / `same_state` / `failed`) so the
+/// UI can word them in the reader's language.
+#[tauri::command]
+pub async fn set_firewall_scope_enabled(
+    scope: String,
+    enabled: bool,
+) -> Result<firewall::ScopeOutcome, firewall::FirewallFailure> {
+    run_blocking(move || firewall::set_scope_enabled(&scope, enabled)).await
 }
 
 /// Enable or disable a scheduled task by its full registered path.

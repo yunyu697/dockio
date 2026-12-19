@@ -256,6 +256,97 @@ export interface RuleConfig {
   action: string;
 }
 
+/** One manageable set of firewall rules: a named group or a per-program bucket. */
+export interface FirewallScope {
+  /** `g:<group>` or `app:<exe>`; echoed back verbatim on write. */
+  id: string;
+  /** Display text; empty means "rules with no program", named by the UI. */
+  label: string;
+  /** group | app */
+  kind: string;
+  rules: number;
+  enabled: number;
+  disabled: number;
+  inbound: number;
+  outbound: number;
+  allow: number;
+  block: number;
+  /** Bitmask of the profiles any rule here applies to (1 domain / 2 private / 4 public). */
+  profiles: number;
+  /** Shipped with Windows; disabling it can take a built-in feature with it. */
+  builtin: boolean;
+}
+
+/** One stored rule, shown read-only in the detail tab. */
+export interface FirewallRule {
+  scope: string;
+  name: string;
+  group: string;
+  /** in | out */
+  direction: string;
+  /** allow | block */
+  action: string;
+  enabled: boolean;
+  profiles: number;
+  /** tcp | udp | icmpv4 | icmpv6 | any | numeric code */
+  protocol: string;
+  local_ports: string;
+  remote_ports: string;
+  /** Program basename, lowercase; empty when the rule is not bound to one. */
+  app: string;
+  service: string;
+}
+
+export interface FirewallSnapshot {
+  /** Profiles the machine is on right now (bitmask). */
+  current_profiles: number;
+  /** Profiles where the firewall is switched on (bitmask). */
+  enabled_profiles: number;
+  /** True only when every active profile has the firewall on. */
+  firewall_enabled: boolean;
+  rules_total: number;
+  rules_enabled: number;
+  scopes: FirewallScope[];
+  rules: FirewallRule[];
+}
+
+/** Read every firewall rule, folded into scopes. Read-only. */
+export function queryFirewall(): Promise<FirewallSnapshot> {
+  return invoke<FirewallSnapshot>("query_firewall");
+}
+
+/** What a scope toggle left behind, read back from the store. */
+export interface FirewallScopeOutcome {
+  scope: string;
+  label: string;
+  /** enable | disable */
+  action: string;
+  rules_total: number;
+  rules_changed: number;
+  enabled_before: number;
+  enabled_after: number;
+  /** True only when the re-read shows the state that was asked for. */
+  applied: boolean;
+  waited_ms: number;
+}
+
+/**
+ * A refusal with a stable code, so the UI can say why in the reader's language:
+ * denied | not_found | same_state | failed. `detail` is Windows' own wording.
+ */
+export interface FirewallFailure {
+  code: string;
+  detail: string;
+}
+
+/** Turn every rule in one scope on (`enabled = true`) or off. */
+export function setFirewallScopeEnabled(
+  scope: string,
+  enabled: boolean,
+): Promise<FirewallScopeOutcome> {
+  return invoke<FirewallScopeOutcome>("set_firewall_scope_enabled", { scope, enabled });
+}
+
 export interface AppSettings {
   theme: string;
   locale: string;

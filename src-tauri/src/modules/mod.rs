@@ -5,6 +5,7 @@ pub mod disk_volumes;
 pub mod disk_drives;
 pub mod duplicates;
 pub mod file_hash;
+pub mod firewall;
 pub mod env_vars;
 pub mod fonts;
 pub mod graphics_adapters;

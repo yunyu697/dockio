@@ -6,8 +6,13 @@ interface ConfirmButtonProps {
   confirmLabel: string;
   cancelLabel: string;
   onConfirm: () => void;
-  /** `btn-danger` for destructive actions, `btn-secondary` for long rebuilds. */
+  /** `btn-danger` for destructive actions, `btn-accent` / `btn-secondary` otherwise. */
   className?: string;
+  /**
+   * Tone of the arming click. Defaults to `className`, so an enable reads as a
+   * normal action in both steps; only pass it when the second click differs.
+   */
+  confirmClassName?: string;
   disabled?: boolean;
 }
 
@@ -22,6 +27,7 @@ export function ConfirmButton({
   cancelLabel,
   onConfirm,
   className = "btn-danger",
+  confirmClassName,
   disabled,
 }: ConfirmButtonProps) {
   const [armed, setArmed] = useState(false);
@@ -37,7 +43,7 @@ export function ConfirmButton({
   return (
     <div className="flex items-center gap-1.5">
       <button
-        className="btn-danger"
+        className={confirmClassName ?? className}
         onClick={() => {
           setArmed(false);
           onConfirm();
