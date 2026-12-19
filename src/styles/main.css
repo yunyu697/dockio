@@ -19,10 +19,24 @@
     overflow: hidden;
   }
 
+  /* Reserve the scrollbar gutter on the page scroller. Without it, any state that
+     crosses the viewport edge (one more row, the action bar appearing) both pops a
+     10px scrollbar in and narrows every right-aligned column by those 10px. */
+  main {
+    scrollbar-gutter: stable;
+  }
+
+  /* The app draws its own 10px scrollbar, so the width is a known constant.
+     Keep it in one place: the page gutter, the list gutter and the column
+     headers that sit outside a scroller all have to agree on it. */
+  :root {
+    --scrollbar-w: 10px;
+  }
+
   /* Slim, theme-aware scrollbars */
   ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: var(--scrollbar-w);
+    height: var(--scrollbar-w);
   }
   ::-webkit-scrollbar-thumb {
     background: var(--color-border-strong);
@@ -239,6 +253,33 @@
   }
   .row-hover:hover {
     background: color-mix(in srgb, var(--color-surface-hover) 55%, transparent);
+  }
+
+  /* ---- Write-action tool shells ----
+     Views that carry an action bar (processes / tasks / power) hand the card the
+     viewport height and scroll the list inside it. The bar therefore shortens the
+     list viewport instead of growing the page: selecting a row can no longer push
+     the page 4px past its edge and flip the page scrollbar. Header/toolbar/count/
+     action-bar stay put while the rows scroll. */
+  .write-shell {
+    @apply flex h-full min-h-0 flex-col;
+  }
+  .write-pane {
+    @apply card flex min-h-0 flex-1 flex-col;
+  }
+  .write-pane-body {
+    @apply flex min-h-0 flex-1 flex-col gap-2;
+  }
+  .write-pane-list {
+    @apply flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto;
+    scrollbar-gutter: stable;
+  }
+  /* Column headers live outside the scroller (they must not scroll away), so
+     they have to reserve the list's gutter by hand — otherwise the last column
+     of the header sits 10px right of the same column in the rows. */
+  .write-pane-head {
+    padding-left: 1rem;
+    padding-right: calc(1rem + var(--scrollbar-w));
   }
 
   /* ---- Section headings ---- */

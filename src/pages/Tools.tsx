@@ -1372,10 +1372,10 @@ export function Tools() {
             ? "text-secondary"
             : "text-tertiary";
     return (
-      <div>
+      <div className="write-shell">
         <PageHeader title={t("tools.processes")} subtitle={t("tools.processesSubtitle")} />
-        <div className="card">
-          <div className="mb-4 flex items-center justify-between">
+        <div className="card write-pane">
+          <div className="mb-4 flex shrink-0 items-center justify-between">
             <button className="btn btn-ghost" onClick={() => setView("grid")}>
               <ArrowLeft className="h-4 w-4" />
               {t("tools.processesBack")}
@@ -1417,7 +1417,7 @@ export function Tools() {
             ) : processes.length === 0 ? (
               <div className="text-body text-secondary">{t("tools.processesEmpty")}</div>
             ) : (
-              <div className="flex flex-col gap-2">
+              <div className="write-pane-body">
                 <div className="text-footnote text-tertiary">
                   {t("tools.processesCount", { count: processes.length })}
                 </div>
@@ -1465,36 +1465,38 @@ export function Tools() {
                   </div>
                 )}
 
-                {processes.map((proc) => (
-                  <button
-                    type="button"
-                    key={proc.pid}
-                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
-                      procPicked?.pid === proc.pid ? "bg-surface-raised" : "row-hover"
-                    }`}
-                    onClick={() => {
-                      setProcPicked(proc);
-                      setProcMsg(null);
-                    }}
-                    data-proc-row=""
-                    data-picked={procPicked?.pid === proc.pid ? "1" : undefined}
-                  >
-                    <div className="icon-chip text-secondary">
-                      <Activity className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-body text-primary">{proc.name}</div>
-                      <div className="text-footnote text-secondary">
-                        PID {proc.pid}
-                        <span className="mx-1 text-tertiary">·</span>
-                        {t("tools.processesThreads", { count: proc.threads })}
+                <div className="write-pane-list" data-proc-list="">
+                    {processes.map((proc) => (
+                    <button
+                      type="button"
+                      key={proc.pid}
+                      className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
+                        procPicked?.pid === proc.pid ? "bg-surface-raised" : "row-hover"
+                      }`}
+                      onClick={() => {
+                        setProcPicked(proc);
+                        setProcMsg(null);
+                      }}
+                      data-proc-row=""
+                      data-picked={procPicked?.pid === proc.pid ? "1" : undefined}
+                    >
+                      <div className="icon-chip text-secondary">
+                        <Activity className="h-4 w-4" />
                       </div>
-                    </div>
-                    <span className="font-mono text-footnote text-secondary">
-                      {formatBytes(proc.memory_bytes)}
-                    </span>
-                  </button>
-                ))}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body text-primary">{proc.name}</div>
+                        <div className="text-footnote text-secondary">
+                          PID {proc.pid}
+                          <span className="mx-1 text-tertiary">·</span>
+                          {t("tools.processesThreads", { count: proc.threads })}
+                        </div>
+                      </div>
+                      <span className="font-mono text-footnote text-secondary">
+                        {formatBytes(proc.memory_bytes)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )
           ) : loading ? (
@@ -1502,33 +1504,35 @@ export function Tools() {
           ) : services.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.svcEmpty")}</div>
           ) : (
-            <div className="flex flex-col gap-2">
+            <div className="write-pane-body">
               <div className="text-footnote text-tertiary">
                 {t("tools.svcCount", { count: services.length })}
               </div>
-              {services.map((svc) => (
-                <div
-                  key={svc.name}
-                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-body text-primary">
-                      {svc.display_name || svc.name}
-                    </div>
-                    <div className="truncate text-footnote text-secondary">
-                      {svc.binary_path || svc.name}
-                    </div>
-                  </div>
-                  <span
-                    className={`badge ${stateClass(svc.state)}`}
+              <div className="write-pane-list" data-svc-list="">
+                {services.map((svc) => (
+                  <div
+                    key={svc.name}
+                    className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
                   >
-                    {t(`tools.svcState.${svc.state}`)}
-                  </span>
-                  <span className="badge text-tertiary">
-                    {t(`tools.svcStart.${svc.start_type}`)}
-                  </span>
-                </div>
-              ))}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-body text-primary">
+                        {svc.display_name || svc.name}
+                      </div>
+                      <div className="truncate text-footnote text-secondary">
+                        {svc.binary_path || svc.name}
+                      </div>
+                    </div>
+                    <span
+                      className={`badge ${stateClass(svc.state)}`}
+                    >
+                      {t(`tools.svcState.${svc.state}`)}
+                    </span>
+                    <span className="badge text-tertiary">
+                      {t(`tools.svcStart.${svc.start_type}`)}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -1874,10 +1878,10 @@ export function Tools() {
             ? "text-tertiary"
             : "text-secondary";
     return (
-      <div>
+      <div className="write-shell">
         <PageHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} />
-        <div className="card">
-          <div className="mb-4 flex items-center justify-between">
+        <div className="card write-pane">
+          <div className="mb-4 flex shrink-0 items-center justify-between">
             <button className="btn btn-ghost" onClick={() => setView("grid")}>
               <ArrowLeft className="h-4 w-4" />
               {t("tools.tasksBack")}
@@ -1899,10 +1903,10 @@ export function Tools() {
           ) : tasks.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.tasksEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
+            <div className="write-pane-body">
               {taskMsg && (
                 <div
-                  className={`mb-3 text-footnote ${taskMsg.ok ? "text-success" : "text-danger"}`}
+                  className={`text-footnote ${taskMsg.ok ? "text-success" : "text-danger"}`}
                   data-task-msg=""
                 >
                   {taskMsg.text}
@@ -1911,7 +1915,7 @@ export function Tools() {
 
               {taskPicked && (
                 <div
-                  className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
                   data-task-picked=""
                 >
                   <div className="min-w-0 flex-1">
@@ -1956,7 +1960,7 @@ export function Tools() {
               )}
 
               <div
-                className="grid grid-cols-[1fr_300px_110px_100px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
+                className="write-pane-head grid shrink-0 grid-cols-[1fr_300px_110px_100px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
                 data-task-head=""
               >
                 <span>{t("tools.taskColName")}</span>
@@ -1964,32 +1968,34 @@ export function Tools() {
                 <span>{t("tools.taskColState")}</span>
                 <span>{t("tools.taskColEnabled")}</span>
               </div>
-              {tasks.map((task, i) => (
-                <button
-                  type="button"
-                  key={task.path}
-                  className={`grid w-full grid-cols-[1fr_300px_110px_100px] gap-3 px-4 py-2.5 text-left ${
-                    taskPicked?.path === task.path ? "bg-surface-raised" : "row-hover"
-                  } ${i > 0 ? "border-t border-border" : ""}`}
-                  onClick={() => {
-                    setTaskPicked(task);
-                    setTaskMsg(null);
-                  }}
-                  data-task-row=""
-                  data-picked={taskPicked?.path === task.path ? "1" : undefined}
-                >
-                  <span className="truncate text-footnote text-primary">{task.name}</span>
-                  <span className="break-all font-mono text-footnote text-secondary">
-                    {task.path}
-                  </span>
-                  <span className={`text-footnote ${stateClass(task.state)}`}>
-                    {t(`tools.taskState.${task.state}`)}
-                  </span>
-                  <span className="text-footnote text-secondary">
-                    {task.enabled ? t("tools.taskEnabled") : t("tools.taskDisabled")}
-                  </span>
-                </button>
-              ))}
+              <div className="write-pane-list" data-task-list="">
+                {tasks.map((task, i) => (
+                  <button
+                    type="button"
+                    key={task.path}
+                    className={`grid w-full grid-cols-[1fr_300px_110px_100px] gap-3 px-4 py-2.5 text-left ${
+                      taskPicked?.path === task.path ? "bg-surface-raised" : "row-hover"
+                    } ${i > 0 ? "border-t border-border" : ""}`}
+                    onClick={() => {
+                      setTaskPicked(task);
+                      setTaskMsg(null);
+                    }}
+                    data-task-row=""
+                    data-picked={taskPicked?.path === task.path ? "1" : undefined}
+                  >
+                    <span className="truncate text-footnote text-primary">{task.name}</span>
+                    <span className="break-all font-mono text-footnote text-secondary">
+                      {task.path}
+                    </span>
+                    <span className={`text-footnote ${stateClass(task.state)}`}>
+                      {t(`tools.taskState.${task.state}`)}
+                    </span>
+                    <span className="text-footnote text-secondary">
+                      {task.enabled ? t("tools.taskEnabled") : t("tools.taskDisabled")}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -1999,10 +2005,10 @@ export function Tools() {
 
   if (view === "power") {
     return (
-      <div>
+      <div className="write-shell">
         <PageHeader title={t("tools.powerSchemes")} subtitle={t("tools.powerSubtitle")} />
-        <div className="card">
-          <div className="mb-4 flex items-center justify-between">
+        <div className="card write-pane">
+          <div className="mb-4 flex shrink-0 items-center justify-between">
             <button className="btn btn-ghost" onClick={() => setView("grid")}>
               <ArrowLeft className="h-4 w-4" />
               {t("tools.powerBack")}
@@ -2024,10 +2030,10 @@ export function Tools() {
           ) : powerSchemes.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.powerEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
+            <div className="write-pane-body">
               {powerMsg && (
                 <div
-                  className={`mb-3 text-footnote ${powerMsg.ok ? "text-success" : "text-danger"}`}
+                  className={`text-footnote ${powerMsg.ok ? "text-success" : "text-danger"}`}
                   data-power-msg=""
                 >
                   {powerMsg.text}
@@ -2036,7 +2042,7 @@ export function Tools() {
 
               {powerPicked && (
                 <div
-                  className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
                   data-power-picked=""
                 >
                   <div className="min-w-0 flex-1">
@@ -2063,38 +2069,40 @@ export function Tools() {
               )}
 
               <div
-                className="grid grid-cols-[1fr_320px_110px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
+                className="write-pane-head grid shrink-0 grid-cols-[1fr_320px_110px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
                 data-power-head=""
               >
                 <span>{t("tools.powerColName")}</span>
                 <span>{t("tools.powerColGuid")}</span>
                 <span>{t("tools.powerColStatus")}</span>
               </div>
-              {powerSchemes.map((scheme, i) => (
-                <button
-                  type="button"
-                  key={scheme.guid}
-                  className={`grid w-full grid-cols-[1fr_320px_110px] gap-3 px-4 py-2.5 text-left ${
-                    powerPicked?.guid === scheme.guid ? "bg-surface-raised" : "row-hover"
-                  } ${i > 0 ? "border-t border-border" : ""}`}
-                  onClick={() => {
-                    setPowerPicked(scheme);
-                    setPowerMsg(null);
-                  }}
-                  data-power-row=""
-                  data-picked={powerPicked?.guid === scheme.guid ? "1" : undefined}
-                >
-                  <span className="truncate text-footnote text-primary">{scheme.name}</span>
-                  <span className="break-all font-mono text-footnote text-secondary">
-                    {scheme.guid}
-                  </span>
-                  <span
-                    className={`text-footnote ${scheme.active ? "text-success" : "text-tertiary"}`}
+              <div className="write-pane-list" data-power-list="">
+                {powerSchemes.map((scheme, i) => (
+                  <button
+                    type="button"
+                    key={scheme.guid}
+                    className={`grid w-full grid-cols-[1fr_320px_110px] gap-3 px-4 py-2.5 text-left ${
+                      powerPicked?.guid === scheme.guid ? "bg-surface-raised" : "row-hover"
+                    } ${i > 0 ? "border-t border-border" : ""}`}
+                    onClick={() => {
+                      setPowerPicked(scheme);
+                      setPowerMsg(null);
+                    }}
+                    data-power-row=""
+                    data-picked={powerPicked?.guid === scheme.guid ? "1" : undefined}
                   >
-                    {scheme.active ? t("tools.powerActive") : t("tools.powerInactive")}
-                  </span>
-                </button>
-              ))}
+                    <span className="truncate text-footnote text-primary">{scheme.name}</span>
+                    <span className="break-all font-mono text-footnote text-secondary">
+                      {scheme.guid}
+                    </span>
+                    <span
+                      className={`text-footnote ${scheme.active ? "text-success" : "text-tertiary"}`}
+                    >
+                      {scheme.active ? t("tools.powerActive") : t("tools.powerInactive")}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
