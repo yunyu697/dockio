@@ -109,6 +109,7 @@ fn main() {
             bridge::terminate_port_owner,
             bridge::terminate_process,
             bridge::activate_power_scheme,
+            bridge::set_service_state,
             bridge::set_scheduled_task_enabled,
             bridge::run_scheduled_task,
             bridge::query_network_adapters,

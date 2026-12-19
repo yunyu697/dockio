@@ -204,11 +204,45 @@ export interface ServiceInfo {
   /** boot | system | auto | demand | disabled | unknown */
   start_type: string;
   binary_path: string;
+  /** Stop is refused for these rows; the badge and the guard share one list. */
+  critical: boolean;
 }
 
 /** List registered Win32 services with state and config. Read-only. */
 export function queryServices(): Promise<ServiceInfo[]> {
   return invoke<ServiceInfo[]>("query_services");
+}
+
+/** What a service start / stop left behind, read back from the SCM. */
+export interface ServiceStateOutcome {
+  name: string;
+  display_name: string;
+  /** start | stop */
+  action: string;
+  state_before: string;
+  state_after: string;
+  /** True only when the re-read shows the state that was asked for. */
+  applied: boolean;
+  /** How long the backend waited for the transition, in milliseconds. */
+  waited_ms: number;
+}
+
+/**
+ * A refusal with a stable code, so the UI can say why in the reader's language:
+ * critical | disabled | denied | not_found | same_state | busy | failed.
+ * `detail` is Windows' own wording and may be empty.
+ */
+export interface ServiceFailure {
+  code: string;
+  detail: string;
+}
+
+/** Start (`running = true`) or stop one service by its internal name. */
+export function setServiceState(
+  name: string,
+  running: boolean,
+): Promise<ServiceStateOutcome> {
+  return invoke<ServiceStateOutcome>("set_service_state", { name, running });
 }
 
 export interface RuleConfig {

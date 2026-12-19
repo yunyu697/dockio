@@ -36,6 +36,7 @@ import {
   setStartupEnabled,
   queryProcesses,
   queryServices,
+  setServiceState,
   querySystemInfo,
   queryInstalledPrograms,
   probeNetworkPort,
@@ -323,6 +324,9 @@ export function Tools() {
   const [procPicked, setProcPicked] = useState<ProcessInfo | null>(null);
   const [procBusy, setProcBusy] = useState(false);
   const [procMsg, setProcMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [svcPicked, setSvcPicked] = useState<ServiceInfo | null>(null);
+  const [svcBusy, setSvcBusy] = useState(false);
+  const [svcMsg, setSvcMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [powerPicked, setPowerPicked] = useState<PowerScheme | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
   const [powerMsg, setPowerMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -418,13 +422,16 @@ export function Tools() {
     }
   }
 
-  async function loadServices() {
+  async function loadServices(): Promise<ServiceInfo[]> {
     setLoading(true);
     setError(null);
     try {
-      setServices(await queryServices());
+      const rows = await queryServices();
+      setServices(rows);
+      return rows;
     } catch (e) {
       setError(String(e));
+      return [];
     } finally {
       setLoading(false);
     }
@@ -699,8 +706,55 @@ export function Tools() {
     }
   }
 
-  async function activatePickedScheme() {
-    if (!powerPicked) return;
+  /** Refusal codes the backend can return, each with a sentence of its own.
+   *  Anything else falls back to the generic failure line plus Windows' words. */
+  const SVC_FAIL_CODES = ["critical", "disabled", "denied", "not_found", "same_state", "busy", "failed"] as const;
+
+  function svcFailureText(e: unknown): string {
+    const fail = e as { code?: unknown; detail?: unknown } | null;
+    const code = typeof fail?.code === "string" ? fail.code : "";
+    const detail = typeof fail?.detail === "string" ? fail.detail.trim() : "";
+    const known = (SVC_FAIL_CODES as readonly string[]).includes(code);
+    const base = t(known ? `tools.svcFail.${code}` : "tools.svcFail.failed");
+    return detail ? `${base}（${detail}）` : base;
+  }
+
+  async function setPickedServiceState(running: boolean) {
+    if (!svcPicked) return;
+    setSvcBusy(true);
+    setSvcMsg(null);
+    try {
+      const out = await setServiceState(svcPicked.name, running);
+      const label = out.display_name || out.name;
+      setSvcMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: t(running ? "tools.svcStarted" : "tools.svcStopped", {
+                name: label,
+                seconds: (out.waited_ms / 1000).toFixed(1),
+              }),
+            }
+          : {
+              ok: false,
+              text: t("tools.svcNotSettled", {
+                name: label,
+                state: t(`tools.svcState.${out.state_after}`),
+              }),
+            },
+      );
+      // Re-point the bar at the freshly read row, so the next click acts on the
+      // state the machine is actually in.
+      const list = await loadServices();
+      setSvcPicked(list.find((x) => x.name === out.name) ?? null);
+    } catch (e) {
+      setSvcMsg({ ok: false, text: t("tools.svcSetFailed", { reason: svcFailureText(e) }) });
+    } finally {
+      setSvcBusy(false);
+    }
+  }
+
+  async function activatePickedScheme() {    if (!powerPicked) return;
     setPowerBusy(true);
     setPowerMsg(null);
     try {
@@ -1513,11 +1567,79 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.svcEmpty")}</div>
           ) : (
             <div className="write-pane-body">
+              {svcMsg && (
+                <div
+                  className={`text-footnote ${svcMsg.ok ? "text-success" : "text-danger"}`}
+                  data-svc-msg=""
+                >
+                  {svcMsg.text}
+                </div>
+              )}
+
+              {svcPicked && (
+                <div
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  data-svc-picked=""
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-footnote text-primary">
+                      {t("tools.svcPicked", {
+                        name: svcPicked.display_name || svcPicked.name,
+                        state: t(`tools.svcState.${svcPicked.state}`),
+                      })}
+                    </div>
+                    <div className="text-footnote text-tertiary">
+                      {svcPicked.critical
+                        ? t("tools.svcCritical")
+                        : svcPicked.state === "running"
+                          ? t("tools.svcStopConsequence")
+                          : svcPicked.state === "stopped"
+                            ? svcPicked.start_type === "disabled"
+                              ? t("tools.svcDisabledConsequence")
+                              : t("tools.svcStartConsequence")
+                            : t("tools.svcPendingReason")}
+                    </div>
+                  </div>
+                  {!svcPicked.critical &&
+                    (svcPicked.state === "running" || svcPicked.state === "stopped") && (
+                      <ConfirmButton
+                        label={
+                          svcBusy
+                            ? t("tools.svcBusy")
+                            : svcPicked.state === "running"
+                              ? t("tools.svcStopAction")
+                              : t("tools.svcStartAction")
+                        }
+                        confirmLabel={
+                          svcPicked.state === "running"
+                            ? t("tools.svcConfirmStop")
+                            : t("tools.svcConfirmStart")
+                        }
+                        cancelLabel={t("tools.svcCancel")}
+                        onConfirm={() => void setPickedServiceState(svcPicked.state !== "running")}
+                        disabled={svcBusy}
+                      />
+                    )}
+                  <button className="btn btn-ghost" onClick={() => setSvcPicked(null)}>
+                    {t("tools.svcDeselect")}
+                  </button>
+                </div>
+              )}
+
               <div className="write-pane-list" data-svc-list="">
                 {services.map((svc) => (
-                  <div
+                  <button
+                    type="button"
                     key={svc.name}
-                    className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
+                      svcPicked?.name === svc.name ? "bg-surface-raised" : "row-hover"
+                    }`}
+                    onClick={() => {
+                      setSvcPicked(svc);
+                      setSvcMsg(null);
+                    }}
+                    data-svc-row=""
+                    data-picked={svcPicked?.name === svc.name ? "1" : undefined}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-body text-primary">
@@ -1535,7 +1657,12 @@ export function Tools() {
                     <span className="badge text-tertiary">
                       {t(`tools.svcStart.${svc.start_type}`)}
                     </span>
-                  </div>
+                    {svc.critical && (
+                      <span className="badge text-warning" data-svc-critical="">
+                        {t("tools.svcCriticalBadge")}
+                      </span>
+                    )}
+                  </button>
                 ))}
               </div>
             </div>

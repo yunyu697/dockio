@@ -54,10 +54,11 @@ pub struct InstallScope {
 /// async runtime's blocking thread pool. Tauri runs non-async commands on the
 /// main thread, so any heavy call there freezes the WebView and marks the
 /// window "Not Responding"; these commands are `async` and offloaded here.
-async fn run_blocking<T, F>(f: F) -> Result<T, String>
+async fn run_blocking<T, E, F>(f: F) -> Result<T, E>
 where
-    F: FnOnce() -> Result<T, String> + Send + 'static,
+    F: FnOnce() -> Result<T, E> + Send + 'static,
     T: Send + 'static,
+    E: Send + 'static + From<String>,
 {
     tauri::async_runtime::spawn_blocking(f)
         .await
@@ -339,6 +340,17 @@ pub async fn terminate_process(
 #[tauri::command]
 pub async fn activate_power_scheme(guid: String) -> Result<power_schemes::ActivateOutcome, String> {
     run_blocking(move || power_schemes::activate(&guid)).await
+}
+
+/// Start or stop one service, then report the state the SCM reads back. Refusals
+/// carry a code (`critical` / `disabled` / `denied` / `same_state` / …) so the UI
+/// can say why in the reader's language instead of shipping Chinese from Rust.
+#[tauri::command]
+pub async fn set_service_state(
+    name: String,
+    running: bool,
+) -> Result<service::ServiceStateOutcome, service::ServiceFailure> {
+    run_blocking(move || service::set_state(&name, running)).await
 }
 
 /// Enable or disable a scheduled task by its full registered path.
