@@ -164,11 +164,35 @@ export interface ProcessInfo {
   threads: number;
   /** Working set size in bytes; 0 when it could not be read. */
   memory_bytes: number;
+  /** False for OS-critical processes, which get no end button. */
+  terminable: boolean;
 }
 
 /** List all running processes, sorted by working-set size descending. */
 export function queryProcesses(): Promise<ProcessInfo[]> {
   return invoke<ProcessInfo[]>("query_processes");
+}
+
+/** What actually happened after asking Windows to end a process. */
+export interface ProcessTerminateOutcome {
+  pid: number;
+  process: string;
+  /** True only when the PID has left the process table again. */
+  gone: boolean;
+  /** How long the backend waited before deciding; 0 when it never appeared. */
+  waited_ms: number;
+}
+
+/**
+ * End a process picked from the list. `process` is checked against the live PID
+ * first, so a PID that has been reused since the row was drawn is refused
+ * instead of killing whatever took the slot.
+ */
+export function terminateProcess(
+  pid: number,
+  process: string,
+): Promise<ProcessTerminateOutcome> {
+  return invoke<ProcessTerminateOutcome>("terminate_process", { pid, process });
 }
 
 /** One registered Windows service, enumerated from the SCM (read-only). */
@@ -432,6 +456,36 @@ export function queryScheduledTasks(): Promise<ScheduledTask[]> {
   return invoke<ScheduledTask[]>("query_scheduled_tasks");
 }
 
+/** Enable/disable result, with the state read back from the Task Scheduler. */
+export interface ScheduledTaskStateOutcome {
+  path: string;
+  enabled_before: boolean;
+  enabled_after: boolean;
+  /** Disabled | Queued | Ready | Running, re-read after the write. */
+  state_after: string;
+  /** True only when the read-back matches the requested value. */
+  applied: boolean;
+}
+
+/** Start-now result, with the state read back from the Task Scheduler. */
+export interface ScheduledTaskRunOutcome {
+  path: string;
+  state_after: string;
+}
+
+/** Enable or disable one task by its full registered path. */
+export function setScheduledTaskEnabled(
+  path: string,
+  enabled: boolean,
+): Promise<ScheduledTaskStateOutcome> {
+  return invoke<ScheduledTaskStateOutcome>("set_scheduled_task_enabled", { path, enabled });
+}
+
+/** Ask the Task Scheduler to start one task now. */
+export function runScheduledTask(path: string): Promise<ScheduledTaskRunOutcome> {
+  return invoke<ScheduledTaskRunOutcome>("run_scheduled_task", { path });
+}
+
 /** One registered power plan (read-only). */
 export interface PowerScheme {
   guid: string;
@@ -442,6 +496,21 @@ export interface PowerScheme {
 /** List registered power plans and mark the active one. Read-only. */
 export function queryPowerSchemes(): Promise<PowerScheme[]> {
   return invoke<PowerScheme[]>("query_power_schemes");
+}
+
+/** Power-plan switch result, with the active plan read back from Windows. */
+export interface ActivatePowerOutcome {
+  guid: string;
+  name: string;
+  active_before: string;
+  active_after: string;
+  /** False when Windows kept another plan active (for example a locked policy). */
+  applied: boolean;
+}
+
+/** Make one registered power plan the active plan. */
+export function activatePowerScheme(guid: string): Promise<ActivatePowerOutcome> {
+  return invoke<ActivatePowerOutcome>("activate_power_scheme", { guid });
 }
 
 /** One registered user profile (read-only). */

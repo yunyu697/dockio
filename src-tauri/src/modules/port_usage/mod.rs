@@ -11,24 +11,19 @@
 //     holding this port", not a raw netstat dump.
 //   - Rows whose process cannot be named are kept with an empty name, so a
 //     protected or elevated owner still shows up instead of vanishing.
-//   - `terminate_owner` is the one write path here. It refuses PID 0, itself,
-//     the hard-coded OS-critical list, a PID whose name no longer matches what
-//     the user saw (PID reuse), and reports how many ports actually went away.
+//   - `terminate_owner` is the one write path here, and it delegates the whole
+//     decision (PID 0 / itself / OS-critical list / PID reuse) to
+//     `core::kill`, which the process list uses too. This module only adds the
+//     readback that belongs to it: how many endpoints actually went away.
 
 use serde::Serialize;
-use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-    TH32CS_SNAPPROCESS,
-};
-use windows::Win32::System::Threading::{
-    OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-};
 use std::collections::HashMap;
+
+use crate::core::kill;
 
 /// One TCP or UDP endpoint surfaced to the UI.
 #[derive(Debug, Clone, Serialize)]
@@ -100,33 +95,6 @@ pub(crate) fn state_name(state: u32) -> &'static str {
 /// table, so they are dropped here rather than in the view.
 pub(crate) fn is_displayable(state: u32) -> bool {
     !matches!(state, 1 | 11 | 12)
-}
-
-fn process_names() -> HashMap<u32, String> {
-    let mut map: HashMap<u32, String> = HashMap::new();
-    unsafe {
-        let snapshot = match CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
-            Ok(h) => h,
-            Err(_) => return map,
-        };
-        let mut entry = PROCESSENTRY32W::default();
-        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut next = Process32FirstW(snapshot, &mut entry);
-        while next.is_ok() {
-            let end = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            map.insert(
-                entry.th32ProcessID,
-                String::from_utf16_lossy(&entry.szExeFile[..end]),
-            );
-            next = Process32NextW(snapshot, &mut entry);
-        }
-        let _ = CloseHandle(snapshot);
-    }
-    map
 }
 
 /// Run one table query and hand back a byte buffer holding header + rows.
@@ -329,7 +297,7 @@ pub(crate) fn sort_entries(rows: &mut [PortEntry]) {
 
 /// Enumerate every displayed TCP and UDP endpoint with its owning process.
 pub fn query() -> Result<Vec<PortEntry>, String> {
-    let processes = process_names();
+    let processes = kill::process_names();
     let mut out: Vec<PortEntry> = Vec::new();
 
     collect_tcp(&fetch_table(true, AF_INET.0 as u32), "IPv4", &processes, &mut out);
@@ -337,36 +305,13 @@ pub fn query() -> Result<Vec<PortEntry>, String> {
     collect_udp(&fetch_table(false, AF_INET.0 as u32), "IPv4", &processes, &mut out);
     collect_udp6(&fetch_table(false, AF_INET6.0 as u32), &processes, &mut out);
 
-    let me = std::process::id();
     for row in &mut out {
-        row.terminable = row.pid != 0
-            && row.pid != me
-            && !row.process.is_empty()
-            && !PROTECTED.contains(&row.process.to_lowercase().as_str());
+        row.terminable = kill::is_terminable(row.pid, &row.process);
     }
 
     sort_entries(&mut out);
     Ok(out)
 }
-
-/// Names we refuse to touch even when the handle would open. Killing any of
-/// these takes down the session, the security subsystem, or (for `svchost.exe`)
-/// an unknown set of services whose ports the row cannot attribute — the UI has
-/// no way to say which service it would stop, so it offers no button.
-pub(crate) const PROTECTED: &[&str] = &[
-    "system",
-    "registry",
-    "idle",
-    "memory compression",
-    "secure system",
-    "smss.exe",
-    "csrss.exe",
-    "wininit.exe",
-    "winlogon.exe",
-    "services.exe",
-    "lsass.exe",
-    "svchost.exe",
-];
 
 /// What the caller got for its click: the process that ended and how many
 /// endpoints went with it.
@@ -382,73 +327,32 @@ pub struct TerminateOutcome {
     pub ports_after: usize,
 }
 
-fn win32_code(e: &windows::core::Error) -> u32 {
-    (e.code().0 as u32) & 0xFFFF
-}
-
 /// Terminate `pid`, but only if it still is `expected_process`.
 ///
-/// The name check is not decoration: between the table being read and the user
-/// confirming, the PID can be gone and reused by another image, and killing the
-/// newcomer by number alone would end the wrong program.
+/// Everything that decides *whether* to kill lives in `core::kill`; what is
+/// specific to this page is the receipt: endpoints owned before, endpoints
+/// still owned after. The kernel tears sockets down asynchronously, so the
+/// second read happens only after the process is confirmed gone.
 pub fn terminate_owner(pid: u32, expected_process: &str) -> Result<TerminateOutcome, String> {
-    if pid == 0 {
-        return Err("这一行没有归属进程（PID 0），没有可结束的对象".into());
-    }
-    if pid == std::process::id() {
-        return Err("不能结束 Dockio 自己".into());
-    }
-
-    let names = process_names();
-    let current = names.get(&pid).cloned().unwrap_or_default();
-    if current.is_empty() {
-        return Err(format!("PID {pid} 已经退出，端口可能已被释放"));
-    }
-    let wanted = expected_process.trim().to_lowercase();
-    if !wanted.is_empty() && current.to_lowercase() != wanted {
-        return Err(format!(
-            "PID {pid} 现在属于 {current}，不是 {wanted}（PID 已被别的进程复用，请刷新后再看）"
-        ));
-    }
-    if PROTECTED.contains(&current.to_lowercase().as_str()) {
-        return Err(format!(
-            "{current} 属于系统关键进程或服务宿主，不提供结束入口"
-        ));
-    }
+    let current = kill::guard(pid, expected_process)?;
 
     let ports_before = query()
         .map(|v| v.iter().filter(|r| r.pid == pid).count())
         .unwrap_or(0);
 
-    unsafe {
-        let handle = match OpenProcess(
-            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-            false,
-            pid,
-        ) {
-            Ok(h) => h,
-            Err(e) => {
-                let why = match win32_code(&e) {
-                    5 => "权限不足：该进程属于系统或另一个账号，需要以管理员身份运行 Dockio".to_string(),
-                    87 => "进程已经退出".to_string(),
-                    _ => format!("打不开 PID {pid}：{}", e.message()),
-                };
-                return Err(why);
-            }
-        };
+    kill::terminate(pid, &current)?;
 
-        let killed = TerminateProcess(handle, 1);
-        let _ = CloseHandle(handle);
-        if let Err(e) = killed {
-            return Err(format!(
-                "结束 {current}（PID {pid}）失败：{}",
-                e.message()
-            ));
-        }
+    // 3s is generous on purpose: a process with hundreds of sockets still
+    // finishes teardown well inside it, and the wait is bounded either way.
+    let (gone, _waited) = kill::wait_until_gone(pid, 3000, 50);
+    if !gone {
+        return Err(format!(
+            "{current}（PID {pid}）收到了结束请求，但 3 秒内仍在进程表里，请刷新后再看"
+        ));
     }
 
-    // The kernel tears the sockets down asynchronously; re-reading immediately
-    // would report "0 freed" for a kill that did work.
+    // The snapshot says the process is gone; give the table one more moment so
+    // sockets that are mid-teardown are not counted as still owned.
     std::thread::sleep(std::time::Duration::from_millis(300));
     let ports_after = query()
         .map(|v| v.iter().filter(|r| r.pid == pid).count())

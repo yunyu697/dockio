@@ -1,10 +1,14 @@
-// Running process enumeration (read-only).
+// Running process enumeration, plus the write path that ends one of them.
 //
-// Uses a Toolhelp32 snapshot to list every process, then best-effort opens each
-// handle with query-limited access to read its working-set size. A process that
+// Read side: a Toolhelp32 snapshot lists every process, then a best-effort
+// handle with query-limited access reads its working-set size. A process that
 // cannot be opened (protected / elevated / access denied) still appears with a
-// zero memory figure instead of being dropped. This module does not terminate
-// processes; that destructive action is intentionally out of scope here.
+// zero memory figure instead of being dropped.
+//
+// Write side: `terminate_process` delegates the whole decision to
+// `core::kill` — the same guard the port table uses — and adds the readback
+// that belongs here: whether the PID is really gone, and how long that took.
+// The receipt never claims success before the snapshot agrees.
 
 use serde::Serialize;
 use windows::Win32::Foundation::CloseHandle;
@@ -19,6 +23,8 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
+use crate::core::kill;
+
 /// One running process surfaced to the UI.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessInfo {
@@ -32,6 +38,21 @@ pub struct ProcessInfo {
     pub threads: u32,
     /// Working set size in bytes; 0 when it could not be read.
     pub memory_bytes: u64,
+    /// Whether the UI may offer an end button for this row. Decided once, here,
+    /// by `core::kill::is_terminable` — the frontend never keeps its own copy
+    /// of the protected list.
+    pub terminable: bool,
+}
+
+/// What the caller got for its click: which process ended and the proof.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessTerminateOutcome {
+    pub pid: u32,
+    pub process: String,
+    /// Whether the PID left the snapshot inside the wait budget.
+    pub gone: bool,
+    /// How long the wait actually took, in milliseconds.
+    pub waited_ms: u64,
 }
 
 fn read_wide(buf: &[u16]) -> String {
@@ -80,10 +101,11 @@ pub fn query() -> Result<Vec<ProcessInfo>, String> {
             let memory_bytes = working_set(entry.th32ProcessID);
             out.push(ProcessInfo {
                 pid: entry.th32ProcessID,
-                name,
                 parent_pid: entry.th32ParentProcessID,
                 threads: entry.cntThreads,
                 memory_bytes,
+                terminable: kill::is_terminable(entry.th32ProcessID, &name),
+                name,
             });
             next = Process32NextW(snapshot, &mut entry);
         }
@@ -92,4 +114,68 @@ pub fn query() -> Result<Vec<ProcessInfo>, String> {
 
     out.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
     Ok(out)
+}
+
+/// End `pid`, but only if it still is `expected_process`.
+///
+/// Guard order and refusals are `core::kill`'s (PID 0 / itself / OS-critical /
+/// PID reuse). What is added here is the receipt: the kill is only reported as
+/// done once the snapshot no longer lists the PID.
+pub fn terminate_process(pid: u32, expected_process: &str) -> Result<ProcessTerminateOutcome, String> {
+    let current = kill::guard(pid, expected_process)?;
+    kill::terminate(pid, &current)?;
+
+    // 3s covers a process with a slow exit; a refusal to exit (or a handle we
+    // cannot wait on) is reported as such instead of being papered over.
+    let (gone, waited_ms) = kill::wait_until_gone(pid, 3000, 50);
+
+    Ok(ProcessTerminateOutcome {
+        pid,
+        process: current,
+        gone,
+        waited_ms,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refusals_come_from_the_shared_guard() {
+        assert!(terminate_process(0, "").is_err());
+        assert!(terminate_process(std::process::id(), "dockio.exe").is_err());
+        // PID 4 is the System process on Windows; the guard refuses it by name.
+        assert!(terminate_process(4, "System").is_err());
+    }
+
+    #[test]
+    fn query_marks_system_rows_unterminable() {
+        let rows = query().expect("process snapshot");
+        assert!(!rows.is_empty());
+        for row in rows.iter().filter(|r| r.name.eq_ignore_ascii_case("svchost.exe")) {
+            assert!(!row.terminable, "svchost must never be offered an end button");
+        }
+        assert!(rows.iter().all(|r| r.pid != 0 || !r.terminable));
+    }
+
+    #[ignore]
+    #[test]
+    fn ends_a_spawned_child_and_reports_gone() {
+        use std::process::Command;
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 120"])
+            .spawn()
+            .expect("spawn child");
+        let pid = child.id();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+
+        let out = terminate_process(pid, "powershell.exe").expect("terminate");
+        println!(
+            "ended pid={} process={} gone={} waited={}ms",
+            out.pid, out.process, out.gone, out.waited_ms
+        );
+        assert!(out.gone);
+        assert!(child.try_wait().expect("wait").is_some());
+    }
 }

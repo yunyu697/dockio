@@ -324,6 +324,39 @@ pub async fn terminate_port_owner(
     run_blocking(move || port_usage::terminate_owner(pid, &process)).await
 }
 
+/// End a process picked from the process list. The name travels with the PID so
+/// the backend can refuse a PID that has been reused since the row was drawn.
+#[tauri::command]
+pub async fn terminate_process(
+    pid: u32,
+    process: String,
+) -> Result<processes::ProcessTerminateOutcome, String> {
+    run_blocking(move || processes::terminate_process(pid, &process)).await
+}
+
+/// Switch the active power plan and report which plan Windows says is active
+/// afterwards, so a policy-locked machine cannot look like a success.
+#[tauri::command]
+pub async fn activate_power_scheme(guid: String) -> Result<power_schemes::ActivateOutcome, String> {
+    run_blocking(move || power_schemes::activate(&guid)).await
+}
+
+/// Enable or disable a scheduled task by its full registered path.
+#[tauri::command]
+pub async fn set_scheduled_task_enabled(
+    path: String,
+    enabled: bool,
+) -> Result<scheduled_tasks::TaskStateOutcome, String> {
+    run_blocking(move || scheduled_tasks::set_enabled(&path, enabled).map_err(|e| e.to_string()))
+        .await
+}
+
+/// Ask the Task Scheduler to start a task immediately.
+#[tauri::command]
+pub async fn run_scheduled_task(path: String) -> Result<scheduled_tasks::TaskRunOutcome, String> {
+    run_blocking(move || scheduled_tasks::run_now(&path).map_err(|e| e.to_string())).await
+}
+
 /// List local network adapters with addresses, gateway and DNS. Read-only.
 #[tauri::command]
 pub async fn query_network_adapters() -> Result<Vec<AdapterInfo>, String> {

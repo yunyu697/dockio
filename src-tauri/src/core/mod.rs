@@ -1,4 +1,5 @@
 pub mod config;
+pub mod kill;
 pub mod metrics;
 pub mod rule_engine;
 pub mod scheduler;

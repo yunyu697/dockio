@@ -42,6 +42,10 @@ import {
   queryNetworkAdapters,
   queryPortUsage,
   terminatePortOwner,
+  terminateProcess,
+  activatePowerScheme,
+  setScheduledTaskEnabled,
+  runScheduledTask,
   queryDiskVolumes,
   queryEnvVars,
   queryFonts,
@@ -316,6 +320,15 @@ export function Tools() {
   const [portsPicked, setPortsPicked] = useState<PortEntry | null>(null);
   const [portsKillBusy, setPortsKillBusy] = useState(false);
   const [portsKillMsg, setPortsKillMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [procPicked, setProcPicked] = useState<ProcessInfo | null>(null);
+  const [procBusy, setProcBusy] = useState(false);
+  const [procMsg, setProcMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [powerPicked, setPowerPicked] = useState<PowerScheme | null>(null);
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [powerMsg, setPowerMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [taskPicked, setTaskPicked] = useState<ScheduledTask | null>(null);
+  const [taskBusy, setTaskBusy] = useState(false);
+  const [taskMsg, setTaskMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [menuEntries, setMenuEntries] = useState<ContextMenuEntry[]>([]);
   const [hashPath, setHashPath] = useState("");
   const [hashAlg, setHashAlg] = useState("sha256");
@@ -477,13 +490,16 @@ export function Tools() {
     }
   }
 
-  async function loadPowerSchemes() {
+  async function loadPowerSchemes(): Promise<PowerScheme[]> {
     setLoading(true);
     setError(null);
     try {
-      setPowerSchemes(await queryPowerSchemes());
+      const list = await queryPowerSchemes();
+      setPowerSchemes(list);
+      return list;
     } catch (e) {
       setError(String(e));
+      return [];
     } finally {
       setLoading(false);
     }
@@ -660,6 +676,95 @@ export function Tools() {
       setPortsKillMsg({ ok: false, text: t("tools.portsKillFailed", { reason: String(e) }) });
     } finally {
       setPortsKillBusy(false);
+    }
+  }
+
+  async function killPickedProcess() {
+    if (!procPicked) return;
+    setProcBusy(true);
+    setProcMsg(null);
+    try {
+      const out = await terminateProcess(procPicked.pid, procPicked.name);
+      setProcMsg(
+        out.gone
+          ? { ok: true, text: t("tools.procKilled", { process: out.process, pid: out.pid }) }
+          : { ok: false, text: t("tools.procKillLeft", { pid: out.pid }) },
+      );
+      setProcPicked(null);
+      await loadProcesses();
+    } catch (e) {
+      setProcMsg({ ok: false, text: t("tools.procKillFailed", { reason: String(e) }) });
+    } finally {
+      setProcBusy(false);
+    }
+  }
+
+  async function activatePickedScheme() {
+    if (!powerPicked) return;
+    setPowerBusy(true);
+    setPowerMsg(null);
+    try {
+      const out = await activatePowerScheme(powerPicked.guid);
+      setPowerMsg(
+        out.applied
+          ? { ok: true, text: t("tools.powerActivated", { name: out.name }) }
+          : { ok: false, text: t("tools.powerActivateNoChange") },
+      );
+      // The row on screen is the old snapshot: re-point it at the re-read one so
+      // the bar never offers to activate a plan that is already active.
+      const list = await loadPowerSchemes();
+      setPowerPicked(list.find((x) => x.guid === out.guid) ?? null);
+    } catch (e) {
+      setPowerMsg({ ok: false, text: t("tools.powerActivateFailed", { reason: String(e) }) });
+    } finally {
+      setPowerBusy(false);
+    }
+  }
+
+  async function setPickedTaskEnabled(enabled: boolean) {
+    if (!taskPicked) return;
+    setTaskBusy(true);
+    setTaskMsg(null);
+    try {
+      const out = await setScheduledTaskEnabled(taskPicked.path, enabled);
+      setTaskMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: enabled
+                ? t("tools.taskEnabledDone", { name: taskPicked.name })
+                : t("tools.taskDisabledDone", { name: taskPicked.name }),
+            }
+          : { ok: false, text: t("tools.taskFailed", { reason: t("tools.taskNotApplied") }) },
+      );
+      setTaskPicked(null);
+      await loadTasks();
+    } catch (e) {
+      setTaskMsg({ ok: false, text: t("tools.taskFailed", { reason: String(e) }) });
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  async function runPickedTask() {
+    if (!taskPicked) return;
+    setTaskBusy(true);
+    setTaskMsg(null);
+    try {
+      const out = await runScheduledTask(taskPicked.path);
+      setTaskMsg({
+        ok: true,
+        text: t("tools.taskRan", {
+          name: taskPicked.name,
+          state: t(`tools.taskState.${out.state_after}`),
+        }),
+      });
+      setTaskPicked(null);
+      await loadTasks();
+    } catch (e) {
+      setTaskMsg({ ok: false, text: t("tools.taskFailed", { reason: String(e) }) });
+    } finally {
+      setTaskBusy(false);
     }
   }
 
@@ -1316,10 +1421,63 @@ export function Tools() {
                 <div className="text-footnote text-tertiary">
                   {t("tools.processesCount", { count: processes.length })}
                 </div>
-                {processes.map((proc) => (
+                {procMsg && (
                   <div
+                    className={`text-footnote ${procMsg.ok ? "text-success" : "text-danger"}`}
+                    data-proc-msg=""
+                  >
+                    {procMsg.text}
+                  </div>
+                )}
+
+                {procPicked && (
+                  <div
+                    className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                    data-proc-picked=""
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-footnote text-primary">
+                        {t("tools.procPicked", {
+                          process: procPicked.name,
+                          pid: procPicked.pid,
+                        })}
+                      </div>
+                      <div className="text-footnote text-tertiary">
+                        {procPicked.pid === 0
+                          ? t("tools.procKillUnknown")
+                          : procPicked.terminable
+                            ? t("tools.procKillWarn")
+                            : t("tools.procKillBlocked")}
+                      </div>
+                    </div>
+                    {procPicked.pid !== 0 && procPicked.terminable && (
+                      <ConfirmButton
+                        label={procBusy ? t("tools.procKillBusy") : t("tools.procKill")}
+                        confirmLabel={t("tools.procConfirmKill")}
+                        cancelLabel={t("tools.procKillCancel")}
+                        onConfirm={() => void killPickedProcess()}
+                        disabled={procBusy}
+                      />
+                    )}
+                    <button className="btn btn-ghost" onClick={() => setProcPicked(null)}>
+                      {t("tools.procDeselect")}
+                    </button>
+                  </div>
+                )}
+
+                {processes.map((proc) => (
+                  <button
+                    type="button"
                     key={proc.pid}
-                    className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
+                      procPicked?.pid === proc.pid ? "bg-surface-raised" : "row-hover"
+                    }`}
+                    onClick={() => {
+                      setProcPicked(proc);
+                      setProcMsg(null);
+                    }}
+                    data-proc-row=""
+                    data-picked={procPicked?.pid === proc.pid ? "1" : undefined}
                   >
                     <div className="icon-chip text-secondary">
                       <Activity className="h-4 w-4" />
@@ -1335,7 +1493,7 @@ export function Tools() {
                     <span className="font-mono text-footnote text-secondary">
                       {formatBytes(proc.memory_bytes)}
                     </span>
-                  </div>
+                  </button>
                 ))}
               </div>
             )
@@ -1742,18 +1900,83 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.tasksEmpty")}</div>
           ) : (
             <div className="flex flex-col">
-              <div className="grid grid-cols-[1fr_300px_110px_100px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+              {taskMsg && (
+                <div
+                  className={`mb-3 text-footnote ${taskMsg.ok ? "text-success" : "text-danger"}`}
+                  data-task-msg=""
+                >
+                  {taskMsg.text}
+                </div>
+              )}
+
+              {taskPicked && (
+                <div
+                  className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  data-task-picked=""
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-footnote text-primary">
+                      {t("tools.taskPicked", { name: taskPicked.name })}
+                    </div>
+                    <div className="text-footnote text-tertiary">
+                      {taskPicked.enabled ? t("tools.taskDisableWarn") : t("tools.taskEnableWarn")}
+                    </div>
+                  </div>
+                  <ConfirmButton
+                    label={
+                      taskBusy
+                        ? t("tools.taskBusy")
+                        : taskPicked.enabled
+                          ? t("tools.taskDisable")
+                          : t("tools.taskEnable")
+                    }
+                    confirmLabel={
+                      taskPicked.enabled
+                        ? t("tools.taskConfirmDisable")
+                        : t("tools.taskConfirmEnable")
+                    }
+                    cancelLabel={t("tools.taskCancel")}
+                    onConfirm={() => void setPickedTaskEnabled(!taskPicked.enabled)}
+                    disabled={taskBusy}
+                  />
+                  {taskPicked.enabled && (
+                    <ConfirmButton
+                      label={t("tools.taskRun")}
+                      confirmLabel={t("tools.taskConfirmRun")}
+                      cancelLabel={t("tools.taskCancel")}
+                      onConfirm={() => void runPickedTask()}
+                      disabled={taskBusy}
+                      className="btn-secondary"
+                    />
+                  )}
+                  <button className="btn btn-ghost" onClick={() => setTaskPicked(null)}>
+                    {t("tools.taskDeselect")}
+                  </button>
+                </div>
+              )}
+
+              <div
+                className="grid grid-cols-[1fr_300px_110px_100px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
+                data-task-head=""
+              >
                 <span>{t("tools.taskColName")}</span>
                 <span>{t("tools.taskColPath")}</span>
                 <span>{t("tools.taskColState")}</span>
                 <span>{t("tools.taskColEnabled")}</span>
               </div>
               {tasks.map((task, i) => (
-                <div
+                <button
+                  type="button"
                   key={task.path}
-                  className={`grid grid-cols-[1fr_300px_110px_100px] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className={`grid w-full grid-cols-[1fr_300px_110px_100px] gap-3 px-4 py-2.5 text-left ${
+                    taskPicked?.path === task.path ? "bg-surface-raised" : "row-hover"
+                  } ${i > 0 ? "border-t border-border" : ""}`}
+                  onClick={() => {
+                    setTaskPicked(task);
+                    setTaskMsg(null);
+                  }}
+                  data-task-row=""
+                  data-picked={taskPicked?.path === task.path ? "1" : undefined}
                 >
                   <span className="truncate text-footnote text-primary">{task.name}</span>
                   <span className="break-all font-mono text-footnote text-secondary">
@@ -1765,7 +1988,7 @@ export function Tools() {
                   <span className="text-footnote text-secondary">
                     {task.enabled ? t("tools.taskEnabled") : t("tools.taskDisabled")}
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -1802,17 +2025,64 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.powerEmpty")}</div>
           ) : (
             <div className="flex flex-col">
-              <div className="grid grid-cols-[1fr_320px_110px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+              {powerMsg && (
+                <div
+                  className={`mb-3 text-footnote ${powerMsg.ok ? "text-success" : "text-danger"}`}
+                  data-power-msg=""
+                >
+                  {powerMsg.text}
+                </div>
+              )}
+
+              {powerPicked && (
+                <div
+                  className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  data-power-picked=""
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-footnote text-primary">
+                      {t("tools.powerPicked", { name: powerPicked.name })}
+                    </div>
+                    <div className="text-footnote text-tertiary">
+                      {powerPicked.active ? t("tools.powerAlreadyActive") : t("tools.powerActivateWarn")}
+                    </div>
+                  </div>
+                  {!powerPicked.active && (
+                    <ConfirmButton
+                      label={powerBusy ? t("tools.powerBusy") : t("tools.powerActivate")}
+                      confirmLabel={t("tools.powerConfirmActivate")}
+                      cancelLabel={t("tools.powerActivateCancel")}
+                      onConfirm={() => void activatePickedScheme()}
+                      disabled={powerBusy}
+                    />
+                  )}
+                  <button className="btn btn-ghost" onClick={() => setPowerPicked(null)}>
+                    {t("tools.powerDeselect")}
+                  </button>
+                </div>
+              )}
+
+              <div
+                className="grid grid-cols-[1fr_320px_110px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
+                data-power-head=""
+              >
                 <span>{t("tools.powerColName")}</span>
                 <span>{t("tools.powerColGuid")}</span>
                 <span>{t("tools.powerColStatus")}</span>
               </div>
               {powerSchemes.map((scheme, i) => (
-                <div
+                <button
+                  type="button"
                   key={scheme.guid}
-                  className={`grid grid-cols-[1fr_320px_110px] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className={`grid w-full grid-cols-[1fr_320px_110px] gap-3 px-4 py-2.5 text-left ${
+                    powerPicked?.guid === scheme.guid ? "bg-surface-raised" : "row-hover"
+                  } ${i > 0 ? "border-t border-border" : ""}`}
+                  onClick={() => {
+                    setPowerPicked(scheme);
+                    setPowerMsg(null);
+                  }}
+                  data-power-row=""
+                  data-picked={powerPicked?.guid === scheme.guid ? "1" : undefined}
                 >
                   <span className="truncate text-footnote text-primary">{scheme.name}</span>
                   <span className="break-all font-mono text-footnote text-secondary">
@@ -1823,7 +2093,7 @@ export function Tools() {
                   >
                     {scheme.active ? t("tools.powerActive") : t("tools.powerInactive")}
                   </span>
-                </div>
+                </button>
               ))}
             </div>
           )}
