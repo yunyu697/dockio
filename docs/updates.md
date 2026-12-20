@@ -84,6 +84,6 @@ pwsh -NoProfile -File scripts/publish.ps1
 ## 7. 已知代价 / Known Costs
 
 - GitHub Release 在国内访问不稳，失败时设置页只报错不重试；换源需同时改 `DEFAULT_BASE` 与清单里的 `url`。
-- 没有增量更新，每次都是整包（约 1.8 MB）。
+- 没有增量更新，每次都是整包（Alpha9 实测 2.56 MB；Alpha7 的 1.86 MB 进不到更新器，updater 带入 reqwest/rustls 后涨了约 700 KB）。
 - 通道切换不回滚；要降版本只能手装。
 - 预发布计数上限 9（`docs/versioning.md` §2）：`Alpha10` 在 semver 里会排到 `Alpha9` 前面，更新器就再也判不出新版本。

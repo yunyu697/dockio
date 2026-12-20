@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -23,7 +24,15 @@ from pathlib import Path
 from version import Version, VersionError, parse
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLE_DIR = ROOT / "src-tauri" / "target" / "release" / "bundle"
+
+
+def resolve_bundle_dir() -> Path:
+    """跟 `CARGO_TARGET_DIR` 走：本机把 target 挪到 D 盘时别再指向仓库内的空目录。"""
+    target = os.environ.get("CARGO_TARGET_DIR")
+    base = Path(target).expanduser() if target else ROOT / "src-tauri" / "target"
+    return base / "release" / "bundle"
+
+
 DEFAULT_KEEP = 2
 INSTALLER_SUFFIXES = {".msi", ".exe"}
 
@@ -64,9 +73,11 @@ def collect(bundle_dir: Path) -> tuple[list[Bundle], list[Path]]:
 
 
 def cleanup(
-    bundle_dir: Path = BUNDLE_DIR, keep: int = DEFAULT_KEEP, dry_run: bool = False
+    bundle_dir: Path | None = None, keep: int = DEFAULT_KEEP, dry_run: bool = False
 ) -> tuple[list[Path], list[Path]]:
     """保留最新 ``keep`` 个版本。返回 (保留的文件, 已删除的文件)。"""
+    if bundle_dir is None:
+        bundle_dir = resolve_bundle_dir()
     bundles, _unknown = collect(bundle_dir)
 
     by_version: dict[str, list[Bundle]] = {}
@@ -98,11 +109,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="只列出将删除的文件")
     args = ap.parse_args(argv)
 
-    if not BUNDLE_DIR.exists():
-        print("bundle 目录不存在，无需清理。")
+    target = resolve_bundle_dir()
+    if not target.exists():
+        print(f"bundle 目录不存在，无需清理：{target}")
         return 0
 
-    kept, deleted = cleanup(BUNDLE_DIR, args.keep, args.dry_run)
+    kept, deleted = cleanup(target, args.keep, args.dry_run)
 
     action = "将删除" if args.dry_run else "已永久删除"
     for path in deleted:
