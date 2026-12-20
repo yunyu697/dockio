@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/stores/app.store";
 import { useEventsStore } from "@/stores/events.store";
 import { TOOLS, type ToolDetailView } from "@/lib/toolsCatalog";
+import { dragRegionHandlers } from "@/lib/dragRegion";
+import { WindowControls } from "./WindowControls";
 import { formatBytes } from "@/bridge/tauri";
 
 interface PageEntry {
@@ -126,9 +128,13 @@ export function TopBar() {
   };
 
   return (
-    <header className="relative z-30 flex h-14 items-center gap-2 border-b border-border px-6">
+    <header
+      className="relative z-30 flex h-14 shrink-0 select-none items-center gap-1 border-b border-border pl-5"
+      {...dragRegionHandlers()}
+      data-titlebar=""
+    >
       <div className="flex flex-1" />
-      <div ref={searchRef} className="relative w-72">
+      <div ref={searchRef} className="relative w-72" data-no-drag>
           <div className="search-pill">
             <Search className="h-4 w-4 shrink-0 text-tertiary" />
             <input
@@ -187,11 +193,12 @@ export function TopBar() {
         onClick={cycleTheme}
         title={t("settings.theme")}
         aria-label={t("settings.theme")}
+        data-no-drag
       >
         <ThemeIcon className="h-[18px] w-[18px]" />
       </button>
 
-      <div ref={bellRef} className="relative">
+      <div ref={bellRef} className="relative mr-2" data-no-drag>
         <button
           className="flex h-9 w-9 items-center justify-center rounded-pill text-secondary transition-colors hover:bg-surface-hover hover:text-primary"
           title={t("common.notifications")}
@@ -243,6 +250,8 @@ export function TopBar() {
           </div>
         )}
       </div>
+
+      <WindowControls />
     </header>
   );
 }

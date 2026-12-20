@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- C 负形 D：实底板上镂空一个粗 D，单字标，任何尺寸都不失真。 -->
+  <rect width="100" height="100" rx="23" fill="#2F5BD4"/>
+  <path fill="#FFFFFF" fill-rule="evenodd" transform="translate(-2 0)" d="M31 22h15c18 0 29.5 11.6 29.5 28S64 78 46 78H31Zm12.5 12.5h2.5c10.5 0 17 6 17 15.5s-6.5 15.5-17 15.5h-2.5Z"/>
+</svg>

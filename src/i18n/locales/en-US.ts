@@ -886,4 +886,10 @@ export const enUS: Messages = {
     notifMore: "See all on the dashboard",
     notifications: "Notifications",
   },
+  win: {
+    minimize: "Minimize",
+    maximize: "Maximize",
+    restore: "Restore down",
+    close: "Close",
+  },
 };

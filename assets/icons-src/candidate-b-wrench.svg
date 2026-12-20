@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- B 扳手：封闭环 + 斜柄，环口沿柄轴方向用底色切开。 -->
+  <rect width="100" height="100" rx="23" fill="#123B3A"/>
+  <path d="M36 72 L56 46" fill="none" stroke="#F2F6F5" stroke-width="13" stroke-linecap="round"/>
+  <circle cx="62" cy="36" r="10.5" fill="none" stroke="#F2F6F5" stroke-width="10.5"/>
+  <rect x="62" y="29.5" width="26" height="13" fill="#123B3A" transform="rotate(-45 62 36)"/>
+</svg>

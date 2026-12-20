@@ -876,6 +876,12 @@ export const zhCN = {
     notifMore: "在仪表盘查看全部",
     notifications: "通知",
   },
+  win: {
+    minimize: "最小化",
+    maximize: "最大化",
+    restore: "向下还原",
+    close: "关闭",
+  },
 };
 
 export type Messages = typeof zhCN;

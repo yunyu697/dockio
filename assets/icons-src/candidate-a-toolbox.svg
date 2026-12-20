@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- A 琥珀工具箱：提手 / 盖 / 箱 / 两个锁扣，四层信息依次退化也不会糊成方块。 -->
+  <rect width="100" height="100" rx="23" fill="#1F2124"/>
+  <path d="M42 30v-4a8 8 0 0 1 16 0v4" fill="none" stroke="#E8B44A" stroke-width="6.5" stroke-linecap="round"/>
+  <rect x="22" y="26" width="56" height="12" rx="3.5" fill="#E8B44A"/>
+  <rect x="22" y="40" width="56" height="38" rx="4.5" fill="#E8B44A"/>
+  <rect x="35" y="36" width="5.5" height="7" rx="1.5" fill="#1F2124"/>
+  <rect x="59.5" y="36" width="5.5" height="7" rx="1.5" fill="#1F2124"/>
+</svg>

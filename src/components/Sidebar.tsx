@@ -8,6 +8,8 @@ import {
   Settings,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { dragRegionHandlers } from "@/lib/dragRegion";
+import { AppMark } from "./AppMark";
 
 const items = [
   { to: "/", icon: LayoutDashboard, key: "dashboard" },
@@ -23,10 +25,16 @@ export function Sidebar() {
 
   return (
     <aside
-      className="flex h-full w-[248px] shrink-0 flex-col border-r border-border px-3 pb-3 pt-4"
+      className="flex h-full w-[248px] shrink-0 flex-col border-r border-border px-3 pb-3"
       style={{ background: "var(--color-sidebar)" }}
     >
-      <div className="mb-5 flex items-center px-2.5">
+      {/* 无边框窗口之后，这一块就是窗口的左上角：品牌位同时充当拖动区。 */}
+      <div
+        className="mb-5 flex h-14 select-none items-center gap-2.5 px-2.5"
+        {...dragRegionHandlers()}
+        data-titlebar-brand=""
+      >
+        <AppMark size={22} />
         <div className="leading-tight">
           <div className="text-[17px] font-semibold tracking-tight text-primary">Dockio</div>
           <div className="mt-0.5 text-caption text-tertiary">{t("app.tagline")}</div>
