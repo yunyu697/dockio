@@ -114,6 +114,8 @@ export const enUS: Messages = {
     ruleDisk: "Disk Water-level Alert",
     autoUnsupported:
       "This target only supports threshold alerts; it has no background action",
+    autoBinWarning:
+      "Hitting the threshold permanently empties the recycle bin at once — no confirmation, no undo",
     deleteConfirm: "Delete",
     edit: "Edit",
     delete: "Delete",

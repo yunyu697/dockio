@@ -283,6 +283,11 @@ export function Rules() {
           {t("rules.autoUnsupported")}
         </p>
       )}
+      {d.action === "auto_execute" && d.target === "recycle_bin" && (
+        <p className="w-full text-caption text-warning">
+          {t("rules.autoBinWarning")}
+        </p>
+      )}
     </div>
     );
   };

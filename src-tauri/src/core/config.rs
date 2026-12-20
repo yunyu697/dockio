@@ -39,17 +39,21 @@ impl Default for AppSettings {
             blocked_namespace: Vec::new(),
             update_channel: String::new(),
             rules: vec![
+                // 默认一律 **不启用**、也不自动执行：装完就删用户数据不是「默认」，
+                // 是事故。真机 2026-12-21 就是因为这三条默认 enabled + auto_execute，
+                // 后台每轮命中就拿 1–2 个核去清回收站（E: 16.9 万项，单卷一次 164 s），
+                // 用户从来没同意过。
                 RuleConfig {
                     id: "rule-bin".into(),
-                    enabled: true,
+                    enabled: false,
                     target: "recycle_bin".into(),
                     threshold_bytes: Some(2 * GB),
                     schedule: None,
-                    action: "auto_execute".into(),
+                    action: "notify_only".into(),
                 },
                 RuleConfig {
                     id: "rule-index".into(),
-                    enabled: true,
+                    enabled: false,
                     target: "search_index".into(),
                     threshold_bytes: Some(5 * GB),
                     schedule: None,
@@ -57,11 +61,11 @@ impl Default for AppSettings {
                 },
                 RuleConfig {
                     id: "rule-thumb".into(),
-                    enabled: true,
+                    enabled: false,
                     target: "thumbnail_cache".into(),
                     threshold_bytes: Some(300 * MB),
                     schedule: None,
-                    action: "auto_execute".into(),
+                    action: "notify_only".into(),
                 },
             ],
         }

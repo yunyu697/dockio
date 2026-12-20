@@ -1,0 +1,82 @@
+# Alpha9 审计：隐藏启动烧核 = 默认规则在后台清回收站
+
+日期：2026-12-21
+机器：MS-7B18（env `client:582478:3714586144412317`）
+被测物：`D:\cargo-target\dockio\release\dockio.exe`（1.0.9-Alpha8 与 Alpha9 前后对照）
+
+## 1. 现象
+
+`dockio.exe --autostart`（无窗口）常驻吃 1.5–2 核：
+
+| 时刻 | 累计 CPU | 备注 |
+| --- | --- | --- |
+| 30 s | 23 s | 隐藏启动后立刻开始 |
+| 60 s | 50 s | 线性增长，不回落 |
+| 8.7 min | 702 s | 前一轮观测 |
+
+`C:\Program Files\Dockio\dockio.exe`（1.0.6-Alpha6）同样烧 → 不是 Alpha8 引入。
+
+## 2. 排除过程（都有量化的否定证据）
+
+| 假设 | 测法 | 结果 |
+| --- | --- | --- |
+| 采集函数本身烧 | `sched.log` 五步计时 | `system 0ms / recycle_bin 0ms / search_index 4ms / thumbnail_cache 14ms / temp_files 0ms` |
+| 循环在空转重复采集 | 15 s 内新增日志行数 | 0 行（循环确实在睡） |
+| 单个采集步骤留下转圈线程 | `DOCKIO_PROBE_STEP=<step>` 只跑一步 + 量 CPU | system / search_index / thumbnail_cache / temp_files / blocklist / persist 全部 0 s |
+| tokio 定时器任务本身烧 | `DOCKIO_SCHEDULER_IDLE=1`（只留 `tick`） | 20 s 内 0 s |
+| 复刻一整遍采集 | `DOCKIO_PROBE_STEP=async`（spawn_blocking 全流程） | 0 s |
+| 慢卷回收站扫描 | 快照 `recycle-bin.json` 改动时间 | 启动前后完全未变，命中缓存、零重扫 |
+
+以上全是否定，但「调度器一开就烧」稳定复现 → 说明烧在**采集之后、`pass-total` 之前**。
+
+## 3. 定位
+
+把调度器改成独立线程（去掉 async 之后日志能按语句落地），`sched.log` 停在：
+
+```
+thread-up 0ms / system 0ms / recycle_bin 0ms / search_index 7ms
+thumbnail_cache 16ms / temp_files 0ms / pass-total 35ms
+```
+
+Alpha8 版本停在 `persist` 之后、`rules-done` 之前，中间只有规则循环。查 `%APPDATA%\com.dockio.desktop\settings.json`：
+
+```
+rules = [
+  {id: rule-bin,   enabled: true, target: recycle_bin,     action: auto_execute, threshold: 2147483648},
+  {id: rule-index, enabled: true, target: search_index,    action: notify_only,  threshold: 5368709120},
+  {id: rule-thumb, enabled: true, target: thumbnail_cache, action: auto_execute, threshold: 314572800},
+]
+```
+
+回收站合计 5.27 GB > 2 GB → `rule-bin` 首轮即触发 → `handle_fire` → `execute_action` → `recycle_bin::empty()`。
+该动作要过 SHEmptyRecycleBin / 逐卷枚举，E: 单卷 169,022 项、`SHQueryRecycleBin('E:\')` 实测 **164 s**，整个动作把调度线程占住并吃满一个核。async 版本把这一刀扔在 `spawn_blocking` 上，所以 `pass-end` 能打出来、线程还在跑——这就是「日志正常、CPU 照烧」的原因。
+
+## 4. 修法
+
+1. `AppSettings::default()` 三条规则全部 `enabled: false` + `action: "notify_only"`。默认配置不该删用户数据。
+2. `settings::load_settings` 按**内容指纹**识别旧默认（三条全开 且 回收站/缩略图是 auto_execute），原地降级并回写；用户自己开过的规则不是这个指纹，不会被误关。回写走独立的 `write_settings`，不掺 `elevation_chosen` 副作用。
+3. 调度器从 `tauri::async_runtime::spawn` + `tokio::time::interval` 改为具名线程 `dockio-scheduler` + `thread::sleep`，并删掉三次 `spawn_blocking` 往返；`handle_fire` 随之改同步。
+4. 规则页在「回收站 + 自动执行」组合下标红，写明「命中即永久清空、无二次确认」。
+5. 保留 `logs\sched.log` 每轮一行 `pass-total`，下次再问「它在干什么」有据可查。
+
+## 5. 验收（Alpha9 / Alpha10，`--autostart`）
+
+| 项 | 结果 |
+| --- | --- |
+| 隐藏启动 20 s CPU | **+0 s**（修前同口径 +23 s / 30 s） |
+| 隐藏启动 4.5 分钟浸泡 | 每 45 s 采样一次，六次累计 CPU 全部 **0 s**，线程数 28–31 稳定 |
+| 一整遍采集 | 25–35 ms（`pass-total`） |
+| 循环节奏 | `DOCKIO_POLL_SECS=15` 下 15 s 一轮稳定推进，两轮全绿 |
+| 老配置迁移 | 启动后 `rule-bin` 变 `enabled=False action=notify_only` |
+| 单测 | `cargo test --offline` 80 passed / 0 failed / 13 ignored |
+| 前端类型 | `npx tsc --noEmit` 无输出 |
+| 已消失盘符 | `prune_absent` 生效，快照里的 X:/Y:/Z: 残条被清掉 |
+
+## 5.1 诊断遗留（据实记录）
+
+定位过程中有两次「关掉调度器仍烧 19–38 s / 20–40 s」的读数，与最终 4.5 分钟 0 s 的结论冲突，未能复现也无法解释（同一二进制、同一份已迁移设置）。当时的进程级按线程采样在 6 s 与 10 s 窗口内所有线程增量均为 0.00 s，即那两次读数本身就取不到对应的线程占用。后续如果再次出现，先看 `sched.log` 的 `tid:` 三行，再用按线程的 `GetThreadTimes` 采样定位，不要先怀疑采集函数。
+
+## 6. 未做 / 待定
+
+- 已装机器上被旧规则清空过的回收站无法恢复，本轮不做追补。
+- `DOCKIO_POLL_SECS` / `DOCKIO_DISABLE_SCHEDULER` 两个环境变量保留为诊断入口，发布版可用。

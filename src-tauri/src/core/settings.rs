@@ -2,7 +2,7 @@
 // tauri-plugin-store JSON file. A missing or corrupt record falls back to the
 // built-in defaults instead of failing startup.
 
-use crate::core::config::AppSettings;
+use crate::core::config::{AppSettings, RuleConfig};
 use serde_json::Value;
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
@@ -64,11 +64,44 @@ pub fn load_settings(app: &AppHandle) -> AppSettings {
     let Ok(store) = app.store(STORE_PATH) else {
         return apply_install_defaults(AppSettings::default());
     };
-    let settings = match store.get(SETTINGS_KEY) {
+    let loaded = match store.get(SETTINGS_KEY) {
         Some(value) => serde_json::from_value::<AppSettings>(value.clone()).unwrap_or_default(),
         None => AppSettings::default(),
     };
+    // 老版本把三条规则以 enabled + auto_execute 写进了 store。用户从没点过任何
+    // 开关，升级后却会继续删他的回收站和缩略图缓存，所以这里按内容识别一次旧默认，
+    // 原地降级成「不启用 + 只提醒」并回写。识别按内容而不是版本号，前端把设置整块
+    // 回传时也不会把已经降级过的配置再当成旧默认。
+    let mut settings = loaded;
+    if is_legacy_auto_rules(&settings.rules) {
+        for rule in &mut settings.rules {
+            rule.enabled = false;
+            rule.action = "notify_only".into();
+        }
+        let _ = write_settings(app, &settings);
+    }
     apply_install_defaults(settings)
+}
+
+/// 旧默认规则的指纹：三条全开，其中回收站与缩略图缓存是 `auto_execute`。
+fn is_legacy_auto_rules(rules: &[RuleConfig]) -> bool {
+    rules.len() == 3
+        && rules.iter().all(|r| r.enabled)
+        && rules
+            .iter()
+            .any(|r| r.id == "rule-bin" && r.action == "auto_execute")
+        && rules
+            .iter()
+            .any(|r| r.id == "rule-thumb" && r.action == "auto_execute")
+        && rules.iter().any(|r| r.id == "rule-index")
+}
+
+/// 原样写回设置，不掺任何「这算不算用户明确选择」的副作用。
+fn write_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String> {
+    let store = app.store(STORE_PATH).map_err(|e| e.to_string())?;
+    let value: Value = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+    store.set(SETTINGS_KEY, value);
+    store.save().map_err(|e| e.to_string())
 }
 
 /// Write settings to the store and flush to disk.
@@ -76,10 +109,7 @@ pub fn save_settings(app: &AppHandle, mut settings: AppSettings) -> Result<(), S
     // Any persisted settings write counts as an explicit elevation choice, so
     // the install-scope default no longer overrides it on later launches.
     settings.elevation_chosen = true;
-    let store = app.store(STORE_PATH).map_err(|e| e.to_string())?;
-    let value: Value = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
-    store.set(SETTINGS_KEY, value);
-    store.save().map_err(|e| e.to_string())
+    write_settings(app, &settings)
 }
 
 #[cfg(test)]
@@ -93,6 +123,42 @@ mod tests {
         let back: AppSettings = serde_json::from_value(value).expect("deserialize");
         assert_eq!(back.rules.len(), original.rules.len());
         assert_eq!(back.rules[0].target, original.rules[0].target);
+    }
+
+    #[test]
+    fn default_rules_never_auto_delete() {
+        let settings = AppSettings::default();
+        assert!(!settings.rules.is_empty());
+        for rule in &settings.rules {
+            assert!(!rule.enabled, "{} 默认不能是启用态", rule.id);
+            assert_eq!(rule.action, "notify_only", "{} 默认不能自动执行", rule.id);
+        }
+    }
+
+    #[test]
+    fn legacy_auto_rules_are_detected_and_downgraded() {
+        let mut legacy = AppSettings::default().rules.clone();
+        for rule in &mut legacy {
+            rule.enabled = true;
+        }
+        legacy[0].action = "auto_execute".into();
+        legacy[2].action = "auto_execute".into();
+        assert!(is_legacy_auto_rules(&legacy));
+
+        for rule in &mut legacy {
+            rule.enabled = false;
+            rule.action = "notify_only".into();
+        }
+        // 降级一次之后就不再是旧默认，重复加载不会反复触发。
+        assert!(!is_legacy_auto_rules(&legacy));
+    }
+
+    #[test]
+    fn user_enabled_rule_is_not_treated_as_legacy() {
+        // 用户自己只开了一条：不是旧默认指纹，不能被动关掉。
+        let mut own = AppSettings::default().rules.clone();
+        own[1].enabled = true;
+        assert!(!is_legacy_auto_rules(&own));
     }
 
     #[test]

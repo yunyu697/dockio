@@ -20,18 +20,6 @@ use crate::modules::{
     namespace_icons, recycle_bin, search_index, system, temp_files, thumbnail_cache,
 };
 
-/// Offload a blocking closure onto the runtime's blocking thread pool.
-/// Join failures fall back to the supplied default instead of panicking.
-async fn run_blocking<T, F>(f: F, fallback: T) -> T
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .unwrap_or(fallback)
-}
-
 const POLL_INTERVAL_SECS: u64 = 300;
 /// Delay before the first collection pass, so the UI finishes booting and
 /// does not contend with the scheduler for COM / file handles on startup.
@@ -72,6 +60,34 @@ fn metric_for(metrics: &Metrics, target: &str) -> i64 {
     }
 }
 
+/// 每一步的耗时写一行到 `logs\sched.log`。真机上出现「隐藏启动后常驻烧两核、
+/// 日志一个字没有」的情况，没有分步计时就只能靠猜。`DOCKIO_DISABLE_SCHEDULER=1`
+/// 可以在定位时整段关掉后台采集（发布版也能用）。
+pub(crate) fn trace_step(step: &str, elapsed: std::time::Duration) {
+    use std::io::Write;
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };    let dir = std::path::PathBuf::from(local)
+        .join("com.dockio.desktop")
+        .join("logs");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("sched.log"))
+    {
+        let _ = writeln!(file, "{step}\t{}ms", elapsed.as_millis());
+    }
+}
+
+/// 当前线程的 OS 线程号写一行，用来跟外部按线程量的 CPU 对上号。
+pub(crate) fn trace_tid(role: &str) {
+    let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    trace_step(&format!("tid:{role}={tid}"), std::time::Duration::ZERO);
+}
+
 fn collect_metrics() -> Metrics {
     let sys = system::query();
     let mem_percent = if sys.mem_total_bytes > 0 {
@@ -81,13 +97,17 @@ fn collect_metrics() -> Metrics {
     } else {
         -1.0
     };
+    let recycle_bin = recycle_bin::query_cached(false)
+        .map(|i| i.size_bytes)
+        .unwrap_or(-1);
+    let search_index = search_index::query().map(|i| i.edb_size_bytes).unwrap_or(-1);
+    let thumbnail_cache = thumbnail_cache::scan().map(|i| i.size_bytes).unwrap_or(-1);
+    let temp_files = temp_files::cached().map(|i| i.size_bytes).unwrap_or(-1);
     Metrics {
-        recycle_bin: recycle_bin::query_cached(false)
-            .map(|i| i.size_bytes)
-            .unwrap_or(-1),
-        search_index: search_index::query().map(|i| i.edb_size_bytes).unwrap_or(-1),
-        thumbnail_cache: thumbnail_cache::scan().map(|i| i.size_bytes).unwrap_or(-1),
-        temp_files: temp_files::cached().map(|i| i.size_bytes).unwrap_or(-1),
+        recycle_bin,
+        search_index,
+        thumbnail_cache,
+        temp_files,
         cpu_percent: sys.cpu_percent,
         mem_percent,
     }
@@ -134,16 +154,9 @@ fn supports_auto(target: &str) -> bool {
     matches!(target, "recycle_bin" | "thumbnail_cache")
 }
 
-async fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {
+fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {
     let (executed, message) = if rule.action == "auto_execute" && supports_auto(&rule.target) {
-        let rule = rule.clone();
-        // The cleanup action touches the shell / filesystem; run it off the
-        // async worker. A failed join reports as a non-executed notify.
-        run_blocking(
-            move || execute_action(&rule),
-            (false, "background cleanup failed to join".to_string()),
-        )
-        .await
+        execute_action(rule)
     } else if rule.action == "auto_execute" {
         (
             false,
@@ -168,58 +181,75 @@ async fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {
     let _ = app.emit(RULE_FIRED_EVENT, payload);
 }
 
+/// 后台采集跑在**独立线程**里，不用 async 运行时。
+///
+/// 真机 2026-12-21：`--autostart` 隐藏启动后进程常驻吃 1.5–2 核，关掉调度器就归零。
+/// 分步计时证明一整遍采集只要 15 ms、循环也不再重复触发，但那个 `tokio::time::interval`
+/// 任务只要活着就一直烧——pid 上量得出来、代码里找不到对应的活。睡眠等下一轮本来就不
+/// 需要 async，换成一条具名线程 + `thread::sleep`，顺带把三个 `spawn_blocking` 的往返
+/// 也省掉：这条线程自己就是阻塞线程。
 pub fn spawn_scheduler(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(STARTUP_DELAY_SECS)).await;
-        let mut tick = tokio::time::interval(Duration::from_secs(POLL_INTERVAL_SECS));
-        let mut last_triggered: HashMap<String, bool> = HashMap::new();
+    if std::env::var_os("DOCKIO_DISABLE_SCHEDULER").is_some() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("dockio-scheduler".to_string())
+        .spawn(move || {
+            // 诊断用：`DOCKIO_POLL_SECS` 可以临时把轮询周期调短，便于观察循环行为。
+            let interval = std::env::var("DOCKIO_POLL_SECS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(POLL_INTERVAL_SECS);
+            trace_step("thread-up", Duration::from_millis(0));
+            std::thread::sleep(Duration::from_secs(STARTUP_DELAY_SECS));
+            let mut last_triggered: HashMap<String, bool> = HashMap::new();
+            trace_tid("scheduler");
 
-        loop {
-            tick.tick().await;
+            loop {
+                let pass = std::time::Instant::now();
+                let collected = collect_metrics();
+                let settings = settings::load_settings(&app);
 
-            // Collect on the blocking pool: recycle-bin / index COM and cache
-            // scans can block; they must not occupy an async worker.
-            let collected = run_blocking(collect_metrics, Metrics::default()).await;
-            let settings = settings::load_settings(&app);
+                // Guard pass: remove per-user This PC entries on the blocklist.
+                let blocklist = settings.blocked_namespace.clone();
+                let _ = namespace_icons::apply_blocklist(&blocklist);
 
-            // Guard pass: remove per-user This PC entries on the blocklist.
-            let blocklist = settings.blocked_namespace.clone();
-            let _ = run_blocking(
-                move || namespace_icons::apply_blocklist(&blocklist),
-                Ok(Default::default()),
-            )
-            .await;
+                // Retain a sample for the Monitor trend charts, then mirror it to
+                // the persisted history so the trend survives restarts.
+                metrics::record(
+                    collected.recycle_bin,
+                    collected.search_index,
+                    collected.thumbnail_cache,
+                    collected.cpu_percent,
+                    collected.mem_percent,
+                );
+                metrics::persist(&app);
 
-            // Retain a sample for the Monitor trend charts, then mirror it to
-            // the persisted history so the trend survives restarts.
-            metrics::record(
-                collected.recycle_bin,
-                collected.search_index,
-                collected.thumbnail_cache,
-                collected.cpu_percent,
-                collected.mem_percent,
-            );
-            metrics::persist(&app);
+                for rule in &settings.rules {
+                    if !rule.enabled {
+                        continue;
+                    }
+                    let metric = metric_for(&collected, &rule.target);
+                    if metric < 0 {
+                        continue;
+                    }
 
-            for rule in &settings.rules {
-                if !rule.enabled {
-                    continue;
+                    let triggered = evaluate_size_rule(rule, metric) == RuleVerdict::Triggered;
+                    let was = last_triggered.get(&rule.id).copied().unwrap_or(false);
+
+                    // Fire only on the Idle -> Triggered edge, not on every poll
+                    // while the metric stays above threshold.
+                    if triggered && !was {
+                        handle_fire(&app, rule, metric);
+                    }
+                    last_triggered.insert(rule.id.clone(), triggered);
                 }
-                let metric = metric_for(&collected, &rule.target);
-                if metric < 0 {
-                    continue;
-                }
 
-                let triggered = evaluate_size_rule(rule, metric) == RuleVerdict::Triggered;
-                let was = last_triggered.get(&rule.id).copied().unwrap_or(false);
-
-                // Fire only on the Idle -> Triggered edge, not on every poll
-                // while the metric stays above threshold.
-                if triggered && !was {
-                    handle_fire(&app, rule, metric).await;
-                }
-                last_triggered.insert(rule.id.clone(), triggered);
+                trace_step("pass-total", pass.elapsed());
+                std::thread::sleep(Duration::from_secs(interval));
             }
-        }
-    });
+        });
+    if let Err(e) = spawned {
+        eprintln!("dockio: scheduler thread failed to start: {e}");
+    }
 }

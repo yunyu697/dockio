@@ -111,6 +111,7 @@ export const zhCN = {
     ruleTemp: "定时临时文件清理",
     ruleDisk: "磁盘水位告警",
     autoUnsupported: "该监控对象只支持阈值提醒，不支持后台自动执行",
+    autoBinWarning: "命中阈值后会立即永久清空回收站，没有二次确认，也找不回来",
     deleteConfirm: "确认删除",
     edit: "编辑",
     delete: "删除",

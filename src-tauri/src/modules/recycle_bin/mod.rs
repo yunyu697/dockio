@@ -230,9 +230,23 @@ fn save_history_at(path: &std::path::Path, drives: &[BinDrive]) {
     }
 }
 
-fn history() -> &'static Mutex<Vec<BinDrive>> {    static HISTORY: OnceLock<Mutex<Vec<BinDrive>>> = OnceLock::new();
+fn history() -> &'static Mutex<Vec<BinDrive>> {
+    static HISTORY: OnceLock<Mutex<Vec<BinDrive>>> = OnceLock::new();
     // 第一次访问才读盘：模块静态初始化里不做 IO。
     HISTORY.get_or_init(|| Mutex::new(load_history()))
+}
+
+/// 已经不在的盘符（拔掉的移动盘、subst、临时虚拟盘）不该永远留在快照里：
+/// 否则仪表盘会一直显示一个已经不存在、却还在报「2 项」的盘。
+fn prune_absent(roots: &[String]) {
+    let Ok(mut guard) = history().lock() else {
+        return;
+    };
+    let before = guard.len();
+    guard.retain(|d| roots.iter().any(|r| r == &d.root));
+    if guard.len() != before {
+        save_history(&guard);
+    }
 }
 
 /// 任何时刻的旧读数（不判新鲜度）。比没有强：界面能显示数字和它的统计时刻。
@@ -292,6 +306,7 @@ pub fn query(force: bool) -> Result<RecycleBinInfo, RecycleBinError> {
     if roots.is_empty() {
         return Err(RecycleBinError::NoDrive);
     }
+    prune_absent(&roots);
 
     let (tx, rx) = mpsc::channel::<(String, Result<BinDrive, String>)>();
     let mut drives: Vec<BinDrive> = Vec::new();
@@ -381,7 +396,9 @@ pub fn query_cached(force: bool) -> Result<RecycleBinInfo, RecycleBinError> {
 /// 只发不问，不阻塞启动。
 pub fn warm_up() {
     std::thread::spawn(|| {
+        crate::core::scheduler::trace_tid("recycle-warmup");
         let _ = query(false);
+        crate::core::scheduler::trace_tid("recycle-warmup-done");
     });
 }
 

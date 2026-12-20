@@ -96,6 +96,7 @@ fn main() {
             }
 
             core::metrics::load_history(handle);
+            core::scheduler::trace_tid("setup");
             core::scheduler::spawn_scheduler(handle.clone());
             // 回收站的慢卷（真机 E: 一项就要三分钟）先发出去，用户点开仪表盘时
             // 读数已经落在盘上；不阻塞启动，也不占前台。
