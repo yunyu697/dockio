@@ -115,13 +115,16 @@ import {
   type FirewallSnapshot,
   type FirewallScope,
   type FirewallRule,
+  type RepairOutcome,
 } from "@/bridge/tauri";
-import { formatBytes } from "@/bridge/tauri";
+import { formatBytes, relaunchElevated, runNetdiagRepair } from "@/bridge/tauri";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   buildDiagReport,
   diagVerdictKey,
   regressionLines,
+  repairPlan,
+  REPAIR_RISKY,
   slowdownOf,
   reportFileName,
   targetLabel,
@@ -355,6 +358,13 @@ export function Tools() {
   const [diagExportError, setDiagExportError] = useState<string | null>(null);
   /** 报告页脚要写版本号；取不到就退化成只有产品名，不编一个版本。 */
   const [diagVersion, setDiagVersion] = useState("");
+  /** 修复动作：一条一行，执行结果就地留在这一行，不弹窗、不改页面结构。 */
+  const [repairBusy, setRepairBusy] = useState<string | null>(null);
+  const [repairOutcomes, setRepairOutcomes] = useState<Record<string, RepairOutcome>>({});
+  const [repairError, setRepairError] = useState<string | null>(null);
+  const [repairElevating, setRepairElevating] = useState(false);
+  /** 执行成功会自动复检，这行文字就是「已经重新诊断过」的凭据。 */
+  const [repairReran, setRepairReran] = useState(false);
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
   const [adapterPicked, setAdapterPicked] = useState<AdapterInfo | null>(null);
   const [adapterBusy, setAdapterBusy] = useState(false);
@@ -715,6 +725,41 @@ export function Tools() {
       setDiagExportError(String(e));
     } finally {
       setDiagExportBusy(false);
+    }
+  }
+
+  /**
+   * 执行一条修复动作。只有 `ok` 才自动复检：失败时重跑一遍诊断只会让页面多一次抖动，
+   * 却看不出来到底改没改成。需要管理员时把 `needs_admin` 原样留在行里，交给提权入口。
+   */
+  async function repairAction(id: string) {
+    setRepairBusy(id);
+    setRepairError(null);
+    setRepairReran(false);
+    try {
+      const outcome = await runNetdiagRepair(id);
+      setRepairOutcomes((prev) => ({ ...prev, [id]: outcome }));
+      if (outcome.status === "ok") {
+        await loadNetDiag();
+        setRepairReran(true);
+      }
+    } catch (e) {
+      setRepairError(String(e));
+    } finally {
+      setRepairBusy(null);
+    }
+  }
+
+  /** 提权重启：修复动作全都要管理员，UAC 只能由用户点。 */
+  async function elevateForRepair() {
+    setRepairElevating(true);
+    setRepairError(null);
+    try {
+      await relaunchElevated();
+    } catch (e) {
+      setRepairError(String(e));
+    } finally {
+      setRepairElevating(false);
     }
   }
 
@@ -3516,6 +3561,145 @@ export function Tools() {
                   )}
                 </div>
               )}
+
+              {repairReran && (
+                <div className="mb-2 flex items-center gap-1.5 text-caption text-primary">
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  {t("tools.netdiagRepairRerun")}
+                </div>
+              )}
+
+              {(() => {
+                // 修复区只在真的有失败时出现：没坏也列一排按钮，等于教人乱点。
+                const plan = repairPlan(netDiag);
+                if (plan.length === 0) return null;
+                return (
+                  <div className="mb-4 rounded-md border border-border">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Wrench className="h-4 w-4 shrink-0 text-secondary" />
+                        <div className="min-w-0">
+                          <div className="text-footnote font-medium text-primary">
+                            {t("tools.netdiagRepairTitle")}
+                          </div>
+                          <div className="text-caption text-secondary">
+                            {t("tools.netdiagRepairHint")}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          onClick={() => void elevateForRepair()}
+                          disabled={repairElevating}
+                          title={t("tools.netdiagRepairElevateHint")}
+                        >
+                          <Shield className="h-4 w-4" />
+                          {repairElevating
+                            ? t("tools.netdiagRepairElevating")
+                            : t("tools.netdiagRepairElevate")}
+                        </button>
+                      </div>
+                    </div>
+                    {repairError && (
+                      <div className="px-4 pt-2 text-footnote text-danger">{repairError}</div>
+                    )}
+                    <div className="flex flex-col">
+                      {plan.map((id, i) => {
+                        const outcome = repairOutcomes[id];
+                        const busy = repairBusy === id;
+                        const risky = REPAIR_RISKY.includes(id);
+                        const stateText =
+                          outcome?.status === "ok"
+                            ? t("tools.netdiagRepairDone")
+                            : outcome?.status === "needs_admin"
+                              ? t("tools.netdiagRepairAdminBlocked")
+                              : outcome?.status === "failed"
+                                ? `${t("tools.netdiagRepairFailed")}${
+                                    outcome.exit_code === null
+                                      ? ""
+                                      : ` · ${t("tools.netdiagRepairExit", { code: outcome.exit_code })}`
+                                  }`
+                                : null;
+                        return (
+                          <div
+                            key={id}
+                            className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2 ${
+                              i > 0 ? "border-t border-border" : ""
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-baseline gap-x-2">
+                                <span className="text-footnote text-primary">
+                                  {t(`tools.netdiagRepairItem.${id}.name`)}
+                                </span>
+                                {outcome?.needs_reboot && (
+                                  <span className="text-caption text-secondary">
+                                    {t("tools.netdiagRepairReboot")}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-caption text-secondary">
+                                {t(`tools.netdiagRepairItem.${id}.hint`)}
+                              </div>
+                              {outcome?.output && (
+                                <div className="mt-1 max-w-[42rem] whitespace-pre-wrap break-words font-mono text-caption text-secondary">
+                                  {outcome.output}
+                                </div>
+                              )}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {stateText && (
+                                <span
+                                  className={`text-caption ${
+                                    outcome?.status === "ok"
+                                      ? "text-primary"
+                                      : outcome?.status === "failed"
+                                        ? "text-danger"
+                                        : "text-secondary"
+                                  }`}
+                                >
+                                  {stateText}
+                                </span>
+                              )}
+                              {risky ? (
+                                <ConfirmButton
+                                  label={
+                                    busy
+                                      ? t("tools.netdiagRepairRunning")
+                                      : t("tools.netdiagRepairRun")
+                                  }
+                                  confirmLabel={t("tools.netdiagRepairConfirm")}
+                                  cancelLabel={t("tools.netdiagRepairCancel")}
+                                  className="btn btn-secondary"
+                                  confirmClassName="btn btn-danger"
+                                  disabled={busy}
+                                  onConfirm={() => void repairAction(id)}
+                                />
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  disabled={busy}
+                                  onClick={() => void repairAction(id)}
+                                >
+                                  {busy
+                                    ? t("tools.netdiagRepairRunning")
+                                    : t("tools.netdiagRepairRun")}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="border-t border-border px-4 py-2 text-caption text-secondary">
+                      {t("tools.netdiagRepairAdminNote")}
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="flex flex-col">
                 <div className="grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] gap-4 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">

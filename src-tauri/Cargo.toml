@@ -1,6 +1,6 @@
 [package]
 name = "dockio"
-version = "1.0.9-Alpha5"
+version = "1.0.9-Alpha6"
 description = "Dockio — Windows system utility suite"
 edition = "2021"
 rust-version = "1.82"
@@ -28,6 +28,7 @@ sha2 = "0.10"
 
 windows = { version = "0.61", features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Storage_FileSystem",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",

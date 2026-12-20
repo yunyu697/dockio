@@ -1,4 +1,7 @@
-//! 网络诊断：DNS 解析耗时、TCP 连接耗时、出口 IP。全程只读，不改任何系统设置。
+//! 网络诊断：DNS 解析耗时、TCP 连接耗时、出口 IP。诊断全程只读。
+//! 修复动作在 repair 子模块：写操作，只在用户点按钮时执行白名单命令。
+
+pub mod repair;
 
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};

@@ -26,6 +26,7 @@ use crate::modules::large_files::{self, LargeFilesResult};
 use crate::modules::network_adapters::{self, AdapterInfo};
 use crate::modules::network_check::{self, PortProbe};
 use crate::modules::netdiag::{self, DiagnosticsReport, DiagnosticsRun};
+use crate::modules::netdiag::repair::RepairOutcome;
 use tauri_plugin_store::StoreExt;
 
 /// 诊断历史的落盘位置。和 settings.json 同在应用数据目录，随应用卸载一并清掉。
@@ -379,6 +380,18 @@ pub async fn export_netdiag_report(
     }
     std::fs::write(&path, contents.as_bytes()).map_err(|err| format!("{}: {err}", path.display()))?;
     Ok(Some(path.display().to_string()))
+}
+
+/// 执行一个网络修复动作。命令行本身写死在 `netdiag::repair::ACTIONS`，前端只能传
+/// 动作 id，传不了任何可执行字符串；需要管理员而当前未提权时返回 `needs_admin`，
+/// 由界面提示「以管理员身份重启」，而不是在这里弹一个来路不明的 UAC。
+#[tauri::command]
+pub async fn run_netdiag_repair(action_id: String) -> Result<RepairOutcome, String> {
+    run_blocking(move || {
+        let elevated = netdiag::repair::is_elevated();
+        netdiag::repair::run(&action_id, elevated)
+    })
+    .await
 }
 
 /// 把这一轮追加进历史，返回上一轮。历史文件坏掉时按「无历史」处理，

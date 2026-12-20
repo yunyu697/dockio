@@ -560,6 +560,28 @@ export function exportNetdiagReport(input: {
   });
 }
 
+/** Result of one repair action. `status` is a stable key, never a sentence. */
+export interface RepairOutcome {
+  id: string;
+  /** `ok` | `failed` | `needs_admin` */
+  status: string;
+  exit_code: number | null;
+  /** Console output, already decoded from the OEM code page and capped backend-side. */
+  output: string;
+  needs_reboot: boolean;
+  /** 会不会打断现有连接（后端表里的口径，界面不用再猜）。 */
+  destructive: boolean;
+  elapsed_ms: number;
+}
+
+/**
+ * Run one whitelisted repair action by id. The command line itself lives in the
+ * backend table, so this call can never smuggle in an arbitrary command.
+ */
+export function runNetdiagRepair(actionId: string): Promise<RepairOutcome> {
+  return invoke<RepairOutcome>("run_netdiag_repair", { actionId });
+}
+
 /** One local network adapter with its configuration (read-only). */
 export interface AdapterInfo {
   name: string;

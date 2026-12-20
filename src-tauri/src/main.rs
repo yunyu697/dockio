@@ -110,6 +110,7 @@ fn main() {
             bridge::probe_network_port,
             bridge::run_network_diagnostics,
             bridge::export_netdiag_report,
+            bridge::run_netdiag_repair,
             bridge::query_port_usage,
             bridge::terminate_port_owner,
             bridge::terminate_process,

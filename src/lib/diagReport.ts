@@ -44,6 +44,43 @@ export interface RegressionItem {
   failed: boolean;
 }
 
+/**
+ * 修复动作的 id 与后端 `netdiag::repair::ACTIONS` 一一对应。这里只存 id，
+ * 命令行在后端，界面拿不到也就不可能被改成别的命令。
+ */
+export const REPAIR_IDS = ["flush_dns", "register_dns", "renew_dhcp", "reset_winsock"] as const;
+export type RepairId = (typeof REPAIR_IDS)[number];
+
+/** 会先断网再恢复、或需要重启的动作，界面必须二次确认。 */
+export const REPAIR_RISKY: readonly RepairId[] = ["renew_dhcp", "reset_winsock"];
+
+/**
+ * 按这一轮诊断给出该修哪几层。两层同时坏时两层都列——DNS 坏了不等于网关没坏，
+ * 早先的「else if」会让「网关不通」这种最该续租的情况反而只拿到清缓存。
+ * 顺序固定按代价从小到大（与后端 ACTIONS 同序），会断网的排在后面。
+ * 没有失败就返回空数组：把「没坏」也列成待修行，等于教人乱点。
+ */
+export function repairPlan(report: DiagnosticsReport | null): RepairId[] {
+  if (!report) return [];
+  const failed = report.probes.filter((p) => !p.ok);
+  const dnsBroken = failed.some((p) => p.error_kind === "dns" || p.error_kind === "empty");
+  const lanBroken = failed.some((p) => p.name === "gateway");
+  const egressBroken = report.egress.ip === null;
+  if (failed.length === 0 && !egressBroken) return [];
+
+  const wanted = new Set<RepairId>();
+  if (dnsBroken) {
+    wanted.add("flush_dns");
+    wanted.add("register_dns");
+  }
+  if (lanBroken) wanted.add("renew_dhcp");
+  // 站点/出口不通但 DNS 与网关都正常：先清缓存（最轻），再看要不要升级。
+  if (!dnsBroken && !lanBroken) wanted.add("flush_dns");
+  // 大面积失败才升级到重置 Winsock：它会断网并要求重启，不能当第一手。
+  if (failed.length >= 3) wanted.add("reset_winsock");
+  return REPAIR_IDS.filter((id) => wanted.has(id));
+}
+
 /** 只报两类退化：上轮可达这轮不通、连接耗时涨了 15 ms 且涨了 25% 以上。 */
 export function slowdownOf(
   probe: NetdiagProbe,
