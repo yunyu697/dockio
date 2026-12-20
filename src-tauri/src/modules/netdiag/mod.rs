@@ -27,6 +27,9 @@ pub struct ProbeResult {
     /// 建立 TCP 连接的耗时；解析失败时为 `None`。
     pub connect_ms: Option<u64>,
     pub ok: bool,
+    /// 失败原因的分类键（`dns`/`empty`/`connect`/`icmp`），界面据此取本地化说明；
+    /// `error` 只放系统原始错误文本，不含任何译文。
+    pub error_kind: Option<String>,
     pub error: Option<String>,
 }
 
@@ -36,7 +39,11 @@ pub struct EgressResult {
     pub ip: Option<String>,
     /// 查询用的服务名，界面上要能说清数据从哪来。
     pub source: String,
+    /// 依次试过的服务名；第一个成功即停，全失败时这里是完整的尝试链。
+    pub attempts: Vec<String>,
     pub elapsed_ms: u64,
+    /// 失败分类键（`http`/`invalid`），界面据此取本地化说明。
+    pub error_kind: Option<String>,
     pub error: Option<String>,
 }
 
@@ -93,6 +100,7 @@ pub fn probe(target: &ProbeTarget, timeout: Duration) -> ProbeResult {
         addresses: Vec::new(),
         connect_ms: None,
         ok: false,
+        error_kind: None,
         error: None,
     };
 
@@ -108,7 +116,8 @@ pub fn probe(target: &ProbeTarget, timeout: Duration) -> ProbeResult {
                 }
                 Err(err) => {
                     result.dns_ms = Some(started.elapsed().as_millis() as u64);
-                    result.error = Some(format!("DNS 解析失败：{err}"));
+                    result.error_kind = Some("dns".into());
+                    result.error = Some(err.to_string());
                     return result;
                 }
             }
@@ -116,7 +125,8 @@ pub fn probe(target: &ProbeTarget, timeout: Duration) -> ProbeResult {
     };
 
     if addrs.is_empty() {
-        result.error = Some("DNS 未返回任何地址".into());
+        result.error_kind = Some("empty".into());
+        result.error = Some("no address returned".into());
         return result;
     }
     result.addresses = addrs.iter().map(|a| a.ip().to_string()).collect::<Vec<_>>();
@@ -136,10 +146,8 @@ pub fn probe(target: &ProbeTarget, timeout: Duration) -> ProbeResult {
             }
         }
     }
-    result.error = Some(format!(
-        "连接失败：{}",
-        last_error.unwrap_or_else(|| "未知原因".into())
-    ));
+    result.error_kind = Some("connect".into());
+    result.error = Some(last_error.unwrap_or_else(|| "unknown".into()));
     result
 }
 
@@ -179,6 +187,7 @@ pub fn gateway_probe(host: &str, timeout: Duration) -> ProbeResult {
         addresses: vec![host.to_string()],
         connect_ms: None,
         ok: false,
+        error_kind: None,
         error: None,
     };
     match std::process::Command::new("ping")
@@ -199,12 +208,17 @@ pub fn gateway_probe(host: &str, timeout: Duration) -> ProbeResult {
                         .map(str::trim)
                         .filter(|l| !l.is_empty())
                         .last()
-                        .unwrap_or("无回包");
-                    result.error = Some(format!("没有 ICMP 回包：{tail}"));
+                        .unwrap_or("no reply")
+                        .to_string();
+                    result.error_kind = Some("icmp".into());
+                    result.error = Some(tail);
                 }
             }
         }
-        Err(err) => result.error = Some(format!("无法调用 ping：{err}")),
+        Err(err) => {
+            result.error_kind = Some("icmp".into());
+            result.error = Some(err.to_string());
+        }
     }
     result
 }
@@ -231,31 +245,65 @@ pub fn default_gateway() -> Option<String> {
     None
 }
 
-/// 公网出口 IP：走明文 HTTP 查 `api.ipify.org`。这里刻意不用 TLS——诊断工具
-/// 要能在证书链出问题时仍然给出「网络本身通不通」的结论。
+/// 出口 IP 的候选服务，按顺序试、先答先得。第一家挂了不等于出口有问题，**全挂**才是，
+/// 所以这里不能只问一家——否则对方下线就会把结论误判成「出口/分流坏了」。
+///
+/// 全部走明文 HTTP（80），刻意不上 TLS：诊断工具要能在证书链出问题时仍然答得出
+/// 「出口是哪个」。
+pub const EGRESS_SOURCES: [(&str, &str); 3] = [
+    ("api.ipify.org", "/"),
+    ("ifconfig.me", "/ip"),
+    ("icanhazip.com", "/"),
+];
+
+/// 从响应正文里取出口 IP：容忍首尾空白和 `\r`，其余一律判非法——服务商返回的
+/// 限流页、跳转页都很长，绝不能截一段当 IP 显示出来。
+pub fn parse_egress_body(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    trimmed.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+/// 公网出口 IP：多源依次回退，`attempts` 记录完整尝试链，界面据此说清数据从哪来。
 pub fn egress_ip(timeout: Duration) -> EgressResult {
     let started = Instant::now();
-    let source = "api.ipify.org".to_string();
-    let mut result = EgressResult {
-        ip: None,
-        source,
-        elapsed_ms: 0,
-        error: None,
-    };
+    let mut attempts: Vec<String> = Vec::new();
+    let mut last_kind = "http";
+    let mut last_error = String::new();
 
-    match query_plain_http("api.ipify.org", 80, "/", timeout) {
-        Ok(body) => {
-            let ip = body.trim().to_string();
-            if ip.parse::<std::net::IpAddr>().is_ok() {
-                result.ip = Some(ip);
-            } else {
-                result.error = Some("响应不是合法 IP".into());
+    for (host, path) in EGRESS_SOURCES {
+        attempts.push(host.to_string());
+        match query_plain_http(host, 80, path, timeout) {
+            Ok(body) => match parse_egress_body(&body) {
+                Some(ip) => {
+                    return EgressResult {
+                        ip: Some(ip),
+                        source: host.to_string(),
+                        attempts,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        error_kind: None,
+                        error: None,
+                    }
+                }
+                None => {
+                    last_kind = "invalid";
+                    last_error = format!("{host}: response is not an IP");
+                }
+            },
+            Err(err) => {
+                last_kind = "http";
+                last_error = err;
             }
         }
-        Err(err) => result.error = Some(err),
     }
-    result.elapsed_ms = started.elapsed().as_millis() as u64;
-    result
+
+    EgressResult {
+        ip: None,
+        source: attempts.last().cloned().unwrap_or_default(),
+        attempts,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        error_kind: Some(last_kind.into()),
+        error: Some(last_error),
+    }
 }
 
 /// 取 HTTP 响应正文（不含头部）。抽成独立函数是为了能对解析逻辑做单测。
@@ -271,27 +319,27 @@ fn query_plain_http(
 ) -> Result<String, String> {
     let addr = (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("解析 {host} 失败：{e}"))?
+        .map_err(|e| format!("resolve {host}: {e}"))?
         .next()
-        .ok_or_else(|| format!("{host} 没有可用地址"))?;
+        .ok_or_else(|| format!("{host} has no usable address"))?;
     let mut stream =
-        TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("连接 {host} 失败：{e}"))?;
+        TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("connect {host}: {e}"))?;
     stream
         .set_read_timeout(Some(timeout))
         .map_err(|e| e.to_string())?;
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(request.as_bytes())
-        .map_err(|e| format!("发送请求失败：{e}"))?;
+        .map_err(|e| format!("send: {e}"))?;
 
     let mut raw = Vec::new();
     stream
         .read_to_end(&mut raw)
-        .map_err(|e| format!("读取响应失败：{e}"))?;
+        .map_err(|e| format!("read: {e}"))?;
     let text = String::from_utf8_lossy(&raw);
     body_of_http_response(&text)
         .map(|s| s.to_string())
-        .ok_or_else(|| "响应缺少正文".to_string())
+        .ok_or_else(|| "response has no body".to_string())
 }
 
 /// 一次跑完所有目标 + 出口 IP。目标之间串行：并发会让「谁慢」失去意义，而
@@ -374,6 +422,32 @@ mod tests {
     fn ping_without_ttl_means_no_reply() {
         let lost = "正在 Ping 10.255.255.1 具有 32 字节的数据:\r\n请求超时。\r\n\r\n10.255.255.1 的 Ping 统计信息:";
         assert_eq!(rtt_from_ping(lost), None);
+    }
+
+    #[test]
+    fn egress_body_keeps_only_a_bare_ip() {
+        assert_eq!(
+            parse_egress_body("203.0.113.9\n"),
+            Some("203.0.113.9".to_string())
+        );
+        assert_eq!(
+            parse_egress_body("  2001:db8::1 \r\n"),
+            Some("2001:db8::1".to_string())
+        );
+        // 限流页/跳转页不能被截一段当 IP。
+        assert_eq!(parse_egress_body("<html><body>rate limited</body></html>"), None);
+        assert_eq!(parse_egress_body(""), None);
+    }
+
+    #[test]
+    fn egress_sources_are_ordered_and_distinct() {
+        let hosts: Vec<&str> = EGRESS_SOURCES.iter().map(|(h, _)| *h).collect();
+        assert_eq!(hosts[0], "api.ipify.org", "首选保持原服务，便于对照历史");
+        assert!(hosts.len() >= 2, "至少要有第二个源，否则单点故障照旧");
+        let mut sorted = hosts.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), hosts.len(), "候选源不应重复");
     }
 
     /// 真机自检：`cargo test netdiag -- --ignored --nocapture`。它真的打网络，

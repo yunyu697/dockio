@@ -503,6 +503,9 @@ export interface NetdiagProbe {
   /** TCP connect time; `null` when resolution failed first. */
   connect_ms: number | null;
   ok: boolean;
+  /** Stable key for the failure class (`dns`/`empty`/`connect`/`icmp`); localized in the UI. */
+  error_kind: string | null;
+  /** Raw system error text only — never a translated sentence. */
   error: string | null;
 }
 
@@ -511,7 +514,11 @@ export interface NetdiagEgress {
   ip: string | null;
   /** Which service answered, so the number can be traced back. */
   source: string;
+  /** Services tried in order; the first success stops the chain. */
+  attempts: string[];
   elapsed_ms: number;
+  /** Stable key (`http`/`invalid`); localized in the UI. */
+  error_kind: string | null;
   error: string | null;
 }
 

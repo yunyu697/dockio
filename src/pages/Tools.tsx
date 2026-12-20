@@ -325,6 +325,11 @@ export function Tools() {
   const [netBusy, setNetBusy] = useState(false);
   const [netDiag, setNetDiag] = useState<DiagnosticsReport | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  /** Rows whose full address list is unfolded. A dual-stack name answers with four
+   *  addresses, and the single truncated line hides the one the user wants to copy. */
+  const [diagOpen, setDiagOpen] = useState<string[]>([]);
+  /** The text just copied, so only that cell confirms it and only for a moment. */
+  const [diagCopied, setDiagCopied] = useState<string | null>(null);
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
   const [adapterPicked, setAdapterPicked] = useState<AdapterInfo | null>(null);
   const [adapterBusy, setAdapterBusy] = useState(false);
@@ -646,12 +651,25 @@ export function Tools() {
   async function loadNetDiag() {
     setDiagBusy(true);
     setError(null);
+    setDiagOpen([]);
+    setDiagCopied(null);
     try {
       setNetDiag(await runNetworkDiagnostics());
     } catch (e) {
       setError(String(e));
     } finally {
       setDiagBusy(false);
+    }
+  }
+
+  /** Copy through the backend so it works the same in the webview as on the page. */
+  async function copyDiagText(text: string) {
+    try {
+      await writeClipboardText(text);
+      setDiagCopied(text);
+      window.setTimeout(() => setDiagCopied((cur) => (cur === text ? null : cur)), 1200);
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -3296,6 +3314,12 @@ export function Tools() {
     // so the same report renders in both languages.
     const targetLabel = (key: string) =>
       t(`tools.netdiagTarget.${["gateway", "github", "microsoft", "cloudflare", "baidu", "loopback"].includes(key) ? key : "github"}`);
+    // Failure class is a stable key too: the raw text that follows it comes from the
+    // OS and stays as-is, but the sentence around it has to follow the interface language.
+    const errLabel = (kind: string | null) => {
+      const known = ["dns", "empty", "connect", "icmp", "http", "invalid"];
+      return t(`tools.netdiagErr.${kind && known.includes(kind) ? kind : "other"}`);
+    };
     // Which layer broke is the whole point of this page, so the summary strip
     // answers it in one line instead of leaving the user to read five rows.
     const verdict = (() => {
@@ -3348,8 +3372,11 @@ export function Tools() {
                   </div>
                 </div>
                 <div className="rounded-md border border-border px-4 py-3">
-                  <div className="text-footnote text-secondary">
-                    {t("tools.netdiagEgress")} · {netDiag.egress.source}
+                  <div className="truncate text-footnote text-secondary">
+                    {/* On failure there is no "source" to name — every candidate failed,
+                        and printing the last one would read as if it had answered. */}
+                    {t("tools.netdiagEgress")}
+                    {netDiag.egress.ip ? ` · ${netDiag.egress.source}` : ""}
                   </div>
                   <div
                     className={`mt-1 truncate font-mono text-body ${
@@ -3358,6 +3385,26 @@ export function Tools() {
                   >
                     {netDiag.egress.ip ?? t("tools.netdiagEgressFail")}
                   </div>
+                  {netDiag.egress.ip ? (
+                    netDiag.egress.attempts.length > 1 && (
+                      <div className="mt-1 truncate text-footnote text-secondary">
+                        {t("tools.netdiagEgressTried", {
+                          list: netDiag.egress.attempts.join(" · "),
+                        })}
+                      </div>
+                    )
+                  ) : (
+                    // Failure keeps both halves: the localized class and the raw text,
+                    // and the whole tried chain lives in the tooltip so a single dead
+                    // service never reads as "the egress is broken".
+                    <div
+                      className="mt-1 truncate text-footnote text-secondary"
+                      title={netDiag.egress.attempts.join(" · ")}
+                    >
+                      {errLabel(netDiag.egress.error_kind)}
+                      {netDiag.egress.error ? ` · ${netDiag.egress.error}` : ""}
+                    </div>
+                  )}
                 </div>
                 <div className="rounded-md border border-border px-4 py-3">
                   <div className="text-footnote text-secondary">{t("tools.netdiagCheckedAt")}</div>
@@ -3375,38 +3422,96 @@ export function Tools() {
                   <span className="text-right">{t("tools.netdiagColConnect")}</span>
                   <span className="pl-3">{t("tools.netdiagColResult")}</span>
                 </div>
-                {netDiag.probes.map((probe, i) => (
-                  <div key={`${probe.name}-${probe.host}`}>
-                    <div
-                      className={`grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] items-center gap-4 px-4 py-2.5 row-hover ${
-                        i > 0 ? "border-t border-border" : ""
-                      }`}
-                    >
-                      <span className="truncate text-footnote text-primary">
-                        {targetLabel(probe.name)}
-                      </span>
-                      <span className="truncate font-mono text-footnote text-secondary">
-                        {probe.addresses.length > 0
-                          ? probe.addresses.join(" · ")
-                          : `${probe.host}:${probe.port}`}
-                      </span>
-                      <span className="text-right font-mono text-footnote text-secondary">
-                        {probe.dns_ms === null ? t("tools.netdiagNoDns") : ms(probe.dns_ms)}
-                      </span>
-                      <span className="text-right font-mono text-footnote text-secondary">
-                        {ms(probe.connect_ms)}
-                      </span>
-                      <span
-                        className={`pl-3 text-footnote ${probe.ok ? "text-success" : "text-danger"}`}
+                {netDiag.probes.map((probe, i) => {
+                  const rowKey = `${probe.name}-${probe.host}`;
+                  // A dual-stack name answers with a short list; showing only the head
+                  // truncates the very address someone came here to copy.
+                  const listed =
+                    probe.addresses.length > 0
+                      ? probe.addresses
+                      : [`${probe.host}:${probe.port}`];
+                  const rest = listed.length - 1;
+                  const open = diagOpen.includes(rowKey);
+                  return (
+                    <div key={rowKey}>
+                      <div
+                        className={`grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] items-center gap-4 px-4 py-2.5 row-hover ${
+                          i > 0 ? "border-t border-border" : ""
+                        }`}
                       >
-                        {probe.ok ? t("tools.netdiagOk") : t("tools.netdiagFail")}
-                      </span>
+                        <span className="truncate text-footnote text-primary">
+                          {targetLabel(probe.name)}
+                        </span>
+                        <span className="flex min-w-0 items-center gap-2 font-mono text-footnote text-secondary">
+                          <button
+                            type="button"
+                            title={t("tools.netdiagCopyHint")}
+                            onClick={() => void copyDiagText(listed[0])}
+                            className="min-w-0 truncate text-left hover:text-primary"
+                          >
+                            {diagCopied === listed[0]
+                              ? t("tools.netdiagCopied")
+                              : listed[0]}
+                          </button>
+                          {rest > 0 && (
+                            <button
+                              type="button"
+                              aria-expanded={open}
+                              onClick={() =>
+                                setDiagOpen((prev) =>
+                                  prev.includes(rowKey)
+                                    ? prev.filter((k) => k !== rowKey)
+                                    : [...prev, rowKey],
+                                )
+                              }
+                              className="shrink-0 rounded-sm border border-border px-1.5 text-caption text-secondary hover:text-primary"
+                            >
+                              {open ? t("tools.netdiagFold") : `+${rest}`}
+                            </button>
+                          )}
+                        </span>
+                        <span className="text-right font-mono text-footnote text-secondary">
+                          {probe.dns_ms === null ? t("tools.netdiagNoDns") : ms(probe.dns_ms)}
+                        </span>
+                        <span className="text-right font-mono text-footnote text-secondary">
+                          {ms(probe.connect_ms)}
+                        </span>
+                        <span
+                          className={`pl-3 text-footnote ${probe.ok ? "text-success" : "text-danger"}`}
+                        >
+                          {probe.ok ? t("tools.netdiagOk") : t("tools.netdiagFail")}
+                        </span>
+                      </div>
+                      {open && (
+                        // Same grid as the row, so the unfolded addresses sit under the
+                        // address column instead of drifting to the left edge. The head
+                        // address stays in the cell above; this lists only the rest.
+                        <div className="grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] gap-4 px-4 pb-2">
+                          <span />
+                          <span className="flex flex-col gap-1">
+                            {listed.slice(1).map((addr) => (
+                              <button
+                                key={addr}
+                                type="button"
+                                title={t("tools.netdiagCopyHint")}
+                                onClick={() => void copyDiagText(addr)}
+                                className="w-fit text-left font-mono text-footnote text-secondary hover:text-primary"
+                              >
+                                {diagCopied === addr ? t("tools.netdiagCopied") : addr}
+                              </button>
+                            ))}
+                          </span>
+                        </div>
+                      )}
+                      {probe.error_kind && (
+                        <div className="px-4 pb-2 text-footnote text-secondary">
+                          {errLabel(probe.error_kind)}
+                          {probe.error ? ` · ${probe.error}` : ""}
+                        </div>
+                      )}
                     </div>
-                    {probe.error && (
-                      <div className="px-4 pb-2 text-footnote text-secondary">{probe.error}</div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <div className="mt-4 flex items-start gap-2 border-t border-border pt-3">
