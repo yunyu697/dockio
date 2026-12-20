@@ -329,9 +329,12 @@ export function Tools() {
   /** Rows whose full address list is unfolded. A dual-stack name answers with four
    *  addresses, and the single truncated line hides the one the user wants to copy. */
   const [diagOpen, setDiagOpen] = useState<string[]>([]);
-  /** Previous run, kept purely for the comparison line; 
-ull on the first run. */
+  /** Previous run, kept purely for the comparison line; null on the first run. */
   const [diagPrev, setDiagPrev] = useState<DiagnosticsReport | null>(null);
+  /** 诊断页交给网卡页的线索：只说「去看哪一类理由」，不替用户下结论。 */
+  const [diagHandoff, setDiagHandoff] = useState<{ kind: "gateway" | "dns"; value: string } | null>(
+    null,
+  );
   /** The text just copied, so only that cell confirms it and only for a moment. */
   const [diagCopied, setDiagCopied] = useState<string | null>(null);
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
@@ -3384,6 +3387,44 @@ ull on the first run. */
             ];
       });
     })();
+    // 全线断掉时，六行一模一样的「本次不通」只是噪音：失败超过两条就折成一句，
+    // 变慢超过三条也只列前三条——这一行是提要，不是明细。
+    const regressionLines = (() => {
+      const fails = regressions.filter((r) => r.failed);
+      const slows = regressions.filter((r) => !r.failed);
+      const head =
+        fails.length > 2
+          ? [
+              {
+                key: "fails",
+                label: "",
+                text: t("tools.netdiagFailingMany", { count: fails.length }),
+                failed: true,
+              },
+            ]
+          : fails;
+      const shownSlows = slows.slice(0, 3);
+      const out = [...head, ...shownSlows];
+      if (slows.length > shownSlows.length) {
+        out.push({
+          key: "more",
+          label: "",
+          text: t("tools.netdiagMore", { count: slows.length - shownSlows.length }),
+          failed: false,
+        });
+      }
+      return out;
+    })();
+    // 只有「去哪儿看」真的存在时才给出口：网关和 DNS 都能在网卡页上核对到具体字段，
+    // 某个站点连不上则没有确定去处，宁可不给按钮，也不把人领到一个帮不上忙的页面。
+    const handoffOf = (probe: NetdiagProbe) => {
+      if (probe.ok) return null;
+      if (probe.name === "gateway")
+        return { kind: "gateway" as const, value: netDiag?.gateway ?? "" };
+      if (probe.error_kind === "dns" || probe.error_kind === "empty")
+        return { kind: "dns" as const, value: "" };
+      return null;
+    };
     return (
       <div>
         <PageHeader title={t("tools.netdiag")} subtitle={t("tools.netdiagSubtitle")} />
@@ -3469,13 +3510,14 @@ ull on the first run. */
                       at: new Date(diagPrev.checked_at_ms).toLocaleTimeString(),
                     })}
                   </span>
-                  {regressions.length === 0 ? (
+                  {regressionLines.length === 0 ? (
                     <span className="text-primary">{t("tools.netdiagCompareSame")}</span>
                   ) : (
                     <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                      {regressions.map((item) => (
+                      {regressionLines.map((item) => (
                         <span key={item.key} className={item.failed ? "text-danger" : "text-primary"}>
-                          {item.label} {item.text}
+                          {item.label ? `${item.label} ` : ""}
+                          {item.text}
                         </span>
                       ))}
                     </span>
@@ -3579,9 +3621,28 @@ ull on the first run. */
                         </div>
                       )}
                       {probe.error_kind && (
-                        <div className="px-4 pb-2 text-footnote text-secondary">
-                          {errLabel(probe.error_kind)}
-                          {probe.error ? ` · ${probe.error}` : ""}
+                        <div className="flex flex-wrap items-center gap-2 px-4 pb-2 text-footnote text-secondary">
+                          <span className="min-w-0">
+                            {errLabel(probe.error_kind)}
+                            {probe.error ? ` · ${probe.error}` : ""}
+                          </span>
+                          {(() => {
+                            const handoff = handoffOf(probe);
+                            return handoff ? (
+                              <button
+                                type="button"
+                                title={t("tools.netdiagGoAdapterHint")}
+                                onClick={() => {
+                                  setDiagHandoff(handoff);
+                                  setNetTab("adapters");
+                                  setView("network");
+                                }}
+                                className="shrink-0 rounded-sm border border-border px-1.5 text-caption text-secondary hover:text-primary"
+                              >
+                                {t("tools.netdiagGoAdapter")}
+                              </button>
+                            ) : null;
+                          })()}
                         </div>
                       )}
                     </div>
@@ -3704,6 +3765,15 @@ ull on the first run. */
       adapterPicked !== null &&
       carrying.length === 1 &&
       carrying[0].guid === adapterPicked.guid;
+    // 诊断页带过来的线索只指向「哪一块配置值得先看」：网关按 IP 认网卡，
+    // DNS 则认所有报了 DNS 服务器的网卡——谁配的谁是嫌疑，不在这里断定对错。
+    const diagMatches = (a: AdapterInfo) =>
+      diagHandoff === null
+        ? false
+        : diagHandoff.kind === "gateway"
+          ? diagHandoff.value !== "" && a.gateways.includes(diagHandoff.value)
+          : a.dns.length > 0;
+    const diagMatched = adapters.filter(diagMatches).length;
     const portStateClass = (s: string) =>
       s === "listen"
         ? "text-success"
@@ -3904,6 +3974,27 @@ ull on the first run. */
 
           {error && <div className="mb-3 text-body text-danger">{error}</div>}
 
+          {netTab === "adapters" && diagHandoff && (
+            // 来了就先说清楚「为什么把你带到这页」，否则用户只看到一堆网卡，
+            // 不知道该看哪一行。
+            <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-accent-line bg-accent-soft px-3 py-2 text-footnote">
+              <span className="min-w-0 text-primary">
+                {diagHandoff.kind === "gateway"
+                  ? t("tools.adapterDiagGateway", { gateway: diagHandoff.value || "—" })
+                  : diagMatched > 0
+                    ? t("tools.adapterDiagDns")
+                    : t("tools.adapterDiagDnsNone")}
+              </span>
+              <button
+                type="button"
+                className="shrink-0 rounded-sm border border-border px-1.5 text-caption text-secondary hover:text-primary"
+                onClick={() => setDiagHandoff(null)}
+              >
+                {t("tools.adapterDiagDismiss")}
+              </button>
+            </div>
+          )}
+
           {netTab === "adapters" ? (
             adaptersBusy && adapters.length === 0 ? (
               <div className="text-body text-secondary">{t("common.loading")}</div>
@@ -4001,9 +4092,9 @@ ull on the first run. */
                   <button
                     type="button"
                     key={a.guid}
-                    className={`flex flex-col gap-2 rounded-lg border border-border px-4 py-3 text-left ${
-                      adapterPicked?.guid === a.guid ? "bg-surface-raised" : "row-hover"
-                    }`}
+                    className={`flex flex-col gap-2 rounded-lg border px-4 py-3 text-left ${
+                      diagMatches(a) ? "border-accent-line" : "border-border"
+                    } ${adapterPicked?.guid === a.guid ? "bg-surface-raised" : "row-hover"}`}
                     onClick={() => {
                       setAdapterPicked(a);
                       setAdapterMsg(null);
@@ -4017,6 +4108,9 @@ ull on the first run. */
                         <div className="truncate text-footnote text-secondary">{a.description}</div>
                       </div>
                       <div className="flex items-center gap-2">
+                        {diagMatches(a) && (
+                          <span className="badge text-accent">{t("tools.adapterDiagBadge")}</span>
+                        )}
                         {a.mac && (
                           <span className="font-mono text-footnote text-tertiary">{a.mac}</span>
                         )}

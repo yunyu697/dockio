@@ -388,6 +388,13 @@ export const enUS: Messages = {
     },
     adapterAdminBadge: "Admin rights required",
     adapterPicked: "Selected “{name}” ({admin} · {status})",
+  adapterDiagBadge: "from diagnosis",
+  adapterDiagGateway: "Diagnosis: default gateway {gateway} is unreachable — the adapter below owns that gateway; check its address and link first.",
+  adapterDiagDns: "Diagnosis: every name failed to resolve — the adapter below reports DNS servers; check whether those addresses answer.",
+  adapterDiagDnsNone: "Diagnosis: every name failed to resolve, yet no adapter reports a DNS server — DNS likely comes from DHCP, a proxy or a tunnel; check whether that is running.",
+  adapterDiagDismiss: "Dismiss",
+  netdiagGoAdapter: "Open adapters",
+  netdiagGoAdapterHint: "Open the adapters page and mark the config this failure points at",
     adapterDisableKeeps:
       "The connection, its IP addresses and its DNS settings all stay; only the connection is switched off, and you can turn it back on at any time.",
     adapterDisableNetConsequence:
@@ -617,6 +624,8 @@ export const enUS: Messages = {
   netdiagCompare: "vs. last run ({at}):",
   netdiagCompareSame: "nothing got slower",
   netdiagNowFailing: "reachable last time, failing now",
+  netdiagFailingMany: "{count} targets were reachable last time and fail now",
+  netdiagMore: "{count} more got slower",
     netdiagColTarget: "Target",
     netdiagColAddress: "Resolved",
     netdiagColDns: "DNS",
