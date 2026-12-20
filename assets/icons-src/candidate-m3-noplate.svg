@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- M3 无板版：四个格子（三实一空），墨迹铺到 10–90，也就是画布的 80%。
+       Windows 自己的图标（资源管理器/Edge/记事本）都是满画布的自由形状、没有底板；
+       带底板会读成手机应用的圆角贴片，放在任务栏里就显眼。
+       空格用描边而不是留白，否则四个格里少一个会被读成「残缺」。 -->
+  <g fill="#2F5BD4">
+    <rect x="10" y="10" width="37" height="37" rx="10"/>
+    <rect x="53" y="10" width="37" height="37" rx="10"/>
+    <rect x="10" y="53" width="37" height="37" rx="10"/>
+  </g>
+  <rect x="58.5" y="58.5" width="26" height="26" rx="7" fill="none" stroke="#2F5BD4" stroke-width="11"/>
+</svg>

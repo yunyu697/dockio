@@ -76,6 +76,11 @@ def write_ico(path: str, images: list[tuple[int, str]]) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--candidate", default="candidate-a-toolbox")
+    ap.add_argument(
+        "--small",
+        default="",
+        help="≤24px 单独用的提示版候选（同一构图、格子放大、描边加粗）",
+    )
     ap.add_argument("--skip-render", action="store_true")
     args = ap.parse_args()
 
@@ -87,8 +92,14 @@ def main() -> None:
             cwd=ROOT,
         )
 
+    def png_path(size: int) -> str:
+        # 16/20/24 是系统托盘与任务栏 100% 缩放下真实取的档位，用提示版；
+        # 其余档位用原图，两者构图一致，只是格子与描边尺寸不同。
+        stem = args.small if args.small and size <= 24 else args.candidate
+        return os.path.join(SRC_PNG, "%s-%d.png" % (stem, size))
+
     def load(size: int) -> Image.Image:
-        path = os.path.join(SRC_PNG, "%s-%d.png" % (args.candidate, size))
+        path = png_path(size)
         if not os.path.exists(path):
             raise SystemExit("缺少渲染产物：%s" % path)
         return Image.open(path).convert("RGBA")
@@ -98,7 +109,7 @@ def main() -> None:
 
     write_ico(
         os.path.join(ICONS, "icon.ico"),
-        [(s, os.path.join(SRC_PNG, "%s-%d.png" % (args.candidate, s))) for s in ICO_SIZES],
+        [(s, png_path(s)) for s in ICO_SIZES],
     )
 
     print("icon.ico %d B" % os.path.getsize(os.path.join(ICONS, "icon.ico")))

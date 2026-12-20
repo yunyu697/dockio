@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- M3 小尺寸版（16/20/24 用）：同一构图，但格子放大到 26、缝收到 6、
+       空心格的环加粗到 9——按 16px 反推，环实际约 1.4px，能立住。
+       大尺寸仍用 candidate-m3-grid.svg，两者构图与色值一致。 -->
+  <rect width="100" height="100" rx="23" fill="#123B3A"/>
+  <rect x="21" y="21" width="26" height="26" rx="8" fill="#F6F6F4"/>
+  <rect x="53" y="21" width="26" height="26" rx="8" fill="#F6F6F4"/>
+  <rect x="21" y="53" width="26" height="26" rx="8" fill="#F6F6F4"/>
+  <rect x="57.5" y="57.5" width="17" height="17" rx="5" fill="none" stroke="#F6F6F4" stroke-width="9"/>
+</svg>
