@@ -671,8 +671,39 @@ pub async fn query_temp_files() -> Result<Option<TempFilesInfo>, String> {
 /// is returned as-is and no disk walk happens. Only the user's "recount" action
 /// passes `force = true`.
 #[tauri::command]
-pub async fn scan_temp_files(force: Option<bool>) -> Result<Option<TempFilesInfo>, String> {
-    run_blocking(move || Ok(temp_files::refresh_if_stale(force.unwrap_or(false)))).await
+pub async fn scan_temp_files(
+    app: tauri::AppHandle,
+    force: Option<bool>,
+) -> Result<Option<TempFilesInfo>, String> {
+    let force = force.unwrap_or(false);
+    // 「窗口在不在眼前」由原生窗口裁决，不能信前端：真机 2026-12-21 实测
+    // 隐藏启动时 WebView2 的 document.visibilityState 仍是 visible、hasFocus
+    // 也仍报 true，DOM 侧的可见性门控形同虚设（当时的 0.16 s 是后端 TTL 挡下
+    // 来的，不是前端挡下来的）。这里再问一次真实的窗口状态。
+    if !force && !main_window_on_screen(&app) {
+        return run_blocking(|| Ok(temp_files::cached())).await;
+    }
+    run_blocking(move || Ok(temp_files::refresh_if_stale(force))).await
+}
+
+/// 主窗口是否真的显示在屏幕上。前端拿不到可靠的 DOM 信号（见上），重活要不要
+/// 开跑、什么时候该补一次，都以这个读数为准。
+#[tauri::command]
+pub async fn window_on_screen(app: tauri::AppHandle) -> Result<bool, String> {
+    Ok(main_window_on_screen(&app))
+}
+
+/// 主窗口是否真的显示在屏幕上（可见且未最小化）。取不到窗口时按「可见」处理：
+/// 宁可多扫一次，也不要因为拿不到状态把正常的刷新功能关死。
+fn main_window_on_screen(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    let Some(win) = app.get_webview_window("main") else {
+        return true;
+    };
+    match (win.is_visible(), win.is_minimized()) {
+        (Ok(visible), Ok(minimized)) => visible && !minimized,
+        _ => true,
+    }
 }
 
 /// F-05: Safely clear eligible temp files (skipping in-use, locked and recent

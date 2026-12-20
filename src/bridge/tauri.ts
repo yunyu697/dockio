@@ -1109,6 +1109,13 @@ export function scanTempFiles(force = false): Promise<TempFilesInfo | null> {
   return invoke<TempFilesInfo | null>("scan_temp_files", { force });
 }
 
+/** Whether the main window is really on screen (visible and not minimized).
+ *  The DOM cannot answer this: a hidden WebView2 still reports
+ *  `visibilityState === "visible"` and `hasFocus() === true`. */
+export function windowOnScreen(): Promise<boolean> {
+  return invoke<boolean>("window_on_screen");
+}
+
 /** Outcome of a temp cleanup pass. */
 export interface TempCleanupResult {
   freed_bytes: number;

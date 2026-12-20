@@ -131,7 +131,59 @@ fn scan_dir(dir: &PathBuf) -> (i64, i64, Vec<TempEntry>) {
     (total, count, entries)
 }
 
+/// 走盘线程降到「低于正常」优先级。
+///
+/// 快照有 TTL、界面有可见性门控，但「可见且快照过期」时仍然会真扫一次；真机
+/// 36 GB / 17.2 万文件那一次要三分钟上下。正常优先级下它会和一个前台窗口抢
+/// 时间片（内核态占 95%，风扇直接起飞），降一档之后重活只在空闲槽里跑。
+#[cfg(windows)]
+struct LowPriorityGuard(Option<i32>);
+
+#[cfg(windows)]
+impl LowPriorityGuard {
+    fn new() -> Self {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        unsafe {
+            let thread = GetCurrentThread();
+            let prev = GetThreadPriority(thread);
+            if SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL).is_ok() {
+                Self(Some(prev))
+            } else {
+                Self(None)
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for LowPriorityGuard {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY};
+        if let Some(prev) = self.0 {
+            // THREAD_PRIORITY_ERROR_RETURN (0x7FFFFFFF) 不是可回写值。
+            if prev != i32::MAX {
+                unsafe {
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(prev));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct LowPriorityGuard;
+
+#[cfg(not(windows))]
+impl LowPriorityGuard {
+    fn new() -> Self {
+        Self
+    }
+}
+
 fn scan_all() -> TempFilesInfo {
+    let _low = LowPriorityGuard::new();
     let dirs: Vec<PathBuf> = user_temp()
         .into_iter()
         .chain(std::iter::once(windows_temp()))

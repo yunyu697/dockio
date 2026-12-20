@@ -180,6 +180,7 @@ fn main() {
             bridge::set_tray_toggle,
             bridge::query_temp_files,
             bridge::scan_temp_files,
+            bridge::window_on_screen,
             bridge::cleanup_temp_files,
             modules::disk_usage::disk_usage_drives,
             modules::disk_usage::disk_usage_scan,
