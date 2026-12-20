@@ -468,7 +468,12 @@ export function probeNetworkPort(host: string, port: number): Promise<PortProbe>
 export interface AdapterInfo {
   name: string;
   description: string;
+  /** NetCfg instance GUID; the write unit for enable/disable. */
+  guid: string;
+  if_index: number;
   mac: string;
+  /** admin state: up | down | testing | unknown. Independent of `status`. */
+  admin: string;
   /** up | down | unknown */
   status: string;
   addresses: string[];
@@ -480,6 +485,26 @@ export interface AdapterInfo {
 /** List local network adapters with addresses, gateway and DNS. Read-only. */
 export function queryNetworkAdapters(): Promise<AdapterInfo[]> {
   return invoke<AdapterInfo[]>("query_network_adapters");
+}
+
+export interface AdapterOutcome {
+  guid: string;
+  name: string;
+  /** enable | disable */
+  action: string;
+  admin_before: string;
+  admin_after: string;
+  /** True only when the re-read shows the state that was asked for. */
+  applied: boolean;
+  waited_ms: number;
+}
+
+/** Turn one network connection on or off; refusals carry a code and a detail. */
+export function setNetworkAdapterEnabled(
+  guid: string,
+  enabled: boolean,
+): Promise<AdapterOutcome> {
+  return invoke<AdapterOutcome>("set_network_adapter_enabled", { guid, enabled });
 }
 
 /** One local TCP/UDP endpoint and the process that owns it (read-only). */

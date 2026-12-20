@@ -115,6 +115,7 @@ fn main() {
             bridge::set_scheduled_task_enabled,
             bridge::run_scheduled_task,
             bridge::query_network_adapters,
+            bridge::set_network_adapter_enabled,
             bridge::query_disk_volumes,
             bridge::query_env_vars,
             bridge::query_fonts,

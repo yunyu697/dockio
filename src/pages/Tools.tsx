@@ -42,6 +42,7 @@ import {
   queryInstalledPrograms,
   probeNetworkPort,
   queryNetworkAdapters,
+  setNetworkAdapterEnabled,
   queryPortUsage,
   terminatePortOwner,
   terminateProcess,
@@ -315,6 +316,9 @@ export function Tools() {
   const [netProbe, setNetProbe] = useState<PortProbe | null>(null);
   const [netBusy, setNetBusy] = useState(false);
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
+  const [adapterPicked, setAdapterPicked] = useState<AdapterInfo | null>(null);
+  const [adapterBusy, setAdapterBusy] = useState(false);
+  const [adapterMsg, setAdapterMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [netTab, setNetTab] = useState<"adapters" | "probe" | "ports">("adapters");
   const [adaptersBusy, setAdaptersBusy] = useState(false);
   const [portRows, setPortRows] = useState<PortEntry[]>([]);
@@ -641,9 +645,12 @@ export function Tools() {
     setAdaptersBusy(true);
     setError(null);
     try {
-      setAdapters(await queryNetworkAdapters());
+      const list = await queryNetworkAdapters();
+      setAdapters(list);
+      return list;
     } catch (e) {
       setError(String(e));
+      return null;
     } finally {
       setAdaptersBusy(false);
     }
@@ -830,7 +837,60 @@ export function Tools() {
     }
   }
 
-  async function activatePickedScheme() {    if (!powerPicked) return;
+  /** Refusal codes the connection write can return, each with its own sentence. */
+  const ADAPTER_FAIL_CODES = ["denied", "not_found", "same_state", "failed"] as const;
+
+  function adapterFailureText(e: unknown): string {
+    const fail = e as { code?: unknown; detail?: unknown } | null;
+    const code = typeof fail?.code === "string" ? fail.code : "";
+    const detail = typeof fail?.detail === "string" ? fail.detail.trim() : "";
+    const known = (ADAPTER_FAIL_CODES as readonly string[]).includes(code);
+    const base = t(known ? `tools.adapterFail.${code}` : "tools.adapterFail.failed");
+    return detail ? `${base}（${detail}）` : base;
+  }
+
+  /** Enable or disable one connection. The bar re-points at the re-read row, so
+   *  the next click acts on the state the machine is actually in. */
+  async function setPickedAdapterEnabled(enabled: boolean) {
+    if (!adapterPicked) return;
+    setAdapterBusy(true);
+    setAdapterMsg(null);
+    const name = adapterPicked.name;
+    try {
+      const out = await setNetworkAdapterEnabled(adapterPicked.guid, enabled);
+      setAdapterMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: t(enabled ? "tools.adapterEnabledMsg" : "tools.adapterDisabledMsg", {
+                name: out.name || name,
+                seconds: (out.waited_ms / 1000).toFixed(1),
+                admin: t(`tools.adapterAdmin.${out.admin_after}`),
+              }),
+            }
+          : {
+              ok: false,
+              text: t("tools.adapterNotSettled", {
+                name: out.name || name,
+                admin: t(`tools.adapterAdmin.${out.admin_after}`),
+              }),
+            },
+      );
+      const list = await loadAdapters();
+      const guid = adapterPicked.guid;
+      setAdapterPicked(list?.find((a) => a.guid === guid) ?? null);
+    } catch (e) {
+      setAdapterMsg({
+        ok: false,
+        text: t("tools.adapterSetFailed", { reason: adapterFailureText(e) }),
+      });
+    } finally {
+      setAdapterBusy(false);
+    }
+  }
+
+  async function activatePickedScheme() {
+    if (!powerPicked) return;
     setPowerBusy(true);
     setPowerMsg(null);
     try {
@@ -3074,6 +3134,31 @@ export function Tools() {
   if (view === "network") {
     const adapterStatusClass = (s: string) =>
       s === "up" ? "text-success" : s === "down" ? "text-danger" : "text-tertiary";
+    // Admin state is what the write path changes; oper state is what the cable and
+    // the Wi-Fi link decide. Both read "down" when a connection is off, so the page
+    // shows admin as the primary badge and oper beside it.
+    const adapterAdminClass = (s: string) =>
+      s === "up" ? "text-success" : s === "down" ? "text-tertiary" : "text-secondary";
+    const adapterAdminText = (s: string) =>
+      t(`tools.adapterAdmin.${["up", "down", "testing"].includes(s) ? s : "unknown"}`);
+    const adapterStatusText = (s: string) =>
+      t(`tools.adapterStatus.${["up", "down"].includes(s) ? s : "unknown"}`);
+    // Only admin-up + oper-up + a default gateway can be carrying traffic right now;
+    // that count is what decides whether turning one connection off drops the PC.
+    // Admin state per row is already on every row, so the toolbar states only what
+    // the list cannot: the total and how many of them are actually online.
+    const carrying = adapters.filter(
+      (a) => a.admin === "up" && a.status === "up" && a.gateways.length > 0
+    );
+    const adapterTargetEnabled = adapterPicked
+      ? adapterPicked.admin !== "up"
+      : true;
+    // The consequence sentence names the addresses that actually stop working, so
+    // it drops the link-local ones (fe80::, ::) — no program dials those, and they
+    // are the longest string on the bar for no information.
+    const pickedAddresses = (adapterPicked?.addresses ?? []).filter(
+      (addr) => !/^fe80/i.test(addr) && addr !== "::" && addr !== ""
+    );
     const portStateClass = (s: string) =>
       s === "listen"
         ? "text-success"
@@ -3184,34 +3269,64 @@ export function Tools() {
         <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <button
+                className="btn btn-ghost shrink-0 whitespace-nowrap"
+                onClick={() => setView("grid")}
+              >
                 <ArrowLeft className="h-4 w-4" />
                 {t("tools.netBack")}
               </button>
-              <span className="truncate text-footnote text-tertiary" data-net-count="">
+              {/* Count is the least load-bearing item in this row and the list
+                  already shows every connection: at 1024 it would only ever be
+                  readable as "共 8 个连接 · 2 个正在…", so it yields whole rather
+                  than truncating mid-phrase. */}
+              <span className="hidden truncate text-footnote text-tertiary min-[1240px]:inline" data-net-count="">
                 {netTab === "adapters"
                   ? adaptersBusy
                     ? ""
-                    : t("tools.adapterCount", { count: adapters.length })
+                    : t("tools.adapterCountFull", {
+                        count: adapters.length,
+                        carrying: carrying.length,
+                      })
                   : ""}
               </span>
+              {/* Standing notice, not an action: it yields before the toolbar's
+                  own controls do. The bar sentence and the refusal message both
+                  carry the same requirement, so dropping it at 1024 loses nothing. */}
+              {netTab === "adapters" && (
+                <span
+                  className="badge hidden shrink-0 items-center whitespace-nowrap text-tertiary min-[1240px]:flex"
+                  data-adapter-admin=""
+                >
+                  <Lock className="mr-1 h-3 w-3" />
+                  {t("tools.adapterAdminBadge")}
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-2">
-              <div className="flex gap-1 rounded-lg border border-border p-0.5">
+            <div className="flex shrink-0 items-center gap-2">
+              {/* The toolbar never wraps: at 1024 the middle text truncates and
+                  these controls keep their full labels. */}
+              <div className="flex shrink-0 gap-1 rounded-lg border border-border p-0.5">
                 <button
-                  className={`btn ${netTab === "adapters" ? "btn-accent" : "btn-ghost"}`}
+                  className={`btn whitespace-nowrap ${
+                    netTab === "adapters" ? "btn-accent" : "btn-ghost"
+                  }`}
                   onClick={() => setNetTab("adapters")}
                 >
                   {t("tools.netTabAdapters")}
                 </button>
                 <button
-                  className={`btn ${netTab === "probe" ? "btn-accent" : "btn-ghost"}`}
+                  className={`btn whitespace-nowrap ${
+                    netTab === "probe" ? "btn-accent" : "btn-ghost"
+                  }`}
                   onClick={() => setNetTab("probe")}
                 >
                   {t("tools.netTabProbe")}
                 </button>
                 <button
-                  className={`btn ${netTab === "ports" ? "btn-accent" : "btn-ghost"}`}
+                  className={`btn whitespace-nowrap ${
+                    netTab === "ports" ? "btn-accent" : "btn-ghost"
+                  }`}
                   onClick={() => {
                     setNetTab("ports");
                     if (portRows.length === 0) void loadPorts();
@@ -3223,7 +3338,7 @@ export function Tools() {
               </div>
               {netTab !== "probe" && (
                 <button
-                  className="btn btn-secondary"
+                  className="btn btn-secondary whitespace-nowrap"
                   onClick={() =>
                     netTab === "adapters" ? void loadAdapters() : void loadPorts()
                   }
@@ -3245,17 +3360,99 @@ export function Tools() {
           {error && <div className="mb-3 text-body text-danger">{error}</div>}
 
           {netTab === "adapters" ? (
-            adaptersBusy ? (
+            adaptersBusy && adapters.length === 0 ? (
               <div className="text-body text-secondary">{t("common.loading")}</div>
             ) : adapters.length === 0 ? (
               <div className="text-body text-secondary">{t("tools.adapterEmpty")}</div>
             ) : (
               <div className="write-pane-body">
+                {adapterMsg && (
+                  <div
+                    className={`text-footnote ${adapterMsg.ok ? "text-success" : "text-danger"}`}
+                    data-adapter-msg=""
+                  >
+                    {adapterMsg.text}
+                  </div>
+                )}
+
+                {adapterPicked && (
+                  <div
+                    className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                    data-adapter-picked=""
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-footnote text-primary">
+                        {t("tools.adapterPicked", {
+                          name: adapterPicked.name,
+                          admin: adapterAdminText(adapterPicked.admin),
+                          status: adapterStatusText(adapterPicked.status),
+                        })}
+                      </div>
+                      <div className="text-footnote text-tertiary">
+                        {adapterTargetEnabled
+                          ? t("tools.adapterEnableConsequence")
+                          : adapterPicked.gateways.length > 0
+                            ? t("tools.adapterDisableNetConsequence", {
+                                addresses: pickedAddresses.slice(0, 2).join(", "),
+                                gateway: adapterPicked.gateways.join(", "),
+                              })
+                            : t("tools.adapterDisableIdleConsequence")}
+                      </div>
+                      {!adapterTargetEnabled && <div className="text-footnote text-tertiary">
+                        {t("tools.adapterDisableKeeps")}
+                      </div>}
+                      {!adapterTargetEnabled &&
+                        carrying.length === 1 &&
+                        carrying[0].guid === adapterPicked.guid && (
+                          <div className="text-footnote text-danger" data-adapter-last-warn="">
+                            {t("tools.adapterLastGatewayWarn")}
+                          </div>
+                        )}
+                    </div>
+                    <ConfirmButton
+                      label={
+                        adapterBusy
+                          ? t("tools.adapterBusy")
+                          : adapterTargetEnabled
+                            ? t("tools.adapterEnableAction")
+                            : t("tools.adapterDisableAction")
+                      }
+                      confirmLabel={
+                        adapterTargetEnabled
+                          ? t("tools.adapterConfirmEnable")
+                          : t("tools.adapterConfirmDisable")
+                      }
+                      cancelLabel={t("tools.adapterCancel")}
+                      onConfirm={() => void setPickedAdapterEnabled(adapterTargetEnabled)}
+                      disabled={adapterBusy}
+                      className={adapterTargetEnabled ? "btn-accent" : "btn-danger"}
+                    />
+                    <button
+                      className="btn btn-ghost"
+                      onClick={() => {
+                        setAdapterPicked(null);
+                        setAdapterMsg(null);
+                      }}
+                    >
+                      {t("tools.adapterDeselect")}
+                    </button>
+                  </div>
+                )}
+
                 <div className="write-pane-list" data-adapter-list="">
                 {adapters.map((a) => (
-                  <div
-                    key={a.name}
-                    className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 row-hover"
+                  <button
+                    type="button"
+                    key={a.guid}
+                    className={`flex flex-col gap-2 rounded-lg border border-border px-4 py-3 text-left ${
+                      adapterPicked?.guid === a.guid ? "bg-surface-raised" : "row-hover"
+                    }`}
+                    onClick={() => {
+                      setAdapterPicked(a);
+                      setAdapterMsg(null);
+                    }}
+                    data-adapter-row=""
+                    data-picked={adapterPicked?.guid === a.guid ? "1" : undefined}
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -3266,10 +3463,11 @@ export function Tools() {
                         {a.mac && (
                           <span className="font-mono text-footnote text-tertiary">{a.mac}</span>
                         )}
-                        <span
-                          className={`badge ${adapterStatusClass(a.status)}`}
-                        >
-                          {t(`tools.adapterStatus.${a.status}`)}
+                        <span className={`badge ${adapterAdminClass(a.admin)}`}>
+                          {adapterAdminText(a.admin)}
+                        </span>
+                        <span className={`badge ${adapterStatusClass(a.status)}`}>
+                          {adapterStatusText(a.status)}
                         </span>
                       </div>
                     </div>
@@ -3293,7 +3491,7 @@ export function Tools() {
                         {renderChips(a.dns)}
                       </div>
                     </div>
-                  </div>
+                  </button>
                 ))}
                 </div>
               </div>

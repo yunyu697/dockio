@@ -393,6 +393,18 @@ pub async fn query_network_adapters() -> Result<Vec<AdapterInfo>, String> {
     run_blocking(|| network_adapters::query()).await
 }
 
+/// Turn one network connection on or off, then read its admin state back.
+/// The write unit is the connection (NetCfg GUID), never the device: one Wi-Fi
+/// card can own several connections, and disabling the device would take the
+/// ones the reader did not pick with it.
+#[tauri::command]
+pub async fn set_network_adapter_enabled(
+    guid: String,
+    enabled: bool,
+) -> Result<network_adapters::AdapterOutcome, network_adapters::AdapterFailure> {
+    run_blocking(move || network_adapters::set_enabled(&guid, enabled)).await
+}
+
 /// List logical volumes with capacity, file system and drive type. Read-only.
 #[tauri::command]
 pub async fn query_disk_volumes() -> Result<Vec<VolumeInfo>, String> {
