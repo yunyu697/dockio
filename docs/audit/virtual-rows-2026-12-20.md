@@ -37,7 +37,7 @@
 
 ## 4. 本轮踩到的自身缺陷
 
-`useRef` 写在 `if (view === "tasks") { … return … }` 分支里，其它视图的 `return` 在它之前——切换视图时 hooks 数量变化，React 直接抛错整树卸载，页面只剩 `Dockio` 标题。`tsc --noEmit` 与 `npm run typecheck` 都绿，因为这是一条运行时规则，不是类型错误。教训：`useRef`/`useState` 一律放在组件顶层，早退分支里只能有纯常量与 JSX。已入台账 DT-1207。
+`useRef` 写在 `if (view === "tasks") { … return … }` 分支里，其它视图的 `return` 在它之前——切换视图时 hooks 数量变化，React 直接抛错整树卸载，页面只剩 `Dockio` 标题。`tsc --noEmit` 与 `npm run typecheck` 都绿，因为这是一条运行时规则，不是类型错误。教训：`useRef`/`useState` 一律放在组件顶层，早退分支里只能有纯常量与 JSX。已入台账 DT-1209。
 
 ## 5. 遗留
 
