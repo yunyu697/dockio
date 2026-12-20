@@ -1,20 +1,20 @@
 //! 网络诊断：DNS 解析耗时、TCP 连接耗时、出口 IP。全程只读，不改任何系统设置。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 /// 一个诊断目标。`name` 是稳定键（`gateway`/`github`/…），界面据此取本地化名称；
 /// `host` / `port` 才是真实探测对象。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbeTarget {
     pub name: String,
     pub host: String,
     pub port: u16,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbeResult {
     pub name: String,
     /// `tcp` 或 `icmp`：ICMP 行没有端口，`connect_ms` 是往返时延。
@@ -33,7 +33,7 @@ pub struct ProbeResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EgressResult {
     /// 取到的公网出口 IP；失败为 `None`。
     pub ip: Option<String>,
@@ -47,13 +47,40 @@ pub struct EgressResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiagnosticsReport {
     pub probes: Vec<ProbeResult>,
     pub egress: EgressResult,
     /// 本机默认网关（Windows 上通常就是路由器），取不到则 `None`。
     pub gateway: Option<String>,
     pub checked_at_ms: u64,
+}
+
+/// 一轮诊断的完整结果：`report` 是这次，`previous` 是上一次（没有历史时为 `None`）。
+/// 两者一起返回，界面才能直接说「哪一层比上次慢了」，也免了「先存再读」的顺序歧义。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiagnosticsRun {
+    pub report: DiagnosticsReport,
+    pub previous: Option<DiagnosticsReport>,
+}
+
+/// 只留最近这么多轮。诊断页的价值在「和上次比」，不在翻旧账，
+/// 留 20 轮够看出趋势，也不会让 store 无限长大。
+pub const HISTORY_LIMIT: usize = 20;
+
+/// 把这一轮记录进历史，返回被顶替前的上一条。抽成纯函数是为了能脱离文件做单测：
+/// 顺序、上限、以及「第一次没有基线」三件事都在这里定死。
+pub fn history_after(
+    runs: &mut Vec<DiagnosticsReport>,
+    report: DiagnosticsReport,
+) -> Option<DiagnosticsReport> {
+    let previous = runs.last().cloned();
+    runs.push(report);
+    if runs.len() > HISTORY_LIMIT {
+        let drop = runs.len() - HISTORY_LIMIT;
+        runs.drain(0..drop);
+    }
+    previous
 }
 
 /// 默认 TCP 目标：覆盖「代码托管 / 微软 / 公共 DNS / 国内站点 / 本机回环」五类，
@@ -448,6 +475,57 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), hosts.len(), "候选源不应重复");
+    }
+
+    fn report_at(checked_at_ms: u64) -> DiagnosticsReport {
+        DiagnosticsReport {
+            probes: Vec::new(),
+            egress: EgressResult {
+                ip: None,
+                source: String::new(),
+                attempts: Vec::new(),
+                elapsed_ms: 0,
+                error_kind: None,
+                error: None,
+            },
+            gateway: None,
+            checked_at_ms,
+        }
+    }
+
+    #[test]
+    fn first_run_has_no_baseline() {
+        let mut runs = Vec::new();
+        assert!(history_after(&mut runs, report_at(1)).is_none());
+        assert_eq!(runs.len(), 1);
+    }
+
+    #[test]
+    fn history_returns_the_previous_run() {
+        let mut runs = vec![report_at(1)];
+        let previous = history_after(&mut runs, report_at(2)).expect("有历史就该有基线");
+        assert_eq!(previous.checked_at_ms, 1);
+        assert_eq!(runs.last().map(|r| r.checked_at_ms), Some(2));
+    }
+
+    #[test]
+    fn history_keeps_only_the_limit_and_drops_the_oldest() {
+        let mut runs: Vec<DiagnosticsReport> = (0..HISTORY_LIMIT as u64).map(report_at).collect();
+        history_after(&mut runs, report_at(99));
+        assert_eq!(runs.len(), HISTORY_LIMIT);
+        assert_eq!(runs.first().map(|r| r.checked_at_ms), Some(1), "最老的一条应被丢掉");
+        assert_eq!(runs.last().map(|r| r.checked_at_ms), Some(99));
+    }
+
+    #[test]
+    fn a_stored_report_round_trips() {
+        // 历史是落盘的 JSON：字段少一个或改名，读回来就只剩默认值，
+        // 界面会把「没有基线」和「基线全空」混为一谈。
+        let original = report_at(7);
+        let text = serde_json::to_string(&original).unwrap();
+        let back: DiagnosticsReport = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.checked_at_ms, 7);
+        assert!(back.probes.is_empty());
     }
 
     /// 真机自检：`cargo test netdiag -- --ignored --nocapture`。它真的打网络，

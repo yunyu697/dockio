@@ -25,7 +25,12 @@ use crate::modules::monitors::{self, Monitor};
 use crate::modules::large_files::{self, LargeFilesResult};
 use crate::modules::network_adapters::{self, AdapterInfo};
 use crate::modules::network_check::{self, PortProbe};
-use crate::modules::netdiag::{self, DiagnosticsReport};
+use crate::modules::netdiag::{self, DiagnosticsReport, DiagnosticsRun};
+use tauri_plugin_store::StoreExt;
+
+/// 诊断历史的落盘位置。和 settings.json 同在应用数据目录，随应用卸载一并清掉。
+const NETDIAG_STORE: &str = "netdiag.json";
+const NETDIAG_KEY: &str = "runs";
 use crate::modules::namespace_icons::{self, GuardResult, NamespaceIcon};
 use crate::modules::policy_tweaks::{self, PolicyTweak};
 use crate::modules::port_usage::{self, PortEntry};
@@ -322,10 +327,37 @@ pub async fn probe_network_port(host: String, port: u16) -> Result<PortProbe, St
 
 /// Run the whole connectivity diagnosis (gateway/DNS/TCP + egress IP). Read-only,
 /// and deliberately serial so each segment's latency means something.
+///
+/// 每轮结果额外写进 `netdiag.json`（只留最近 20 轮），用于和上一轮对比。
+/// 历史写失败不影响本次结果：`previous` 返回 `None`，界面就是不显示对比。
 #[tauri::command]
-pub async fn run_network_diagnostics(timeout_ms: Option<u64>) -> Result<DiagnosticsReport, String> {
+pub async fn run_network_diagnostics(
+    app: AppHandle,
+    timeout_ms: Option<u64>,
+) -> Result<DiagnosticsRun, String> {
     let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(2500).clamp(500, 10_000));
-    run_blocking(move || Ok(netdiag::run(timeout))).await
+    let report: DiagnosticsReport =
+        run_blocking(move || Ok::<_, String>(netdiag::run(timeout))).await?;
+    let previous = remember_diagnosis(&app, &report).unwrap_or(None);
+    Ok(DiagnosticsRun { report, previous })
+}
+
+/// 把这一轮追加进历史，返回上一轮。历史文件坏掉时按「无历史」处理，
+/// 不让一条坏记录把诊断本身也拖崩。
+fn remember_diagnosis(
+    app: &AppHandle,
+    report: &netdiag::DiagnosticsReport,
+) -> Result<Option<netdiag::DiagnosticsReport>, String> {
+    let store = app.store(NETDIAG_STORE).map_err(|e| e.to_string())?;
+    let mut runs: Vec<netdiag::DiagnosticsReport> = store
+        .get(NETDIAG_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
+    let previous = netdiag::history_after(&mut runs, report.clone());
+    let value = serde_json::to_value(&runs).map_err(|e| e.to_string())?;
+    store.set(NETDIAG_KEY, value);
+    store.save().map_err(|e| e.to_string())?;
+    Ok(previous)
 }
 
 /// List local TCP/UDP endpoints with their owning process. Read-only.

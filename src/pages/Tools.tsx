@@ -100,6 +100,7 @@ import {
   type NetworkShare,
   type MonitorInfo,
   type DiagnosticsReport,
+  type NetdiagProbe,
   type ContextMenuEntry,
   type FileHashResult,
   type LargeFilesResult,
@@ -328,6 +329,9 @@ export function Tools() {
   /** Rows whose full address list is unfolded. A dual-stack name answers with four
    *  addresses, and the single truncated line hides the one the user wants to copy. */
   const [diagOpen, setDiagOpen] = useState<string[]>([]);
+  /** Previous run, kept purely for the comparison line; 
+ull on the first run. */
+  const [diagPrev, setDiagPrev] = useState<DiagnosticsReport | null>(null);
   /** The text just copied, so only that cell confirms it and only for a moment. */
   const [diagCopied, setDiagCopied] = useState<string | null>(null);
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
@@ -654,7 +658,9 @@ export function Tools() {
     setDiagOpen([]);
     setDiagCopied(null);
     try {
-      setNetDiag(await runNetworkDiagnostics());
+      const run = await runNetworkDiagnostics();
+      setNetDiag(run.report);
+      setDiagPrev(run.previous);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -3337,6 +3343,47 @@ export function Tools() {
       if (netDiag.probes.some((p) => !p.ok)) return t("tools.netdiagVerdictPartial");
       return t("tools.netdiagVerdictOk");
     })();
+    // 基线只用来回答「这次和上次比，哪一层退化了」。变快不必道喜，持平不必占位：
+    // 报得越少，剩下那几条越可信。
+    const prevOf = (name: string, host: string) =>
+      diagPrev?.probes.find((q) => q.name === name && q.host === host);
+    const slowdown = (probe: NetdiagProbe): number | null => {
+      const prev = prevOf(probe.name, probe.host);
+      if (!prev || !prev.ok || !probe.ok) return null;
+      if (prev.connect_ms === null || probe.connect_ms === null) return null;
+      const delta = probe.connect_ms - prev.connect_ms;
+      // 噪声地板：不到 15 ms、或不到上轮的 25%，都算抖动，不写成「变慢」。
+      if (delta < 15 || delta < prev.connect_ms * 0.25) return null;
+      return delta;
+    };
+    const regressions = (() => {
+      if (!netDiag || !diagPrev) return [] as { key: string; label: string; text: string; failed: boolean }[];
+      return netDiag.probes.flatMap((probe) => {
+        const prev = prevOf(probe.name, probe.host);
+        if (!prev) return [];
+        if (prev.ok && !probe.ok) {
+          return [
+            {
+              key: `${probe.name}-fail`,
+              label: targetLabel(probe.name),
+              text: t("tools.netdiagNowFailing"),
+              failed: true,
+            },
+          ];
+        }
+        const delta = slowdown(probe);
+        return delta === null
+          ? []
+          : [
+              {
+                key: `${probe.name}-slow`,
+                label: targetLabel(probe.name),
+                text: `+${delta} ms`,
+                failed: false,
+              },
+            ];
+      });
+    })();
     return (
       <div>
         <PageHeader title={t("tools.netdiag")} subtitle={t("tools.netdiagSubtitle")} />
@@ -3414,6 +3461,28 @@ export function Tools() {
                 </div>
               </div>
 
+              {diagPrev && (
+                // 一行说清「和上次比」：没有退化就明说没有，免得用户以为对比没做。
+                <div className="mt-3 mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-footnote">
+                  <span className="text-secondary">
+                    {t("tools.netdiagCompare", {
+                      at: new Date(diagPrev.checked_at_ms).toLocaleTimeString(),
+                    })}
+                  </span>
+                  {regressions.length === 0 ? (
+                    <span className="text-primary">{t("tools.netdiagCompareSame")}</span>
+                  ) : (
+                    <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                      {regressions.map((item) => (
+                        <span key={item.key} className={item.failed ? "text-danger" : "text-primary"}>
+                          {item.label} {item.text}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-col">
                 <div className="grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] gap-4 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
                   <span>{t("tools.netdiagColTarget")}</span>
@@ -3475,6 +3544,12 @@ export function Tools() {
                         </span>
                         <span className="text-right font-mono text-footnote text-secondary">
                           {ms(probe.connect_ms)}
+                          {slowdown(probe) !== null && (
+                            // 行内只标回归值，不重复「变慢」两个字：那张汇总行已经说了。
+                            <span className="block text-caption text-secondary">
+                              ↑ +{slowdown(probe)}
+                            </span>
+                          )}
                         </span>
                         <span
                           className={`pl-3 text-footnote ${probe.ok ? "text-success" : "text-danger"}`}

@@ -530,9 +530,16 @@ export interface DiagnosticsReport {
   checked_at_ms: number;
 }
 
-/** Run the whole diagnosis serially. Read-only; changes nothing. */
-export function runNetworkDiagnostics(timeoutMs?: number): Promise<DiagnosticsReport> {
-  return invoke<DiagnosticsReport>("run_network_diagnostics", {
+/** This run plus the one before it, so the UI can say what changed. */
+export interface DiagnosticsRun {
+  report: DiagnosticsReport;
+  /** `null` on the first run, or when the stored history could not be read. */
+  previous: DiagnosticsReport | null;
+}
+
+/** Run the whole diagnosis serially. Read-only; only keeps its own history file. */
+export function runNetworkDiagnostics(timeoutMs?: number): Promise<DiagnosticsRun> {
+  return invoke<DiagnosticsRun>("run_network_diagnostics", {
     timeoutMs: timeoutMs ?? null,
   });
 }
