@@ -1,6 +1,6 @@
 {
   "name": "dockio",
-  "version": "1.0.8-Alpha4",
+  "version": "1.0.8-Alpha5",
   "private": true,
   "description": "Dockio — Windows system utility suite",
   "type": "module",

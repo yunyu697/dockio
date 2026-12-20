@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -27,6 +27,7 @@ import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
+import { VirtualRows } from "@/components/VirtualRows";
 import { useAppStore } from "@/stores/app.store";
 import {
   deleteNamespaceIcon,
@@ -357,6 +358,10 @@ export function Tools() {
   const [taskPicked, setTaskPicked] = useState<ScheduledTask | null>(null);
   const [taskBusy, setTaskBusy] = useState(false);
   const [taskMsg, setTaskMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // Scroll container of the task list; the virtual window reads it. Declared at
+  // the top level because the tools views branch with early returns.
+  const taskListRef = useRef<HTMLDivElement | null>(null);
+  const svcListRef = useRef<HTMLDivElement | null>(null);
   const [menuEntries, setMenuEntries] = useState<ContextMenuEntry[]>([]);
   const [hashPath, setHashPath] = useState("");
   const [hashAlg, setHashAlg] = useState("sha256");
@@ -1711,6 +1716,12 @@ export function Tools() {
   }
 
   if (view === "processes") {
+    // Service rows are two fixed lines (name + binary path) in a bordered card,
+    // so the window math can rely on one uniform height; `services` can run to
+    // 330 rows on a full Windows install. The card keeps the list's 8px gap by
+    // spending it inside the row slot instead of on a flex gap.
+    const SVC_CARD_H = 66;
+    const SVC_ROW_H = SVC_CARD_H + 8;
     const refreshCurrent = () =>
       procTab === "process" ? void loadProcesses() : void loadServices();
     const stateClass = (s: string) =>
@@ -1923,44 +1934,50 @@ export function Tools() {
                 </div>
               )}
 
-              <div className="write-pane-list" data-svc-list="">
-                {services.map((svc) => (
-                  <button
-                    type="button"
-                    key={svc.name}
-                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
-                      svcPicked?.name === svc.name ? "bg-surface-raised" : "row-hover"
-                    }`}
-                    onClick={() => {
-                      setSvcPicked(svc);
-                      setSvcMsg(null);
-                    }}
-                    data-svc-row=""
-                    data-picked={svcPicked?.name === svc.name ? "1" : undefined}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-body text-primary">
-                        {svc.display_name || svc.name}
-                      </div>
-                      <div className="truncate text-footnote text-secondary">
-                        {svc.binary_path || svc.name}
-                      </div>
-                    </div>
-                    <span
-                      className={`badge ${stateClass(svc.state)}`}
+              <div className="write-pane-list" data-svc-list="" ref={svcListRef}>
+                <VirtualRows
+                  items={services}
+                  rowHeight={SVC_ROW_H}
+                  gap={SVC_ROW_H - SVC_CARD_H}
+                  scrollerRef={svcListRef}
+                  remeasureKey={`${svcPicked?.name ?? ""}`}
+                  rowKey={(svc) => svc.name}
+                  renderRow={(svc) => (
+                    <button
+                      type="button"
+                      style={{ height: SVC_CARD_H }}
+                      className={`flex items-center gap-3 rounded-lg border border-border px-4 text-left ${
+                        svcPicked?.name === svc.name ? "bg-surface-raised" : "row-hover"
+                      }`}
+                      onClick={() => {
+                        setSvcPicked(svc);
+                        setSvcMsg(null);
+                      }}
+                      data-svc-row=""
+                      data-picked={svcPicked?.name === svc.name ? "1" : undefined}
                     >
-                      {t(`tools.svcState.${svc.state}`)}
-                    </span>
-                    <span className="badge text-tertiary">
-                      {t(`tools.svcStart.${svc.start_type}`)}
-                    </span>
-                    {svc.critical && (
-                      <span className="badge text-warning" data-svc-critical="">
-                        {t("tools.svcCriticalBadge")}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body text-primary">
+                          {svc.display_name || svc.name}
+                        </div>
+                        <div className="truncate text-footnote text-secondary">
+                          {svc.binary_path || svc.name}
+                        </div>
+                      </div>
+                      <span className={`badge ${stateClass(svc.state)}`}>
+                        {t(`tools.svcState.${svc.state}`)}
                       </span>
-                    )}
-                  </button>
-                ))}
+                      <span className="badge text-tertiary">
+                        {t(`tools.svcStart.${svc.start_type}`)}
+                      </span>
+                      {svc.critical && (
+                        <span className="badge text-warning" data-svc-critical="">
+                          {t("tools.svcCriticalBadge")}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                />
               </div>
             </div>
           )}
@@ -2589,10 +2606,13 @@ export function Tools() {
           : s === "Disabled"
             ? "text-tertiary"
             : "text-secondary";
+    // 220 rows at ~59px each put a 13k-tall spacer in the page; the list scrolls
+    // inside its own viewport, so only the visible window is rendered. Row height
+    // must stay uniform for the spacer math: one line per cell, long paths ellipsized.
+    const TASK_ROW_H = 44;
     return (
       <div className="write-shell">
-        <PageHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} />
-        <div className="card write-pane">
+        <PageHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} />        <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
             <div className="flex min-w-0 items-center gap-3">
               <button className="btn btn-ghost" onClick={() => setView("grid")}>
@@ -2702,34 +2722,40 @@ export function Tools() {
                 <span>{t("tools.taskColState")}</span>
                 <span>{t("tools.taskColOwner")}</span>
               </div>
-              <div className="write-pane-list" data-task-list="">
-                {tasks.map((task, i) => (
-                  <button
-                    type="button"
-                    key={task.path}
-                    className={`grid w-full grid-cols-[1fr_280px_110px_130px] gap-3 px-4 py-2.5 text-left ${
-                      taskPicked?.path === task.path ? "bg-surface-raised" : "row-hover"
-                    } ${i > 0 ? "border-t border-border" : ""}`}
-                    onClick={() => {
-                      setTaskPicked(task);
-                      setTaskMsg(null);
-                    }}
-                    data-task-row=""
-                    data-picked={taskPicked?.path === task.path ? "1" : undefined}
-                  >
-                    <span className="truncate text-footnote text-primary">{task.name}</span>
-                    <span className="break-all font-mono text-footnote text-secondary">
-                      {task.path}
-                    </span>
-                    <span className={`text-footnote ${stateClass(task.state)}`}>
-                      {t(`tools.taskState.${task.state}`)}
-                    </span>
-                    <span className="flex min-w-0 items-center gap-1 text-footnote text-secondary">
-                      <span className="truncate">{task.owner}</span>
-                      {task.needs_admin && <Lock className="h-3.5 w-3.5 shrink-0 text-tertiary" />}
-                    </span>
-                  </button>
-                ))}
+              <div className="write-pane-list" data-task-list="" ref={taskListRef}>
+                <VirtualRows
+                  items={tasks}
+                  rowHeight={TASK_ROW_H}
+                  scrollerRef={taskListRef}
+                  remeasureKey={`${taskPicked?.path ?? ""}`}
+                  rowKey={(task) => task.path}
+                  renderRow={(task, i) => (
+                    <button
+                      type="button"
+                      className={`grid h-full w-full grid-cols-[1fr_280px_110px_130px] items-center gap-3 px-4 text-left ${
+                        taskPicked?.path === task.path ? "bg-surface-raised" : "row-hover"
+                      } ${i > 0 ? "border-t border-border" : ""}`}
+                      onClick={() => {
+                        setTaskPicked(task);
+                        setTaskMsg(null);
+                      }}
+                      data-task-row=""
+                      data-picked={taskPicked?.path === task.path ? "1" : undefined}
+                    >
+                      <span className="truncate text-footnote text-primary">{task.name}</span>
+                      <span className="truncate font-mono text-footnote text-secondary" title={task.path}>
+                        {task.path}
+                      </span>
+                      <span className={`truncate text-footnote ${stateClass(task.state)}`}>
+                        {t(`tools.taskState.${task.state}`)}
+                      </span>
+                      <span className="flex min-w-0 items-center gap-1 text-footnote text-secondary">
+                        <span className="truncate">{task.owner}</span>
+                        {task.needs_admin && <Lock className="h-3.5 w-3.5 shrink-0 text-tertiary" />}
+                      </span>
+                    </button>
+                  )}
+                />
               </div>
             </div>
           )}
