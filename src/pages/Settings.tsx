@@ -8,19 +8,51 @@ import {
   getInstallScope,
   relaunchElevated,
   setAutostart,
+  getBuildInfo,
+  checkUpdate,
+  installUpdate,
+  onUpdateProgress,
+  formatBytes,
+  UPDATE_CHANNELS,
+  type BuildInfo,
   type InstallScope,
+  type UpdateChannel,
+  type UpdateInfo,
+  type UpdateProgress,
 } from "@/bridge/tauri";
 import i18n from "@/i18n";
 
+/** 旧版存过 alpha/beta/rc，一律归到测试版；只认 test / stable 两个值。 */
+function toUpdateChannel(v: string): UpdateChannel {
+  return v === "stable" ? "stable" : "test";
+}
+
 export function Settings() {
   const { t } = useTranslation();
-  const { theme, locale, elevation, patchPreference } = useAppStore();
+  const { theme, locale, elevation, settings, patchPreference } = useAppStore();
   const [scope, setScope] = useState<InstallScope | null>(null);
   // The persisted flag is a mirror; the OS entry is the source of truth.
   const [autostartOn, setAutostartOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [restartPrompt, setRestartPrompt] = useState(false);
+
+  // ---- 更新通道 ----
+  const [build, setBuild] = useState<BuildInfo | null>(null);
+  // null = 还没选过，跟随当前构建所在的通道。
+  const [pickedChannel, setPickedChannel] = useState<UpdateChannel | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [found, setFound] = useState<UpdateInfo | null>(null);
+  const [checked, setChecked] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [progress, setProgress] = useState<UpdateProgress | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const storedChannel = settings?.update_channel
+    ? toUpdateChannel(settings.update_channel)
+    : null;
+  const activeChannel: UpdateChannel =
+    pickedChannel ?? storedChannel ?? build?.channel ?? "test";
 
   useEffect(() => {
     void getInstallScope()
@@ -29,6 +61,18 @@ export function Settings() {
     void getAutostart()
       .then((s) => setAutostartOn(s.enabled))
       .catch(() => setAutostartOn(false));
+    void getBuildInfo()
+      .then(setBuild)
+      .catch(() => undefined);
+  }, []);
+
+  // 下载进度由后端主动推；安装器接管后进程会重启，这层监听随窗口一起消失。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void onUpdateProgress(setProgress).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
   }, []);
 
   const switchLocale = (l: Locale) => {
@@ -80,6 +124,52 @@ export function Settings() {
       setBusy(false);
     }
   };
+
+  const chooseChannel = (next: UpdateChannel) => {
+    setPickedChannel(next);
+    void patchPreference({ update_channel: next });
+    // 换了通道，上一轮的结果就不再适用。
+    setFound(null);
+    setChecked(false);
+    setProgress(null);
+    setUpdateError(null);
+  };
+
+  const runCheck = async () => {
+    setChecking(true);
+    setUpdateError(null);
+    setFound(null);
+    setChecked(false);
+    try {
+      const info = await checkUpdate(activeChannel);
+      setFound(info);
+      setChecked(true);
+    } catch (e) {
+      setUpdateError(String(e));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const runInstall = async () => {
+    setInstalling(true);
+    setUpdateError(null);
+    setProgress(null);
+    try {
+      // 成功时安装器接管并重启进程，走不到下面；返回即代表中途失败或已是最新。
+      await installUpdate(activeChannel);
+      setInstalling(false);
+      setChecked(false);
+    } catch (e) {
+      setUpdateError(String(e));
+      setInstalling(false);
+    }
+  };
+
+  const downloadedPct =
+    progress && progress.total && progress.total > 0
+      ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
+      : null;
 
   return (
     <div>
@@ -186,6 +276,88 @@ export function Settings() {
               label={t("settings.autostart")}
             />
           </div>
+        </div>
+
+        <div className="card">
+          <div className="mb-1 flex items-baseline justify-between">
+            <div className="text-headline text-primary">{t("settings.update")}</div>
+            {build && (
+              <div className="font-mono text-footnote text-tertiary">v{build.version}</div>
+            )}
+          </div>
+          <div className="mb-3 text-footnote text-tertiary">{t("settings.updateChannelHint")}</div>
+          <div className="flex flex-wrap gap-2">
+            {UPDATE_CHANNELS.map((c) => (
+              <button
+                key={c}
+                onClick={() => chooseChannel(c)}
+                disabled={checking || installing}
+                className={`btn btn-sm ${activeChannel === c ? "btn-accent" : "btn-secondary"}`}
+              >
+                {t(`settings.channel${c[0].toUpperCase()}${c.slice(1)}`)}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-2.5">
+            <button
+              className="btn-accent btn-sm"
+              onClick={() => void runCheck()}
+              disabled={checking || installing}
+            >
+              {checking ? t("settings.updateChecking") : t("settings.updateCheck")}
+            </button>
+            {checked && !found && (
+              <span className="text-footnote text-secondary">{t("settings.updateUpToDate")}</span>
+            )}
+          </div>
+
+          {found && (
+            <div className="mt-3 rounded-md bg-surface-hover px-3 py-2.5">
+              <div className="text-body text-primary">
+                {t("settings.updateAvailable", { version: found.version })}
+              </div>
+              {found.notes && (
+                <div className="mt-1 max-h-32 overflow-y-auto whitespace-pre-line text-footnote text-secondary">
+                  {found.notes}
+                </div>
+              )}
+              <button
+                className="btn-accent btn-sm mt-2"
+                onClick={() => void runInstall()}
+                disabled={installing}
+              >
+                {installing ? t("settings.updateInstalling") : t("settings.updateInstall")}
+              </button>
+            </div>
+          )}
+
+          {installing && (
+            <div className="mt-3">
+              <div className="text-footnote text-secondary">
+                {progress?.phase === "installing"
+                  ? t("settings.updateInstalling")
+                  : t("settings.updateDownloading", {
+                      percent: downloadedPct ?? "—",
+                      done: formatBytes(progress?.downloaded ?? 0),
+                      total: progress?.total ? formatBytes(progress.total) : "?",
+                    })}
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-sidebar">
+                <div
+                  className="h-full rounded-full bg-accent transition-[width] duration-200"
+                  style={{ width: `${downloadedPct ?? 8}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {updateError && (
+            <div className="mt-2 text-footnote text-danger">
+              {t("settings.updateFailed", { error: updateError })}
+            </div>
+          )}
+          <div className="mt-3 text-footnote text-tertiary">{t("settings.updateNote")}</div>
         </div>
 
         {error && <div className="text-footnote text-danger">{error}</div>}

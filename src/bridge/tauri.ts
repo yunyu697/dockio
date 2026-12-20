@@ -381,6 +381,8 @@ export interface AppSettings {
   rules: RuleConfig[];
   /** CLSIDs blocked from showing under This PC. */
   blocked_namespace: string[];
+  /** 订阅的更新通道；空串表示跟随当前构建所在通道。 */
+  update_channel?: string;
 }
 
 /** Whether the app was installed machine-wide (for all users). */
@@ -1166,6 +1168,60 @@ export function onDiskUsageProgress(
 
 export function onDiskUsageDone(handler: (event: DuDone) => void): Promise<UnlistenFn> {
   return listen<DuDone>("disk-usage:done", (ev) => handler(ev.payload));
+}
+
+// ---- 更新通道 / Update channels ----
+
+/** 客户端订阅线。发布侧仍按 alpha/beta/rc/stable 归档，预发布镜像到 test。 */
+export type UpdateChannel = "test" | "stable";
+
+/** UI 顺序：测试版在前。 */
+export const UPDATE_CHANNELS: UpdateChannel[] = ["test", "stable"];
+
+/** 当前这份二进制的版本与所属通道（后端 `app_build_info`）。 */
+export interface BuildInfo {
+  version: string;
+  channel: UpdateChannel;
+}
+
+export interface UpdateInfo {
+  /** 清单里的目标版本，例如 `1.0.8-Alpha9`。 */
+  version: string;
+  current_version: string;
+  notes: string | null;
+  /** ISO-8601；清单没写时为 null。 */
+  date: string | null;
+  channel: UpdateChannel;
+}
+
+export interface UpdateProgress {
+  phase: "downloading" | "installing";
+  downloaded: number;
+  /** 服务端没给 Content-Length 时为 null。 */
+  total: number | null;
+}
+
+export function getBuildInfo(): Promise<BuildInfo> {
+  return invoke<BuildInfo>("app_build_info");
+}
+
+/** 目标通道有更新的包则返回它，已是最新返回 null。 */
+export function checkUpdate(channel: UpdateChannel): Promise<UpdateInfo | null> {
+  return invoke<UpdateInfo | null>("update_check", { channel });
+}
+
+/**
+ * 下载并安装。成功时安装器接管进程并重启，所以这条 Promise 正常返回只存在于
+ * 失败或"已是最新"的情形。
+ */
+export function installUpdate(channel: UpdateChannel): Promise<void> {
+  return invoke<void>("update_install", { channel });
+}
+
+export function onUpdateProgress(
+  handler: (event: UpdateProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<UpdateProgress>("update://progress", (ev) => handler(ev.payload));
 }
 
 /** Utility: format bytes to human readable string. */

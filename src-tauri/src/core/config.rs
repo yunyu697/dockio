@@ -20,6 +20,10 @@ pub struct AppSettings {
     /// matching HKCU entries on every poll; machine-wide entries need elevation.
     #[serde(default)]
     pub blocked_namespace: Vec<String>,
+    /// 订阅的更新通道：alpha | beta | rc | stable。空串表示跟随当前构建所在
+    /// 通道（装 Alpha 默认订 alpha），由 load_settings 补齐。
+    #[serde(default)]
+    pub update_channel: String,
 }
 
 impl Default for AppSettings {
@@ -33,6 +37,7 @@ impl Default for AppSettings {
             elevation_chosen: false,
             autostart: false,
             blocked_namespace: Vec::new(),
+            update_channel: String::new(),
             rules: vec![
                 RuleConfig {
                     id: "rule-bin".into(),

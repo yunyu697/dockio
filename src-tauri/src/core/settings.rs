@@ -22,6 +22,7 @@ pub fn installed_machine_wide() -> bool {
 
 /// Fill the elevation default from the install scope when the user has not
 /// picked a mode explicitly yet. Machine-wide installs default to elevated.
+/// 同理，没选过更新通道时跟随当前构建所在的通道。
 pub fn apply_install_defaults(mut settings: AppSettings) -> AppSettings {
     if !settings.elevation_chosen {
         settings.elevation = if installed_machine_wide() {
@@ -29,6 +30,11 @@ pub fn apply_install_defaults(mut settings: AppSettings) -> AppSettings {
         } else {
             "uac".into()
         };
+    }
+    // 通道只认 test / stable；旧版存过 alpha、beta、rc 的一律归到测试版，
+    // 否则拼出来的清单地址会 404。
+    if !crate::core::updater::CHANNELS.contains(&settings.update_channel.as_str()) {
+        settings.update_channel = crate::core::updater::build_channel().to_string();
     }
     settings
 }
@@ -39,9 +45,7 @@ pub fn load_settings(app: &AppHandle) -> AppSettings {
         return apply_install_defaults(AppSettings::default());
     };
     let settings = match store.get(SETTINGS_KEY) {
-        Some(value) => {
-            serde_json::from_value::<AppSettings>(value.clone()).unwrap_or_default()
-        }
+        Some(value) => serde_json::from_value::<AppSettings>(value.clone()).unwrap_or_default(),
         None => AppSettings::default(),
     };
     apply_install_defaults(settings)

@@ -2,20 +2,25 @@
 """Dockio 版本号工具：校验格式、按进位规则推算下一版（与 Portio 同一套）。
 
 规则来源：docs/versioning.md
-vMAJOR.MINOR.PATCH[-AlphaN|-RCN]
+vMAJOR.MINOR.PATCH[-AlphaN|-BetaN|-RCN]
 MINOR 与 PATCH 取值 0–10，超过 10 向高位进位。
-预发布阶段统一写作 Alpha / RC（首字母大写），字符串排序 Alpha < RC。
+预发布计数取值 1–9，满 9 进位到下一个 PATCH（10 会在 semver 里排到 9 前面）。
+预发布阶段统一写作 Alpha / Beta / RC（首字母大写），字符串排序 Alpha < Beta < RC。
 
 本脚本只做计算与校验，不读写清单文件；写入三处由 set_version.py 负责。
+`channel` 子命令把版本号映射到更新通道（alpha / beta / rc / stable），
+发布脚本与客户端都用这一个口径判断"这个包该发到哪条通道"。
 
 用法：
   python scripts/version.py check 1.0.10
   python scripts/version.py next 1.0.10 patch            -> 1.1.0
   python scripts/version.py next 1.10.10 patch            -> 2.0.0
   python scripts/version.py next 1.2.3 stage Alpha       -> 1.2.3-Alpha1
-  python scripts/version.py next 1.2.3-Alpha10 stage Alpha -> 1.2.4-Alpha1
-  python scripts/version.py next 1.2.3-Alpha3 stage RC   -> 1.2.3-RC1
+  python scripts/version.py next 1.2.3-Alpha9 stage Alpha -> 1.2.4-Alpha1
+  python scripts/version.py next 1.2.3-Alpha3 stage Beta -> 1.2.3-Beta1
+  python scripts/version.py next 1.2.3-Beta2 stage RC    -> 1.2.3-RC1
   python scripts/version.py next 1.2.3-RC1 final         -> 1.2.3
+  python scripts/version.py channel 1.2.3-Alpha3         -> alpha
 """
 from __future__ import annotations
 
@@ -23,10 +28,15 @@ import re
 import sys
 
 MAX_DIGIT = 10      # minor / patch 取值 0..10，不得出现 11
-MAX_COUNT = 10      # 预发布计数 1..10
-STAGES = ("Alpha", "RC")
-# 输入容忍小写，输出一律规整成 Alpha / RC
-_STAGE_ALIAS = {"alpha": "Alpha", "rc": "RC"}
+# 预发布计数 1..9。上限取 9 而不是 10 是更新器的硬约束：semver 的前导标识符
+# 含字母时按 ASCII 逐字比，"Alpha10" < "Alpha9"，两位数的计数会让新版本比旧
+# 版本"小"，客户端就不提示升级。计数到 9 满位后进位到下一个 patch。
+MAX_COUNT = 9       # 预发布计数 1..9
+STAGES = ("Alpha", "Beta", "RC")
+# 输入容忍小写，输出一律规整成 Alpha / Beta / RC
+_STAGE_ALIAS = {"alpha": "Alpha", "beta": "Beta", "rc": "RC"}
+# 阶段到更新通道：正式版走 stable，与前缀同名的预发布各走自己的通道。
+STAGE_CHANNEL = {"Alpha": "alpha", "Beta": "beta", "RC": "rc", None: "stable"}
 
 VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([A-Za-z]+)(\d+))?$")
 
@@ -56,10 +66,14 @@ class Version:
         base = f"{self.major}.{self.minor}.{self.patch}"
         return f"{base}-{self.stage}{self.count}" if self.stage else base
 
-    # Sort key: Alpha < RC < Final, then prerelease count.
+    # Sort key: Alpha < Beta < RC < Final, then prerelease count.
     def sort_key(self) -> tuple:
-        stage_rank = {"Alpha": 0, "RC": 1, None: 2}
+        stage_rank = {"Alpha": 0, "Beta": 1, "RC": 2, None: 3}
         return (self.major, self.minor, self.patch, stage_rank[self.stage], self.count)
+
+    def channel(self) -> str:
+        """更新通道名：alpha / beta / rc / stable。"""
+        return STAGE_CHANNEL[self.stage]
 
 
 def parse(text: str) -> Version:
@@ -73,7 +87,7 @@ def parse(text: str) -> Version:
     stage_raw, count_raw = m.group(4), m.group(5)
     stage = _STAGE_ALIAS.get(stage_raw.lower()) if stage_raw else None
     if stage_raw and stage is None:
-        raise VersionError(f"未知阶段 {stage_raw!r}，只能是 Alpha 或 RC")
+        raise VersionError(f"未知阶段 {stage_raw!r}，只能是 Alpha、Beta 或 RC")
     count = int(count_raw) if count_raw else 0
 
     if not 0 <= minor <= MAX_DIGIT or not 0 <= patch <= MAX_DIGIT:
@@ -117,7 +131,7 @@ def next_version(v: Version, kind: str, stage: str | None = None) -> Version:
     if kind == "stage":
         target = _STAGE_ALIAS.get((stage or "").lower())
         if target is None:
-            raise VersionError(f"阶段只能是 Alpha 或 RC，收到 {stage!r}")
+            raise VersionError(f"阶段只能是 Alpha、Beta 或 RC，收到 {stage!r}")
 
         # 正式版进入预发布阶段，从计数 1 开始。
         if v.stage is None:
@@ -153,11 +167,17 @@ def main(argv: list[str]) -> int:
             return 0
         if cmd == "next":
             if len(argv) < 4:
-                print("用法：next <version> <patch|minor|major|stage|final> [Alpha|RC]")
+                print("用法：next <version> <patch|minor|major|stage|final> [Alpha|Beta|RC]")
                 return 2
             target = argv[4] if len(argv) > 4 else None
             result = next_version(parse(argv[2]), argv[3], target)
             print(result)
+            return 0
+        if cmd == "channel":
+            if len(argv) != 3:
+                print("用法：channel <version>")
+                return 2
+            print(parse(argv[2]).channel())
             return 0
     except VersionError as exc:
         print(f"错误：{exc}", file=sys.stderr)

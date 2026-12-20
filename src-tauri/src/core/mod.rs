@@ -4,3 +4,4 @@ pub mod metrics;
 pub mod rule_engine;
 pub mod scheduler;
 pub mod settings;
+pub mod updater;

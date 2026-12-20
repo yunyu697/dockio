@@ -47,6 +47,7 @@ fn main() {
             Some(vec!["--autostart"]),
         ))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let handle = app.handle();
             let zh = core::settings::load_settings(handle).locale != "en-US";
@@ -145,6 +146,9 @@ fn main() {
             modules::disk_usage::disk_usage_level,
             modules::disk_usage::disk_usage_status,
             modules::disk_usage::disk_usage_cancel,
+            core::updater::app_build_info,
+            core::updater::update_check,
+            core::updater::update_install,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run Dockio");

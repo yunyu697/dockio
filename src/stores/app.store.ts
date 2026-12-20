@@ -11,7 +11,7 @@ export type ElevationMode = "uac" | "elevated";
 export type Locale = "zh-CN" | "en-US";
 
 type PreferencePatch = Partial<
-  Pick<AppSettings, "theme" | "locale" | "elevation" | "autostart">
+  Pick<AppSettings, "theme" | "locale" | "elevation" | "autostart" | "update_channel">
 >;
 
 interface AppState {
