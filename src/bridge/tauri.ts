@@ -1101,9 +1101,12 @@ export function queryTempFiles(): Promise<TempFilesInfo | null> {
   return invoke<TempFilesInfo | null>("query_temp_files");
 }
 
-/** Re-scan temp directories in the background and refresh the cache. Heavy. */
-export function scanTempFiles(): Promise<TempFilesInfo> {
-  return invoke<TempFilesInfo>("scan_temp_files");
+/** Refresh the temp-size snapshot. A full %TEMP% walk is minutes of disk I/O on
+ *  a real machine, so the backend is TTL-gated: `force` false returns the
+ *  snapshot on hand and only walks when it is stale; `force` true is the user's
+ *  "recount". Returns null when there has never been a completed scan. */
+export function scanTempFiles(force = false): Promise<TempFilesInfo | null> {
+  return invoke<TempFilesInfo | null>("scan_temp_files", { force });
 }
 
 /** Outcome of a temp cleanup pass. */

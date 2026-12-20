@@ -665,10 +665,14 @@ pub async fn query_temp_files() -> Result<Option<TempFilesInfo>, String> {
     run_blocking(|| Ok(temp_files::cached())).await
 }
 
-/// F-05: Re-scan the temp directories in the background and refresh the cache.
+/// F-05: Refresh the cached temp-size snapshot. A walk over %TEMP% touches
+/// hundreds of thousands of files and takes minutes on a real machine, so the
+/// scan is TTL-gated: with `force = None/false` a snapshot younger than the TTL
+/// is returned as-is and no disk walk happens. Only the user's "recount" action
+/// passes `force = true`.
 #[tauri::command]
-pub async fn scan_temp_files() -> Result<TempFilesInfo, String> {
-    run_blocking(|| Ok(temp_files::refresh())).await
+pub async fn scan_temp_files(force: Option<bool>) -> Result<Option<TempFilesInfo>, String> {
+    run_blocking(move || Ok(temp_files::refresh_if_stale(force.unwrap_or(false)))).await
 }
 
 /// F-05: Safely clear eligible temp files (skipping in-use, locked and recent

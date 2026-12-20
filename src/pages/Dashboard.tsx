@@ -34,6 +34,7 @@ import {
   type ThumbnailCacheInfo,
 } from "@/bridge/tauri";
 import { useEventsStore } from "@/stores/events.store";
+import { useWindowVisible } from "@/hooks/useWindowVisible";
 
 /** Ring gauge used by the disk card; stroke gradients are token colours only. */
 function Donut({ percent, label }: { percent: number | null; label: string }) {
@@ -184,9 +185,11 @@ export function Dashboard() {
     refresh();
   }, [refresh]);
 
-  // Temp size is a heavy disk walk: seed from the cache first, then let the
-  // background scan fill the card once it finishes. It does not block the rest
-  // of the dashboard.
+  // Temp size is a heavy disk walk: seed from the cache first, then let a
+  // TTL-gated refresh fill the card. 真机上 %TEMP% 17.2 万文件，走一遍要几分钟；
+  // 窗口在托盘里或 `--autostart` 隐藏启动时用户什么都看不到，这时候不该走盘——
+  // 只在窗口真的可见时补一次（后端还会按 30 分钟 TTL 再挡一层）。
+  const visible = useWindowVisible();
   useEffect(() => {
     let cancelled = false;
     queryTempFiles()
@@ -194,15 +197,17 @@ export function Dashboard() {
         if (!cancelled && cached) setTemp(cached);
       })
       .catch(() => {});
-    scanTempFiles()
-      .then((info) => {
-        if (!cancelled) setTemp(info);
-      })
-      .catch(() => {});
+    if (visible) {
+      scanTempFiles(false)
+        .then((info) => {
+          if (!cancelled && info) setTemp(info);
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [visible]);
 
   const onEmpty = async () => {
     setBusy(true);

@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { useWindowVisible } from "@/hooks/useWindowVisible";
 import {
   queryRecycleBin,
   emptyRecycleBin,
@@ -66,8 +67,10 @@ export function Cleanup() {
     ]);
   }, []);
 
-  // Temp size is a heavy background walk: seed from cache, then refill once the
-  // scan finishes. It does not block the rest of the page.
+  // Temp size is a heavy background walk: seed from cache, then refill through a
+  // TTL-gated refresh. 窗口不可见（托盘 / `--autostart`）时不起全量走盘——
+  // %TEMP% 17.2 万文件，真机上走一遍就是几分钟一个核。
+  const visible = useWindowVisible();
   useEffect(() => {
     let cancelled = false;
     void refresh();
@@ -76,15 +79,32 @@ export function Cleanup() {
         if (!cancelled && cached) setTemp(cached);
       })
       .catch(() => {});
-    scanTempFiles()
-      .then((info) => {
-        if (!cancelled) setTemp(info);
-      })
-      .catch(() => {});
+    if (visible) {
+      scanTempFiles(false)
+        .then((info) => {
+          if (!cancelled && info) setTemp(info);
+        })
+        .catch(() => {});
+    }
     return () => {
       cancelled = true;
     };
-  }, [refresh]);
+  }, [refresh, visible]);
+
+  /** 用户按「重新统计」= 明确要最新数字，这里才允许真走一遍 %TEMP%。 */
+  const recount = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await refresh();
+      const info = await scanTempFiles(true);
+      if (info) setTemp(info);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const rows: CleanupRow[] = [
     {
@@ -154,7 +174,7 @@ export function Cleanup() {
         title={t("cleanup.title")}
         subtitle={t("cleanup.subtitle")}
         action={
-          <button className="btn btn-secondary" onClick={refresh} disabled={busy}>
+          <button className="btn btn-secondary" onClick={recount} disabled={busy}>
             <RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} />
             {t("cleanup.scan")}
           </button>

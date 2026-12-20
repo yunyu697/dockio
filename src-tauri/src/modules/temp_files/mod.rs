@@ -13,11 +13,22 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Top-level entries kept for the UI breakdown.
 const MAX_ENTRIES: usize = 20;
+
+/// 自动刷新只补「陈旧」快照。真机 2026-12-21：%TEMP% 17.2 万文件、36 GB，
+/// 一次全量走盘要三分钟上下、把一个核吃满（全是 ZwCreateFile / ZwQueryDirectoryFile）。
+/// 界面每次挂载都顺手重扫，等于每次开机都在后台烧一个核，而且用户什么都看不到。
+/// 半小时内的快照直接拿来用，真要最新数字由用户按「重新统计」。
+const SCAN_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// 同一时刻只许有一次走盘。界面里仪表盘和清理页可能同时挂载，
+/// 两次并发全量扫描只会把时间翻倍。
+static SCANNING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TempEntry {
@@ -203,12 +214,48 @@ pub fn cached() -> Option<TempFilesInfo> {
 /// Re-scan the temp directories and store the result in the cache. Heavy:
 /// callers must run this on a blocking thread.
 pub fn refresh() -> TempFilesInfo {
+    SCANNING.store(true, Ordering::Release);
     let info = scan_all();
     if let Ok(mut cache) = CACHE.lock() {
         *cache = Some((Instant::now(), info.clone()));
     }
     save_snapshot(&info);
+    SCANNING.store(false, Ordering::Release);
     info
+}
+
+/// 快照年龄（秒）。`None` 表示还没有任何完成的扫描。
+pub fn snapshot_age_secs() -> Option<i64> {
+    let info = cached()?;
+    if info.measured_at <= 0 {
+        return None;
+    }
+    Some((now_unix() - info.measured_at).max(0))
+}
+
+/// 自动刷新入口。
+///
+/// `force = false`（界面自动）时：TTL 内的快照直接返回，不碰磁盘；已经有
+/// 一条线程在走盘时也直接返回现有读数——两次并发全量扫描只会把时间翻倍。
+/// `force = true` 只给用户按「重新统计」用。
+pub fn refresh_if_stale(force: bool) -> Option<TempFilesInfo> {
+    if !force {
+        if let Some(age) = snapshot_age_secs() {
+            if age < SCAN_TTL.as_secs() as i64 {
+                return cached();
+            }
+        }
+    }
+    if SCANNING.swap(true, Ordering::AcqRel) {
+        return cached();
+    }
+    let info = scan_all();
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((Instant::now(), info.clone()));
+    }
+    save_snapshot(&info);
+    SCANNING.store(false, Ordering::Release);
+    Some(info)
 }
 
 /// Whether a file is old enough to be safe to remove. Missing/unknown mtimes
