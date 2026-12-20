@@ -10,6 +10,7 @@ import {
   RefreshCw,
   CircleCheck,
   History,
+  AlertTriangle,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
@@ -104,6 +105,7 @@ export function Dashboard() {
   const { t } = useTranslation();
   const events = useEventsStore((s) => s.events);
   const [bin, setBin] = useState<RecycleBinInfo | null>(null);
+  const [binError, setBinError] = useState<string | null>(null);
   const [index, setIndex] = useState<SearchIndexInfo | null>(null);
   const [thumb, setThumb] = useState<ThumbnailCacheInfo | null>(null);
   const [sys, setSys] = useState<SystemMetrics | null>(null);
@@ -112,6 +114,42 @@ export function Dashboard() {
   const [indexBusy, setIndexBusy] = useState(false);
   const [thumbBusy, setThumbBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // 回收站单独走一条探针：后端按卷并行统计（单卷预算 15 秒、结果缓存五分钟、
+  // 慢盘读数落盘六小时），冷启动那次耗时取决于最慢的那个卷，给它 20 秒；失败要
+  // 落在卡片上并给「重新统计」，而不是只丢一条全局错误让卡片永远停在「加载中」。
+  // 还有盘是旧读数（真机 E: 一次要三分钟）时，静默补问：后台线程跑完会更新缓存，
+  // 补问把新数字取回来，用户不用自己盯着一个偏小的合计。
+  const probeBin = useCallback(
+    async (force = false, attempt = 0) => {
+      setBinError(null);
+      try {
+        const info = await Promise.race([
+          queryRecycleBin(force),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("probe-timeout")), 20000),
+          ),
+        ]);
+        setBin(info);
+        const newest = Math.max(
+          info.measured_at,
+          ...info.drives.map((d) => d.measured_at ?? 0),
+        );
+        const waiting =
+          info.skipped.length > 0 ||
+          info.drives.some((d) => newest - (d.measured_at ?? 0) > 120);
+        if (waiting && attempt < 9) {
+          setTimeout(() => void probeBin(false, attempt + 1), 20000);
+        }
+      } catch (e) {
+        const message = String(e);
+        setBinError(
+          message.includes("probe-timeout") ? t("common.probeTimeout") : message,
+        );
+      }
+    },
+    [t],
+  );
 
   const refresh = useCallback(async () => {
     setError(null);
@@ -135,12 +173,12 @@ export function Dashboard() {
           );
         });
     await Promise.allSettled([
-      probe(queryRecycleBin(), setBin),
+      probeBin(),
       probe(querySearchIndex(), setIndex),
       probe(queryThumbnailCache(), setThumb),
       probe(querySystemMetrics(), setSys),
     ]);
-  }, [t]);
+  }, [probeBin, t]);
 
   useEffect(() => {
     refresh();
@@ -333,22 +371,93 @@ export function Dashboard() {
             }
           />
           <div className="mt-5 flex items-end justify-between gap-4">
-            <div>
-              <div className="kpi-value">{bin ? formatBytes(bin.size_bytes) : "—"}</div>
-              <div className="mt-1 text-footnote text-secondary">
-                {bin
-                  ? t("dashboard.binItems", { count: bin.item_count })
-                  : t("common.loading")}
+            <div className="min-w-0">
+              <div className="kpi-value">
+                {bin ? formatBytes(bin.size_bytes) : "—"}
               </div>
+              <div className="mt-1 text-footnote text-secondary">
+                {binError
+                  ? t("dashboard.binFailed")
+                  : bin
+                    ? t("dashboard.binItems", { count: bin.item_count })
+                    : t("dashboard.binMeasuring")}
+              </div>
+              {bin && (
+                <div className="mt-1 text-caption text-tertiary">
+                  {t("dashboard.binMeasuredAt", {
+                    time: new Date(bin.measured_at * 1000).toLocaleTimeString(
+                      undefined,
+                      { hour: "2-digit", minute: "2-digit" },
+                    ),
+                  })}
+                </div>
+              )}
             </div>
             <div className="flex h-16 w-16 items-center justify-center rounded-xl bg-white/[0.04]">
               <Trash2 className="h-8 w-8 text-secondary" strokeWidth={1.4} />
             </div>
           </div>
-          <div className="mt-4 flex items-center gap-1.5 text-caption text-tertiary">
-            <CircleCheck className="h-3.5 w-3.5" />
-            {t("dashboard.binHint")}
-          </div>
+          {/* 每盘明细：哪个盘占了多少，用户能直接决定要不要清 */}
+          {bin && bin.drives.length > 0 && (
+            <div className="mt-4 space-y-1 border-t border-border pt-3 text-caption">
+              {bin.drives.map((drive) => {
+                // 慢盘（真机 E: 一次要三分钟）本轮等不到，显示的是上次读数：
+                // 这一行要标出它自己的统计时刻，不能让用户以为是刚量的。
+                const at = drive.measured_at ?? bin.measured_at;
+                const newest = Math.max(
+                  bin.measured_at,
+                  ...bin.drives.map((d) => d.measured_at ?? 0),
+                );
+                const stale = newest - at > 120;
+                return (
+                  <div
+                    key={drive.root}
+                    className="flex items-center justify-between gap-3 text-tertiary"
+                  >
+                    <span>{drive.root}</span>
+                    <span>
+                      {formatBytes(drive.size_bytes)} ·{" "}
+                      {t("dashboard.binDriveItems", { count: drive.item_count })}
+                      {stale && (
+                        <span className="ml-1.5">
+                          {t("dashboard.binDriveStaleAt", {
+                            time: new Date(at * 1000).toLocaleTimeString(
+                              undefined,
+                              { hour: "2-digit", minute: "2-digit" },
+                            ),
+                          })}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {bin && bin.skipped.length > 0 && (
+            <div className="mt-2 flex items-start gap-1.5 text-caption text-warning">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              {t("dashboard.binSkipped", { drives: bin.skipped.join(" ") })}
+            </div>
+          )}
+          {binError ? (
+            <div className="mt-3 flex items-center gap-2 text-caption text-danger">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">{binError}</span>
+              <button
+                className="btn btn-ghost h-7 shrink-0 px-2 text-caption"
+                onClick={() => probeBin(true)}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("dashboard.binRecount")}
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4 flex items-center gap-1.5 text-caption text-tertiary">
+              <CircleCheck className="h-3.5 w-3.5" />
+              {t("dashboard.binHint")}
+            </div>
+          )}
         </div>
 
         {/* Search index */}
@@ -431,8 +540,18 @@ export function Dashboard() {
           />
           <div className="mt-4 kpi-value">{temp ? formatBytes(temp.size_bytes) : "—"}</div>
           <div className="mt-1 text-footnote text-secondary">
-            {temp ? `${temp.file_count} ${t("common.items")}` : t("common.loading")}
+            {temp ? `${temp.file_count} ${t("common.items")}` : t("dashboard.tempScanning")}
           </div>
+          {temp?.measured_at ? (
+            <div className="mt-1 text-caption text-tertiary">
+              {t("dashboard.tempScannedAt", {
+                time: new Date(temp.measured_at * 1000).toLocaleTimeString(
+                  undefined,
+                  { hour: "2-digit", minute: "2-digit" },
+                ),
+              })}
+            </div>
+          ) : null}
           <div className="mt-4 text-caption text-tertiary">{t("dashboard.tempHint")}</div>
         </div>
 

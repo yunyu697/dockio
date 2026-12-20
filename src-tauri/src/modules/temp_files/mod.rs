@@ -10,26 +10,29 @@
 // files are reported rather than forced. Only files are removed; empty
 // directories are pruned best-effort.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Top-level entries kept for the UI breakdown.
 const MAX_ENTRIES: usize = 20;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TempEntry {
     pub name: String,
     pub size_bytes: i64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TempFilesInfo {
     pub size_bytes: i64,
     pub file_count: i64,
     pub entries: Vec<TempEntry>,
+    /// 扫描时刻（Unix 秒）。0 表示来源不明（旧版快照）。
+    #[serde(default)]
+    pub measured_at: i64,
 }
 
 /// Outcome of a temp cleanup pass.
@@ -141,16 +144,60 @@ fn scan_all() -> TempFilesInfo {
         size_bytes,
         file_count,
         entries: all,
+        measured_at: now_unix(),
     }
 }
 
-/// Return the cached snapshot without walking the disk. `None` until the first
-/// background refresh completes.
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 上次扫描结果的落盘副本。进程内缓存一重启就没了，而一次全量走盘要按分钟算，
+/// 刚启动那阵卡片只能显示「加载中」。所以把上一次的结果留在盘上，新进程先拿它
+/// 顶上（界面上标注扫描时刻），后台再扫一遍替换。
+fn snapshot_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("com.dockio.desktop")
+            .join("temp-files.json")
+    })
+}
+
+fn load_snapshot() -> Option<TempFilesInfo> {
+    let path = snapshot_path()?;
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<TempFilesInfo>(&text).ok()
+}
+
+fn save_snapshot(info: &TempFilesInfo) {
+    let Some(path) = snapshot_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string(info) {
+        let _ = fs::write(path, text);
+    }
+}
+
+/// Return the cached snapshot without walking the disk. Falls back to the
+/// on-disk snapshot from the previous run; `None` only when there has never
+/// been a completed scan.
 pub fn cached() -> Option<TempFilesInfo> {
-    CACHE
-        .lock()
-        .ok()
-        .and_then(|c| c.as_ref().map(|(_, info)| info.clone()))
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((_, info)) = cache.as_ref() {
+            return Some(info.clone());
+        }
+    }
+    let disk = load_snapshot()?;
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((Instant::now(), disk.clone()));
+    }
+    Some(disk)
 }
 
 /// Re-scan the temp directories and store the result in the cache. Heavy:
@@ -160,6 +207,7 @@ pub fn refresh() -> TempFilesInfo {
     if let Ok(mut cache) = CACHE.lock() {
         *cache = Some((Instant::now(), info.clone()));
     }
+    save_snapshot(&info);
     info
 }
 

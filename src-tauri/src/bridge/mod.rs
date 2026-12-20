@@ -56,6 +56,9 @@ pub struct EmptyBinResult {
 pub struct InstallScope {
     /// Installed machine-wide under Program Files, otherwise per-user.
     pub machine_wide: bool,
+    /// 真实的运行形态：`machine`（Program Files 机器级安装）、`user`
+    /// （%LOCALAPPDATA%\Programs 当前用户安装）、`portable`（从别的目录直接跑）。
+    pub kind: String,
 }
 
 /// Run a blocking Win32 / COM / registry / filesystem operation on the
@@ -74,9 +77,18 @@ where
 }
 
 /// F-01: Query Recycle Bin size and item count.
+///
+/// 按卷并行 + 五分钟缓存，见 `recycle_bin` 模块头：全盘聚合在真机上要 67 秒，
+/// 前端等不到。`force` 为真时跳过缓存重算（界面上「重新统计」用）。
 #[tauri::command]
-pub async fn query_recycle_bin() -> Result<RecycleBinInfo, String> {
-    run_blocking(|| recycle_bin::query().map_err(|e| e.to_string())).await
+pub async fn query_recycle_bin(force: Option<bool>) -> Result<RecycleBinInfo, String> {
+    let force = force.unwrap_or(false);
+    run_blocking(move || {
+        // force 只表示「跳过缓存重新问系统」，不再清历史：清了之后慢卷（真机 E:
+        // 要三分钟）读数会原地消失，界面又退回「仍在统计」。
+        recycle_bin::query_cached(force).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// F-01: Empty the Recycle Bin silently.
@@ -134,9 +146,18 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
 /// Report whether the app was installed machine-wide (for all users).
 #[tauri::command]
 pub fn get_install_scope() -> InstallScope {
+    let kind = settings::install_kind();
     InstallScope {
-        machine_wide: settings::installed_machine_wide(),
+        machine_wide: kind == "machine",
+        kind: kind.to_string(),
     }
+}
+
+/// 当前进程是否真的提了权。设置页要按它显示「以管理员身份常驻」的现状，
+/// 而不是把用户偏好当成事实（真机实测：选了常驻但进程没提权，界面却说常驻）。
+#[tauri::command]
+pub fn is_elevated() -> bool {
+    netdiag::repair::is_elevated()
 }
 
 #[derive(Debug, Serialize)]

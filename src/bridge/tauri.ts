@@ -2,9 +2,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+export interface BinDrive {
+  root: string;
+  size_bytes: number;
+  item_count: number;
+  /** 这一行的统计时刻（Unix 秒）。慢盘沿用上次读数时，它比别的行旧。 */
+  measured_at?: number;
+}
+
 export interface RecycleBinInfo {
   size_bytes: number;
   item_count: number;
+  /** 每个固定卷的明细，含沿用上次读数的卷。 */
+  drives: BinDrive[];
+  /** 连历史读数都没有、本轮没答完的卷。 */
+  skipped: string[];
+  /** 合计里最旧那一行的统计时刻（Unix 秒）。 */
+  measured_at: number;
 }
 
 export interface EmptyBinResult {
@@ -36,9 +50,13 @@ export interface ThumbnailCleanupResult {
   locked_names: string[];
 }
 
-/** F-01 Query Recycle Bin total size and item count across all drives. */
-export function queryRecycleBin(): Promise<RecycleBinInfo> {
-  return invoke<RecycleBinInfo>("query_recycle_bin");
+/**
+ * F-01 Query Recycle Bin total size and item count across all drives.
+ *
+ * 后端按卷并行统计并缓存五分钟；`force` 跳过缓存重算（界面上的「重新统计」）。
+ */
+export function queryRecycleBin(force = false): Promise<RecycleBinInfo> {
+  return invoke<RecycleBinInfo>("query_recycle_bin", { force });
 }
 
 /** F-01 Empty the Recycle Bin silently. */
@@ -385,14 +403,26 @@ export interface AppSettings {
   update_channel?: string;
 }
 
-/** Whether the app was installed machine-wide (for all users). */
+/**
+ * How the running binary is deployed: `machine` = Program Files, `user` =
+ * %LOCALAPPDATA%\Programs, `portable` = launched from anywhere else.
+ */
+export type InstallKind = "machine" | "user" | "portable";
+
+/** Where the running binary lives, detected from its own path. */
 export interface InstallScope {
   machine_wide: boolean;
+  kind: InstallKind;
 }
 
 /** Query the install scope detected from the current executable path. */
 export function getInstallScope(): Promise<InstallScope> {
   return invoke<InstallScope>("get_install_scope");
+}
+
+/** Whether this process actually has an elevated token right now. */
+export function isElevated(): Promise<boolean> {
+  return invoke<boolean>("is_elevated");
 }
 
 /** Result of asking Windows to relaunch Dockio elevated. */
@@ -1061,6 +1091,8 @@ export interface TempFilesInfo {
   size_bytes: number;
   file_count: number;
   entries: { name: string; size_bytes: number }[];
+  /** 扫描时刻（Unix 秒）；0 表示来源不明的旧快照。 */
+  measured_at?: number;
 }
 
 /** Read the cached temp-size snapshot without walking the disk. Null until the

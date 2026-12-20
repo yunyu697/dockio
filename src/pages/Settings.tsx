@@ -6,6 +6,7 @@ import { useAppStore, type ElevationMode, type Locale } from "@/stores/app.store
 import {
   getAutostart,
   getInstallScope,
+  isElevated,
   relaunchElevated,
   setAutostart,
   getBuildInfo,
@@ -31,6 +32,8 @@ export function Settings() {
   const { t } = useTranslation();
   const { theme, locale, elevation, settings, patchPreference } = useAppStore();
   const [scope, setScope] = useState<InstallScope | null>(null);
+  // 真实提权状态（token 里有没有提权），不是用户偏好。
+  const [elevatedNow, setElevatedNow] = useState<boolean | null>(null);
   // The persisted flag is a mirror; the OS entry is the source of truth.
   const [autostartOn, setAutostartOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
@@ -58,6 +61,9 @@ export function Settings() {
     void getInstallScope()
       .then(setScope)
       .catch(() => undefined);
+    void isElevated()
+      .then(setElevatedNow)
+      .catch(() => setElevatedNow(null));
     void getAutostart()
       .then((s) => setAutostartOn(s.enabled))
       .catch(() => setAutostartOn(false));
@@ -215,10 +221,18 @@ export function Settings() {
             <div className="mb-3">
               <div className="text-footnote text-secondary">{t("settings.scope")}</div>
               <div className="text-body text-primary">
-                {scope.machine_wide ? t("settings.scopeMachine") : t("settings.scopeUser")}
+                {scope.kind === "machine"
+                  ? t("settings.scopeMachine")
+                  : scope.kind === "user"
+                    ? t("settings.scopeUser")
+                    : t("settings.scopePortable")}
               </div>
               <div className="mt-1 text-footnote text-secondary">
-                {scope.machine_wide ? t("settings.scopeHintMachine") : t("settings.scopeHintUser")}
+                {scope.kind === "machine"
+                  ? t("settings.scopeHintMachine")
+                  : scope.kind === "user"
+                    ? t("settings.scopeHintUser")
+                    : t("settings.scopeHintPortable")}
               </div>
             </div>
           )}
@@ -246,6 +260,25 @@ export function Settings() {
               {t("settings.elevationElevated")}
             </label>
           </div>
+          {/* 偏好 ≠ 事实：单选只是「想怎么跑」，这里如实报当前进程有没有提权。 */}
+          {elevatedNow !== null && (
+            <div className="mt-2.5 flex items-center gap-1.5 text-footnote">
+              <span className="text-secondary">{t("settings.elevationNow")}</span>
+              <span
+                className={`inline-flex items-center gap-1.5 ${elevatedNow ? "text-success" : "text-secondary"}`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${elevatedNow ? "bg-success" : "bg-white/25"}`}
+                />
+                {elevatedNow ? t("settings.elevationNowYes") : t("settings.elevationNowNo")}
+              </span>
+            </div>
+          )}
+          {elevatedNow === false && elevation === "elevated" && (
+            <div className="mt-1.5 text-caption text-secondary">
+              {t("settings.elevationMismatch")}
+            </div>
+          )}
           {restartPrompt && (
             <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-surface-hover px-3 py-2.5">
               <span className="text-footnote text-secondary">{t("settings.elevationRestart")}</span>

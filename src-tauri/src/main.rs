@@ -33,10 +33,40 @@ fn fit_shell_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Release 构建里 `panic = "abort"`：任何一处 panic 都直接以 0xC0000409 杀掉整个
+/// 进程，光标停在托盘里也不会留话（真机 2026-12-20 崩过一次，业务日志里一个字都
+/// 没有）。钩子在 abort 之前仍会执行，所以至少把位置和消息落到 logs\panic.log，
+/// 下次崩了能查出是哪一行。
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let line = format!("panic: {info}");
+        eprintln!("dockio: {line}");
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(local)
+            .join("com.dockio.desktop")
+            .join("logs");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("panic.log"))
+        {
+            use std::io::Write;
+            let _ = writeln!(file, "{line}");
+        }
+    }));
+}
+
 fn main() {
     // The autostart plugin launches us with `--autostart`; in that case the app
     // boots into the tray instead of stealing focus at login.
     let launched_at_login = std::env::args().any(|arg| arg == "--autostart");
+
+    install_panic_hook();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_log::Builder::default().build())
@@ -67,6 +97,9 @@ fn main() {
 
             core::metrics::load_history(handle);
             core::scheduler::spawn_scheduler(handle.clone());
+            // 回收站的慢卷（真机 E: 一项就要三分钟）先发出去，用户点开仪表盘时
+            // 读数已经落在盘上；不阻塞启动，也不占前台。
+            modules::recycle_bin::warm_up();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -89,6 +122,7 @@ fn main() {
             bridge::get_settings,
             bridge::save_settings,
             bridge::get_install_scope,
+            bridge::is_elevated,
             bridge::relaunch_elevated,
             bridge::get_autostart,
             bridge::set_autostart,

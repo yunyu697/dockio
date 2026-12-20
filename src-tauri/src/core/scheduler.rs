@@ -82,7 +82,9 @@ fn collect_metrics() -> Metrics {
         -1.0
     };
     Metrics {
-        recycle_bin: recycle_bin::query().map(|i| i.size_bytes).unwrap_or(-1),
+        recycle_bin: recycle_bin::query_cached(false)
+            .map(|i| i.size_bytes)
+            .unwrap_or(-1),
         search_index: search_index::query().map(|i| i.edb_size_bytes).unwrap_or(-1),
         thumbnail_cache: thumbnail_cache::scan().map(|i| i.size_bytes).unwrap_or(-1),
         temp_files: temp_files::cached().map(|i| i.size_bytes).unwrap_or(-1),
