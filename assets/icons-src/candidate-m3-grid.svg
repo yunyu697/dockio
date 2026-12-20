@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- M3 三实一空：2x2 模数网格（22 块 + 4 缝 = 48），三个工具位就位，
+       右下留一格空位表示「还能接入」。唯一改动点就是这一格。 -->
+  <rect width="100" height="100" rx="23" fill="#123B3A"/>
+  <rect x="26" y="26" width="22" height="22" rx="6" fill="#F6F6F4"/>
+  <rect x="52" y="26" width="22" height="22" rx="6" fill="#F6F6F4"/>
+  <rect x="26" y="52" width="22" height="22" rx="6" fill="#F6F6F4"/>
+  <rect x="54.5" y="54.5" width="17" height="17" rx="4" fill="none" stroke="#F6F6F4" stroke-width="5"/>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- M4 入槽：一个 U 形槽（槽口朝上）+ 一块待接入的模块，两单位、无第三个元素。
+       全部按 8 单位模数对齐：槽宽 36、壁厚 14、模块 20、缝 4。 -->
+  <rect width="100" height="100" rx="23" fill="#E8B44A"/>
+  <path d="M32 34V56a18 18 0 0 0 36 0V34" fill="none" stroke="#1F2124" stroke-width="14" stroke-linecap="butt"/>
+  <rect x="40" y="14" width="20" height="20" rx="5" fill="#1F2124"/>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- M1 字标 D：字形直接取系统字体 Segoe UI Black，不做手绘曲线。
+       底色板 + 白色字，任务栏浅/深都稳；改动点为零，靠字形本身立住。 -->
+  <rect width="100" height="100" rx="23" fill="#2F5BD4"/>
+  <text x="50" y="50" font-family="Segoe UI" font-weight="900" font-size="67"
+        text-anchor="middle" dominant-baseline="central" fill="#FFFFFF" transform="translate(-1.22 -4.2)">D</text>
+</svg>
