@@ -393,6 +393,13 @@ export const enUS: Messages = {
     adapterDisableAction: "Disable connection",
     adapterConfirmEnable: "Confirm enable",
     adapterConfirmDisable: "Confirm disable",
+    adapterTypedTitle: "Disable the only connection carrying traffic",
+    adapterTypedPhrase: "DISABLE",
+    adapterTypedBody:
+      "Turning off “{name}” takes this PC off the network right away: every program using it loses its route, and other pages may stop loading. It is the only connection on this PC currently carrying traffic, so you can only turn it back on from this PC while offline.",
+    adapterTypedHint: "Type “{phrase}” below to continue.",
+    adapterTypedInput: "Confirmation word",
+    adapterTypedSubmit: "Disable and go offline",
     adapterCancel: "Cancel",
     adapterDeselect: "Clear selection",
     adapterBusy: "Working…",

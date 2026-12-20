@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
@@ -319,6 +320,9 @@ export function Tools() {
   const [adapterPicked, setAdapterPicked] = useState<AdapterInfo | null>(null);
   const [adapterBusy, setAdapterBusy] = useState(false);
   const [adapterMsg, setAdapterMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // Set only for the disable of the last connection carrying traffic: that one
+  // needs a typed word, not just a second click.
+  const [adapterTypedOpen, setAdapterTypedOpen] = useState(false);
   const [netTab, setNetTab] = useState<"adapters" | "probe" | "ports">("adapters");
   const [adaptersBusy, setAdaptersBusy] = useState(false);
   const [portRows, setPortRows] = useState<PortEntry[]>([]);
@@ -3159,6 +3163,15 @@ export function Tools() {
     const pickedAddresses = (adapterPicked?.addresses ?? []).filter(
       (addr) => !/^fe80/i.test(addr) && addr !== "::" && addr !== ""
     );
+    // Disabling the only connection that carries traffic is the one case where a
+    // second click is not enough: it cuts the whole PC off, and the way back is
+    // "open the app while offline". So that case asks for a typed word, and the
+    // bar button opens the dialog instead of arming in place.
+    const pickedIsLastOnline =
+      !adapterTargetEnabled &&
+      adapterPicked !== null &&
+      carrying.length === 1 &&
+      carrying[0].guid === adapterPicked.guid;
     const portStateClass = (s: string) =>
       s === "listen"
         ? "text-success"
@@ -3409,24 +3422,36 @@ export function Tools() {
                           </div>
                         )}
                     </div>
-                    <ConfirmButton
-                      label={
-                        adapterBusy
-                          ? t("tools.adapterBusy")
-                          : adapterTargetEnabled
-                            ? t("tools.adapterEnableAction")
-                            : t("tools.adapterDisableAction")
-                      }
-                      confirmLabel={
-                        adapterTargetEnabled
-                          ? t("tools.adapterConfirmEnable")
-                          : t("tools.adapterConfirmDisable")
-                      }
-                      cancelLabel={t("tools.adapterCancel")}
-                      onConfirm={() => void setPickedAdapterEnabled(adapterTargetEnabled)}
-                      disabled={adapterBusy}
-                      className={adapterTargetEnabled ? "btn-accent" : "btn-danger"}
-                    />
+                    {pickedIsLastOnline ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={adapterBusy}
+                        onClick={() => setAdapterTypedOpen(true)}
+                        data-adapter-typed-open=""
+                      >
+                        {adapterBusy ? t("tools.adapterBusy") : t("tools.adapterDisableAction")}
+                      </button>
+                    ) : (
+                      <ConfirmButton
+                        label={
+                          adapterBusy
+                            ? t("tools.adapterBusy")
+                            : adapterTargetEnabled
+                              ? t("tools.adapterEnableAction")
+                              : t("tools.adapterDisableAction")
+                        }
+                        confirmLabel={
+                          adapterTargetEnabled
+                            ? t("tools.adapterConfirmEnable")
+                            : t("tools.adapterConfirmDisable")
+                        }
+                        cancelLabel={t("tools.adapterCancel")}
+                        onConfirm={() => void setPickedAdapterEnabled(adapterTargetEnabled)}
+                        disabled={adapterBusy}
+                        className={adapterTargetEnabled ? "btn-accent" : "btn-danger"}
+                      />
+                    )}
                     <button
                       className="btn btn-ghost"
                       onClick={() => {
@@ -3494,6 +3519,25 @@ export function Tools() {
                   </button>
                 ))}
                 </div>
+
+                {adapterTypedOpen && adapterPicked && (
+                  <TypedConfirmDialog
+                    title={t("tools.adapterTypedTitle")}
+                    description={t("tools.adapterTypedBody", { name: adapterPicked.name })}
+                    phrase={t("tools.adapterTypedPhrase")}
+                    hint={t("tools.adapterTypedHint", { phrase: t("tools.adapterTypedPhrase") })}
+                    inputLabel={t("tools.adapterTypedInput")}
+                    confirmLabel={t("tools.adapterTypedSubmit")}
+                    cancelLabel={t("tools.adapterCancel")}
+                    busyLabel={t("tools.adapterBusy")}
+                    busy={adapterBusy}
+                    onCancel={() => setAdapterTypedOpen(false)}
+                    onConfirm={() => {
+                      setAdapterTypedOpen(false);
+                      void setPickedAdapterEnabled(false);
+                    }}
+                  />
+                )}
               </div>
             )
           ) : netTab === "probe" ? (
