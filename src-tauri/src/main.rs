@@ -48,6 +48,8 @@ fn main() {
         ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // 报告「另存为」用系统原生对话框，只在 Rust 侧调，前端不直连。
+        .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             let handle = app.handle();
             let zh = core::settings::load_settings(handle).locale != "en-US";
@@ -107,6 +109,7 @@ fn main() {
             bridge::query_context_menu,
             bridge::probe_network_port,
             bridge::run_network_diagnostics,
+            bridge::export_netdiag_report,
             bridge::query_port_usage,
             bridge::terminate_port_owner,
             bridge::terminate_process,

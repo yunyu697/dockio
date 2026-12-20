@@ -544,6 +544,22 @@ export function runNetworkDiagnostics(timeoutMs?: number): Promise<DiagnosticsRu
   });
 }
 
+/**
+ * Save an already-rendered diagnosis report wherever the user points the native
+ * dialog. Resolves to the saved path, or `null` when the dialog was cancelled.
+ */
+export function exportNetdiagReport(input: {
+  fileName: string;
+  title: string;
+  contents: string;
+}): Promise<string | null> {
+  return invoke<string | null>("export_netdiag_report", {
+    fileName: input.fileName,
+    title: input.title,
+    contents: input.contents,
+  });
+}
+
 /** One local network adapter with its configuration (read-only). */
 export interface AdapterInfo {
   name: string;

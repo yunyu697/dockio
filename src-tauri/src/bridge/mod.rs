@@ -342,6 +342,45 @@ pub async fn run_network_diagnostics(
     Ok(DiagnosticsRun { report, previous })
 }
 
+/// 把一份已经渲染好的报告存到用户挑的位置。取消不算错误：返回 `None`，
+/// 界面不该为「点了取消」弹一句红字。
+///
+/// 正文由前端渲染——报告里全是给人读的句子，语言跟着界面走；后端只负责
+/// 挑路径、补后缀、落盘。这样报告与页面读的是同一份数据、同一套判读逻辑。
+#[tauri::command]
+pub async fn export_netdiag_report(
+    app: AppHandle,
+    file_name: String,
+    title: String,
+    contents: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    // 原生对话框是阻塞调用，必须离开主线程，否则等它的这段时间窗口会僵住。
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(title)
+            .set_file_name(file_name)
+            .add_filter("Markdown", &["md"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|err| format!("save dialog failed: {err}"))?;
+
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let mut path = picked.into_path().map_err(|err| err.to_string())?;
+    // 用户把后缀删掉时不替他猜格式，直接补回来：没有扩展名的报告文件
+    // 在资源管理器里双击是「未知应用」，等于存了个打不开的东西。
+    if path.extension().is_none() {
+        path.set_extension("md");
+    }
+    std::fs::write(&path, contents.as_bytes()).map_err(|err| format!("{}: {err}", path.display()))?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// 把这一轮追加进历史，返回上一轮。历史文件坏掉时按「无历史」处理，
 /// 不让一条坏记录把诊断本身也拖崩。
 fn remember_diagnosis(

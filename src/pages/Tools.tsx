@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ClipboardList,
   Copy,
+  Download,
   FileSearch,
   Globe,
   Hash,
@@ -67,6 +68,8 @@ import {
   queryMonitors,
   queryContextMenu,
   runNetworkDiagnostics,
+  exportNetdiagReport,
+  getBuildInfo,
   computeFileHash,
   scanLargeFiles,
   findDuplicates,
@@ -115,6 +118,15 @@ import {
 } from "@/bridge/tauri";
 import { formatBytes } from "@/bridge/tauri";
 import { useLocation, useNavigate } from "react-router-dom";
+import {
+  buildDiagReport,
+  diagVerdictKey,
+  regressionLines,
+  slowdownOf,
+  reportFileName,
+  targetLabel,
+  errorLabel,
+} from "@/lib/diagReport";
 import {
   HARDWARE_TABS,
   TOOL_GROUPS,
@@ -337,6 +349,12 @@ export function Tools() {
   );
   /** The text just copied, so only that cell confirms it and only for a moment. */
   const [diagCopied, setDiagCopied] = useState<string | null>(null);
+  /** 报告导出：保存到哪儿要说出来（报告会被拿去别处看），取消则保持沉默。 */
+  const [diagSaved, setDiagSaved] = useState<string | null>(null);
+  const [diagExportBusy, setDiagExportBusy] = useState(false);
+  const [diagExportError, setDiagExportError] = useState<string | null>(null);
+  /** 报告页脚要写版本号；取不到就退化成只有产品名，不编一个版本。 */
+  const [diagVersion, setDiagVersion] = useState("");
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
   const [adapterPicked, setAdapterPicked] = useState<AdapterInfo | null>(null);
   const [adapterBusy, setAdapterBusy] = useState(false);
@@ -671,9 +689,37 @@ export function Tools() {
     }
   }
 
-  /** Copy through the backend so it works the same in the webview as on the page. */
-  async function copyDiagText(text: string) {
+  /**
+   * 把这一轮存成 Markdown：报告要能离开这台机器（发给同事、贴进工单），
+   * 所以不做「复制到剪贴板」那种半成品。取消对话框保持沉默——用户刚亲手点的取消。
+   */
+  async function exportDiagReport() {
+    if (!netDiag) return;
+    setDiagExportBusy(true);
+    setDiagExportError(null);
+    setDiagSaved(null);
     try {
+      const contents = buildDiagReport({
+        report: netDiag,
+        previous: diagPrev,
+        appVersion: diagVersion,
+        t,
+      });
+      const saved = await exportNetdiagReport({
+        fileName: reportFileName(netDiag.checked_at_ms),
+        title: t("tools.netdiagReportSaveTitle"),
+        contents,
+      });
+      setDiagSaved(saved);
+    } catch (e) {
+      setDiagExportError(String(e));
+    } finally {
+      setDiagExportBusy(false);
+    }
+  }
+
+  /** Copy through the backend so it works the same in the webview as on the page. */
+  async function copyDiagText(text: string) {    try {
       await writeClipboardText(text);
       setDiagCopied(text);
       window.setTimeout(() => setDiagCopied((cur) => (cur === text ? null : cur)), 1200);
@@ -1252,6 +1298,13 @@ export function Tools() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
+
+  // 报告页脚要写版本号；取不到就让它空着，宁可不写也不写错。
+  useEffect(() => {
+    void getBuildInfo()
+      .then((info) => setDiagVersion(info.version))
+      .catch(() => undefined);
+  }, []);
 
   /** Refusal codes a startup write can return, each with a sentence of its own. */
   const START_FAIL_CODES = [
@@ -3319,102 +3372,12 @@ export function Tools() {
 
   if (view === "netdiag") {
     const ms = (value: number | null) => (value === null ? "—" : `${value} ms`);
-    // The target name is a stable key from the backend, never a display string,
-    // so the same report renders in both languages.
-    const targetLabel = (key: string) =>
-      t(`tools.netdiagTarget.${["gateway", "github", "microsoft", "cloudflare", "baidu", "loopback"].includes(key) ? key : "github"}`);
-    // Failure class is a stable key too: the raw text that follows it comes from the
-    // OS and stays as-is, but the sentence around it has to follow the interface language.
-    const errLabel = (kind: string | null) => {
-      const known = ["dns", "empty", "connect", "icmp", "http", "invalid"];
-      return t(`tools.netdiagErr.${kind && known.includes(kind) ? kind : "other"}`);
-    };
-    // Which layer broke is the whole point of this page, so the summary strip
-    // answers it in one line instead of leaving the user to read five rows.
-    const verdict = (() => {
-      if (!netDiag) return "";
-      // Innermost first: a closed loopback means the local stack or a security
-      // product is blocking, which would make every remote row meaningless.
-      const loopback = netDiag.probes.find((p) => p.name === "loopback");
-      if (loopback && !loopback.ok) return t("tools.netdiagVerdictLocal");
-      const gatewayProbe = netDiag.probes.find((p) => p.name === "gateway");
-      if (gatewayProbe && !gatewayProbe.ok) return t("tools.netdiagVerdictLan");
-      const named = netDiag.probes.filter((p) => p.dns_ms !== null);
-      if (named.length > 0 && named.every((p) => p.addresses.length === 0))
-        return t("tools.netdiagVerdictDns");
-      if (netDiag.egress.ip === null) return t("tools.netdiagVerdictEgress");
-      if (netDiag.probes.some((p) => !p.ok)) return t("tools.netdiagVerdictPartial");
-      return t("tools.netdiagVerdictOk");
-    })();
-    // 基线只用来回答「这次和上次比，哪一层退化了」。变快不必道喜，持平不必占位：
-    // 报得越少，剩下那几条越可信。
-    const prevOf = (name: string, host: string) =>
-      diagPrev?.probes.find((q) => q.name === name && q.host === host);
-    const slowdown = (probe: NetdiagProbe): number | null => {
-      const prev = prevOf(probe.name, probe.host);
-      if (!prev || !prev.ok || !probe.ok) return null;
-      if (prev.connect_ms === null || probe.connect_ms === null) return null;
-      const delta = probe.connect_ms - prev.connect_ms;
-      // 噪声地板：不到 15 ms、或不到上轮的 25%，都算抖动，不写成「变慢」。
-      if (delta < 15 || delta < prev.connect_ms * 0.25) return null;
-      return delta;
-    };
-    const regressions = (() => {
-      if (!netDiag || !diagPrev) return [] as { key: string; label: string; text: string; failed: boolean }[];
-      return netDiag.probes.flatMap((probe) => {
-        const prev = prevOf(probe.name, probe.host);
-        if (!prev) return [];
-        if (prev.ok && !probe.ok) {
-          return [
-            {
-              key: `${probe.name}-fail`,
-              label: targetLabel(probe.name),
-              text: t("tools.netdiagNowFailing"),
-              failed: true,
-            },
-          ];
-        }
-        const delta = slowdown(probe);
-        return delta === null
-          ? []
-          : [
-              {
-                key: `${probe.name}-slow`,
-                label: targetLabel(probe.name),
-                text: `+${delta} ms`,
-                failed: false,
-              },
-            ];
-      });
-    })();
-    // 全线断掉时，六行一模一样的「本次不通」只是噪音：失败超过两条就折成一句，
-    // 变慢超过三条也只列前三条——这一行是提要，不是明细。
-    const regressionLines = (() => {
-      const fails = regressions.filter((r) => r.failed);
-      const slows = regressions.filter((r) => !r.failed);
-      const head =
-        fails.length > 2
-          ? [
-              {
-                key: "fails",
-                label: "",
-                text: t("tools.netdiagFailingMany", { count: fails.length }),
-                failed: true,
-              },
-            ]
-          : fails;
-      const shownSlows = slows.slice(0, 3);
-      const out = [...head, ...shownSlows];
-      if (slows.length > shownSlows.length) {
-        out.push({
-          key: "more",
-          label: "",
-          text: t("tools.netdiagMore", { count: slows.length - shownSlows.length }),
-          failed: false,
-        });
-      }
-      return out;
-    })();
+    // 目标名、失败分类、结论优先级、回归判定与折叠阈值都在 @/lib/diagReport：
+    // 导出报告和这一页读同一份判断，界面说「没有变慢」时报告不会自己另说一套。
+    const label = (key: string) => targetLabel(key, t);
+    const errLabel = (kind: string | null) => errorLabel(kind, t);
+    const verdict = t(diagVerdictKey(netDiag));
+    const regressionLinesNow = netDiag ? regressionLines(netDiag, diagPrev, t) : [];
     // 只有「去哪儿看」真的存在时才给出口：网关和 DNS 都能在网卡页上核对到具体字段，
     // 某个站点连不上则没有确定去处，宁可不给按钮，也不把人领到一个帮不上忙的页面。
     const handoffOf = (probe: NetdiagProbe) => {
@@ -3434,17 +3397,46 @@ export function Tools() {
               <ArrowLeft className="h-4 w-4" />
               {t("tools.netdiagBack")}
             </button>
-            <button className="btn btn-secondary" onClick={() => void loadNetDiag()} disabled={diagBusy}>
-              <RefreshCw className={`h-4 w-4 ${diagBusy ? "animate-spin" : ""}`} />
-              {diagBusy
-                ? t("tools.netdiagRunning")
-                : netDiag
-                  ? t("tools.netdiagRerun")
-                  : t("tools.netdiagRun")}
-            </button>
+            <div className="flex items-center gap-2">
+              {netDiag && (
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => void exportDiagReport()}
+                  disabled={diagExportBusy}
+                  title={t("tools.netdiagReportHint")}
+                >
+                  <Download className={`h-4 w-4 ${diagExportBusy ? "animate-pulse" : ""}`} />
+                  {diagExportBusy ? t("tools.netdiagReportBusy") : t("tools.netdiagReport")}
+                </button>
+              )}
+              <button
+                className="btn btn-secondary"
+                onClick={() => void loadNetDiag()}
+                disabled={diagBusy}
+              >
+                <RefreshCw className={`h-4 w-4 ${diagBusy ? "animate-spin" : ""}`} />
+                {diagBusy
+                  ? t("tools.netdiagRunning")
+                  : netDiag
+                    ? t("tools.netdiagRerun")
+                    : t("tools.netdiagRun")}
+              </button>
+            </div>
           </div>
 
           {error && <div className="mb-3 text-body text-danger">{error}</div>}
+          {/* 存到哪儿必须写出来：报告是拿去别处用的，用户得知道文件在哪。 */}
+          {diagSaved && (
+            <div className="mb-3 text-footnote text-secondary">
+              {t("tools.netdiagReportSaved")}{" "}
+              <span className="select-all font-mono text-primary">{diagSaved}</span>
+            </div>
+          )}
+          {diagExportError && (
+            <div className="mb-3 text-footnote text-danger">
+              {t("tools.netdiagReportFail")} · {diagExportError}
+            </div>
+          )}
 
           {!netDiag ? (
             <div className="text-body text-secondary">
@@ -3510,11 +3502,11 @@ export function Tools() {
                       at: new Date(diagPrev.checked_at_ms).toLocaleTimeString(),
                     })}
                   </span>
-                  {regressionLines.length === 0 ? (
+                  {regressionLinesNow.length === 0 ? (
                     <span className="text-primary">{t("tools.netdiagCompareSame")}</span>
                   ) : (
                     <span className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                      {regressionLines.map((item) => (
+                      {regressionLinesNow.map((item) => (
                         <span key={item.key} className={item.failed ? "text-danger" : "text-primary"}>
                           {item.label ? `${item.label} ` : ""}
                           {item.text}
@@ -3551,7 +3543,7 @@ export function Tools() {
                         }`}
                       >
                         <span className="truncate text-footnote text-primary">
-                          {targetLabel(probe.name)}
+                          {label(probe.name)}
                         </span>
                         <span className="flex min-w-0 items-center gap-2 font-mono text-footnote text-secondary">
                           <button
@@ -3586,10 +3578,10 @@ export function Tools() {
                         </span>
                         <span className="text-right font-mono text-footnote text-secondary">
                           {ms(probe.connect_ms)}
-                          {slowdown(probe) !== null && (
+                          {slowdownOf(probe, diagPrev) !== null && (
                             // 行内只标回归值，不重复「变慢」两个字：那张汇总行已经说了。
                             <span className="block text-caption text-secondary">
-                              ↑ +{slowdown(probe)}
+                              ↑ +{slowdownOf(probe, diagPrev)}
                             </span>
                           )}
                         </span>
