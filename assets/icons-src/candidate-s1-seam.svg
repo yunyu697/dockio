@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- S1 斜切方：一整块圆角方被一道斜缝切成两半，缝宽与边距同量级。
+       抽象到只剩「块 + 一道切线」，16px 仍是一个被划开的方。 -->
+  <defs>
+    <clipPath id="s1-body">
+      <rect x="18" y="18" width="64" height="64" rx="13"/>
+    </clipPath>
+  </defs>
+  <rect width="100" height="100" rx="23" fill="#1F2124"/>
+  <g clip-path="url(#s1-body)">
+    <rect x="18" y="18" width="64" height="64" fill="#F6F6F4"/>
+    <rect x="-20" y="45.5" width="140" height="9" fill="#1F2124" transform="rotate(-40 50 50)"/>
+  </g>
+</svg>

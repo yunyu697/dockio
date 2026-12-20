@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- S3 错位圆：一个满圆被竖缝切成两半，右半下沉 7。
+       只剩「圆 + 一条台阶」，16px 读作一个错开的圆。 -->
+  <rect width="100" height="100" rx="23" fill="#2F5BD4"/>
+  <path d="M46 16A34 34 0 0 0 46 84Z" fill="#F6F6F4"/>
+  <path d="M54 16A34 34 0 0 1 54 84Z" fill="#F6F6F4" transform="translate(0 7)"/>
+</svg>

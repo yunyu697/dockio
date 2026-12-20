@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- S4 缺角方：圆角方块右上缺掉一个四分之一圆，缺口即负形。
+       单位最少的一个：一个方 + 一个圆，没有第三个元素。 -->
+  <rect width="100" height="100" rx="23" fill="#E8B44A"/>
+  <rect x="18" y="18" width="64" height="64" rx="13" fill="#1F2124"/>
+  <circle cx="82" cy="18" r="24" fill="#E8B44A"/>
+</svg>

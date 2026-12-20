@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- S2 缺口环：粗环右上被咬开一段。环宽 13 / 外径 68，
+       开口只在一侧（-40° 方向），16px 仍看得出环不闭合。 -->
+  <defs>
+    <mask id="s2-cut">
+      <rect width="100" height="100" fill="#000"/>
+      <circle cx="50" cy="50" r="34.5" fill="#fff"/>
+      <rect x="50" y="43" width="60" height="14" fill="#000" transform="rotate(-40 50 50)"/>
+    </mask>
+  </defs>
+  <rect width="100" height="100" rx="23" fill="#123B3A"/>
+  <circle cx="50" cy="50" r="34" fill="#F6F6F4" mask="url(#s2-cut)"/>
+  <circle cx="50" cy="50" r="21" fill="#123B3A"/>
+</svg>
