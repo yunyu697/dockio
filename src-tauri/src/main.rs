@@ -106,6 +106,7 @@ fn main() {
             bridge::query_installed_programs,
             bridge::query_context_menu,
             bridge::probe_network_port,
+            bridge::run_network_diagnostics,
             bridge::query_port_usage,
             bridge::terminate_port_owner,
             bridge::terminate_process,

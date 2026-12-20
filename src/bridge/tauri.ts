@@ -490,6 +490,46 @@ export function probeNetworkPort(host: string, port: number): Promise<PortProbe>
   return invoke<PortProbe>("probe_network_port", { host, port });
 }
 
+/** One target in the connectivity diagnosis. */
+export interface NetdiagProbe {
+  name: string;
+  /** "tcp" or "icmp": an ICMP row has no port, and `connect_ms` is the round trip. */
+  kind: string;
+  host: string;
+  port: number;
+  /** Domain resolution time; `null` when the host was an IP literal. */
+  dns_ms: number | null;
+  addresses: string[];
+  /** TCP connect time; `null` when resolution failed first. */
+  connect_ms: number | null;
+  ok: boolean;
+  error: string | null;
+}
+
+/** Public egress address as seen from outside. */
+export interface NetdiagEgress {
+  ip: string | null;
+  /** Which service answered, so the number can be traced back. */
+  source: string;
+  elapsed_ms: number;
+  error: string | null;
+}
+
+/** Full diagnosis result: per-target latency, egress IP, default gateway. */
+export interface DiagnosticsReport {
+  probes: NetdiagProbe[];
+  egress: NetdiagEgress;
+  gateway: string | null;
+  checked_at_ms: number;
+}
+
+/** Run the whole diagnosis serially. Read-only; changes nothing. */
+export function runNetworkDiagnostics(timeoutMs?: number): Promise<DiagnosticsReport> {
+  return invoke<DiagnosticsReport>("run_network_diagnostics", {
+    timeoutMs: timeoutMs ?? null,
+  });
+}
+
 /** One local network adapter with its configuration (read-only). */
 export interface AdapterInfo {
   name: string;

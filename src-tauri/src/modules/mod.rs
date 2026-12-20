@@ -14,6 +14,7 @@ pub mod installed_updates;
 pub mod large_files;
 pub mod memory_modules;
 pub mod monitors;
+pub mod netdiag;
 pub mod network_adapters;
 pub mod network_check;
 pub mod network_shares;

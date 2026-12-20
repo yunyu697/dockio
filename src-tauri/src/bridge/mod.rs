@@ -25,6 +25,7 @@ use crate::modules::monitors::{self, Monitor};
 use crate::modules::large_files::{self, LargeFilesResult};
 use crate::modules::network_adapters::{self, AdapterInfo};
 use crate::modules::network_check::{self, PortProbe};
+use crate::modules::netdiag::{self, DiagnosticsReport};
 use crate::modules::namespace_icons::{self, GuardResult, NamespaceIcon};
 use crate::modules::policy_tweaks::{self, PolicyTweak};
 use crate::modules::port_usage::{self, PortEntry};
@@ -317,6 +318,14 @@ pub async fn query_context_menu() -> Result<Vec<ContextMenuEntry>, String> {
 #[tauri::command]
 pub async fn probe_network_port(host: String, port: u16) -> Result<PortProbe, String> {
     run_blocking(move || Ok(network_check::probe(&host, port, 3000))).await
+}
+
+/// Run the whole connectivity diagnosis (gateway/DNS/TCP + egress IP). Read-only,
+/// and deliberately serial so each segment's latency means something.
+#[tauri::command]
+pub async fn run_network_diagnostics(timeout_ms: Option<u64>) -> Result<DiagnosticsReport, String> {
+    let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(2500).clamp(500, 10_000));
+    run_blocking(move || Ok(netdiag::run(timeout))).await
 }
 
 /// List local TCP/UDP endpoints with their owning process. Read-only.

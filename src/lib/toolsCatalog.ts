@@ -16,6 +16,7 @@ import {
   PackageX,
   PanelTop,
   PieChart,
+  Radar,
   Rocket,
   Share2,
   Shield,
@@ -65,7 +66,8 @@ export type ToolView =
   | "diskDrives"
   | "memoryModules"
   | "networkShares"
-  | "monitors";
+  | "monitors"
+  | "netdiag";
 
 /** Detail views reachable from the grid (everything except the grid itself). */
 export type ToolDetailView = Exclude<ToolView, "grid">;
@@ -120,6 +122,7 @@ const TOOL_TONES: Record<string, ToolTone> = {
   envVars: "cyan",
   fonts: "cyan",
   network: "cyan",
+  netdiag: "cyan",
   firewall: "orange",
   networkShares: "cyan",
   hash: "cyan",
@@ -172,6 +175,7 @@ export const TOOLS: readonly ToolEntry[] = [
 
   // 网络
   { key: "network", view: "network", icon: Globe, group: "network" },
+  { key: "netdiag", view: "netdiag", icon: Radar, group: "network" },
   { key: "networkShares", view: "networkShares", icon: Share2, group: "network" },
   { key: "firewall", view: "firewall", icon: Shield, group: "network" },
 

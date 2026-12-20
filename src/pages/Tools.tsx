@@ -66,6 +66,7 @@ import {
   setFirewallScopeEnabled,
   queryMonitors,
   queryContextMenu,
+  runNetworkDiagnostics,
   computeFileHash,
   scanLargeFiles,
   findDuplicates,
@@ -98,6 +99,7 @@ import {
   type MemoryModule,
   type NetworkShare,
   type MonitorInfo,
+  type DiagnosticsReport,
   type ContextMenuEntry,
   type FileHashResult,
   type LargeFilesResult,
@@ -321,6 +323,8 @@ export function Tools() {
   const [netPort, setNetPort] = useState("443");
   const [netProbe, setNetProbe] = useState<PortProbe | null>(null);
   const [netBusy, setNetBusy] = useState(false);
+  const [netDiag, setNetDiag] = useState<DiagnosticsReport | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
   const [adapters, setAdapters] = useState<AdapterInfo[]>([]);
   const [adapterPicked, setAdapterPicked] = useState<AdapterInfo | null>(null);
   const [adapterBusy, setAdapterBusy] = useState(false);
@@ -634,6 +638,20 @@ export function Tools() {
       setError(String(e));
     } finally {
       setLoading(false);
+    }
+  }
+
+  /** One full connectivity pass. Targets run serially on the backend, so this is
+   *  the slowest read-only action in the app — the button says so while it runs. */
+  async function loadNetDiag() {
+    setDiagBusy(true);
+    setError(null);
+    try {
+      setNetDiag(await runNetworkDiagnostics());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setDiagBusy(false);
     }
   }
 
@@ -1202,6 +1220,8 @@ export function Tools() {
       void loadMonitors();
     } else if (view === "firewall") {
       void loadFirewall();
+    } else if (view === "netdiag") {
+      void loadNetDiag();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -3264,6 +3284,136 @@ export function Tools() {
                 </div>
               ))}
             </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (view === "netdiag") {
+    const ms = (value: number | null) => (value === null ? "—" : `${value} ms`);
+    // The target name is a stable key from the backend, never a display string,
+    // so the same report renders in both languages.
+    const targetLabel = (key: string) =>
+      t(`tools.netdiagTarget.${["gateway", "github", "microsoft", "cloudflare", "baidu", "loopback"].includes(key) ? key : "github"}`);
+    // Which layer broke is the whole point of this page, so the summary strip
+    // answers it in one line instead of leaving the user to read five rows.
+    const verdict = (() => {
+      if (!netDiag) return "";
+      // Innermost first: a closed loopback means the local stack or a security
+      // product is blocking, which would make every remote row meaningless.
+      const loopback = netDiag.probes.find((p) => p.name === "loopback");
+      if (loopback && !loopback.ok) return t("tools.netdiagVerdictLocal");
+      const gatewayProbe = netDiag.probes.find((p) => p.name === "gateway");
+      if (gatewayProbe && !gatewayProbe.ok) return t("tools.netdiagVerdictLan");
+      const named = netDiag.probes.filter((p) => p.dns_ms !== null);
+      if (named.length > 0 && named.every((p) => p.addresses.length === 0))
+        return t("tools.netdiagVerdictDns");
+      if (netDiag.egress.ip === null) return t("tools.netdiagVerdictEgress");
+      if (netDiag.probes.some((p) => !p.ok)) return t("tools.netdiagVerdictPartial");
+      return t("tools.netdiagVerdictOk");
+    })();
+    return (
+      <div>
+        <PageHeader title={t("tools.netdiag")} subtitle={t("tools.netdiagSubtitle")} />
+        <div className="card">
+          <div className="mb-4 flex items-center justify-between">
+            <button className="btn btn-ghost" onClick={() => setView("grid")}>
+              <ArrowLeft className="h-4 w-4" />
+              {t("tools.netdiagBack")}
+            </button>
+            <button className="btn btn-secondary" onClick={() => void loadNetDiag()} disabled={diagBusy}>
+              <RefreshCw className={`h-4 w-4 ${diagBusy ? "animate-spin" : ""}`} />
+              {diagBusy
+                ? t("tools.netdiagRunning")
+                : netDiag
+                  ? t("tools.netdiagRerun")
+                  : t("tools.netdiagRun")}
+            </button>
+          </div>
+
+          {error && <div className="mb-3 text-body text-danger">{error}</div>}
+
+          {!netDiag ? (
+            <div className="text-body text-secondary">
+              {diagBusy ? t("tools.netdiagRunning") : t("tools.netdiagEmpty")}
+            </div>
+          ) : (
+            <>
+              <div className="mb-4 grid grid-cols-3 gap-3">
+                <div className="rounded-md border border-border px-4 py-3">
+                  <div className="text-footnote text-secondary">{t("tools.netdiagGateway")}</div>
+                  <div className="mt-1 truncate font-mono text-body text-primary">
+                    {netDiag.gateway ?? t("tools.netdiagGatewayNone")}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border px-4 py-3">
+                  <div className="text-footnote text-secondary">
+                    {t("tools.netdiagEgress")} · {netDiag.egress.source}
+                  </div>
+                  <div
+                    className={`mt-1 truncate font-mono text-body ${
+                      netDiag.egress.ip ? "text-primary" : "text-danger"
+                    }`}
+                  >
+                    {netDiag.egress.ip ?? t("tools.netdiagEgressFail")}
+                  </div>
+                </div>
+                <div className="rounded-md border border-border px-4 py-3">
+                  <div className="text-footnote text-secondary">{t("tools.netdiagCheckedAt")}</div>
+                  <div className="mt-1 truncate font-mono text-body text-primary">
+                    {new Date(netDiag.checked_at_ms).toLocaleTimeString()}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col">
+                <div className="grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] gap-4 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+                  <span>{t("tools.netdiagColTarget")}</span>
+                  <span>{t("tools.netdiagColAddress")}</span>
+                  <span className="text-right">{t("tools.netdiagColDns")}</span>
+                  <span className="text-right">{t("tools.netdiagColConnect")}</span>
+                  <span className="pl-3">{t("tools.netdiagColResult")}</span>
+                </div>
+                {netDiag.probes.map((probe, i) => (
+                  <div key={`${probe.name}-${probe.host}`}>
+                    <div
+                      className={`grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] items-center gap-4 px-4 py-2.5 row-hover ${
+                        i > 0 ? "border-t border-border" : ""
+                      }`}
+                    >
+                      <span className="truncate text-footnote text-primary">
+                        {targetLabel(probe.name)}
+                      </span>
+                      <span className="truncate font-mono text-footnote text-secondary">
+                        {probe.addresses.length > 0
+                          ? probe.addresses.join(" · ")
+                          : `${probe.host}:${probe.port}`}
+                      </span>
+                      <span className="text-right font-mono text-footnote text-secondary">
+                        {probe.dns_ms === null ? t("tools.netdiagNoDns") : ms(probe.dns_ms)}
+                      </span>
+                      <span className="text-right font-mono text-footnote text-secondary">
+                        {ms(probe.connect_ms)}
+                      </span>
+                      <span
+                        className={`pl-3 text-footnote ${probe.ok ? "text-success" : "text-danger"}`}
+                      >
+                        {probe.ok ? t("tools.netdiagOk") : t("tools.netdiagFail")}
+                      </span>
+                    </div>
+                    {probe.error && (
+                      <div className="px-4 pb-2 text-footnote text-secondary">{probe.error}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-4 flex items-start gap-2 border-t border-border pt-3">
+                <span className="text-footnote text-primary">{verdict}</span>
+              </div>
+              <div className="mt-1 text-footnote text-secondary">{t("tools.netdiagHint")}</div>
+            </>
           )}
         </div>
       </div>
