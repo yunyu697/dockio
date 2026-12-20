@@ -257,14 +257,23 @@ pub async fn query_startup_items() -> Result<Vec<StartupItem>, String> {
 }
 
 /// Remove one autostart entry by its id. Machine-wide entries need elevation.
+/// Reports whether a fresh enumeration no longer lists it; refusals carry a code
+/// (`denied` / `not_found` / `invalid_id` / `still_present` / `failed`) so the UI
+/// can say why in the reader's language instead of shipping Chinese from Rust.
 #[tauri::command]
-pub async fn remove_startup_item(id: String) -> Result<(), String> {
+pub async fn remove_startup_item(
+    id: String,
+) -> Result<startup::StartupOutcome, startup::StartupFailure> {
     run_blocking(move || startup::remove(&id)).await
 }
 
-/// Enable or disable an autostart entry via StartupApproved, retaining it.
+/// Enable or disable an autostart entry via StartupApproved, retaining it, then
+/// report the state StartupApproved reads back.
 #[tauri::command]
-pub async fn set_startup_enabled(id: String, enabled: bool) -> Result<(), String> {
+pub async fn set_startup_enabled(
+    id: String,
+    enabled: bool,
+) -> Result<startup::StartupOutcome, startup::StartupFailure> {
     run_blocking(move || startup::set_enabled(&id, enabled)).await
 }
 

@@ -18,7 +18,7 @@ import {
   Settings,
   Shield,
   Shuffle,
-  Trash2,
+
   Wrench,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -295,6 +295,10 @@ export function Tools() {
   const [icons, setIcons] = useState<NamespaceIcon[]>([]);
   const [tweaks, setTweaks] = useState<PolicyTweak[]>([]);
   const [startupItems, setStartupItems] = useState<StartupItem[]>([]);
+  const [startupPicked, setStartupPicked] = useState<StartupItem | null>(null);
+  const [startupMsg, setStartupMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [startupTypographyBusy, setStartupTypographyBusy] = useState(false);
+  const [startupRemoveOpen, setStartupRemoveOpen] = useState(false);
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
   const [services, setServices] = useState<ServiceInfo[]>([]);
   const [procTab, setProcTab] = useState<"process" | "service">("process");
@@ -388,7 +392,7 @@ export function Tools() {
   const [error, setError] = useState<string | null>(null);
   const [busyClsid, setBusyClsid] = useState<string | null>(null);
   const [busyTweak, setBusyTweak] = useState<string | null>(null);
-  const [busyStartup, setBusyStartup] = useState<string | null>(null);
+
   const [showSystem, setShowSystem] = useState(false);
 
   const blocklist = useAppStore((s) => s.settings?.blocked_namespace ?? []);
@@ -1172,27 +1176,81 @@ export function Tools() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
-  async function removeStartup(item: StartupItem) {
-    setBusyStartup(item.id);
+  /** Refusal codes a startup write can return, each with a sentence of its own. */
+  const START_FAIL_CODES = [
+    "denied",
+    "not_found",
+    "invalid_id",
+    "still_present",
+    "failed",
+  ] as const;
+
+  function startFailureText(e: unknown): string {
+    const fail = e as { code?: unknown; detail?: unknown } | null;
+    const code = typeof fail?.code === "string" ? fail.code : "";
+    const detail = typeof fail?.detail === "string" ? fail.detail.trim() : "";
+    const known = (START_FAIL_CODES as readonly string[]).includes(code);
+    const base = t(known ? `tools.startupFail.${code}` : "tools.startupFail.failed");
+    return detail ? `${base}（${detail}）` : base;
+  }
+
+  /** Re-point the bar at the freshly read row, so the next click acts on the
+   *  state the machine is actually in. */
+  async function refreshStartupPicked(id: string) {
+    const list = await queryStartupItems();
+    setStartupItems(list);
+    setStartupPicked(list.find((x) => x.id === id) ?? null);
+    return list;
+  }
+
+  async function setPickedStartupEnabled(enabled: boolean) {
+    if (!startupPicked) return;
+    setStartupTypographyBusy(true);
+    setStartupMsg(null);
     try {
-      await removeStartupItem(item.id);
-      await loadStartup();
+      const out = await setStartupEnabled(startupPicked.id, enabled);
+      setStartupMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: t(enabled ? "tools.startupEnabledDone" : "tools.startupDisabledDone", {
+                name: out.name,
+              }),
+            }
+          : {
+              ok: false,
+              text: t("tools.startupNotSettled", {
+                name: out.name,
+                state: t(out.disabled ? "tools.startupDisabled" : "tools.startupEnabled"),
+              }),
+            },
+      );
+      await refreshStartupPicked(out.id);
     } catch (e) {
-      setError(String(e));
+      setStartupMsg({ ok: false, text: t("tools.startupWriteFailed", { reason: startFailureText(e) }) });
     } finally {
-      setBusyStartup(null);
+      setStartupTypographyBusy(false);
     }
   }
 
-  async function toggleStartupEnabled(item: StartupItem) {
-    setBusyStartup(item.id);
+  async function removePickedStartup() {
+    if (!startupPicked) return;
+    setStartupTypographyBusy(true);
+    setStartupMsg(null);
     try {
-      await setStartupEnabled(item.id, !item.disabled);
+      const out = await removeStartupItem(startupPicked.id);
+      setStartupRemoveOpen(false);
+      setStartupMsg(
+        out.removed
+          ? { ok: true, text: t("tools.startupRemovedDone", { name: out.name }) }
+          : { ok: false, text: t("tools.startupNotSettled", { name: out.name, state: "—" }) },
+      );
+      setStartupPicked(null);
       await loadStartup();
     } catch (e) {
-      setError(String(e));
+      setStartupMsg({ ok: false, text: t("tools.startupWriteFailed", { reason: startFailureText(e) }) });
     } finally {
-      setBusyStartup(null);
+      setStartupTypographyBusy(false);
     }
   }
 
@@ -1460,14 +1518,19 @@ export function Tools() {
 
   if (view === "startup") {
     return (
-      <div>
+      <div className="write-shell">
         <PageHeader title={t("tools.startup")} subtitle={t("tools.startupSubtitle")} />
-        <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.startupBack")}
-            </button>
+        <div className="card write-pane">
+          <div className="mb-4 flex shrink-0 items-center justify-between">
+            <div className="flex min-w-0 items-center gap-3">
+              <button className="btn btn-ghost" onClick={() => setView("grid")}>
+                <ArrowLeft className="h-4 w-4" />
+                {t("tools.startupBack")}
+              </button>
+              <span className="truncate text-footnote text-tertiary" data-start-count="">
+                {loading ? "" : t("tools.startupCount", { count: startupItems.length })}
+              </span>
+            </div>
             <button
               className="btn btn-secondary"
               onClick={() => void loadStartup()}
@@ -1485,73 +1548,139 @@ export function Tools() {
           ) : startupItems.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.startupEmpty")}</div>
           ) : (
-            <div className="flex flex-col gap-2">
-              {startupItems.map((item) => (
+            <div className="write-pane-body">
+              {startupMsg && (
                 <div
-                  key={item.id}
-                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                  className={`text-footnote ${startupMsg.ok ? "text-success" : "text-danger"}`}
+                  data-start-msg=""
                 >
-                  <div className="icon-chip text-accent">
-                    <Rocket className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-body text-primary">{item.name}</div>
-                    <div className="truncate font-mono text-footnote text-secondary">
-                      {item.command}
-                    </div>
-                  </div>
-                  <span className="badge">
-                    {t(startupSourceKey(item.source))}
-                  </span>
-                  <span
-                    className={`rounded-sm border px-2 py-1 text-footnote ${
-                      item.disabled
-                        ? "border-danger/30 text-danger"
-                        : "border-border text-secondary"
-                    }`}
-                  >
-                    {item.disabled
-                      ? t("tools.startupDisabled")
-                      : t("tools.startupEnabled")}
-                  </span>
-                  {item.deletable ? (
-                    <>
-                      <button
-                        className="btn-secondary"
-                        disabled={busyStartup === item.id}
-                        onClick={() => void toggleStartupEnabled(item)}
-                        title={t(
-                          item.disabled
-                            ? "tools.startupEnable"
-                            : "tools.startupDisable"
-                        )}
-                      >
-                        {item.disabled
-                          ? t("tools.startupEnable")
-                          : t("tools.startupDisable")}
-                      </button>
-                      <button
-                        className="btn-danger"
-                        disabled={busyStartup === item.id}
-                        onClick={() => void removeStartup(item)}
-                        title={t("tools.startupRemove")}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                        {t("tools.startupRemove")}
-                      </button>
-                    </>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 text-footnote text-secondary">
-                      <Lock className="h-4 w-4" />
-                      {t("tools.startupLocked")}
-                    </span>
-                  )}
+                  {startupMsg.text}
                 </div>
-              ))}
-              <div className="text-footnote text-tertiary">{t("tools.startupHint")}</div>
+              )}
+
+              {startupPicked && (
+                <div
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  data-start-picked=""
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-footnote text-primary">
+                      {t("tools.startupPicked", {
+                        name: startupPicked.name,
+                        source: t(startupSourceKey(startupPicked.source)),
+                      })}
+                    </div>
+                    <div className="text-footnote text-tertiary">
+                      {startupPicked.disabled
+                        ? t("tools.startupConsequenceEnable")
+                        : t("tools.startupConsequenceDisable")}
+                    </div>
+                    <div className="text-footnote text-tertiary">
+                      {t("tools.startupConsequenceRemove")}
+                    </div>
+                    {!startupPicked.deletable && (
+                      <div className="text-footnote text-warning" data-start-admin="">
+                        {t("tools.startupNeedsAdmin")}
+                      </div>
+                    )}
+                  </div>
+                  <ConfirmButton
+                    label={
+                      startupTypographyBusy
+                        ? t("tools.startupBusy")
+                        : startupPicked.disabled
+                          ? t("tools.startupEnable")
+                          : t("tools.startupDisable")
+                    }
+                    confirmLabel={
+                      startupPicked.disabled
+                        ? t("tools.startupConfirmEnable")
+                        : t("tools.startupConfirmDisable")
+                    }
+                    cancelLabel={t("tools.startupCancel")}
+                    onConfirm={() => void setPickedStartupEnabled(startupPicked.disabled)}
+                    disabled={startupTypographyBusy}
+                    className={startupPicked.disabled ? "btn-accent" : "btn-danger"}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={startupTypographyBusy}
+                    onClick={() => setStartupRemoveOpen(true)}
+                    data-start-remove-open=""
+                  >
+                    {t("tools.startupRemove")}
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      setStartupPicked(null);
+                      setStartupMsg(null);
+                    }}
+                  >
+                    {t("tools.startupDeselect")}
+                  </button>
+                </div>
+              )}
+
+              <div className="write-pane-list" data-start-list="">
+                {startupItems.map((item) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
+                      startupPicked?.id === item.id ? "bg-surface-raised" : "row-hover"
+                    }`}
+                    onClick={() => {
+                      setStartupPicked(item);
+                      setStartupMsg(null);
+                    }}
+                    data-start-row=""
+                    data-picked={startupPicked?.id === item.id ? "1" : undefined}
+                  >
+                    <div className="icon-chip text-secondary">
+                      <Rocket className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-body text-primary">{item.name}</div>
+                      <div className="truncate font-mono text-footnote text-secondary">
+                        {item.command}
+                      </div>
+                    </div>
+                    <span className="badge">{t(startupSourceKey(item.source))}</span>
+                    <span
+                      className={`badge ${item.disabled ? "text-danger" : "text-secondary"}`}
+                    >
+                      {item.disabled ? t("tools.startupDisabled") : t("tools.startupEnabled")}
+                    </span>
+                    {!item.deletable && <Lock className="h-4 w-4 text-tertiary" />}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
+
+        {startupRemoveOpen && startupPicked && (
+          <TypedConfirmDialog
+            title={t("tools.startupTypedTitle")}
+            description={t("tools.startupTypedBody", {
+              name: startupPicked.name,
+              command: startupPicked.command,
+            })}
+            phrase={t("tools.startupTypedPhrase")}
+            hint={t("tools.startupTypedHint", { phrase: t("tools.startupTypedPhrase") })}
+            inputLabel={t("tools.startupTypedInput")}
+            confirmLabel={t("tools.startupTypedSubmit")}
+            cancelLabel={t("tools.startupCancel")}
+            busyLabel={t("tools.startupBusy")}
+            busy={startupTypographyBusy}
+            onConfirm={() => void removePickedStartup()}
+            onCancel={() => {
+              setStartupRemoveOpen(false);
+            }}
+          />
+        )}
       </div>
     );
   }

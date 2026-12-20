@@ -444,18 +444,96 @@ pub fn query() -> Result<Vec<StartupItem>, String> {
     Ok(out)
 }
 
-/// Remove one autostart entry by its id. Machine-wide entries require elevation.
-pub fn remove(id: &str) -> Result<(), String> {
+/// What a write actually left behind, read back from the machine instead of
+/// assumed from a successful API call. The bar re-points at this row, so the
+/// next click acts on the state Windows is really in.
+#[derive(Debug, Clone, Serialize)]
+pub struct StartupOutcome {
+    /// `<source>:<name>` of the row that was written.
+    pub id: String,
+    pub name: String,
+    /// Whether a fresh enumeration still lists the entry (remove only).
+    pub removed: bool,
+    /// StartupApproved state read back after the write (enable/disable only).
+    pub disabled: bool,
+    /// Whether the machine's state matches the request.
+    pub applied: bool,
+}
+
+/// Why a write did not happen or did not land. `code` is what the UI translates;
+/// `detail` is Windows' own words and may be empty.
+#[derive(Debug, Clone, Serialize)]
+pub struct StartupFailure {
+    pub code: String,
+    pub detail: String,
+}
+
+impl StartupFailure {
+    fn new(code: &str, detail: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// A panicked worker thread arrives as `String`; keep it visible as a plain
+/// failure rather than swallowing it.
+impl From<String> for StartupFailure {
+    fn from(detail: String) -> Self {
+        Self::new("failed", detail)
+    }
+}
+
+fn win32_code(e: &windows::core::Error) -> u32 {
+    (e.code().0 as u32) & 0xFFFF
+}
+
+/// Map a Win32 refusal to the code the UI owns a sentence for.
+fn code_for(e: &windows::core::Error) -> &'static str {
+    match win32_code(e) {
+        5 => "denied",
+        2 | 3 => "not_found",
+        _ => "failed",
+    }
+}
+
+/// The `:` split doubles as the id contract: `<source>:<name>`. A name may
+/// itself contain `:` (e.g. a Run value of `C:\path`), so only the first one
+/// separates.
+fn split_id(id: &str) -> Result<(&SourceDef, &str), StartupFailure> {
     let Some((source, name)) = id.split_once(':') else {
-        return Err("无效的启动项标识".into());
+        return Err(StartupFailure::new("invalid_id", id));
     };
-    let def = SOURCES
+    if name.is_empty() {
+        return Err(StartupFailure::new("invalid_id", id));
+    }
+    SOURCES
         .iter()
         .find(|s| s.id == source)
-        .ok_or_else(|| "未知的启动项来源".to_string())?;
+        .map(|def| (def, name))
+        .ok_or_else(|| StartupFailure::new("invalid_id", source))
+}
+
+/// Remove one autostart entry by its id. Machine-wide entries require elevation.
+/// Success is only reported after a fresh enumeration no longer lists the entry.
+pub fn remove(id: &str) -> Result<StartupOutcome, StartupFailure> {
+    let (def, name) = split_id(id)?;
+    let owner_of = |id: String| -> StartupOutcome {
+        StartupOutcome {
+            id: id.clone(),
+            name: name.to_string(),
+            removed: false,
+            disabled: false,
+            applied: false,
+        }
+    };
 
     if def.scope == "hklm" && !is_elevated() {
-        return Err("移除本机启动项需要管理员权限，请以管理员身份运行".into());
+        return Err(StartupFailure::new(
+            "denied",
+            "removing a machine-wide entry needs an elevated session",
+        ));
     }
 
     match def.hive {
@@ -463,30 +541,33 @@ pub fn remove(id: &str) -> Result<(), String> {
             let wide_sub = to_wide(def.subkey);
             let wide_name = to_wide(name);
             let mut key = HKEY::default();
-            check(RegOpenKeyExW(
+            if let Err(e) = RegOpenKeyExW(
                 hkey,
                 PCWSTR::from_raw(wide_sub.as_ptr()),
                 None,
                 KEY_SET_VALUE,
                 &mut key,
-            ))?;
-            check(RegDeleteValueW(
-                key,
-                PCWSTR::from_raw(wide_name.as_ptr()),
-            ))?;
+            )
+            .ok()
+            {
+                return Err(StartupFailure::new(code_for(&e), e.message()));
+            }
+            let del = RegDeleteValueW(key, PCWSTR::from_raw(wide_name.as_ptr()));
             let _ = RegCloseKey(key);
-            Ok(())
+            if let Err(e) = del.ok() {
+                return Err(StartupFailure::new(code_for(&e), e.message()));
+            }
         },
         None => {
             let Some(env) = def.folder_env else {
-                return Err("未知的启动文件夹".into());
+                return Err(StartupFailure::new("invalid_id", def.id));
             };
             let Some(dir) = startup_folder(env) else {
-                return Err("启动文件夹路径不可用".into());
+                return Err(StartupFailure::new("not_found", env));
             };
             // Match the shortcut by stem; restore the .lnk extension.
             let target = std::fs::read_dir(dir)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| StartupFailure::new("not_found", e.to_string()))?
                 .flatten()
                 .map(|e| e.path())
                 .find(|p| {
@@ -495,25 +576,48 @@ pub fn remove(id: &str) -> Result<(), String> {
                         .map(|s| s.eq_ignore_ascii_case(name))
                         .unwrap_or(false)
                 });
-            let target = target.ok_or_else(|| "启动项已不存在".to_string())?;
-            std::fs::remove_file(&target).map_err(|e| e.to_string())
+            let Some(target) = target else {
+                return Err(StartupFailure::new("not_found", name));
+            };
+            if let Err(e) = std::fs::remove_file(&target) {
+                let code = match e.kind() {
+                    std::io::ErrorKind::PermissionDenied => "denied",
+                    std::io::ErrorKind::NotFound => "not_found",
+                    _ => "failed",
+                };
+                return Err(StartupFailure::new(code, e.to_string()));
+            }
         }
     }
+
+    // Read back: the entry must be gone from a fresh enumeration.
+    let still_there = query()
+        .unwrap_or_default()
+        .iter()
+        .any(|item| item.id == id);
+    let mut out = owner_of(id.to_string());
+    out.removed = !still_there;
+    out.applied = !still_there;
+    if still_there {
+        return Err(StartupFailure::new(
+            "still_present",
+            "the entry is still listed after the write",
+        ));
+    }
+    Ok(out)
 }
 
 /// Enable or disable an entry via StartupApproved, retaining the original Run
-/// value or shortcut. Machine-wide entries require elevation.
-pub fn set_enabled(id: &str, enabled: bool) -> Result<(), String> {
-    let Some((source, name)) = id.split_once(':') else {
-        return Err("无效的启动项标识".into());
-    };
-    let def = SOURCES
-        .iter()
-        .find(|s| s.id == source)
-        .ok_or_else(|| "未知的启动项来源".to_string())?;
+/// value or shortcut. Machine-wide entries require elevation. The returned
+/// state is read back from StartupApproved, not echoed from the request.
+pub fn set_enabled(id: &str, enabled: bool) -> Result<StartupOutcome, StartupFailure> {
+    let (def, name) = split_id(id)?;
 
     if def.scope == "hklm" && !is_elevated() {
-        return Err("修改本机启动项需要管理员权限，请以管理员身份运行".into());
+        return Err(StartupFailure::new(
+            "denied",
+            "changing a machine-wide entry needs an elevated session",
+        ));
     }
 
     // Run keys: the Approved value name matches the registry value name.
@@ -522,13 +626,13 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<(), String> {
         Some(_) => name.to_string(),
         None => {
             let Some(env) = def.folder_env else {
-                return Err("未知的启动文件夹".into());
+                return Err(StartupFailure::new("invalid_id", def.id));
             };
             let Some(dir) = startup_folder(env) else {
-                return Err("启动文件夹路径不可用".into());
+                return Err(StartupFailure::new("not_found", env));
             };
-            std::fs::read_dir(dir)
-                .map_err(|e| e.to_string())?
+            let found = std::fs::read_dir(dir)
+                .map_err(|e| StartupFailure::new("not_found", e.to_string()))?
                 .flatten()
                 .map(|e| e.path())
                 .find(|p| {
@@ -537,10 +641,22 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<(), String> {
                         .map(|s| s.eq_ignore_ascii_case(name))
                         .unwrap_or(false)
                 })
-                .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()))
-                .ok_or_else(|| "启动项已不存在".to_string())?
+                .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()));
+            found.ok_or_else(|| StartupFailure::new("not_found", name))?
         }
     };
 
-    unsafe { write_approved(def, &value_name, enabled) }
+    unsafe {
+        write_approved(def, &value_name, enabled)
+            .map_err(|e| StartupFailure::new("failed", e))?;
+        // Read back rather than trusting the write.
+        let disabled = read_approved_disabled(def, &value_name);
+        Ok(StartupOutcome {
+            id: id.to_string(),
+            name: name.to_string(),
+            removed: false,
+            disabled,
+            applied: disabled == !enabled,
+        })
+    }
 }

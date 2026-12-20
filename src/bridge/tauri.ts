@@ -141,19 +141,43 @@ export interface StartupItem {
   disabled: boolean;
 }
 
+/** What a startup write left behind, read back from the machine. */
+export interface StartupOutcome {
+  /** `<source>:<name>` of the row that was written. */
+  id: string;
+  name: string;
+  /** Whether a fresh enumeration still lists the entry (remove only). */
+  removed: boolean;
+  /** StartupApproved state read back after the write (enable/disable only). */
+  disabled: boolean;
+  /** Whether the machine's state matches the request. */
+  applied: boolean;
+}
+
+/** Why a startup write did not happen or did not land. */
+export interface StartupFailure {
+  /** denied | not_found | invalid_id | still_present | failed */
+  code: string;
+  /** Windows' own words; may be empty. */
+  detail: string;
+}
+
 /** List all autostart entries (Run keys and Startup folders). */
 export function queryStartupItems(): Promise<StartupItem[]> {
   return invoke<StartupItem[]>("query_startup_items");
 }
 
 /** Remove one autostart entry by its id. Machine-wide entries need elevation. */
-export function removeStartupItem(id: string): Promise<void> {
-  return invoke("remove_startup_item", { id });
+export function removeStartupItem(id: string): Promise<StartupOutcome> {
+  return invoke<StartupOutcome>("remove_startup_item", { id });
 }
 
 /** Enable or disable an entry via StartupApproved; the entry is retained. */
-export function setStartupEnabled(id: string, enabled: boolean): Promise<void> {
-  return invoke("set_startup_enabled", { id, enabled });
+export function setStartupEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<StartupOutcome> {
+  return invoke<StartupOutcome>("set_startup_enabled", { id, enabled });
 }
 
 /** One running process, as enumerated from the Toolhelp32 snapshot. */
