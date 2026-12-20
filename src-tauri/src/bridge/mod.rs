@@ -385,15 +385,16 @@ pub async fn set_firewall_scope_enabled(
 pub async fn set_scheduled_task_enabled(
     path: String,
     enabled: bool,
-) -> Result<scheduled_tasks::TaskStateOutcome, String> {
-    run_blocking(move || scheduled_tasks::set_enabled(&path, enabled).map_err(|e| e.to_string()))
-        .await
+) -> Result<scheduled_tasks::TaskStateOutcome, scheduled_tasks::TaskWriteFailure> {
+    run_blocking(move || scheduled_tasks::set_enabled(&path, enabled)).await
 }
 
 /// Ask the Task Scheduler to start a task immediately.
 #[tauri::command]
-pub async fn run_scheduled_task(path: String) -> Result<scheduled_tasks::TaskRunOutcome, String> {
-    run_blocking(move || scheduled_tasks::run_now(&path).map_err(|e| e.to_string())).await
+pub async fn run_scheduled_task(
+    path: String,
+) -> Result<scheduled_tasks::TaskRunOutcome, scheduled_tasks::TaskWriteFailure> {
+    run_blocking(move || scheduled_tasks::run_now(&path)).await
 }
 
 /// List local network adapters with addresses, gateway and DNS. Read-only.

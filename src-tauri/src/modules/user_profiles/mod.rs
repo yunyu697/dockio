@@ -92,7 +92,7 @@ fn reg_string(key: HKEY, value: &str) -> Option<String> {
 }
 
 /// Best-effort SID -> account name. Returns `None` when resolution fails.
-fn lookup_account(sid_str: &str) -> Option<String> {
+pub(crate) fn lookup_account(sid_str: &str) -> Option<String> {
     unsafe {
         let wide_sid = wide(sid_str);
         let mut psid = PSID::default();

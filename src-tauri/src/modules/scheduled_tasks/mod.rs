@@ -40,6 +40,13 @@ pub struct ScheduledTask {
     pub state: String,
     /// Whether the task is enabled.
     pub enabled: bool,
+    /// Who owns the registration, read off its security descriptor
+    /// (`SYSTEM`, `Administrators`, `TrustedInstaller`, a user SID, …).
+    pub owner: String,
+    /// True when this session cannot write the task as it stands: the owner is
+    /// one of the machine accounts and Dockio is not elevated. Derived from the
+    /// owner plus elevation, not from the folder name.
+    pub needs_admin: bool,
 }
 
 #[derive(Debug, Error)]
@@ -82,6 +89,57 @@ fn bstr_to_string(b: &BSTR) -> String {
     String::from_utf16_lossy(b)
 }
 
+/// Read the owner out of the task's SDDL.
+///
+/// `IRegisteredTask::GetSecurityDescriptor` answers SDDL such as
+/// `O:SY G:SY D:(A;;…`; the `O:` field is the owner. Well-known aliases are
+/// spelled out because the bar has to name who holds the registration.
+fn owner_of(task: &IRegisteredTask) -> String {
+    let sddl = match unsafe { task.GetSecurityDescriptor(0x0000_0001) } {
+        Ok(b) => bstr_to_string(&b),
+        Err(_) => return "unknown".to_string(),
+    };
+    let rest = match sddl.split("O:").nth(1) {
+        Some(r) => r,
+        None => return "unknown".to_string(),
+    };
+    let alias = rest.split_whitespace().next().unwrap_or("").trim();
+    if alias.is_empty() {
+        return "unknown".to_string();
+    }
+    // A literal SID (a user or service account) is resolved to its name; the
+    // bar has to say who owns the registration, not print an S-1-5-…
+    if alias.starts_with("S-") {
+        return crate::modules::user_profiles::lookup_account(alias).unwrap_or_else(|| alias.to_string());
+    }
+    match alias {
+        "SY" => "SYSTEM".to_string(),
+        "BA" => "Administrators".to_string(),
+        "BU" => "Users".to_string(),
+        "AU" => "Authenticated Users".to_string(),
+        "CO" => "Creator Owner".to_string(),
+        "LS" => "Local Service".to_string(),
+        "NS" => "Network Service".to_string(),
+        "TI" => "TrustedInstaller".to_string(),
+        "DA" => "Domain Admins".to_string(),
+        "LA" => "Local Administrator".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Machine accounts: writing their tasks needs an elevated session.
+fn owner_needs_admin(owner: &str) -> bool {
+    matches!(
+        owner,
+        "SYSTEM" | "Administrators" | "TrustedInstaller" | "Local Service" | "Network Service"
+    ) || owner.starts_with("NT SERVICE\\")
+        || owner.starts_with("NT AUTHORITY\\")
+}
+
+pub(crate) fn is_elevated() -> bool {
+    crate::modules::namespace_icons::is_elevated()
+}
+
 /// Build a VT_I4 VARIANT used as a collection index.
 fn index_variant(index: i32) -> VARIANT {
     let mut v = VARIANT::default();
@@ -93,11 +151,20 @@ fn index_variant(index: i32) -> VARIANT {
     v
 }
 
-fn collect_tasks(folder: &ITaskFolder, out: &mut Vec<ScheduledTask>) {
-    // Direct tasks in this folder.
-    if let Ok(tasks) = unsafe { folder.GetTasks(0) } {
+fn collect_tasks(folder: &ITaskFolder, out: &mut Vec<ScheduledTask>, elevated: bool) {
+    // TASK_ENUM_HIDDEN (1): the default flag hides every task marked hidden,
+    // which is most of the ones Windows ships. What the caller may *read* is
+    // still decided by the task's own ACL, so a standard session sees fewer
+    // tasks than the Task Scheduler GUI running elevated — the count line has
+    // to be read as "what this account can see", not "what the machine has".
+    const ENUM_HIDDEN: i32 = 1;
+
+    // Direct tasks in this folder. Task Scheduler collections are 1-based:
+    // `Item(0)` fails, so a 0..count loop silently drops the first task of every
+    // folder (measured here: 100 of 220 rows).
+    if let Ok(tasks) = unsafe { folder.GetTasks(ENUM_HIDDEN) } {
         let count = unsafe { tasks.Count() }.unwrap_or(0);
-        for i in 0..count {
+        for i in 1..=count {
             let var = index_variant(i);
             let task: IRegisteredTask = match unsafe { tasks.get_Item(&var) } {
                 Ok(t) => t,
@@ -110,26 +177,31 @@ fn collect_tasks(folder: &ITaskFolder, out: &mut Vec<ScheduledTask>) {
                 .map(state_name)
                 .unwrap_or_else(|_| "Unknown".to_string());
             let enabled = unsafe { task.Enabled() }.map(|b| b.0 != 0).unwrap_or(false);
+            let owner = owner_of(&task);
 
             out.push(ScheduledTask {
                 name,
                 path,
                 state,
                 enabled,
+                needs_admin: owner_needs_admin(&owner) && !elevated,
+                owner,
             });
         }
     }
 
     // Recurse into child folders; a denied subfolder simply contributes nothing.
-    if let Ok(folders) = unsafe { folder.GetFolders(0) } {
+    // 1-based as well, and losing the first subfolder of every folder costs a
+    // whole subtree, not a row.
+    if let Ok(folders) = unsafe { folder.GetFolders(ENUM_HIDDEN) } {
         let count = unsafe { folders.Count() }.unwrap_or(0);
-        for i in 0..count {
+        for i in 1..=count {
             let var = index_variant(i);
             let sub: ITaskFolder = match unsafe { folders.get_Item(&var) } {
                 Ok(f) => f,
                 Err(_) => continue,
             };
-            collect_tasks(&sub, out);
+            collect_tasks(&sub, out, elevated);
         }
     }
 }
@@ -178,12 +250,13 @@ pub(crate) fn split_path(full: &str) -> Result<(String, String), ScheduledTaskEr
 pub fn query() -> Result<Vec<ScheduledTask>, ScheduledTaskError> {
     let _guard = ComGuard::init()?;
     let service = connect()?;
+    let elevated = is_elevated();
 
     let root = unsafe { service.GetFolder(&BSTR::from("\\")) }
         .map_err(|e| ScheduledTaskError::Scheduler(e.message()))?;
 
     let mut out: Vec<ScheduledTask> = Vec::new();
-    collect_tasks(&root, &mut out);
+    collect_tasks(&root, &mut out, elevated);
 
     out.sort_by(|a, b| {
         a.path
@@ -218,97 +291,122 @@ pub struct TaskRunOutcome {
     pub state_after: String,
 }
 
-fn lookup(
+/// Why a task write did not happen, in a code the frontend can translate.
+///
+/// `code` is one of `denied | not_found | invalid_path | disabled | failed`;
+/// `detail` only ever carries the scheduler's own words.
+#[derive(Debug, Clone, Serialize)]
+pub struct TaskWriteFailure {
+    pub code: String,
+    pub detail: String,
+}
+
+impl TaskWriteFailure {
+    fn new(code: &str, detail: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            detail: detail.into(),
+        }
+    }
+}
+
+/// Worker panics and anything that arrives as a plain string land in `failed`.
+impl From<String> for TaskWriteFailure {
+    fn from(detail: String) -> Self {
+        Self::new("failed", detail)
+    }
+}
+
+/// Map an HRESULT to the code the bar will show a sentence for.
+fn code_of(hr: i32) -> &'static str {
+    match hr as u32 {
+        0x8007_0005 => "denied",
+        0x8004_1305 => "denied",
+        0x8007_0002 | 0x8007_0003 => "not_found",
+        0x8004_130F => "not_found",
+        0x8004_1309 => "not_found",
+        _ => "failed",
+    }
+}
+
+fn fail(e: windows::core::Error, what: &str) -> TaskWriteFailure {
+    TaskWriteFailure::new(code_of(e.code().0), format!("{what}：{}", e.message()))
+}
+
+/// Open one task by folder + leaf, with the failure codes the bar expects.
+fn open(
     service: &ITaskService,
     folder: &str,
     leaf: &str,
-) -> Result<IRegisteredTask, ScheduledTaskError> {
-    let dir: ITaskFolder = unsafe { service.GetFolder(&BSTR::from(folder)) }.map_err(|e| {
-        ScheduledTaskError::Scheduler(format!("打不开任务文件夹 {folder}：{}", e.message()))
-    })?;
+) -> Result<IRegisteredTask, TaskWriteFailure> {
+    let dir: ITaskFolder = unsafe { service.GetFolder(&BSTR::from(folder)) }
+        .map_err(|e| fail(e, &format!("打不开任务文件夹 {folder}")))?;
     unsafe { dir.GetTask(&BSTR::from(leaf)) }
-        .map_err(|e| ScheduledTaskError::Scheduler(format!("找不到任务 {leaf}：{}", e.message())))
+        .map_err(|e| fail(e, &format!("找不到任务 {leaf}")))
 }
 
-fn find_row(service: &ITaskService, full: &str) -> Option<ScheduledTask> {
-    let root = unsafe { service.GetFolder(&BSTR::from("\\")) }.ok()?;
-    let mut rows = Vec::new();
-    collect_tasks(&root, &mut rows);
-    rows.into_iter()
-        .find(|t| t.path.eq_ignore_ascii_case(full))
+fn task_state(task: &IRegisteredTask) -> String {
+    unsafe { task.State() }
+        .map(state_name)
+        .unwrap_or_else(|_| "Unknown".to_string())
 }
 
 /// Enable or disable a task by its full registered path, then re-read it.
-pub fn set_enabled(full_path: &str, enabled: bool) -> Result<TaskStateOutcome, ScheduledTaskError> {
-    let (folder, leaf) = split_path(full_path)?;
-    let _guard = ComGuard::init()?;
-    let service = connect()?;
+pub fn set_enabled(full_path: &str, enabled: bool) -> Result<TaskStateOutcome, TaskWriteFailure> {
+    let (folder, leaf) = split_path(full_path)
+        .map_err(|_| TaskWriteFailure::new("invalid_path", full_path.to_string()))?;
+    let _guard = ComGuard::init().map_err(|e| TaskWriteFailure::new("failed", e.to_string()))?;
+    let service = connect().map_err(|e| TaskWriteFailure::new("failed", e.to_string()))?;
 
-    let before_row = find_row(&service, full_path)
-        .ok_or_else(|| ScheduledTaskError::Scheduler(format!("找不到任务 {full_path}")))?;
-    let before = before_row.enabled;
+    let task = open(&service, &folder, &leaf)?;
+    let before = unsafe { task.Enabled() }.map(|b| b.0 != 0).unwrap_or(false);
 
     if before == enabled {
         return Ok(TaskStateOutcome {
             path: full_path.to_string(),
             enabled_before: before,
             enabled_after: before,
-            state_after: before_row.state,
+            state_after: task_state(&task),
             applied: true,
         });
     }
 
-    let task = lookup(&service, &folder, &leaf)?;
     let flag = if enabled {
         VARIANT_BOOL(-1)
     } else {
         VARIANT_BOOL(0)
     };
-    unsafe { task.SetEnabled(flag) }.map_err(|e| {
-        ScheduledTaskError::Scheduler(format!(
-            "写入任务启用状态被拒绝：{}（该任务可能由系统保护，或需要以管理员身份运行 Dockio）",
-            e.message()
-        ))
-    })?;
+    unsafe { task.SetEnabled(flag) }
+        .map_err(|e| fail(e, "写入任务启用状态被拒绝"))?;
 
-    let after_row = find_row(&service, full_path)
-        .ok_or_else(|| ScheduledTaskError::Scheduler(format!("找不到任务 {full_path}")))?;
+    let after = unsafe { task.Enabled() }.map(|b| b.0 != 0).unwrap_or(before);
 
     Ok(TaskStateOutcome {
         path: full_path.to_string(),
         enabled_before: before,
-        enabled_after: after_row.enabled,
-        state_after: after_row.state,
-        applied: after_row.enabled == enabled,
+        enabled_after: after,
+        state_after: task_state(&task),
+        applied: after == enabled,
     })
 }
 
 /// Ask the scheduler to start a task now, then report its state.
-pub fn run_now(full_path: &str) -> Result<TaskRunOutcome, ScheduledTaskError> {
-    let (folder, leaf) = split_path(full_path)?;
-    let _guard = ComGuard::init()?;
-    let service = connect()?;
+pub fn run_now(full_path: &str) -> Result<TaskRunOutcome, TaskWriteFailure> {
+    let (folder, leaf) = split_path(full_path)
+        .map_err(|_| TaskWriteFailure::new("invalid_path", full_path.to_string()))?;
+    let _guard = ComGuard::init().map_err(|e| TaskWriteFailure::new("failed", e.to_string()))?;
+    let service = connect().map_err(|e| TaskWriteFailure::new("failed", e.to_string()))?;
 
-    let task = lookup(&service, &folder, &leaf)?;
-    if unsafe { task.Enabled() }.map(|b| b.0 == 0).unwrap_or(false) {
-        return Err(ScheduledTaskError::Scheduler(
-            "这个任务当前是禁用状态，先启用再运行".into(),
-        ));
+    let task = open(&service, &folder, &leaf)?;
+    if !unsafe { task.Enabled() }.map(|b| b.0 != 0).unwrap_or(false) {
+        return Err(TaskWriteFailure::new("disabled", full_path.to_string()));
     }
 
-    unsafe { task.Run(&VARIANT::default()) }.map_err(|e| {
-        ScheduledTaskError::Scheduler(format!(
-            "启动任务被拒绝：{}（该任务可能由系统保护，或需要以管理员身份运行 Dockio）",
-            e.message()
-        ))
-    })?;
-
-    let after_row = find_row(&service, full_path)
-        .ok_or_else(|| ScheduledTaskError::Scheduler(format!("找不到任务 {full_path}")))?;
+    unsafe { task.Run(&VARIANT::default()) }.map_err(|e| fail(e, "启动任务被拒绝"))?;
 
     Ok(TaskRunOutcome {
         path: full_path.to_string(),
-        state_after: after_row.state,
+        state_after: task_state(&task),
     })
 }
 
@@ -336,6 +434,38 @@ mod tests {
         for bad in ["", "Microsoft\\Windows", "\\", "\\\\"] {
             assert!(split_path(bad).is_err(), "{bad} must not split");
         }
+    }
+
+    /// Read the real scheduler and print who owns the first rows. Ignored by
+    /// default; run with `--ignored --nocapture` to prove the owner column is
+    /// live data and not something the page invented.
+    #[ignore]
+    #[test]
+    fn reads_owner_and_admin_flag() {
+        let rows = query().expect("query");
+        println!("tasks: {}", rows.len());
+        for t in rows.iter().take(6) {
+            println!("{} | owner={} | needs_admin={}", t.path, t.owner, t.needs_admin);
+        }
+        println!(
+            "machine-owned: {}",
+            rows.iter().filter(|t| t.needs_admin).count()
+        );
+        let mut tops: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for t in &rows {
+            let top = t
+                .path
+                .strip_prefix('\\')
+                .and_then(|r| r.split('\\').next())
+                .unwrap_or("");
+            *tops.entry(top.to_string()).or_insert(0) += 1;
+        }
+        println!("top folders: {tops:?}");
+        assert!(!rows.is_empty(), "the scheduler returned no tasks");
+        assert!(
+            rows.iter().any(|t| t.owner != "unknown"),
+            "no owner resolved, the security descriptor read is broken"
+        );
     }
 
     /// Real create / disable / enable / run / delete of a task this test owns.
@@ -366,8 +496,8 @@ mod tests {
         println!("disabled: {:?}", off);
         assert!(off.applied && !off.enabled_after && off.enabled_before);
 
-        let refused = run_now(&full).unwrap_err().to_string();
-        assert!(refused.contains("禁用"), "{refused}");
+        let refused = run_now(&full).expect_err("a disabled task must not run");
+        assert_eq!(refused.code, "disabled", "{refused:?}");
 
         let on = set_enabled(&full, true).expect("enable");
         assert!(on.applied && on.enabled_after);

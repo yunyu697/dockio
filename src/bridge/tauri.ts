@@ -623,11 +623,22 @@ export interface ScheduledTask {
   /** Disabled | Queued | Ready | Running | Unknown */
   state: string;
   enabled: boolean;
+  /** Owner read off the task's security descriptor: SYSTEM, Administrators, a SID… */
+  owner: string;
+  /** Owner is a machine account and this session is not elevated. */
+  needs_admin: boolean;
 }
 
 /** List scheduled tasks across the Task Scheduler folder tree. Read-only. */
 export function queryScheduledTasks(): Promise<ScheduledTask[]> {
   return invoke<ScheduledTask[]>("query_scheduled_tasks");
+}
+
+/** Why a task write did not happen: a code plus the scheduler's own words. */
+export interface ScheduledTaskWriteFailure {
+  /** denied | not_found | invalid_path | disabled | failed */
+  code: string;
+  detail: string;
 }
 
 /** Enable/disable result, with the state read back from the Task Scheduler. */
@@ -659,6 +670,7 @@ export function setScheduledTaskEnabled(
 export function runScheduledTask(path: string): Promise<ScheduledTaskRunOutcome> {
   return invoke<ScheduledTaskRunOutcome>("run_scheduled_task", { path });
 }
+
 
 /** One registered power plan (read-only). */
 export interface PowerScheme {

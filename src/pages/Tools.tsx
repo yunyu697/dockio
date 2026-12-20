@@ -919,6 +919,27 @@ export function Tools() {
     }
   }
 
+  /** Refusal codes a task write can return, each with a sentence of its own. */
+  const TASK_FAIL_CODES = ["denied", "not_found", "invalid_path", "disabled", "failed"] as const;
+
+  function taskFailureText(e: unknown): string {
+    const fail = e as { code?: unknown; detail?: unknown } | null;
+    const code = typeof fail?.code === "string" ? fail.code : "";
+    const detail = typeof fail?.detail === "string" ? fail.detail.trim() : "";
+    const known = (TASK_FAIL_CODES as readonly string[]).includes(code);
+    const base = t(known ? `tools.taskFail.${code}` : "tools.taskFail.failed");
+    return detail ? `${base}（${detail}）` : base;
+  }
+
+  /** Re-point the bar at the freshly read row, so the next click acts on the
+   *  state the scheduler is actually in. */
+  async function refreshTaskPicked(path: string) {
+    const list = await queryScheduledTasks();
+    setTasks(list);
+    setTaskPicked(list.find((x) => x.path.toLowerCase() === path.toLowerCase()) ?? null);
+    return list;
+  }
+
   async function setPickedTaskEnabled(enabled: boolean) {
     if (!taskPicked) return;
     setTaskBusy(true);
@@ -929,16 +950,21 @@ export function Tools() {
         out.applied
           ? {
               ok: true,
-              text: enabled
-                ? t("tools.taskEnabledDone", { name: taskPicked.name })
-                : t("tools.taskDisabledDone", { name: taskPicked.name }),
+              text: t(enabled ? "tools.taskEnabledDone" : "tools.taskDisabledDone", {
+                name: taskPicked.name,
+              }),
             }
-          : { ok: false, text: t("tools.taskFailed", { reason: t("tools.taskNotApplied") }) },
+          : {
+              ok: false,
+              text: t("tools.taskNotSettled", {
+                name: taskPicked.name,
+                state: t(`tools.taskState.${out.state_after}`),
+              }),
+            },
       );
-      setTaskPicked(null);
-      await loadTasks();
+      await refreshTaskPicked(out.path);
     } catch (e) {
-      setTaskMsg({ ok: false, text: t("tools.taskFailed", { reason: String(e) }) });
+      setTaskMsg({ ok: false, text: t("tools.taskWriteFailed", { reason: taskFailureText(e) }) });
     } finally {
       setTaskBusy(false);
     }
@@ -957,10 +983,9 @@ export function Tools() {
           state: t(`tools.taskState.${out.state_after}`),
         }),
       });
-      setTaskPicked(null);
-      await loadTasks();
+      await refreshTaskPicked(out.path);
     } catch (e) {
-      setTaskMsg({ ok: false, text: t("tools.taskFailed", { reason: String(e) }) });
+      setTaskMsg({ ok: false, text: t("tools.taskWriteFailed", { reason: taskFailureText(e) }) });
     } finally {
       setTaskBusy(false);
     }
@@ -2569,10 +2594,15 @@ export function Tools() {
         <PageHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} />
         <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.tasksBack")}
-            </button>
+            <div className="flex min-w-0 items-center gap-3">
+              <button className="btn btn-ghost" onClick={() => setView("grid")}>
+                <ArrowLeft className="h-4 w-4" />
+                {t("tools.tasksBack")}
+              </button>
+              <span className="truncate text-footnote text-tertiary" data-task-count="">
+                {loading ? "" : t("tools.taskCount", { count: tasks.length })}
+              </span>
+            </div>
             <button
               className="btn btn-secondary"
               onClick={() => void loadTasks()}
@@ -2610,8 +2640,18 @@ export function Tools() {
                       {t("tools.taskPicked", { name: taskPicked.name })}
                     </div>
                     <div className="text-footnote text-tertiary">
-                      {taskPicked.enabled ? t("tools.taskDisableWarn") : t("tools.taskEnableWarn")}
+                      {taskPicked.enabled
+                        ? t("tools.taskConsequenceDisable")
+                        : t("tools.taskConsequenceEnable")}
                     </div>
+                    <div className="text-footnote text-tertiary">
+                      {t("tools.taskConsequenceRun")}
+                    </div>
+                    {taskPicked.needs_admin && (
+                      <div className="text-footnote text-warning" data-task-admin="">
+                        {t("tools.taskOwnerWarn", { owner: taskPicked.owner })}
+                      </div>
+                    )}
                   </div>
                   <ConfirmButton
                     label={
@@ -2641,27 +2681,33 @@ export function Tools() {
                       className="btn-secondary"
                     />
                   )}
-                  <button className="btn btn-ghost" onClick={() => setTaskPicked(null)}>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      setTaskPicked(null);
+                      setTaskMsg(null);
+                    }}
+                  >
                     {t("tools.taskDeselect")}
                   </button>
                 </div>
               )}
 
               <div
-                className="write-pane-head grid shrink-0 grid-cols-[1fr_300px_110px_100px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
+                className="write-pane-head grid shrink-0 grid-cols-[1fr_280px_110px_130px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
                 data-task-head=""
               >
                 <span>{t("tools.taskColName")}</span>
                 <span>{t("tools.taskColPath")}</span>
                 <span>{t("tools.taskColState")}</span>
-                <span>{t("tools.taskColEnabled")}</span>
+                <span>{t("tools.taskColOwner")}</span>
               </div>
               <div className="write-pane-list" data-task-list="">
                 {tasks.map((task, i) => (
                   <button
                     type="button"
                     key={task.path}
-                    className={`grid w-full grid-cols-[1fr_300px_110px_100px] gap-3 px-4 py-2.5 text-left ${
+                    className={`grid w-full grid-cols-[1fr_280px_110px_130px] gap-3 px-4 py-2.5 text-left ${
                       taskPicked?.path === task.path ? "bg-surface-raised" : "row-hover"
                     } ${i > 0 ? "border-t border-border" : ""}`}
                     onClick={() => {
@@ -2678,8 +2724,9 @@ export function Tools() {
                     <span className={`text-footnote ${stateClass(task.state)}`}>
                       {t(`tools.taskState.${task.state}`)}
                     </span>
-                    <span className="text-footnote text-secondary">
-                      {task.enabled ? t("tools.taskEnabled") : t("tools.taskDisabled")}
+                    <span className="flex min-w-0 items-center gap-1 text-footnote text-secondary">
+                      <span className="truncate">{task.owner}</span>
+                      {task.needs_admin && <Lock className="h-3.5 w-3.5 shrink-0 text-tertiary" />}
                     </span>
                   </button>
                 ))}
