@@ -1133,6 +1133,74 @@ export function cleanupTempFiles(): Promise<TempCleanupResult> {
   return invoke<TempCleanupResult>("cleanup_temp_files");
 }
 
+/** One WSL distribution, as read from the registry plus `wsl -l -v`. */
+export interface WslDistro {
+  name: string;
+  /** 1 = WSL1, 2 = WSL2. */
+  version: number;
+  /** Running / Stopped / …; empty when the CLI could not be asked. */
+  state: string;
+  is_default: boolean;
+  base_path: string;
+  vhdx_path: string | null;
+  /** File length of ext4.vhdx. */
+  size_bytes: number;
+  /** Bytes actually allocated on disk (sparse files report the real footprint). */
+  disk_bytes: number;
+  sparse: boolean;
+  /** Bytes in use inside ext4; null when the distro is not running (we never wake it). */
+  used_bytes: number | null;
+  /** disk_bytes - used_bytes: what compaction can hand back. Null when unknown. */
+  reclaimable_bytes: number | null;
+}
+
+export interface WslSnapshot {
+  available: boolean;
+  elevated: boolean;
+  wsl_version: string;
+  distros: WslDistro[];
+  /** Why the CLI could not be asked, when it could not. */
+  note: string;
+}
+
+export interface WslExport {
+  path: string;
+  bytes: number;
+  seconds: number;
+}
+
+export interface WslCompact {
+  before_bytes: number;
+  after_bytes: number;
+  freed_bytes: number;
+  log: string;
+}
+
+/** Inventory of installed distributions. Read-only; `skipCli` skips wsl.exe. */
+export function wslList(skipCli = false): Promise<WslSnapshot> {
+  return invoke<WslSnapshot>("wsl_list", { skipCli });
+}
+
+/** Ask for a target file, then export the distro to it. Null = user cancelled. */
+export function wslExport(name: string): Promise<WslExport | null> {
+  return invoke<WslExport | null>("wsl_export", { name });
+}
+
+/** Stop WSL and compact the distro's vhdx. Rejects with "NEED_ADMIN" without it. */
+export function wslCompact(name: string): Promise<WslCompact> {
+  return invoke<WslCompact>("wsl_compact", { name });
+}
+
+/** Turn sparse mode on/off (`wsl --manage <d> --set-sparse`). */
+export function wslSetSparse(name: string, sparse: boolean): Promise<WslDistro> {
+  return invoke<WslDistro>("wsl_set_sparse", { name, sparse });
+}
+
+/** Raw output of the last failed wsl.exe / diskpart call. */
+export function wslLastError(): Promise<string> {
+  return invoke<string>("wsl_last_error");
+}
+
 /** Read persisted settings and rules. */
 export function getSettings(): Promise<AppSettings> {
   return invoke<AppSettings>("get_settings");

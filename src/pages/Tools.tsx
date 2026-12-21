@@ -26,6 +26,7 @@ import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
+import { WslView } from "@/components/WslView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import { VirtualRows } from "@/components/VirtualRows";
@@ -5494,6 +5495,10 @@ export function Tools() {
 
   if (view === "diskUsage") {
     return <DiskUsageView onBack={() => setView("grid")} />;
+  }
+
+  if (view === "wsl") {
+    return <WslView onBack={() => setView("grid")} />;
   }
 
   return (

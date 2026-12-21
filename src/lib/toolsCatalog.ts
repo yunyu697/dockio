@@ -2,6 +2,7 @@ import {
   Activity,
   CalendarClock,
   ClipboardList,
+  Container,
   Copy,
   Cylinder,
   FileSearch,
@@ -67,6 +68,7 @@ export type ToolView =
   | "memoryModules"
   | "networkShares"
   | "monitors"
+  | "wsl"
   | "netdiag";
 
 /** Detail views reachable from the grid (everything except the grid itself). */
@@ -139,6 +141,7 @@ const TOOL_TONES: Record<string, ToolTone> = {
   trayToggles: "orange",
   policy: "orange",
   power: "orange",
+  wsl: "orange",
 };
 
 export function toneForTool(key: string): ToolTone {
@@ -158,6 +161,7 @@ export const TOOLS: readonly ToolEntry[] = [
   { key: "largeFiles", view: "largeFiles", icon: FileSearch, group: "cleanup" },
   { key: "duplicates", view: "duplicates", icon: Copy, group: "cleanup" },
   { key: "diskUsage", view: "diskUsage", icon: PieChart, group: "cleanup" },
+  { key: "wsl", view: "wsl", icon: Container, group: "cleanup" },
   { key: "uninstall", view: "uninstall", icon: PackageX, group: "cleanup" },
 
   // 系统与硬件

@@ -35,3 +35,4 @@ pub mod temp_files;
 pub mod thumbnail_cache;
 pub mod tray_toggles;
 pub mod user_profiles;
+pub mod wsl;

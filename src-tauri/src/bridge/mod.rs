@@ -45,6 +45,7 @@ use crate::modules::system::{self, SystemMetrics};
 use crate::modules::system_info::{self, SystemInfo};
 use crate::modules::temp_files::{self, TempCleanupResult, TempFilesInfo};
 use crate::modules::tray_toggles::{self, TrayItem};
+use crate::modules::wsl;
 
 #[derive(Debug, Serialize)]
 pub struct EmptyBinResult {
@@ -711,4 +712,60 @@ fn main_window_on_screen(app: &tauri::AppHandle) -> bool {
 #[tauri::command]
 pub async fn cleanup_temp_files() -> Result<TempCleanupResult, String> {
     run_blocking(|| Ok(temp_files::cleanup())).await
+}
+
+// ---------------------------------------------------------------- WSL
+
+/// 枚举 WSL 发行版与各自的 vhdx 体积。只读；不调用 `wsl -l -v` 也能出清单
+/// （注册表里有身份与路径），CLI 只是用来补真实运行状态的。
+#[tauri::command]
+pub async fn wsl_list(skip_cli: Option<bool>) -> Result<wsl::WslSnapshot, String> {
+    run_blocking(move || Ok(wsl::list(skip_cli.unwrap_or(false)))).await
+}
+
+/// 备份导出：选路径这一步用原生保存对话框，导出本身在阻塞线程里跑。
+#[tauri::command]
+pub async fn wsl_export(app: AppHandle, name: String) -> Result<Option<wsl::WslExport>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let distro = name.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(format!("备份 {distro}"))
+            .set_file_name(format!("{distro}.tar"))
+            .add_filter("WSL 备份", &["tar"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|err| format!("save dialog failed: {err}"))?;
+
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let mut path = picked.into_path().map_err(|err| err.to_string())?;
+    if path.extension().is_none() {
+        path.set_extension("tar");
+    }
+    let target = path.display().to_string();
+    // 导出几 GB 要几分钟，必须离开主线程。
+    run_blocking(move || wsl::export(&name, &target).map(Some)).await
+}
+
+/// 压缩 vhdx（需管理员；会先 `wsl --shutdown`）。
+#[tauri::command]
+pub async fn wsl_compact(name: String) -> Result<wsl::WslCompact, String> {
+    run_blocking(move || wsl::compact(&name)).await
+}
+
+/// 稀疏模式开关（WSL 2.0+）。返回刷新后的那一行。
+#[tauri::command]
+pub async fn wsl_set_sparse(name: String, sparse: bool) -> Result<wsl::WslDistro, String> {
+    run_blocking(move || wsl::set_sparse(&name, sparse)).await
+}
+
+/// 最近一次 wsl / diskpart 失败的原始输出。
+#[tauri::command]
+pub async fn wsl_last_error() -> Result<String, String> {
+    run_blocking(|| Ok(wsl::last_error())).await
 }
