@@ -209,6 +209,12 @@ pub fn spawn_scheduler(app: AppHandle) {
             trace_tid("scheduler");
 
             loop {
+                // 先查计划再采集：一轮采集在真机上能跑到三分钟（临时文件盘点），
+                // 排在后面的计划检查会被整分钟漏过去。先查一次，读的是个小 JSON。
+                let early = crate::modules::cleanup_plan::tick(&app);
+                if early > 0 {
+                    eprintln!("dockio: cleanup plan ran {early}");
+                }
                 let pass = std::time::Instant::now();
                 let collected = collect_metrics();
                 let settings = settings::load_settings(&app);

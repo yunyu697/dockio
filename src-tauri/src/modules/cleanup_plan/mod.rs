@@ -16,7 +16,7 @@ use tauri_plugin_store::StoreExt;
 
 const STORE_PATH: &str = "cleanup-plans.json";
 const STORE_KEY: &str = "plans";
-const HISTORY_CAP: usize = 30;
+const HISTORY_CAP: usize = 120;
 
 /// Which actions a plan runs. Every one is an existing module; the plan only
 /// decides when they run.
@@ -99,6 +99,14 @@ pub struct CleanupPlan {
     /// 执行完成后发一条系统通知。
     #[serde(default = "yes")]
     pub notify: bool,
+    /// 到这个计划点上只测算、不删除。
+    ///
+    /// 缺字段时兜底为 `true`：真机 2026-12-21 就是这么丢的 24 GB——手工写进
+    /// 文件里的 `dry_run: true` 因为结构里没这个字段被 serde 忽略，计划照着
+    /// 「真删」跑，`%TEMP%` 里 119,324 个文件一次性清空。凡是会毁数据的开关，
+    /// 缺失时只能往「不动」那一侧倒。
+    #[serde(default = "yes")]
+    pub dry_run: bool,
 }
 
 fn yes() -> bool {
@@ -170,7 +178,17 @@ fn day_code(weekday: u16) -> &'static str {
     }
 }
 
+/// 错过的计划还补不补跑，宽限多少分钟。
+///
+/// 真机 2026-12-21：`--autostart` 启动那一下要先扫一遍临时文件，第一轮采集实测花了
+/// 三分钟，正好把 23:31 的计划整分钟睡过去，历史一条都不留、日志也没有痕迹。
+/// 只认「整分钟」的判定在这里站不住：调度线程忙一分钟就等于计划静默丢失。
+pub const CATCHUP_MINUTES: i64 = 180;
+
 /// 这个计划此刻是否该跑。纯函数，测试直接喂时间。
+///
+/// 两种情况算到期：正点那一分钟；或者今天该跑的时刻已经过去、当天还没跑过、
+/// 且仍在 `CATCHUP_MINUTES` 宽限之内（启动晚、采集慢、机器才唤醒都归这一类）。
 pub fn is_due(plan: &CleanupPlan, now: &LocalTime) -> bool {
     if !plan.enabled || !plan.actions.any() {
         return false;
@@ -178,9 +196,6 @@ pub fn is_due(plan: &CleanupPlan, now: &LocalTime) -> bool {
     let Some((hour, minute)) = parse_hhmm(&plan.time) else {
         return false;
     };
-    if now.hour != hour || now.minute != minute {
-        return false;
-    }
     if !plan.days.is_empty() {
         let code = day_code(now.weekday);
         if !plan
@@ -191,8 +206,21 @@ pub fn is_due(plan: &CleanupPlan, now: &LocalTime) -> bool {
             return false;
         }
     }
-    // 同一分钟只跑一次：调度线程每 N 秒走一遍，不能一路删。
-    plan.last_key != minute_key(now)
+    let key = minute_key(now);
+    // 同一天同一分钟只跑一次：调度线程每 N 秒走一遍，不能一路删。
+    if plan.last_key == key {
+        return false;
+    }
+    let scheduled = hour as i64 * 60 + minute as i64;
+    let current = now.hour as i64 * 60 + now.minute as i64;
+    if current < scheduled {
+        return false;
+    }
+    // 当天已经跑过（哪怕不是这一分钟）就不再补。
+    if plan.last_key / 1440 == key / 1440 {
+        return false;
+    }
+    current - scheduled <= CATCHUP_MINUTES
 }
 
 // ------------------------------------------------------------------ 存储
@@ -286,6 +314,153 @@ pub fn history(app: &AppHandle) -> Vec<CleanupRun> {
     let mut runs = load_file(app).history;
     runs.sort_by(|a, b| b.at.cmp(&a.at));
     runs
+}
+
+// ------------------------------------------------------------------ 成效
+//
+// 计划跑完只在自己的历史里自说自话，用户看不到「到底省了多少」。这一段把历史
+// 汇成一份成效口径：真实执行才算回收，试运行与门槛跳过分开计；顺带算出下一次
+// 触发还要等多久，仪表盘一张卡就能回答「有没有在跑、省了多少、下次什么时候」。
+
+/// 单个动作在窗口内的回收与失败情况。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ActionStat {
+    pub key: String,
+    pub freed_bytes: i64,
+    pub runs: usize,
+    pub failed: usize,
+}
+
+/// 下一次触发。用「还有几分钟」表达，前端自己加当前时间格式化——
+/// 后端不做日期进位，也就不需要一个日期库。
+#[derive(Debug, Clone, Serialize)]
+pub struct NextRun {
+    pub plan_id: String,
+    pub name: String,
+    pub in_minutes: i64,
+    pub hour: u16,
+    pub minute: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct CleanupStats {
+    pub days: u32,
+    /// 窗口内真实执行次数（不含试运行与门槛跳过）。
+    pub runs: usize,
+    pub dry_runs: usize,
+    pub gated: usize,
+    /// 窗口内真实回收合计。
+    pub freed_bytes: i64,
+    pub by_action: Vec<ActionStat>,
+    /// 最近一次真实执行的时间与回收量。
+    pub last_at: Option<i64>,
+    pub last_freed: i64,
+    pub last_failed: usize,
+    pub next_run: Option<NextRun>,
+    pub plans_enabled: usize,
+}
+
+/// 把历史汇成效。纯函数。
+pub fn aggregate(runs: &[CleanupRun], days: u32, now: i64) -> CleanupStats {
+    let since = now - (days as i64) * 86_400;
+    let mut stats = CleanupStats {
+        days,
+        ..Default::default()
+    };
+    let mut by: Vec<ActionStat> = Vec::new();
+    for run in runs.iter().filter(|r| r.at >= since) {
+        if run.dry_run {
+            stats.dry_runs += 1;
+            continue;
+        }
+        if run.gated {
+            stats.gated += 1;
+            continue;
+        }
+        stats.runs += 1;
+        stats.freed_bytes += run.freed_bytes;
+        for outcome in &run.outcomes {
+            let pos = match by.iter().position(|s| s.key == outcome.key) {
+                Some(i) => i,
+                None => {
+                    by.push(ActionStat {
+                        key: outcome.key.clone(),
+                        ..Default::default()
+                    });
+                    by.len() - 1
+                }
+            };
+            if outcome.skipped {
+                continue;
+            }
+            by[pos].runs += 1;
+            by[pos].freed_bytes += outcome.bytes;
+            if !outcome.ok {
+                by[pos].failed += 1;
+            }
+        }
+        if stats.last_at.map_or(true, |t| run.at >= t) {
+            stats.last_at = Some(run.at);
+            stats.last_freed = run.freed_bytes;
+            stats.last_failed = run.outcomes.iter().filter(|o| !o.ok && !o.skipped).count();
+        }
+    }
+    by.sort_by(|a, b| b.freed_bytes.cmp(&a.freed_bytes).then(a.key.cmp(&b.key)));
+    stats.by_action = by;
+    stats
+}
+
+/// 下一次触发还要几分钟。按分钟向前扫最多 7 天：星期与时刻的进位全靠模运算，
+/// 跨月跨年都不用构造日历。纯函数。
+pub fn next_occurrence(plans: &[CleanupPlan], now: &LocalTime) -> Option<NextRun> {
+    let mut best: Option<NextRun> = None;
+    for plan in plans.iter().filter(|p| p.enabled && p.actions.any()) {
+        let Some((hour, minute)) = parse_hhmm(&plan.time) else {
+            continue;
+        };
+        let start = (now.weekday as i64 - 1) * 1440 + now.hour as i64 * 60 + now.minute as i64;
+        for step in 0..=(7 * 1440) {
+            let pos = start + step;
+            let mins = pos % 1440;
+            if mins / 60 != hour as i64 || mins % 60 != minute as i64 {
+                continue;
+            }
+            let code = day_code(((pos / 1440) % 7) as u16 + 1);
+            if !plan.days.is_empty() && !plan.days.iter().any(|d| d.eq_ignore_ascii_case(code)) {
+                continue;
+            }
+            let candidate = NextRun {
+                plan_id: plan.id.clone(),
+                name: plan.name.clone(),
+                in_minutes: step,
+                hour,
+                minute,
+            };
+            if best.as_ref().map_or(true, |b| candidate.in_minutes < b.in_minutes) {
+                best = Some(candidate);
+            }
+            break;
+        }
+    }
+    best
+}
+
+/// 仪表盘与计划页共用的一份成效读数。
+pub fn stats(app: &AppHandle, days: u32) -> CleanupStats {
+    let now = now_local();
+    let epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let file = load_file(app);
+    let mut stats = aggregate(&file.history, days.clamp(1, 365), epoch);
+    stats.plans_enabled = file
+        .plans
+        .iter()
+        .filter(|p| p.enabled && p.actions.any())
+        .count();
+    stats.next_run = next_occurrence(&file.plans, &now);
+    stats
 }
 
 /// 新建或整体更新一条计划。`id` 为空时生成新的。
@@ -615,7 +790,7 @@ fn run_plan(plan: &CleanupPlan) -> CleanupRun {
                 human_bytes(estimated),
                 human_bytes(plan.min_bytes)
             );
-            let mut run = execute(&CleanupActions::default(), false);
+            let mut run = execute(&CleanupActions::default(), plan.dry_run);
             run.outcomes = plan
                 .actions
                 .selected_keys()
@@ -627,7 +802,7 @@ fn run_plan(plan: &CleanupPlan) -> CleanupRun {
             return run;
         }
     }
-    execute(&plan.actions, false)
+    execute(&plan.actions, plan.dry_run)
 }
 
 impl CleanupActions {
@@ -792,7 +967,32 @@ mod tests {
             last_key: 0,
             min_bytes: 0,
             notify: false,
+            dry_run: false,
         }
+    }
+
+    /// 会毁数据的开关，缺字段时必须倒向「不动」：真机丢过 24 GB。
+    #[test]
+    fn missing_dry_run_field_defaults_to_dry() {
+        let value = serde_json::json!({
+            "id": "p1",
+            "name": "老配置",
+            "time": "03:30",
+            "days": ["mon"],
+            "actions": {
+                "temp_files": true,
+                "recycle_bin": false,
+                "thumbnail_cache": false,
+                "wsl_compact": false
+            }
+        });
+        let p: CleanupPlan = serde_json::from_value(value).expect("老配置要能读");
+        assert!(p.dry_run, "缺 dry_run 必须按试运行处理，不许真删");
+        // 显式关掉试运行才真删，且写出去再读回来不能翻面。
+        let real = plan("03:30", vec!["mon"], true);
+        let back: CleanupPlan =
+            serde_json::from_value(serde_json::to_value(&real).unwrap()).expect("roundtrip");
+        assert!(!back.dry_run);
     }
 
     fn at(weekday: u16, hour: u16, minute: u16) -> LocalTime {
@@ -839,6 +1039,94 @@ mod tests {
         assert_eq!(dropped, 0);
     }
 
+    fn run_at(at: i64, dry: bool, gated: bool, outcomes: Vec<ActionOutcome>) -> CleanupRun {
+        CleanupRun {
+            at,
+            dry_run: dry,
+            freed_bytes: outcomes.iter().map(|o| o.bytes).sum(),
+            outcomes,
+            gated,
+            reason: String::new(),
+        }
+    }
+
+    /// 试运行与门槛跳过都不能算进回收量，否则「成效」是吹出来的。
+    #[test]
+    fn aggregate_counts_only_real_runs() {
+        let runs = vec![
+            run_at(1000, true, false, vec![outcome("temp_files", 500, true, "试运行")]),
+            run_at(2000, false, true, vec![skipped_outcome("temp_files", "低于门槛")]),
+            run_at(3000, false, false, vec![
+                outcome("temp_files", 100, true, "删了"),
+                outcome("thumbnail_cache", 40, true, "删了"),
+                skipped_outcome("wsl_compact", "在运行"),
+            ]),
+            run_at(4000, false, false, vec![outcome("temp_files", 60, true, "删了")]),
+        ];
+        let s = aggregate(&runs, 7, 5000);
+        assert_eq!(s.runs, 2);
+        assert_eq!(s.dry_runs, 1);
+        assert_eq!(s.gated, 1);
+        assert_eq!(s.freed_bytes, 200);
+        assert_eq!(s.last_at, Some(4000));
+        assert_eq!(s.last_freed, 60);
+        assert_eq!(s.last_failed, 0);
+        let temp = s.by_action.iter().find(|a| a.key == "temp_files").unwrap();
+        assert_eq!(temp.freed_bytes, 160);
+        assert_eq!(temp.runs, 2);
+    }
+
+    /// 窗口外的旧记录不参与统计，免得「近 7 天」变成「有史以来」。
+    #[test]
+    fn aggregate_respects_the_window() {
+        let runs = vec![
+            run_at(0, false, false, vec![outcome("temp_files", 999, true, "旧")]),
+            run_at(10 * 86_400, false, false, vec![outcome("temp_files", 10, true, "新")]),
+        ];
+        let s = aggregate(&runs, 7, 10 * 86_400);
+        assert_eq!(s.runs, 1);
+        assert_eq!(s.freed_bytes, 10);
+    }
+
+    /// 失败要单独计，别混进回收量里。
+    #[test]
+    fn aggregate_counts_failures_separately() {
+        let runs = vec![run_at(100, false, false, vec![
+            outcome("recycle_bin", 0, false, "拒绝访问"),
+        ])];
+        let s = aggregate(&runs, 7, 200);
+        assert_eq!(s.runs, 1);
+        assert_eq!(s.last_failed, 1);
+        assert_eq!(s.by_action[0].failed, 1);
+    }
+
+    /// 每天同一时刻的计划：当天还没到就是今天，过了就是明天。
+    #[test]
+    fn next_occurrence_handles_same_day_and_tomorrow() {
+        let mut p = plan("03:30", vec![], true);
+        p.days.clear();
+        assert_eq!(next_occurrence(&[p.clone()], &at(1, 2, 0)).unwrap().in_minutes, 90);
+        assert_eq!(next_occurrence(&[p.clone()], &at(1, 4, 0)).unwrap().in_minutes, 1410);
+    }
+
+    /// 指定星期：周一 03:30 的计划，在周一 04:00 时应等到下周一的同一时刻。
+    #[test]
+    fn next_occurrence_wraps_to_the_next_week() {
+        let p = plan("03:30", vec!["mon"], true);
+        let next = next_occurrence(&[p], &at(1, 4, 0)).unwrap();
+        assert_eq!(next.in_minutes, 7 * 1440 - 30);
+    }
+
+    /// 停用或没选动作的计划不参与「下次触发」。
+    #[test]
+    fn next_occurrence_ignores_idle_plans() {
+        let off = plan("03:30", vec!["mon"], false);
+        assert!(next_occurrence(&[off], &at(1, 2, 0)).is_none());
+        let mut empty = plan("03:30", vec!["mon"], true);
+        empty.actions = CleanupActions::default();
+        assert!(next_occurrence(&[empty], &at(1, 2, 0)).is_none());
+    }
+
     #[test]
     fn parses_hhmm_strictly() {
         assert_eq!(parse_hhmm("03:30"), Some((3, 30)));
@@ -853,13 +1141,28 @@ mod tests {
     fn due_matches_minute_and_weekday() {
         let p = plan("03:30", vec!["mon"], true);
         assert!(is_due(&p, &at(1, 3, 30)));
-        // 同一分钟之前之后都不跑。
+        // 还没到点：不跑。
         assert!(!is_due(&p, &at(1, 3, 29)));
-        assert!(!is_due(&p, &at(1, 3, 31)));
         // 周二同一时刻不跑。
         assert!(!is_due(&p, &at(2, 3, 30)));
         // 关掉就不跑。
         assert!(!is_due(&plan("03:30", vec!["mon"], false), &at(1, 3, 30)));
+    }
+
+    /// 调度线程被长采集占住时，计划不能整分钟丢掉：宽限内补跑一次，只补一次。
+    #[test]
+    fn missed_minute_catches_up_once_within_the_grace() {
+        let mut p = plan("23:31", vec!["mon"], true);
+        // 真机现场：23:31 被三分钟的临时文件扫描吃掉，23:34 才发现。
+        assert!(is_due(&p, &at(1, 23, 34)));
+        // 补跑完成后当天就不再补。
+        p.last_key = minute_key(&at(1, 23, 34));
+        assert!(!is_due(&p, &at(1, 23, 35)));
+        assert!(!is_due(&p, &at(1, 23, 40)));
+        // 宽限之外不补（默认 3 小时）。
+        let fresh = plan("09:00", vec!["mon"], true);
+        assert!(is_due(&fresh, &at(1, 12, 0)));
+        assert!(!is_due(&fresh, &at(1, 12, 1)));
     }
 
     #[test]
@@ -988,5 +1291,56 @@ mod tests {
             .find(|o| o.key == "wsl_compact")
             .expect("WSL 动作应有结果");
         assert_eq!(wsl.bytes, 0, "试运行不得虚报 WSL 回收量");
+    }
+
+    /// 拿本机真实落盘的 `cleanup-plans.json` 跑一遍成效聚合与「下一次触发」，
+    /// 只读不改，用来确认统计口径在真实数据上没有跑空。
+    /// `cargo test --offline cleanup_plan::tests::real_machine_stats -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_machine_stats() {
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            println!("没有 APPDATA，跳过");
+            return;
+        };
+        let path = std::path::Path::new(&appdata)
+            .join("com.dockio.desktop")
+            .join("cleanup-plans.json");
+        if !path.exists() {
+            println!("本机没有 {} ，跳过", path.display());
+            return;
+        }
+        let raw = std::fs::read_to_string(&path).expect("读计划文件");
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("解析外层");
+        let inner = value.get("plans").cloned().unwrap_or(value);
+        let file: PlanFile = serde_json::from_value(inner).expect("解析计划体");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        println!("真实历史 {} 条 / 计划 {} 条", file.history.len(), file.plans.len());
+        for run in &file.history {
+            println!(
+                "  at={} dry={} gated={} freed={} outcomes={}",
+                run.at,
+                run.dry_run,
+                run.gated,
+                run.freed_bytes,
+                run.outcomes.len()
+            );
+        }
+        let s = aggregate(&file.history, 7, now);
+        println!(
+            "7 天：真实 {} 次 / 试运行 {} / 门槛跳过 {} / 回收 {} / 最近 {:?} / 失败 {}",
+            s.runs, s.dry_runs, s.gated, s.freed_bytes, s.last_at, s.last_failed
+        );
+        for a in &s.by_action {
+            println!("  {}：{} 次 / {} / 失败 {}", a.key, a.runs, a.freed_bytes, a.failed);
+        }
+        let n = next_occurrence(&file.plans, &now_local());
+        println!("下次触发：{:?}", n.as_ref().map(|x| (x.name.clone(), x.in_minutes)));
+        // 同一份历史，窗口越小条数不会变多。
+        let s30 = aggregate(&file.history, 30, now);
+        assert!(s30.runs + s30.dry_runs + s30.gated >= s.runs + s.dry_runs + s.gated);
     }
 }

@@ -7,6 +7,8 @@ import { Switch } from "@/components/Switch";
 import {
   cleanupPlanDelete,
   cleanupPlanHistory,
+  cleanupPlanStats,
+  type CleanupStats,
   cleanupPlanList,
   cleanupPlanRun,
   cleanupPlanSave,
@@ -38,6 +40,8 @@ interface Draft {
   /** 门槛按 MB 输入，0 表示不设。存盘前换成字节。 */
   minMb: string;
   notify: boolean;
+  /** 到点只测算、不删除。新计划默认开，关掉才是真删。 */
+  dryRun: boolean;
 }
 
 function emptyDraft(): Draft {
@@ -49,6 +53,7 @@ function emptyDraft(): Draft {
     actions: { ...EMPTY_ACTIONS },
     minMb: "0",
     notify: true,
+    dryRun: true,
   };
 }
 
@@ -63,6 +68,7 @@ function draftOf(plan: CleanupPlan): Draft {
     actions: { ...plan.actions },
     minMb: plan.min_bytes > 0 ? String(Math.round(plan.min_bytes / (1024 * 1024))) : "0",
     notify: plan.notify,
+    dryRun: plan.dry_run,
   };
 }
 
@@ -90,13 +96,19 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const [message, setMessage] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [stats, setStats] = useState<CleanupStats | null>(null);
 
   const load = useCallback(async () => {
     setFailure(null);
     try {
-      const [list, runs] = await Promise.all([cleanupPlanList(), cleanupPlanHistory()]);
+      const [list, runs, aggregate] = await Promise.all([
+        cleanupPlanList(),
+        cleanupPlanHistory(),
+        cleanupPlanStats(30),
+      ]);
       setPlans(list);
       setHistory(runs);
+      setStats(aggregate);
     } catch (err) {
       setFailure(String(err));
       setPlans([]);
@@ -169,6 +181,7 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
         last_key: 0,
         min_bytes: Math.round(minMb * 1024 * 1024),
         notify: draft.notify,
+        dry_run: draft.dryRun,
       });
       setMessage(t("tools.cpSaved", { name: saved.name, time: scheduleLabel(saved) }));
       setDraft(null);
@@ -280,6 +293,43 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
           {message}
         </div>
       )}
+
+      {/* 计划页自己也要有成效读数：不用回仪表盘就知道这堆计划到底省了多少 */}
+      {stats && (
+        <div className="card mb-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-body text-primary">
+          <div>
+            <span className="text-secondary">{t("tools.cpStatsFreed")}</span>
+            <span className="ml-2 font-mono">
+              {formatBytes(stats.freed_bytes)}
+            </span>
+          </div>
+          <div>
+            <span className="text-secondary">{t("tools.cpStatsRuns")}</span>
+            <span className="ml-2 font-mono">{stats.runs}</span>
+          </div>
+          {stats.gated > 0 && (
+            <div className="text-secondary">
+              {t("tools.cpStatsGated", { count: stats.gated })}
+            </div>
+          )}
+          <div className="text-secondary">
+            {stats.next_run
+              ? t("tools.cpStatsNext", {
+                  name: stats.next_run.name,
+                  time: new Date(
+                    Date.now() + stats.next_run.in_minutes * 60_000,
+                  ).toLocaleString(undefined, {
+                    weekday: "short",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  }),
+                })
+              : t("tools.cpStatsNoNext")}
+          </div>
+          <div className="text-tertiary text-caption">{t("tools.cpCatchup")}</div>
+        </div>
+      )}
+
       {failure && (
         <div className="card mb-3 whitespace-pre-wrap break-all border-danger/40 text-body text-primary">
           {failure}
@@ -379,6 +429,14 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             <label className="flex items-center gap-2 pb-1.5 text-body text-primary">
               <input
                 type="checkbox"
+                checked={draft.dryRun}
+                onChange={(e) => setDraft({ ...draft, dryRun: e.target.checked })}
+              />
+              <span>{t("tools.cpPlanDry")}</span>
+            </label>
+            <label className="flex items-center gap-2 pb-1.5 text-body text-primary">
+              <input
+                type="checkbox"
                 checked={draft.notify}
                 onChange={(e) => setDraft({ ...draft, notify: e.target.checked })}
               />
@@ -386,6 +444,12 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             </label>
             <span className="mb-2 text-footnote text-tertiary">{t("tools.cpMinHint")}</span>
           </div>
+
+          {!draft.dryRun && (
+            <div className="mb-3 rounded-[--radius-sm] border border-warning/40 px-3 py-2 text-footnote text-primary">
+              {t("tools.cpPlanRealWarn")}
+            </div>
+          )}
 
           <div className="flex items-center gap-2">
             <button className="btn btn-accent" onClick={() => void save()} disabled={busy !== null}>
@@ -435,6 +499,9 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                           {t("tools.cpMinBadge", { size: formatBytes(plan.min_bytes) })}
                         </span>
                       )}
+                      <span className="badge">
+                        {plan.dry_run ? t("tools.cpPlanDryTag") : t("tools.cpPlanRealTag")}
+                      </span>
                     </div>
                     <Switch
                       checked={plan.enabled}

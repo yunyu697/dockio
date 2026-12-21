@@ -812,6 +812,12 @@ pub fn cleanup_plan_history(app: AppHandle) -> Vec<cleanup_plan::CleanupRun> {
     cleanup_plan::history(&app)
 }
 
+/// 清理成效：窗口内真实回收量、按动作分布、下次触发。
+#[tauri::command]
+pub fn cleanup_plan_stats(app: AppHandle, days: Option<u32>) -> cleanup_plan::CleanupStats {
+    cleanup_plan::stats(&app, days.unwrap_or(7))
+}
+
 /// 新建或更新一条计划。
 #[tauri::command]
 pub fn cleanup_plan_save(

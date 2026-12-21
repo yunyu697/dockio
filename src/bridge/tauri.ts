@@ -1533,6 +1533,11 @@ export interface CleanupPlan {
   min_bytes: number;
   /** 执行完成后发系统通知。 */
   notify: boolean;
+  /**
+   * 计划到点只测算、不删除。缺字段时后端按 `true` 兜底：宁可少删，
+   * 也不能因为一份手工改过的配置就把临时目录清空。
+   */
+  dry_run: boolean;
 }
 
 export function cleanupPlanList(): Promise<CleanupPlan[]> {
@@ -1558,4 +1563,41 @@ export function cleanupPlanSetEnabled(id: string, enabled: boolean): Promise<Cle
 /** 立即执行；`dryRun` 只统计不删除。 */
 export function cleanupPlanRun(id: string, dryRun: boolean): Promise<CleanupRun> {
   return invoke<CleanupRun>("cleanup_plan_run", { id, dryRun });
+}
+
+/** 单个动作在统计窗口里的成效。 */
+export interface CleanupActionStat {
+  key: string;
+  freed_bytes: number;
+  runs: number;
+  failed: number;
+}
+
+/** 下一次触发：`in_minutes` 是距现在的分钟数，前端自己加当前时间格式化。 */
+export interface CleanupNextRun {
+  plan_id: string;
+  name: string;
+  in_minutes: number;
+  hour: number;
+  minute: number;
+}
+
+/** 清理成效：真实执行才计入回收量，试运行与门槛跳过分开计。 */
+export interface CleanupStats {
+  days: number;
+  runs: number;
+  dry_runs: number;
+  gated: number;
+  freed_bytes: number;
+  by_action: CleanupActionStat[];
+  last_at: number | null;
+  last_freed: number;
+  last_failed: number;
+  next_run: CleanupNextRun | null;
+  plans_enabled: number;
+}
+
+/** 清理成效读数，默认近 7 天。 */
+export function cleanupPlanStats(days = 7): Promise<CleanupStats> {
+  return invoke<CleanupStats>("cleanup_plan_stats", { days });
 }

@@ -196,6 +196,7 @@ fn main() {
             bridge::cleanup_plan_delete,
             bridge::cleanup_plan_set_enabled,
             bridge::cleanup_plan_run,
+        bridge::cleanup_plan_stats,
             modules::disk_usage::disk_usage_drives,
             modules::disk_usage::disk_usage_scan,
             modules::disk_usage::disk_usage_level,
