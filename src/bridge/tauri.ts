@@ -1649,3 +1649,56 @@ export function cleanupLogSummary(days = 30): Promise<CleanupLogSummary> {
 export function cleanupLogExport(days = 30): Promise<string | null> {
   return invoke<string | null>("cleanup_log_export", { days });
 }
+
+/** 单个动作的长期表现：命中率比总量更能说明它有没有用。 */
+export interface CleanupActionStat {
+  key: string;
+  runs: number;
+  hits: number;
+  /** 0–100。 */
+  hit_rate: number;
+  bytes: number;
+  /** 只按命中次数平均。 */
+  avg_bytes: number;
+  skipped: number;
+  failed: number;
+  plan_runs: number;
+  manual_runs: number;
+  last_at: number;
+  /** 连续多少次没有任何回收（跳过也算空转）。 */
+  idle_streak: number;
+}
+
+/** 一周的回收构成，周从本地周一起算。 */
+export interface CleanupWeekBucket {
+  start: string;
+  end: string;
+  start_at: number;
+  bytes: number;
+  plan_bytes: number;
+  manual_bytes: number;
+  runs: number;
+  skipped: number;
+  failed: number;
+}
+
+/** 门槛试算：门槛设成这个值，过去这些周有几轮会被挡掉。 */
+export interface CleanupGateTrial {
+  min_bytes: number;
+  rounds: number;
+  blocked: number;
+  blocked_ratio: number;
+  blocked_bytes: number;
+}
+
+export interface CleanupTrend {
+  weeks: number;
+  buckets: CleanupWeekBucket[];
+  actions: CleanupActionStat[];
+  gates: CleanupGateTrial[];
+}
+
+/** 成效趋势：按周汇总 + 逐动作命中率 + 计划门槛试算。 */
+export function cleanupLogTrend(weeks = 8): Promise<CleanupTrend> {
+  return invoke<CleanupTrend>("cleanup_log_trend", { weeks });
+}

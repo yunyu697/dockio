@@ -231,26 +231,10 @@ pub fn summary_of(entries: &[LogEntry], days: u32) -> LogSummary {
 
 /// Unix 秒 → 本地时间 `YYYY-MM-DD HH:MM`。走系统时区转换，夏令时也算得对。
 pub fn fmt_at(at: i64) -> String {
-    use windows::Win32::Foundation::SYSTEMTIME;
-    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-
-    if at <= 0 {
-        return String::new();
-    }
-    // FILETIME 起点 1601-01-01，每 100ns 一格。
-    let ticks = (at as u128 + 11_644_473_600) * 10_000_000;
-    let ft = windows::Win32::Foundation::FILETIME {
-        dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
+    let Some(local) = local_of(at) else {
+        // 没有时间就不编一个；有值但转不出来，至少把原值交出去。
+        return if at <= 0 { String::new() } else { at.to_string() };
     };
-    let mut utc = SYSTEMTIME::default();
-    if unsafe { FileTimeToSystemTime(&ft, &mut utc) }.is_err() {
-        return at.to_string();
-    }
-    let mut local = SYSTEMTIME::default();
-    if unsafe { SystemTimeToTzSpecificLocalTime(None, &utc, &mut local) }.is_err() {
-        return at.to_string();
-    }
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}",
         local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute
@@ -292,6 +276,360 @@ pub fn export_csv(app: &AppHandle, days: u32, target: &str) -> Result<String, St
     let text = csv_text(&list(app, days, None, None));
     std::fs::write(target, text.as_bytes()).map_err(|e| format!("写 CSV 失败：{e}"))?;
     Ok(target.to_string())
+}
+
+// ───────────────────────────── 成效趋势 ─────────────────────────────
+//
+// 流水只回答「哪次删了多少」。这一层回答的是「这套设置在你机器上值不值」：
+// 哪个动作一直有东西可清、哪个动作每周都在空跑、计划的门槛是不是把多数轮次都挡掉了。
+// 总量会骗人（一次清掉 30 GB 能盖住半年的空转），所以这里一律看命中率。
+
+/// 单个动作的长期表现。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ActionStat {
+    pub key: String,
+    /// 真实执行次数（试运行与门槛跳过都不算）。
+    pub runs: usize,
+    /// 其中真的删到东西的次数。
+    pub hits: usize,
+    /// 命中率 0–100，四舍五入。
+    pub hit_rate: u32,
+    pub bytes: i64,
+    /// 只按命中次数平均，别让 0 回收把均值摊薄。
+    pub avg_bytes: i64,
+    pub skipped: usize,
+    pub failed: usize,
+    pub plan_runs: usize,
+    pub manual_runs: usize,
+    pub last_at: i64,
+    /// 从最近往前数，连续多少次没有任何回收（跳过也算空转）。
+    pub idle_streak: usize,
+}
+
+/// 一周的回收构成。周从本地时间的周一起算。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct WeekBucket {
+    /// `YYYY-MM-DD`（周一 / 周日）。
+    pub start: String,
+    pub end: String,
+    /// 该周起点（Unix 秒），前端排序与判空用。
+    pub start_at: i64,
+    pub bytes: i64,
+    pub plan_bytes: i64,
+    pub manual_bytes: i64,
+    pub runs: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
+/// 门槛试算：如果门槛设成这个值，过去这些周里有几轮会被挡掉。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct GateTrial {
+    pub min_bytes: i64,
+    pub rounds: usize,
+    pub blocked: usize,
+    pub blocked_ratio: u32,
+    /// 被挡掉的那几轮原本会删掉多少。
+    pub blocked_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct Trend {
+    pub weeks: u32,
+    /// 旧 → 新，空周也占一格。
+    pub buckets: Vec<WeekBucket>,
+    /// 按累计回收降序。
+    pub actions: Vec<ActionStat>,
+    pub gates: Vec<GateTrial>,
+}
+
+const MIB: i64 = 1024 * 1024;
+/// 门槛试算的候选值：半 G 到 10 G，覆盖「每天几十 MB 不值得折腾」到「只清大的」。
+const GATE_CANDIDATES: [i64; 5] = [512 * MIB, 1024 * MIB, 2 * 1024 * MIB, 5 * 1024 * MIB, 10 * 1024 * MIB];
+
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
+
+/// Unix 秒 → 本地时间。转换失败返回 None（不编一个假的）。
+fn local_of(at: i64) -> Option<SYSTEMTIME> {
+    use windows::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
+
+    if at <= 0 {
+        return None;
+    }
+    let ticks = (at as u128 + 11_644_473_600) * 10_000_000;
+    let ft = FILETIME {
+        dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut utc = SYSTEMTIME::default();
+    if unsafe { FileTimeToSystemTime(&ft, &mut utc) }.is_err() {
+        return None;
+    }
+    let mut local = SYSTEMTIME::default();
+    if unsafe { SystemTimeToTzSpecificLocalTime(None, &utc, &mut local) }.is_err() {
+        return None;
+    }
+    Some(local)
+}
+
+fn ticks_of_date(y: u16, m: u16, d: u16) -> Option<u64> {
+    let local = SYSTEMTIME {
+        wYear: y,
+        wMonth: m,
+        wDayOfWeek: 0,
+        wDay: d,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    let mut ft = FILETIME::default();
+    if unsafe { SystemTimeToFileTime(&local, &mut ft) }.is_err() {
+        return None;
+    }
+    Some(((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64)
+}
+
+/// FILETIME 刻度 → (年, 月, 日, 星期几)，纯日历，不碰时区。
+fn date_of_ticks(ticks: u64) -> Option<(u16, u16, u16, u16)> {
+    let ft = FILETIME {
+        dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut st = SYSTEMTIME::default();
+    if unsafe { FileTimeToSystemTime(&ft, &mut st) }.is_err() {
+        return None;
+    }
+    Some((st.wYear, st.wMonth, st.wDay, st.wDayOfWeek))
+}
+
+const DAY_TICKS: u64 = 86_400 * 10_000_000;
+
+fn shift_days(y: u16, m: u16, d: u16, days: i64) -> Option<(u16, u16, u16)> {
+    let base = ticks_of_date(y, m, d)? as i128 + days as i128 * DAY_TICKS as i128;
+    if base < 0 {
+        return None;
+    }
+    let (y, m, d, _) = date_of_ticks(base as u64)?;
+    Some((y, m, d))
+}
+
+/// 本地某天零点对应的 Unix 秒（夏令时切换的日子也按系统时区算）。
+fn local_midnight(y: u16, m: u16, d: u16) -> Option<i64> {
+    let local = SYSTEMTIME {
+        wYear: y,
+        wMonth: m,
+        wDayOfWeek: 0,
+        wDay: d,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    let mut utc = SYSTEMTIME::default();
+    if unsafe { TzSpecificLocalTimeToSystemTime(None, &local, &mut utc) }.is_err() {
+        return None;
+    }
+    let mut ft = FILETIME::default();
+    if unsafe { SystemTimeToFileTime(&utc, &mut ft) }.is_err() {
+        return None;
+    }
+    let ticks = ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64;
+    Some((ticks / 10_000_000) as i64 - 11_644_473_600)
+}
+
+/// 某时刻所在周（本地周一起）的起点日期与起点 Unix 秒。
+fn week_start_of(at: i64) -> Option<((u16, u16, u16), i64)> {
+    let local = local_of(at)?;
+    // wDayOfWeek：0 = 周日，1 = 周一 … 6 = 周六。
+    let back = if local.wDayOfWeek == 0 {
+        6
+    } else {
+        local.wDayOfWeek as i64 - 1
+    };
+    let (y, m, d) = shift_days(local.wYear, local.wMonth, local.wDay, -back)?;
+    let epoch = local_midnight(y, m, d)?;
+    Some(((y, m, d), epoch))
+}
+
+fn date_label((y, m, d): (u16, u16, u16)) -> String {
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 逐动作统计。entries 需已按窗口过滤。
+fn action_stats(entries: &[LogEntry]) -> Vec<ActionStat> {
+    use std::collections::BTreeMap;
+
+    let mut groups: BTreeMap<&str, Vec<&LogEntry>> = BTreeMap::new();
+    for entry in entries {
+        groups.entry(entry.key.as_str()).or_default().push(entry);
+    }
+    let mut stats: Vec<ActionStat> = groups
+        .into_iter()
+        .map(|(key, mut rows)| {
+            rows.sort_by(|a, b| b.at.cmp(&a.at));
+            let mut stat = ActionStat {
+                key: key.to_string(),
+                ..Default::default()
+            };
+            let mut hit_bytes = 0i64;
+            for row in &rows {
+                stat.last_at = stat.last_at.max(row.at);
+                if row.skipped {
+                    stat.skipped += 1;
+                } else if row.dry_run {
+                    // 试运行是量尺，不是执行，两边都不算。
+                } else if !row.ok {
+                    stat.failed += 1;
+                } else {
+                    stat.runs += 1;
+                    stat.bytes += row.bytes;
+                    if row.source == "plan" {
+                        stat.plan_runs += 1;
+                    } else {
+                        stat.manual_runs += 1;
+                    }
+                    if row.bytes > 0 {
+                        stat.hits += 1;
+                        hit_bytes += row.bytes;
+                    }
+                }
+            }
+            stat.hit_rate = if stat.runs == 0 {
+                0
+            } else {
+                ((stat.hits as f64 * 100.0 / stat.runs as f64).round()) as u32
+            };
+            stat.avg_bytes = if stat.hits == 0 {
+                0
+            } else {
+                hit_bytes / stat.hits as i64
+            };
+            for row in &rows {
+                if row.dry_run {
+                    continue;
+                }
+                if row.ok && !row.skipped && row.bytes > 0 {
+                    break;
+                }
+                stat.idle_streak += 1;
+            }
+            stat
+        })
+        .collect();
+    // 累计回收大的在前；一样多就按名字，保证顺序稳定。
+    stats.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.key.cmp(&b.key)));
+    stats
+}
+
+/// 门槛试算。只算真正跑成的计划轮次：试运行、门槛跳过、整轮失败都不参与，
+/// 否则「假设门槛」会把这些轮的 0 回收算成门槛的功劳。
+fn gate_trials(entries: &[LogEntry]) -> Vec<GateTrial> {
+    use std::collections::BTreeMap;
+
+    // 一轮 = 同一计划同一次执行；计划一次执行里各动作共用同一个 at。
+    let mut rounds: BTreeMap<(String, i64), (i64, bool)> = BTreeMap::new();
+    for entry in entries {
+        if entry.source != "plan" || entry.dry_run || entry.skipped || !entry.ok {
+            continue;
+        }
+        let slot = rounds
+            .entry((entry.plan_id.clone(), entry.at))
+            .or_insert((0, false));
+        slot.0 += entry.bytes;
+        slot.1 = true;
+    }
+    let ran: Vec<i64> = rounds.values().filter(|(_, ran)| *ran).map(|(bytes, _)| *bytes).collect();
+    if ran.is_empty() {
+        return Vec::new();
+    }
+    GATE_CANDIDATES
+        .iter()
+        .map(|&threshold| {
+            let blocked: Vec<i64> = ran.iter().copied().filter(|bytes| *bytes < threshold).collect();
+            GateTrial {
+                min_bytes: threshold,
+                rounds: ran.len(),
+                blocked: blocked.len(),
+                blocked_ratio: ((blocked.len() as f64 * 100.0 / ran.len() as f64).round()) as u32,
+                blocked_bytes: blocked.iter().sum(),
+            }
+        })
+        .collect()
+}
+
+/// 纯函数版：测试与真机探针都走这里，bridge 只负责取数据。
+pub fn trend_of(entries: &[LogEntry], weeks: u32, now: i64) -> Trend {
+    let weeks = weeks.clamp(4, 52);
+    let mut trend = Trend {
+        weeks,
+        ..Default::default()
+    };
+    let Some((current, _)) = week_start_of(now) else {
+        trend.actions = action_stats(entries);
+        return trend;
+    };
+
+    let mut index = std::collections::BTreeMap::new();
+    for back in (0..weeks as i64).rev() {
+        let Some(start_date) = shift_days(current.0, current.1, current.2, -back * 7) else {
+            continue;
+        };
+        let Some(end_date) = shift_days(start_date.0, start_date.1, start_date.2, 6) else {
+            continue;
+        };
+        let Some(start_at) = local_midnight(start_date.0, start_date.1, start_date.2) else {
+            continue;
+        };
+        index.insert(start_at, trend.buckets.len());
+        trend.buckets.push(WeekBucket {
+            start: date_label(start_date),
+            end: date_label(end_date),
+            start_at,
+            ..Default::default()
+        });
+    }
+    let Some(oldest) = trend.buckets.first().map(|b| b.start_at) else {
+        return trend;
+    };
+
+    for entry in entries.iter().filter(|e| e.at >= oldest) {
+        let Some((_, start_at)) = week_start_of(entry.at) else {
+            continue;
+        };
+        let Some(slot) = index.get(&start_at).copied() else {
+            continue;
+        };
+        let bucket = &mut trend.buckets[slot];
+        if entry.skipped {
+            bucket.skipped += 1;
+        } else if entry.dry_run {
+            // 试运行不算成效。
+        } else if !entry.ok {
+            bucket.failed += 1;
+        } else {
+            bucket.runs += 1;
+            bucket.bytes += entry.bytes;
+            if entry.source == "plan" {
+                bucket.plan_bytes += entry.bytes;
+            } else {
+                bucket.manual_bytes += entry.bytes;
+            }
+        }
+    }
+
+    let window: Vec<LogEntry> = entries.iter().filter(|e| e.at >= oldest).cloned().collect();
+    trend.actions = action_stats(&window);
+    trend.gates = gate_trials(&window);
+    trend
+}
+
+/// 台账页读的趋势：最近 `weeks` 周（含本周）。
+pub fn trend(app: &AppHandle, weeks: u32) -> Trend {
+    let weeks = weeks.clamp(4, 52);
+    let days = (weeks * 7 + 7).min(365);
+    trend_of(&list(app, days, None, None), weeks, now_epoch())
 }
 
 #[cfg(test)]
@@ -455,5 +793,155 @@ mod tests {
         assert_eq!(text.len(), 16, "{text}");
         assert!(text.contains(':'), "{text}");
         assert_eq!(fmt_at(0), "", "没有时间就不编一个");
+    }
+
+    fn plan_entry(at: i64, plan_id: &str, key: &str, bytes: i64) -> LogEntry {
+        LogEntry {
+            at,
+            source: "plan".into(),
+            plan_id: plan_id.into(),
+            plan_name: "夜间清理".into(),
+            key: key.into(),
+            bytes,
+            ok: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn trend_fills_every_week_and_splits_sources() {
+        let now = now_epoch();
+        let entries = vec![
+            entry(now - 60, "manual", "recycle_bin", 300),
+            plan_entry(now - 60, "p1", "temp_files", 100),
+            entry(now - 8 * 86_400, "manual", "temp_files", 200),
+            entry(now - 40 * 86_400, "manual", "temp_files", 999),
+        ];
+        let trend = trend_of(&entries, 4, now);
+        assert_eq!(trend.weeks, 4);
+        assert_eq!(trend.buckets.len(), 4, "空周也要占一格");
+        let last = trend.buckets.last().unwrap();
+        assert_eq!(last.bytes, 400);
+        assert_eq!(last.plan_bytes, 100);
+        assert_eq!(last.manual_bytes, 300);
+        assert_eq!(last.runs, 2);
+        let total: i64 = trend.buckets.iter().map(|b| b.bytes).sum();
+        assert_eq!(total, 600, "窗口外的 999 不许混进来");
+    }
+
+    #[test]
+    fn hit_rate_ignores_dry_runs_and_counts_skips_apart() {
+        let entries = vec![
+            entry(100, "manual", "temp_files", 500),
+            entry(200, "manual", "temp_files", 0),
+            entry(300, "manual", "temp_files", 300),
+            LogEntry { dry_run: true, ..entry(400, "plan", "temp_files", 9) },
+            LogEntry { skipped: true, ..entry(500, "plan", "temp_files", 0) },
+        ];
+        let stats = action_stats(&entries);
+        assert_eq!(stats.len(), 1);
+        let s = &stats[0];
+        assert_eq!(s.runs, 3);
+        assert_eq!(s.hits, 2);
+        assert_eq!(s.hit_rate, 67);
+        assert_eq!(s.avg_bytes, 400, "均值只按命中算，别被 0 回收摊薄");
+        assert_eq!(s.skipped, 1);
+        assert_eq!(s.failed, 0);
+        // 最近一条是门槛跳过（没回收）→ 空转 1；再往前就是真删到的那次。
+        assert_eq!(s.idle_streak, 1);
+    }
+
+    #[test]
+    fn idle_streak_counts_back_to_the_last_hit() {
+        // 最近：0 回收 → 门槛跳过 → 0 回收 → 上一次真删到。
+        let entries = vec![
+            entry(500, "manual", "recycle_bin", 0),
+            LogEntry { skipped: true, ..entry(400, "plan", "recycle_bin", 0) },
+            LogEntry { dry_run: true, ..entry(350, "plan", "recycle_bin", 7) },
+            entry(300, "manual", "recycle_bin", 0),
+            entry(200, "manual", "recycle_bin", 1000),
+        ];
+        let stats = action_stats(&entries);
+        assert_eq!(stats[0].idle_streak, 3, "试运行不打断也不算空转");
+    }
+
+    #[test]
+    fn gate_trials_ignore_dry_skipped_and_failed_rounds() {
+        let entries = vec![
+            plan_entry(1_000, "p1", "temp_files", 100 * MIB),
+            plan_entry(1_000, "p1", "recycle_bin", 100 * MIB),
+            plan_entry(2_000, "p1", "temp_files", 3 * 1024 * MIB),
+            LogEntry { dry_run: true, ..plan_entry(3_000, "p1", "temp_files", 0) },
+            LogEntry { skipped: true, ..plan_entry(4_000, "p1", "temp_files", 0) },
+            LogEntry { ok: false, ..plan_entry(5_000, "p1", "temp_files", 0) },
+        ];
+        let gates = gate_trials(&entries);
+        assert_eq!(gates.len(), GATE_CANDIDATES.len());
+        let half = &gates[0];
+        assert_eq!(half.rounds, 2, "试运行 / 跳过 / 失败的轮次不算数");
+        assert_eq!(half.blocked, 1);
+        assert_eq!(half.blocked_ratio, 50);
+        assert_eq!(half.blocked_bytes, 200 * MIB, "同一轮里的动作要先加起来");
+        let ten = gates.last().unwrap();
+        assert_eq!(ten.blocked, 2);
+        assert_eq!(ten.blocked_ratio, 100);
+    }
+
+    #[test]
+    fn trend_on_an_empty_ledger_is_all_zero() {
+        let trend = trend_of(&[], 8, now_epoch());
+        assert_eq!(trend.buckets.len(), 8);
+        assert!(trend.buckets.iter().all(|b| b.bytes == 0 && b.runs == 0));
+        assert!(trend.actions.is_empty());
+        assert!(trend.gates.is_empty(), "没有跑成的轮次就别给门槛建议");
+    }
+
+    #[test]
+    fn weeks_are_clamped_to_a_sane_window() {
+        assert_eq!(trend_of(&[], 1, now_epoch()).weeks, 4);
+        assert_eq!(trend_of(&[], 999, now_epoch()).weeks, 52);
+        assert_eq!(trend_of(&[], 999, now_epoch()).buckets.len(), 52);
+    }
+
+    /// 真机探针：读本机真实台账打印趋势，纯命令行，不碰 UI。
+    #[test]
+    #[ignore]
+    fn probe_real_trend() {
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            println!("没有 APPDATA，跳过");
+            return;
+        };
+        let path = std::path::PathBuf::from(appdata)
+            .join("com.dockio.desktop")
+            .join("cleanup-log.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            println!("没有台账文件：{}", path.display());
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            println!("台账不是 JSON");
+            return;
+        };
+        let entries = value.get("log").map(|v| parse(v.clone())).unwrap_or_default();
+        let trend = trend_of(&entries, 8, now_epoch());
+        println!("条目 {} / 周数 {}", entries.len(), trend.weeks);
+        for b in &trend.buckets {
+            println!(
+                "周 {}~{}  回收 {}  计划 {}  手动 {}  执行 {}  跳过 {}  失败 {}",
+                b.start, b.end, b.bytes, b.plan_bytes, b.manual_bytes, b.runs, b.skipped, b.failed
+            );
+        }
+        for s in &trend.actions {
+            println!(
+                "动作 {}  执行 {}  命中 {}({}%)  均 {}  累计 {}  跳过 {}  失败 {}  空转 {}",
+                s.key, s.runs, s.hits, s.hit_rate, s.avg_bytes, s.bytes, s.skipped, s.failed, s.idle_streak
+            );
+        }
+        for g in &trend.gates {
+            println!(
+                "门槛 {}  挡 {}/{} ({}%)  挡掉 {}",
+                g.min_bytes, g.blocked, g.rounds, g.blocked_ratio, g.blocked_bytes
+            );
+        }
     }
 }

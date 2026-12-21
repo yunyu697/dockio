@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Download, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
+import { CleanupTrend } from "@/components/CleanupTrend";
 import {
   cleanupLogExport,
   cleanupLogList,
@@ -40,6 +41,8 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  // 趋势块自己取数，靠这个计数跟着刷新按钮一起重来。
+  const [tick, setTick] = useState(0);
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -51,6 +54,7 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
       ]);
       setEntries(rows);
       setSummary(aggregate);
+      setTick((value) => value + 1);
     } catch (err) {
       setFailure(String(err));
       setEntries([]);
@@ -160,6 +164,8 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
           )}
         </div>
       )}
+
+      <CleanupTrend refreshKey={tick} />
 
       <div className="card">
         <div className="mb-3 flex flex-wrap items-center gap-3">

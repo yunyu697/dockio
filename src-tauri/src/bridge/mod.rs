@@ -907,6 +907,12 @@ pub fn cleanup_log_summary(app: AppHandle, days: Option<u32>) -> cleanup_log::Lo
     cleanup_log::summary(&app, days.unwrap_or(30))
 }
 
+/// 成效趋势：按周汇总 + 逐动作命中率 + 计划门槛试算。
+#[tauri::command]
+pub fn cleanup_log_trend(app: AppHandle, weeks: Option<u32>) -> cleanup_log::Trend {
+    cleanup_log::trend(&app, weeks.unwrap_or(8))
+}
+
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
 #[tauri::command]
 pub async fn cleanup_log_export(app: AppHandle, days: Option<u32>) -> Result<Option<String>, String> {
