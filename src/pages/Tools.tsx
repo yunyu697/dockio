@@ -13,7 +13,6 @@ import {
   Lock,
   Monitor,
   MousePointerClick,
-  PackageX,
   RefreshCw,
   Rocket,
   Settings,
@@ -26,6 +25,7 @@ import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
+import { UninstallView } from "@/components/UninstallView";
 import { WslView } from "@/components/WslView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
@@ -43,7 +43,6 @@ import {
   queryServices,
   setServiceState,
   querySystemInfo,
-  queryInstalledPrograms,
   probeNetworkPort,
   queryNetworkAdapters,
   setNetworkAdapterEnabled,
@@ -87,7 +86,6 @@ import {
   type ProcessInfo,
   type ServiceInfo,
   type SystemInfo,
-  type InstalledProgram,
   type PortProbe,
   type AdapterInfo,
   type PortEntry,
@@ -162,13 +160,6 @@ function scopeLabelKey(scope: string): string {
     default:
       return "tools.nsScopeHkcu";
   }
-}
-
-function formatInstallDate(raw: string): string {
-  if (/^\d{8}$/.test(raw)) {
-    return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
-  }
-  return raw;
 }
 
 function formatModified(ms: number): string {
@@ -335,7 +326,6 @@ export function Tools() {
   const [memoryModules, setMemoryModules] = useState<MemoryModule[]>([]);
   const [networkShares, setNetworkShares] = useState<NetworkShare[]>([]);
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
-  const [programs, setPrograms] = useState<InstalledProgram[]>([]);
   const [netHost, setNetHost] = useState("");
   const [netPort, setNetPort] = useState("443");
   const [netProbe, setNetProbe] = useState<PortProbe | null>(null);
@@ -663,18 +653,6 @@ export function Tools() {
     setError(null);
     try {
       setMonitors(await queryMonitors());
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function loadPrograms() {
-    setLoading(true);
-    setError(null);
-    try {
-      setPrograms(await queryInstalledPrograms());
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1305,8 +1283,6 @@ export function Tools() {
       void loadProcesses();
     } else if (view === "systemInfo") {
       void loadSystemInfo();
-    } else if (view === "uninstall") {
-      void loadPrograms();
     } else if (view === "contextMenu") {
       void loadContextMenu();
     } else if (view === "trayToggles") {
@@ -3839,70 +3815,7 @@ export function Tools() {
   }
 
   if (view === "uninstall") {
-    return (
-      <div>
-        <PageHeader title={t("tools.uninstall")} subtitle={t("tools.uninstallSubtitle")} />
-        <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.uninstallBack")}
-            </button>
-            <button
-              className="btn btn-secondary"
-              onClick={() => void loadPrograms()}
-              disabled={loading}
-            >
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-              {t("tools.uninstallRefresh")}
-            </button>
-          </div>
-
-          {error && <div className="mb-3 text-body text-danger">{error}</div>}
-
-          {loading ? (
-            <div className="text-body text-secondary">{t("common.loading")}</div>
-          ) : programs.length === 0 ? (
-            <div className="text-body text-secondary">{t("tools.uninstallEmpty")}</div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <div className="text-footnote text-tertiary">
-                {t("tools.uninstallCount", { count: programs.length })}
-              </div>
-              {programs.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
-                >
-                  <div className="icon-chip text-secondary">
-                    <PackageX className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-body text-primary">{p.name}</div>
-                    <div className="truncate text-footnote text-secondary">
-                      {[p.version, p.publisher, formatInstallDate(p.install_date)]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </div>
-                    {p.install_location && (
-                      <div className="truncate font-mono text-footnote text-tertiary">
-                        {p.install_location}
-                      </div>
-                    )}
-                  </div>
-                  <span className="badge">
-                    {p.scope === "hkcu"
-                      ? t("tools.uninstallScopeHkcu")
-                      : t("tools.uninstallScopeHklm")}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          <div className="mt-3 text-footnote text-tertiary">{t("tools.uninstallHint")}</div>
-        </div>
-      </div>
-    );
+    return <UninstallView onBack={() => setView("grid")} />;
   }
 
   if (view === "network") {

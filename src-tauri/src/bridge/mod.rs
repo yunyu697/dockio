@@ -4,6 +4,7 @@ use crate::core::config::AppSettings;
 use crate::core::metrics::{self, MetricSample};
 use crate::core::settings;
 use crate::modules::recycle_bin::{self, RecycleBinInfo};
+use crate::modules::program_residue::{self, ResidueErase, ResidueScan};
 use crate::modules::firewall;
 use crate::modules::service::{self, ServiceInfo};
 use crate::modules::search_index::{self, RebuildMode, SearchIndexInfo};
@@ -768,4 +769,31 @@ pub async fn wsl_set_sparse(name: String, sparse: bool) -> Result<wsl::WslDistro
 #[tauri::command]
 pub async fn wsl_last_error() -> Result<String, String> {
     run_blocking(|| Ok(wsl::last_error())).await
+}
+
+/// 拉起某个程序自己的卸载程序（交互式，不等待它结束）。
+#[tauri::command]
+pub async fn program_uninstall(id: String) -> Result<installed_programs::ProgramUninstall, String> {
+    run_blocking(move || installed_programs::uninstall(&id)).await
+}
+
+/// 扫描某个程序卸载后留下的残留：安装目录、AppData/ProgramData、开始菜单、
+/// 桌面快捷方式、还活着的 Uninstall 键。
+#[tauri::command]
+pub async fn program_residue_scan(
+    name: String,
+    install_location: String,
+    id: String,
+) -> Result<ResidueScan, String> {
+    run_blocking(move || Ok(program_residue::scan(&name, &install_location, &id))).await
+}
+
+/// 真删一条残留（目录 / 文件 / 注册表键），不进回收站。
+#[tauri::command]
+pub async fn program_residue_erase(
+    kind: String,
+    path: String,
+    program: String,
+) -> Result<ResidueErase, String> {
+    run_blocking(move || program_residue::erase(&kind, &path, &program)).await
 }

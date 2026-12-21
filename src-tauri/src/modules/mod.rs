@@ -23,6 +23,7 @@ pub mod policy_tweaks;
 pub mod port_usage;
 pub mod power_schemes;
 pub mod processes;
+pub mod program_residue;
 pub mod rename;
 pub mod recycle_bin;
 pub mod search_index;

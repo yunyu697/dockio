@@ -499,11 +499,66 @@ export interface InstalledProgram {
   install_date: string;
   install_location: string;
   scope: string;
+  /** EstimatedSize from the registry, in bytes (0 when the vendor registered none). */
+  size_bytes: number;
+  uninstall_string: string;
+  quiet_uninstall_string: string;
 }
 
 /** List installed programs registered under the Uninstall keys. */
 export function queryInstalledPrograms(): Promise<InstalledProgram[]> {
   return invoke<InstalledProgram[]>("query_installed_programs");
+}
+
+/** What was launched after asking a program to uninstall itself. */
+export interface ProgramUninstall {
+  command: string;
+  msi: boolean;
+}
+
+/** Launch the program's own uninstaller (interactive; returns as soon as it starts). */
+export function programUninstall(id: string): Promise<ProgramUninstall> {
+  return invoke<ProgramUninstall>("program_uninstall", { id });
+}
+
+/** One leftover after an uninstall. */
+export interface ResidueItem {
+  /** dir | file | registry */
+  kind: string;
+  path: string;
+  bytes: number;
+  /** Which root it was found under. */
+  reason: string;
+}
+
+export interface ResidueScan {
+  program: string;
+  install_location: string;
+  items: ResidueItem[];
+  scanned_entries: number;
+}
+
+export interface ResidueErase {
+  path: string;
+  freed_bytes: number;
+}
+
+/** Look for what a program left behind. Read-only. */
+export function programResidueScan(
+  name: string,
+  installLocation: string,
+  id: string,
+): Promise<ResidueScan> {
+  return invoke<ResidueScan>("program_residue_scan", { name, installLocation, id });
+}
+
+/** Delete one leftover for good (no recycle bin). */
+export function programResidueErase(
+  kind: string,
+  path: string,
+  program: string,
+): Promise<ResidueErase> {
+  return invoke<ResidueErase>("program_residue_erase", { kind, path, program });
 }
 
 /** Result of one TCP connect probe. */
