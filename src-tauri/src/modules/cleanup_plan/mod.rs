@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
+use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
 const STORE_PATH: &str = "cleanup-plans.json";
@@ -27,10 +28,20 @@ pub struct CleanupActions {
     pub recycle_bin: bool,
     #[serde(default)]
     pub thumbnail_cache: bool,
+    /// 压缩 WSL2 发行版的 ext4.vhdx。存在运行中的发行版时整条跳过——压缩要先
+    /// `wsl --shutdown`，半夜把跑着容器的发行版踢下来不算「清理」。
+    #[serde(default)]
+    pub wsl_compact: bool,
 }
 
 impl CleanupActions {
     pub fn any(&self) -> bool {
+        self.temp_files || self.recycle_bin || self.thumbnail_cache || self.wsl_compact
+    }
+
+    /// 能被「回收量门槛」判定的动作。WSL 压缩的可回收量只有压缩后才知道，
+    /// 停着的发行版也不唤醒去估，所以它不参加门槛：门槛不该把它挡掉。
+    pub fn measurable(&self) -> bool {
         self.temp_files || self.recycle_bin || self.thumbnail_cache
     }
 }
@@ -38,12 +49,15 @@ impl CleanupActions {
 /// One action's result inside a run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionOutcome {
-    /// temp_files | recycle_bin | thumbnail_cache
+    /// temp_files | recycle_bin | thumbnail_cache | wsl_compact
     pub key: String,
     pub bytes: i64,
     pub ok: bool,
     /// Human-readable detail: what was removed, or why it failed.
     pub note: String,
+    /// 这一条被有意没做（低于门槛、或有发行版在跑），不是失败。
+    #[serde(default)]
+    pub skipped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +67,12 @@ pub struct CleanupRun {
     pub dry_run: bool,
     pub freed_bytes: i64,
     pub outcomes: Vec<ActionOutcome>,
+    /// 整轮被门槛挡掉（一个文件都没删）。
+    #[serde(default)]
+    pub gated: bool,
+    /// 被挡掉的原因，给历史看。
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +92,13 @@ pub struct CleanupPlan {
     /// 上一次触发所在的那一分钟（`minute_key`），防同一分钟重复触发。
     #[serde(default)]
     pub last_key: i64,
+    /// 回收量门槛（字节）。到点时先按缓存快照估算可回收量，低于这个数就整轮
+    /// 不动——每天为几十 MB 折腾一遍临时目录没有意义。0 = 不设门槛。
+    #[serde(default)]
+    pub min_bytes: i64,
+    /// 执行完成后发一条系统通知。
+    #[serde(default = "yes")]
+    pub notify: bool,
 }
 
 fn yes() -> bool {
@@ -174,9 +201,71 @@ fn load_file(app: &AppHandle) -> PlanFile {
     let Ok(store) = app.store(STORE_PATH) else {
         return PlanFile::default();
     };
-    match store.get(STORE_KEY) {
-        Some(value) => serde_json::from_value::<PlanFile>(value).unwrap_or_default(),
-        None => PlanFile::default(),
+    let Some(value) = store.get(STORE_KEY) else {
+        return PlanFile::default();
+    };
+    parse_file(value, app)
+}
+
+/// 解析落盘数据，**坏一条不许带塌整份**。
+///
+/// 真机 2026-12-21：手写计划里把 `last_key` 写成字符串，整份 `PlanFile` 反序列化
+/// 失败，`unwrap_or_default` 把计划全清空——文件里计划还在，后台却一条都不触发，
+/// 而且下一轮 `save_file` 会把空表盖回去。整份失败时逐条抢救，丢掉的条数写进
+/// `sched.log`，原件另存一份 `cleanup-plans.bad.json` 备查。
+fn parse_file(value: serde_json::Value, app: &AppHandle) -> PlanFile {
+    match serde_json::from_value::<PlanFile>(value.clone()) {
+        Ok(file) => file,
+        Err(err) => {
+            backup_bad_file(app);
+            crate::core::scheduler::trace_step(
+                &format!("plan-parse-bad\terr={err}"),
+                std::time::Duration::ZERO,
+            );
+            let (file, dropped) = recover_file(value);
+            crate::core::scheduler::trace_step(
+                &format!(
+                    "plan-parse-recovered\tkept={}\tdropped={dropped}",
+                    file.plans.len()
+                ),
+                std::time::Duration::ZERO,
+            );
+            file
+        }
+    }
+}
+
+/// 逐条解析：留得下的留下，解析不了的丢掉并返回丢了几条。纯函数，便于单测。
+fn recover_file(value: serde_json::Value) -> (PlanFile, usize) {
+    let mut file = PlanFile::default();
+    let mut dropped = 0usize;
+    if let Some(plans) = value.get("plans").and_then(|v| v.as_array()) {
+        for item in plans {
+            match serde_json::from_value::<CleanupPlan>(item.clone()) {
+                Ok(plan) => file.plans.push(plan),
+                Err(_) => dropped += 1,
+            }
+        }
+    }
+    if let Some(history) = value.get("history").and_then(|v| v.as_array()) {
+        for item in history {
+            if let Ok(run) = serde_json::from_value::<CleanupRun>(item.clone()) {
+                file.history.push(run);
+            }
+        }
+    }
+    (file, dropped)
+}
+
+/// 解析失败时把原件另存一份，别让下一次保存把用户数据盖掉。
+fn backup_bad_file(app: &AppHandle) {
+    let Ok(dir) = app.path().app_data_dir() else {
+        return;
+    };
+    let src = dir.join(STORE_PATH);
+    let dst = dir.join("cleanup-plans.bad.json");
+    if let Ok(raw) = std::fs::read(&src) {
+        let _ = std::fs::write(&dst, raw);
     }
 }
 
@@ -273,63 +362,68 @@ pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<CleanupPl
 
 // ------------------------------------------------------------------ 执行
 
+fn outcome(key: &str, bytes: i64, ok: bool, note: impl Into<String>) -> ActionOutcome {
+    ActionOutcome {
+        key: key.to_string(),
+        bytes,
+        ok,
+        note: note.into(),
+        skipped: false,
+    }
+}
+
+fn skipped_outcome(key: &str, note: impl Into<String>) -> ActionOutcome {
+    ActionOutcome {
+        key: key.to_string(),
+        bytes: 0,
+        ok: true,
+        note: note.into(),
+        skipped: true,
+    }
+}
+
 fn run_temp(dry: bool) -> ActionOutcome {
     // refresh() 会真走一遍 %TEMP%；这个动作被选中时这一步无法避免，因为要先
     // 知道有多少可删。走盘线程本身已降优先级（temp_files 内部处理）。
     let info = crate::modules::temp_files::refresh();
     if dry {
-        return ActionOutcome {
-            key: "temp_files".into(),
-            bytes: info.size_bytes,
-            ok: true,
-            note: format!("{} 个文件可删（试运行，未删）", info.file_count),
-        };
+        return outcome(
+            "temp_files",
+            info.size_bytes,
+            true,
+            format!("{} 个文件可删（试运行，未删）", info.file_count),
+        );
     }
     let result = crate::modules::temp_files::cleanup();
-    ActionOutcome {
-        key: "temp_files".into(),
-        bytes: result.freed_bytes,
-        ok: true,
-        note: format!(
+    outcome(
+        "temp_files",
+        result.freed_bytes,
+        true,
+        format!(
             "删除 {} 个，占用中 {} 个，太新跳过 {} 个",
             result.removed_count, result.locked_count, result.skipped_age
         ),
-    }
+    )
 }
 
 fn run_recycle_bin(dry: bool) -> ActionOutcome {
     let before = match crate::modules::recycle_bin::query(true) {
         Ok(info) => info.size_bytes,
         Err(err) => {
-            return ActionOutcome {
-                key: "recycle_bin".into(),
-                bytes: 0,
-                ok: false,
-                note: format!("读取回收站失败：{err}"),
-            }
+            return outcome("recycle_bin", 0, false, format!("读取回收站失败：{err}"));
         }
     };
     if dry {
-        return ActionOutcome {
-            key: "recycle_bin".into(),
-            bytes: before,
-            ok: true,
-            note: "可清空（试运行，未删）".into(),
-        };
+        return outcome("recycle_bin", before, true, "可清空（试运行，未删）");
     }
     match crate::modules::recycle_bin::empty() {
-        Ok(after) => ActionOutcome {
-            key: "recycle_bin".into(),
-            bytes: (before - after.size_bytes).max(0),
-            ok: true,
-            note: format!("清空后剩 {} 项", after.item_count),
-        },
-        Err(err) => ActionOutcome {
-            key: "recycle_bin".into(),
-            bytes: 0,
-            ok: false,
-            note: format!("清空失败：{err}"),
-        },
+        Ok(after) => outcome(
+            "recycle_bin",
+            (before - after.size_bytes).max(0),
+            true,
+            format!("清空后剩 {} 项", after.item_count),
+        ),
+        Err(err) => outcome("recycle_bin", 0, false, format!("清空失败：{err}")),
     }
 }
 
@@ -337,40 +431,150 @@ fn run_thumbnail(dry: bool) -> ActionOutcome {
     let info = match crate::modules::thumbnail_cache::scan() {
         Ok(info) => info,
         Err(err) => {
-            return ActionOutcome {
-                key: "thumbnail_cache".into(),
-                bytes: 0,
-                ok: false,
-                note: format!("扫描缩略图缓存失败：{err}"),
-            }
+            return outcome(
+                "thumbnail_cache",
+                0,
+                false,
+                format!("扫描缩略图缓存失败：{err}"),
+            );
         }
     };
     if dry {
-        return ActionOutcome {
-            key: "thumbnail_cache".into(),
-            bytes: info.size_bytes,
-            ok: true,
-            note: format!("{} 个文件可删（试运行，未删）", info.file_count),
-        };
+        return outcome(
+            "thumbnail_cache",
+            info.size_bytes,
+            true,
+            format!("{} 个文件可删（试运行，未删）", info.file_count),
+        );
     }
     match crate::modules::thumbnail_cache::cleanup() {
-        Ok(result) => ActionOutcome {
-            key: "thumbnail_cache".into(),
-            bytes: result.freed_bytes,
-            ok: true,
-            note: format!(
+        Ok(result) => outcome(
+            "thumbnail_cache",
+            result.freed_bytes,
+            true,
+            format!(
                 "删除 {} 个，占用中 {} 个",
                 result.removed_count,
                 result.locked_names.len()
             ),
-        },
-        Err(err) => ActionOutcome {
-            key: "thumbnail_cache".into(),
-            bytes: 0,
-            ok: false,
-            note: format!("清理失败：{err}"),
-        },
+        ),
+        Err(err) => outcome("thumbnail_cache", 0, false, format!("清理失败：{err}")),
     }
+}
+
+/// 压缩所有 WSL2 发行版的 vhdx。
+///
+/// 压缩要先 `wsl --shutdown`，所以只要有发行版在运行就整条不做——半夜把跑着
+/// 容器或构建的发行版踢掉，不是「清理」是事故。停着的发行版不唤醒去估量：
+/// 真实回收量只有压缩完才知道，试运行这里只能如实说 0。
+fn run_wsl_compact(dry: bool) -> ActionOutcome {
+    let snapshot = crate::modules::wsl::list(false);
+    if !snapshot.available {
+        return outcome("wsl_compact", 0, false, "本机没有可用的 wsl.exe");
+    }
+    let running: Vec<&str> = snapshot
+        .distros
+        .iter()
+        .filter(|d| d.state.eq_ignore_ascii_case("running"))
+        .map(|d| d.name.as_str())
+        .collect();
+    if !running.is_empty() {
+        return skipped_outcome(
+            "wsl_compact",
+            format!(
+                "{} 个发行版在运行（{}），跳过：压缩要先关掉 WSL",
+                running.len(),
+                running.join("、")
+            ),
+        );
+    }
+    let targets: Vec<&str> = snapshot
+        .distros
+        .iter()
+        .filter(|d| d.version >= 2)
+        .map(|d| d.name.as_str())
+        .collect();
+    if targets.is_empty() {
+        return skipped_outcome("wsl_compact", "没有 WSL2 发行版");
+    }
+    if dry {
+        return outcome(
+            "wsl_compact",
+            0,
+            true,
+            format!(
+                "{} 个发行版可压缩（试运行：停着的发行版无法预估回收量，压缩后才知）",
+                targets.len()
+            ),
+        );
+    }
+    let mut freed = 0i64;
+    let mut done = Vec::new();
+    let mut failed = Vec::new();
+    for name in targets {
+        match crate::modules::wsl::compact(name) {
+            Ok(result) => {
+                freed += result.freed_bytes;
+                done.push(format!("{name} {}", human_bytes(result.freed_bytes)));
+            }
+            Err(err) => failed.push(format!("{name}: {err}")),
+        }
+    }
+    let mut note = format!("已压缩 {}", done.join("、"));
+    if !failed.is_empty() {
+        note.push_str(&format!("；失败 {}", failed.join("；")));
+    }
+    outcome("wsl_compact", freed, failed.is_empty(), note)
+}
+
+fn human_bytes(bytes: i64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// 用缓存快照估算可回收量，给门槛判定用。
+///
+/// 不重新扫盘：临时文件那一遍要两分多钟，为了判断「要不要跑」再扫一次，等于
+/// 把计划的执行时间翻倍。返回 `(估算字节, 取不到快照的动作数)`——有任何一项
+/// 取不到就不拿门槛做决定，否则会把「不知道」当成「没有」。
+fn gauge_cached(actions: &CleanupActions) -> (i64, usize) {
+    let mut total = 0i64;
+    let mut unknown = 0usize;
+    if actions.temp_files {
+        match crate::modules::temp_files::cached() {
+            Some(info) => total += info.size_bytes,
+            None => unknown += 1,
+        }
+    }
+    if actions.recycle_bin {
+        match crate::modules::recycle_bin::query_cached(false) {
+            Ok(info) => total += info.size_bytes,
+            Err(_) => unknown += 1,
+        }
+    }
+    if actions.thumbnail_cache {
+        match crate::modules::thumbnail_cache::scan() {
+            Ok(info) => total += info.size_bytes,
+            Err(_) => unknown += 1,
+        }
+    }
+    (total, unknown)
+}
+
+/// 门槛判定：只有「设了门槛、全部动作都拿到快照、且估算低于门槛」才挡。
+/// 纯函数，测试直接喂数。WSL 动作不参与——它的回收量压缩前不可知。
+fn gate_blocks(min_bytes: i64, estimated: i64, unknown: usize) -> bool {
+    min_bytes > 0 && unknown == 0 && estimated < min_bytes
 }
 
 fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
@@ -384,6 +588,9 @@ fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
     if actions.thumbnail_cache {
         outcomes.push(run_thumbnail(dry_run));
     }
+    if actions.wsl_compact {
+        outcomes.push(run_wsl_compact(dry_run));
+    }
     let freed_bytes = outcomes.iter().map(|o| o.bytes).sum();
     CleanupRun {
         at: std::time::SystemTime::now()
@@ -393,10 +600,81 @@ fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
         dry_run,
         freed_bytes,
         outcomes,
+        gated: false,
+        reason: String::new(),
     }
 }
 
-/// 手动执行一条计划（试运行也走这里）。
+/// 真跑一条计划：先按门槛判断，必要时整轮跳过。
+fn run_plan(plan: &CleanupPlan) -> CleanupRun {
+    if plan.actions.measurable() && plan.min_bytes > 0 {
+        let (estimated, unknown) = gauge_cached(&plan.actions);
+        if gate_blocks(plan.min_bytes, estimated, unknown) {
+            let reason = format!(
+                "可回收约 {}，低于门槛 {}，本轮未执行",
+                human_bytes(estimated),
+                human_bytes(plan.min_bytes)
+            );
+            let mut run = execute(&CleanupActions::default(), false);
+            run.outcomes = plan
+                .actions
+                .selected_keys()
+                .into_iter()
+                .map(|key| skipped_outcome(key, reason.clone()))
+                .collect();
+            run.gated = true;
+            run.reason = reason;
+            return run;
+        }
+    }
+    execute(&plan.actions, false)
+}
+
+impl CleanupActions {
+    /// 选了哪些动作，按执行顺序。给「整轮跳过」时逐条留痕用。
+    pub fn selected_keys(&self) -> Vec<&'static str> {
+        let mut keys = Vec::new();
+        if self.temp_files {
+            keys.push("temp_files");
+        }
+        if self.recycle_bin {
+            keys.push("recycle_bin");
+        }
+        if self.thumbnail_cache {
+            keys.push("thumbnail_cache");
+        }
+        if self.wsl_compact {
+            keys.push("wsl_compact");
+        }
+        keys
+    }
+}
+
+fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
+    if !plan.notify || run.dry_run {
+        return;
+    }
+    use tauri_plugin_notification::NotificationExt;
+    let body = if run.gated {
+        format!("{}：{}", plan.name, run.reason)
+    } else {
+        let skipped = run.outcomes.iter().filter(|o| o.skipped).count();
+        let tail = if skipped > 0 {
+            format!("，{skipped} 项跳过")
+        } else {
+            String::new()
+        };
+        format!("{}：回收 {}{}", plan.name, human_bytes(run.freed_bytes), tail)
+    };
+    let _ = app
+        .notification()
+        .builder()
+        .title("Dockio 清理计划")
+        .body(body)
+        .show();
+}
+
+/// 手动执行一条计划（试运行也走这里）。试运行不受门槛影响：它本来就是量尺。
 pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, String> {
     let mut file = load_file(app);
     let plan = file
@@ -404,34 +682,42 @@ pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, S
         .iter_mut()
         .find(|p| p.id == id)
         .ok_or_else(|| format!("没有这个计划：{id}"))?;
-    let run = execute(&plan.actions, dry_run);
+    let run = if dry_run {
+        execute(&plan.actions, true)
+    } else {
+        run_plan(plan)
+    };
     let now = now_local();
     plan.last_run = Some(run.clone());
     if !dry_run {
         plan.last_key = minute_key(&now);
     }
+    let notify_plan_ref = plan.clone();
     file.history.push(run.clone());
     if file.history.len() > HISTORY_CAP {
         let drop = file.history.len() - HISTORY_CAP;
         file.history.drain(0..drop);
     }
     save_file(app, &file)?;
+    notify_plan(app, &notify_plan_ref, &run);
     Ok(run)
 }
 
 /// 调度线程每轮调一次：到点、且这一分钟没跑过的计划就地执行。
-/// 返回本轮真跑了几条，供日志使用。
+/// 返回本轮真跑了几条（含被门槛跳过、记了历史的），供日志使用。
 pub fn tick(app: &AppHandle) -> usize {
     let now = now_local();
     let mut file = load_file(app);
     let mut ran = 0usize;
+    let mut notices: Vec<(CleanupPlan, CleanupRun)> = Vec::new();
     for plan in file.plans.iter_mut() {
         if !is_due(plan, &now) {
             continue;
         }
-        let run = execute(&plan.actions, false);
+        let run = run_plan(plan);
         plan.last_run = Some(run.clone());
         plan.last_key = minute_key(&now);
+        notices.push((plan.clone(), run.clone()));
         file.history.push(run);
         ran += 1;
     }
@@ -441,13 +727,53 @@ pub fn tick(app: &AppHandle) -> usize {
             file.history.drain(0..drop);
         }
         let _ = save_file(app, &file);
+        for (plan, run) in notices {
+            notify_plan(app, &plan, &run);
+        }
     }
     ran
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 诊断：把真实落盘文件按本模块结构解析并判触发。
+    #[test]
+    #[ignore]
+    fn probe_real_plan_file() {
+        let appdata = std::env::var("APPDATA").expect("APPDATA");
+        let path = std::path::PathBuf::from(appdata)
+            .join("com.dockio.desktop")
+            .join("cleanup-plans.json");
+        let raw = std::fs::read_to_string(&path).expect("read plan file");
+        let top: serde_json::Value = serde_json::from_str(&raw).expect("top json");
+        let inner = top.get("plans").expect("plans key").clone();
+        match serde_json::from_value::<PlanFile>(inner) {
+            Ok(file) => {
+                println!("plans={} history={}", file.plans.len(), file.history.len());
+                for p in &file.plans {
+                    let (h, m) = parse_hhmm(&p.time).expect("hhmm");
+                    println!(
+                        "id={} time={} days={:?} enabled={} min={} notify={} any={} last_key={}",
+                        p.id, p.time, p.days, p.enabled, p.min_bytes, p.notify, p.actions.any(),
+                        p.last_key
+                    );
+                    let now = LocalTime {
+                        year: 2026,
+                        month: 12,
+                        day: 21,
+                        hour: h,
+                        minute: m,
+                        weekday: 1,
+                    };
+                    println!("  is_due@mon={}", is_due(p, &now));
+                }
+            }
+            Err(e) => println!("PARSE FAIL: {e}"),
+        }
+    }
 
     fn plan(time: &str, days: Vec<&str>, enabled: bool) -> CleanupPlan {
         CleanupPlan {
@@ -459,10 +785,13 @@ mod tests {
                 temp_files: true,
                 recycle_bin: false,
                 thumbnail_cache: false,
+                wsl_compact: false,
             },
             enabled,
             last_run: None,
             last_key: 0,
+            min_bytes: 0,
+            notify: false,
         }
     }
 
@@ -475,6 +804,39 @@ mod tests {
             hour,
             minute,
         }
+    }
+
+    /// 一条坏数据不许把其它计划一起废掉：真机就是这么丢的计划。
+    #[test]
+    fn recover_keeps_good_plans_when_one_is_bad() {
+        let good = plan("03:30", vec!["mon"], true);
+        let mut bad = serde_json::to_value(plan("04:30", vec!["tue"], true)).unwrap();
+        bad["last_key"] = serde_json::json!("不是整数");
+        let value = serde_json::json!({
+            "plans": [serde_json::to_value(&good).unwrap(), bad],
+            "history": [],
+        });
+        assert!(serde_json::from_value::<PlanFile>(value.clone()).is_err());
+        let (file, dropped) = recover_file(value);
+        assert_eq!(file.plans.len(), 1);
+        assert_eq!(file.plans[0].id, "p1");
+        assert_eq!(dropped, 1);
+    }
+
+    /// 正常落盘的文件走快路径，一条不丢。
+    #[test]
+    fn recover_keeps_every_plan_in_a_clean_file() {
+        let value = serde_json::json!({
+            "plans": [
+                serde_json::to_value(plan("03:30", vec!["mon"], true)).unwrap(),
+                serde_json::to_value(plan("04:30", vec![], false)).unwrap(),
+            ],
+            "history": [],
+        });
+        assert!(serde_json::from_value::<PlanFile>(value.clone()).is_ok());
+        let (file, dropped) = recover_file(value);
+        assert_eq!(file.plans.len(), 2);
+        assert_eq!(dropped, 0);
     }
 
     #[test]
@@ -539,7 +901,66 @@ mod tests {
         assert!((1..=7).contains(&now.weekday));
     }
 
-    /// 真机只跑试运行：三个动作各走一遍真实盘点，一个文件都不删。
+    #[test]
+    fn gate_only_blocks_when_everything_is_known() {
+        // 没设门槛：永远不挡。
+        assert!(!gate_blocks(0, 0, 0));
+        // 估算低于门槛：挡。
+        assert!(gate_blocks(1_000, 999, 0));
+        // 估算够：放行。
+        assert!(!gate_blocks(1_000, 1_000, 0));
+        // 有动作拿不到快照：不拿「不知道」当「没有」，放行。
+        assert!(!gate_blocks(1_000, 0, 1));
+    }
+
+    #[test]
+    fn wsl_action_is_not_gated() {
+        let actions = CleanupActions {
+            temp_files: false,
+            recycle_bin: false,
+            thumbnail_cache: false,
+            wsl_compact: true,
+        };
+        assert!(actions.any());
+        // WSL 压缩的回收量压缩前不可知，所以它不参加门槛判定。
+        assert!(!actions.measurable());
+        assert_eq!(actions.selected_keys(), vec!["wsl_compact"]);
+    }
+
+    #[test]
+    fn selected_keys_follow_execution_order() {
+        let actions = CleanupActions {
+            temp_files: true,
+            recycle_bin: true,
+            thumbnail_cache: true,
+            wsl_compact: true,
+        };
+        assert_eq!(
+            actions.selected_keys(),
+            vec!["temp_files", "recycle_bin", "thumbnail_cache", "wsl_compact"]
+        );
+    }
+
+    #[test]
+    fn skipped_outcomes_are_not_failures() {
+        let s = skipped_outcome("wsl_compact", "有发行版在运行");
+        assert!(s.skipped);
+        assert!(s.ok);
+        assert_eq!(s.bytes, 0);
+        let n = outcome("temp_files", 10, true, "删除 1 个");
+        assert!(!n.skipped);
+    }
+
+    #[test]
+    fn human_bytes_keeps_units_readable() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1024), "1.0 KiB");
+        assert_eq!(human_bytes(38_921_680), "37.1 MiB");
+        assert_eq!(human_bytes(47_007_788_686), "43.8 GiB");
+    }
+
+    /// 真机只跑试运行：四个动作各走一遍真实盘点，一个文件都不删、不动 WSL。
     /// `cargo test --offline cleanup_plan::tests::real_machine -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -548,16 +969,24 @@ mod tests {
             temp_files: true,
             recycle_bin: true,
             thumbnail_cache: true,
+            wsl_compact: true,
         };
         let run = execute(&actions, true);
         for outcome in &run.outcomes {
             println!(
-                "{}: ok={} bytes={} ({})",
-                outcome.key, outcome.ok, outcome.bytes, outcome.note
+                "{}: ok={} skipped={} bytes={} ({})",
+                outcome.key, outcome.ok, outcome.skipped, outcome.bytes, outcome.note
             );
         }
         println!("total reclaimable: {} bytes", run.freed_bytes);
-        assert_eq!(run.outcomes.len(), 3, "每个动作都要出一行结果");
+        assert_eq!(run.outcomes.len(), 4, "每个动作都要出一行结果");
         assert!(run.dry_run);
+        // 试运行不许产生任何删除：WSL 那条要么跳过要么只报可压缩数量。
+        let wsl = run
+            .outcomes
+            .iter()
+            .find(|o| o.key == "wsl_compact")
+            .expect("WSL 动作应有结果");
+        assert_eq!(wsl.bytes, 0, "试运行不得虚报 WSL 回收量");
     }
 }

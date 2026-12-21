@@ -20,12 +20,13 @@ import {
 const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 type DayKey = (typeof DAY_KEYS)[number];
 
-const ACTION_KEYS = ["temp_files", "recycle_bin", "thumbnail_cache"] as const;
+const ACTION_KEYS = ["temp_files", "recycle_bin", "thumbnail_cache", "wsl_compact"] as const;
 
 const EMPTY_ACTIONS: CleanupActions = {
   temp_files: false,
   recycle_bin: false,
   thumbnail_cache: false,
+  wsl_compact: false,
 };
 
 interface Draft {
@@ -34,6 +35,9 @@ interface Draft {
   time: string;
   days: DayKey[];
   actions: CleanupActions;
+  /** 门槛按 MB 输入，0 表示不设。存盘前换成字节。 */
+  minMb: string;
+  notify: boolean;
 }
 
 function emptyDraft(): Draft {
@@ -43,6 +47,8 @@ function emptyDraft(): Draft {
     time: "03:30",
     days: [],
     actions: { ...EMPTY_ACTIONS },
+    minMb: "0",
+    notify: true,
   };
 }
 
@@ -55,6 +61,8 @@ function draftOf(plan: CleanupPlan): Draft {
       (DAY_KEYS as readonly string[]).includes(d),
     ),
     actions: { ...plan.actions },
+    minMb: plan.min_bytes > 0 ? String(Math.round(plan.min_bytes / (1024 * 1024))) : "0",
+    notify: plan.notify,
   };
 }
 
@@ -112,7 +120,9 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
           ? t("tools.cpActBin")
           : key === "thumbnail_cache"
             ? t("tools.cpActThumb")
-            : key,
+            : key === "wsl_compact"
+              ? t("tools.cpActWsl")
+              : key,
     [t],
   );
 
@@ -131,8 +141,18 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const save = async () => {
     if (!draft) return;
     const actions = draft.actions;
-    if (!actions.temp_files && !actions.recycle_bin && !actions.thumbnail_cache) {
+    if (
+      !actions.temp_files &&
+      !actions.recycle_bin &&
+      !actions.thumbnail_cache &&
+      !actions.wsl_compact
+    ) {
       setFailure(t("tools.cpNeedAction"));
+      return;
+    }
+    const minMb = Number(draft.minMb.trim() || "0");
+    if (!Number.isFinite(minMb) || minMb < 0) {
+      setFailure(t("tools.cpMinInvalid"));
       return;
     }
     setBusy("save");
@@ -147,6 +167,8 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
         enabled: true,
         last_run: null,
         last_key: 0,
+        min_bytes: Math.round(minMb * 1024 * 1024),
+        notify: draft.notify,
       });
       setMessage(t("tools.cpSaved", { name: saved.name, time: scheduleLabel(saved) }));
       setDraft(null);
@@ -209,6 +231,7 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
         <div key={o.key} className="flex flex-wrap items-baseline gap-2 text-footnote">
           <span className="w-24 shrink-0 text-secondary">{actionLabel(o.key)}</span>
           <span className="font-mono text-primary">{formatBytes(o.bytes)}</span>
+          {o.skipped && <span className="badge">{t("tools.cpGatedTag")}</span>}
           <span className={o.ok ? "text-tertiary" : "text-danger"}>{o.note}</span>
         </div>
       ))}
@@ -340,6 +363,30 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             </div>
           </div>
 
+          <div className="mb-3 flex flex-wrap items-end gap-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-footnote text-secondary">{t("tools.cpMinBytes")}</span>
+              <div className="flex items-center gap-2">
+                <input
+                  className="input w-28"
+                  inputMode="numeric"
+                  value={draft.minMb}
+                  onChange={(e) => setDraft({ ...draft, minMb: e.target.value })}
+                />
+                <span className="text-footnote text-tertiary">MB</span>
+              </div>
+            </label>
+            <label className="flex items-center gap-2 pb-1.5 text-body text-primary">
+              <input
+                type="checkbox"
+                checked={draft.notify}
+                onChange={(e) => setDraft({ ...draft, notify: e.target.checked })}
+              />
+              <span>{t("tools.cpNotify")}</span>
+            </label>
+            <span className="mb-2 text-footnote text-tertiary">{t("tools.cpMinHint")}</span>
+          </div>
+
           <div className="flex items-center gap-2">
             <button className="btn btn-accent" onClick={() => void save()} disabled={busy !== null}>
               {busy === "save" && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -383,6 +430,11 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                           {actionLabel(k)}
                         </span>
                       ))}
+                      {plan.min_bytes > 0 && (
+                        <span className="badge">
+                          {t("tools.cpMinBadge", { size: formatBytes(plan.min_bytes) })}
+                        </span>
+                      )}
                     </div>
                     <Switch
                       checked={plan.enabled}
@@ -443,7 +495,11 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                           size: formatBytes(last.freed_bytes),
                         })}
                         {last.dry_run ? ` · ${t("tools.cpDryTag")}` : ""}
+                        {last.gated ? ` · ${t("tools.cpGatedTag")}` : ""}
                       </div>
+                      {last.gated && last.reason && (
+                        <div className="mt-1 text-footnote text-tertiary">{last.reason}</div>
+                      )}
                       {outcomeLine(last)}
                     </div>
                   )}
@@ -455,6 +511,7 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
 
         <div className="mt-3 flex flex-col gap-1 text-footnote text-tertiary">
           <div>{t("tools.cpHint")}</div>
+          <div>{t("tools.cpHintWsl")}</div>
           <div>{t("tools.cpHintMirror")}</div>
         </div>
       </div>
@@ -471,10 +528,16 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                 <span className="font-mono text-secondary">{stamp(item.at)}</span>
                 <span className="text-primary">{formatBytes(item.freed_bytes)}</span>
                 <span className="text-tertiary">
-                  {item.dry_run ? t("tools.cpDryTag") : t("tools.cpRealTag")}
+                  {item.dry_run
+                    ? t("tools.cpDryTag")
+                    : item.gated
+                      ? t("tools.cpGatedTag")
+                      : t("tools.cpRealTag")}
                 </span>
                 <span className="text-tertiary">
-                  {item.outcomes.map((o) => actionLabel(o.key)).join(" · ")}
+                  {item.outcomes
+                    .map((o) => `${actionLabel(o.key)}${o.skipped ? t("tools.cpSkipSuffix") : ""}`)
+                    .join(" · ")}
                 </span>
               </div>
             ))}

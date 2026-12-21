@@ -104,6 +104,46 @@ export function WslView({ onBack }: { onBack: () => void }) {
     }
   };
 
+  /** 批量压缩：逐个压停着的 WSL2 发行版，跳过在跑的（压缩要关 WSL，不能踢掉它们）。 */
+  const runCompactAll = async () => {
+    const targets = stoppedTargets;
+    if (targets.length === 0) return;
+    setBusy("compact:all");
+    setFailure(null);
+    setMessage(null);
+    let freed = 0;
+    let ok = 0;
+    const failed: string[] = [];
+    for (const distro of targets) {
+      try {
+        const done = await wslCompact(distro.name);
+        freed += done.freed_bytes;
+        ok += 1;
+      } catch (err) {
+        const text = String(err);
+        if (text.includes("NEED_ADMIN")) {
+          setFailure(t("tools.wslNeedAdmin"));
+          setBusy(null);
+          await load();
+          return;
+        }
+        failed.push(`${distro.name}: ${text}`);
+      }
+    }
+    setMessage(
+      t("tools.wslCompactAllDone", {
+        ok,
+        skipped: runningTargets.length,
+        freed: formatBytes(freed),
+      }),
+    );
+    if (failed.length > 0) {
+      setFailure(`${t("tools.wslCompactAllFailed")}\n${failed.join("\n")}`);
+    }
+    setBusy(null);
+    await load();
+  };
+
   const runSparse = async (distro: WslDistro, sparse: boolean) => {
     setBusy(`sparse:${distro.name}`);
     setFailure(null);
@@ -150,6 +190,11 @@ export function WslView({ onBack }: { onBack: () => void }) {
   const known = distros.filter((d) => d.reclaimable_bytes != null);
   const totalReclaim = known.reduce((sum, d) => sum + (d.reclaimable_bytes ?? 0), 0);
   const unknownCount = distros.length - known.length;
+  // 压缩要先 wsl --shutdown，所以在跑的发行版不进批次：批量按钮只压停着的 WSL2。
+  const stoppedTargets = distros.filter(
+    (d) => d.version >= 2 && d.state.toLowerCase() !== "running",
+  );
+  const runningTargets = distros.filter((d) => d.state.toLowerCase() === "running");
 
   return (
     <div>
@@ -203,6 +248,19 @@ export function WslView({ onBack }: { onBack: () => void }) {
             {t("tools.wslElevate")}
           </button>
         )}
+        <button
+          className={elevated ? "btn btn-secondary ml-auto" : "btn btn-secondary"}
+          onClick={() => void runCompactAll()}
+          disabled={busy !== null || stoppedTargets.length === 0}
+          title={
+            runningTargets.length > 0
+              ? t("tools.wslCompactAllRunning", { count: runningTargets.length })
+              : undefined
+          }
+        >
+          {busy === "compact:all" && <Loader2 className="h-4 w-4 animate-spin" />}
+          {t("tools.wslCompactAll", { count: stoppedTargets.length })}
+        </button>
       </div>
 
       {message && (

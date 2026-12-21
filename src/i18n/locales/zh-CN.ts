@@ -334,7 +334,7 @@ export const zhCN = {
     instKindRegistry: "注册表",
     cleanupPlan: "清理计划",
     cpSubtitle:
-      "按星期与时刻跑一组清理动作：临时文件、回收站、缩略图缓存。计划复用清理页已有的三个模块，自己不实现删除；执行结果逐条留痕。",
+      "按星期与时刻跑一组清理动作：临时文件、回收站、缩略图缓存、WSL 虚盘压缩。计划复用清理页与 WSL 页已有的模块，自己不实现删除；执行结果逐条留痕。",
     cpBack: "返回工具列表",
     cpRefresh: "刷新",
     cpNew: "新建计划",
@@ -349,6 +349,18 @@ export const zhCN = {
     cpActTemp: "临时文件",
     cpActBin: "回收站",
     cpActThumb: "缩略图缓存",
+    cpActWsl: "WSL 虚盘压缩",
+    wslCompactAll: "压缩全部（{count}）",
+    wslCompactAllRunning: "{count} 个发行版在运行，已跳过；压缩要先关掉 WSL",
+    wslCompactAllDone: "已压缩 {ok} 个发行版，回收 {freed}；跳过 {skipped} 个运行中的",
+    wslCompactAllFailed: "以下发行版压缩失败：",
+    cpMinBytes: "回收量门槛",
+    cpMinHint: "低于门槛整轮不动，0 = 不设",
+    cpMinInvalid: "门槛要填不小于 0 的数字（MB）",
+    cpMinBadge: "门槛 ≥ {size}",
+    cpNotify: "完成后发系统通知",
+    cpGatedTag: "跳过",
+    cpSkipSuffix: "（跳过）",
     cpSave: "保存计划",
     cpSaved: "已保存「{name}」：{time}",
     cpNeedAction: "至少选一个清理动作",
@@ -370,6 +382,8 @@ export const zhCN = {
     cpHistory: "最近执行",
     cpHint:
       "到点由后台调度线程执行，Dockio 在托盘或最小化时同样生效；同一分钟内不会重复触发。删除不可逆，首次请先试运行确认量级。",
+    cpHintWsl:
+      "WSL 压缩要先关掉 WSL：只要有发行版在运行就整条跳过，不替你踢掉跑着容器或构建的发行版，也不为估量去唤醒停着的发行版。",
     cpHintMirror:
       "「规则」页管的是阈值（超过多少就提醒），这里管的是时间。两个入口写的是同一批清理模块。",
     cpEveryDayAt: "每天 {time}",

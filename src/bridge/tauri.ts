@@ -1495,13 +1495,17 @@ export interface CleanupActions {
   temp_files: boolean;
   recycle_bin: boolean;
   thumbnail_cache: boolean;
+  /** 压缩 WSL2 的 ext4.vhdx；有发行版在跑时整条跳过。 */
+  wsl_compact: boolean;
 }
 
 export interface CleanupActionOutcome {
-  key: "temp_files" | "recycle_bin" | "thumbnail_cache" | string;
+  key: "temp_files" | "recycle_bin" | "thumbnail_cache" | "wsl_compact" | string;
   bytes: number;
   ok: boolean;
   note: string;
+  /** 有意没做（低于门槛、或有发行版在跑），不是失败。 */
+  skipped?: boolean;
 }
 
 export interface CleanupRun {
@@ -1509,6 +1513,9 @@ export interface CleanupRun {
   dry_run: boolean;
   freed_bytes: number;
   outcomes: CleanupActionOutcome[];
+  /** 整轮被门槛挡掉，一个文件都没删。 */
+  gated?: boolean;
+  reason?: string;
 }
 
 export interface CleanupPlan {
@@ -1522,6 +1529,10 @@ export interface CleanupPlan {
   enabled: boolean;
   last_run: CleanupRun | null;
   last_key: number;
+  /** 回收量门槛（字节）；0 = 不设门槛。 */
+  min_bytes: number;
+  /** 执行完成后发系统通知。 */
+  notify: boolean;
 }
 
 export function cleanupPlanList(): Promise<CleanupPlan[]> {
