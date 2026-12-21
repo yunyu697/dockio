@@ -24,6 +24,9 @@ const POLL_INTERVAL_SECS: u64 = 300;
 /// Delay before the first collection pass, so the UI finishes booting and
 /// does not contend with the scheduler for COM / file handles on startup.
 const STARTUP_DELAY_SECS: u64 = 5;
+/// Cleanup plans are wall-clock bound; the long sleep is sliced this fine so a
+/// plan set for `03:30` is not slept through.
+const PLAN_SLICE_SECS: u64 = 20;
 /// Event emitted to the frontend when a rule crosses its threshold.
 pub const RULE_FIRED_EVENT: &str = "dockio://rule-fired";
 
@@ -246,7 +249,20 @@ pub fn spawn_scheduler(app: AppHandle) {
                 }
 
                 trace_step("pass-total", pass.elapsed());
-                std::thread::sleep(Duration::from_secs(interval));
+
+                // 清理计划要按分钟触发，而这一轮采集的周期是 5 分钟。长睡会
+                // 让「周三 03:30」这种计划整分钟被睡过去，所以把长睡切成 20 秒
+                // 的片，每片检查一次计划（读一个小 JSON，成本可忽略）。
+                let mut slept = 0u64;
+                while slept < interval {
+                    let chunk = PLAN_SLICE_SECS.min(interval - slept);
+                    std::thread::sleep(Duration::from_secs(chunk));
+                    slept += chunk;
+                    let ran = crate::modules::cleanup_plan::tick(&app);
+                    if ran > 0 {
+                        eprintln!("dockio: cleanup plan ran {ran}");
+                    }
+                }
             }
         });
     if let Err(e) = spawned {

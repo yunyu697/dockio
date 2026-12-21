@@ -27,6 +27,7 @@ import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
 import { UninstallView } from "@/components/UninstallView";
 import { WslView } from "@/components/WslView";
+import { CleanupPlanView } from "@/components/CleanupPlanView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import { VirtualRows } from "@/components/VirtualRows";
@@ -5412,6 +5413,10 @@ export function Tools() {
 
   if (view === "wsl") {
     return <WslView onBack={() => setView("grid")} />;
+  }
+
+  if (view === "cleanupPlan") {
+    return <CleanupPlanView onBack={() => setView("grid")} />;
   }
 
   return (

@@ -1489,3 +1489,62 @@ export function formatBytes(bytes: number): string {
   const value = bytes / Math.pow(1024, i);
   return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
 }
+/* ------------------------------------------------------------------ 清理计划 */
+
+export interface CleanupActions {
+  temp_files: boolean;
+  recycle_bin: boolean;
+  thumbnail_cache: boolean;
+}
+
+export interface CleanupActionOutcome {
+  key: "temp_files" | "recycle_bin" | "thumbnail_cache" | string;
+  bytes: number;
+  ok: boolean;
+  note: string;
+}
+
+export interface CleanupRun {
+  at: number;
+  dry_run: boolean;
+  freed_bytes: number;
+  outcomes: CleanupActionOutcome[];
+}
+
+export interface CleanupPlan {
+  id: string;
+  name: string;
+  /** `mon`..`sun`；空数组表示每天。 */
+  days: string[];
+  /** `HH:MM`，24 小时制。 */
+  time: string;
+  actions: CleanupActions;
+  enabled: boolean;
+  last_run: CleanupRun | null;
+  last_key: number;
+}
+
+export function cleanupPlanList(): Promise<CleanupPlan[]> {
+  return invoke<CleanupPlan[]>("cleanup_plan_list");
+}
+
+export function cleanupPlanHistory(): Promise<CleanupRun[]> {
+  return invoke<CleanupRun[]>("cleanup_plan_history");
+}
+
+export function cleanupPlanSave(plan: CleanupPlan): Promise<CleanupPlan> {
+  return invoke<CleanupPlan>("cleanup_plan_save", { plan });
+}
+
+export function cleanupPlanDelete(id: string): Promise<void> {
+  return invoke<void>("cleanup_plan_delete", { id });
+}
+
+export function cleanupPlanSetEnabled(id: string, enabled: boolean): Promise<CleanupPlan> {
+  return invoke<CleanupPlan>("cleanup_plan_set_enabled", { id, enabled });
+}
+
+/** 立即执行；`dryRun` 只统计不删除。 */
+export function cleanupPlanRun(id: string, dryRun: boolean): Promise<CleanupRun> {
+  return invoke<CleanupRun>("cleanup_plan_run", { id, dryRun });
+}

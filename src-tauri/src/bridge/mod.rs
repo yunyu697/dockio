@@ -5,6 +5,7 @@ use crate::core::metrics::{self, MetricSample};
 use crate::core::settings;
 use crate::modules::recycle_bin::{self, RecycleBinInfo};
 use crate::modules::program_residue::{self, ResidueErase, ResidueScan};
+use crate::modules::cleanup_plan;
 use crate::modules::firewall;
 use crate::modules::service::{self, ServiceInfo};
 use crate::modules::search_index::{self, RebuildMode, SearchIndexInfo};
@@ -796,4 +797,50 @@ pub async fn program_residue_erase(
     program: String,
 ) -> Result<ResidueErase, String> {
     run_blocking(move || program_residue::erase(&kind, &path, &program)).await
+}
+// ------------------------------------------------------------------ 清理计划
+
+/// 全部计划，按时间排序。
+#[tauri::command]
+pub fn cleanup_plan_list(app: AppHandle) -> Vec<cleanup_plan::CleanupPlan> {
+    cleanup_plan::list(&app)
+}
+
+/// 最近 30 次执行（含试运行）。
+#[tauri::command]
+pub fn cleanup_plan_history(app: AppHandle) -> Vec<cleanup_plan::CleanupRun> {
+    cleanup_plan::history(&app)
+}
+
+/// 新建或更新一条计划。
+#[tauri::command]
+pub fn cleanup_plan_save(
+    app: AppHandle,
+    plan: cleanup_plan::CleanupPlan,
+) -> Result<cleanup_plan::CleanupPlan, String> {
+    cleanup_plan::upsert(&app, plan)
+}
+
+#[tauri::command]
+pub fn cleanup_plan_delete(app: AppHandle, id: String) -> Result<(), String> {
+    cleanup_plan::remove(&app, &id)
+}
+
+#[tauri::command]
+pub fn cleanup_plan_set_enabled(
+    app: AppHandle,
+    id: String,
+    enabled: bool,
+) -> Result<cleanup_plan::CleanupPlan, String> {
+    cleanup_plan::set_enabled(&app, &id, enabled)
+}
+
+/// 立即执行一条计划。`dry_run` 只统计不删除。
+#[tauri::command]
+pub async fn cleanup_plan_run(
+    app: AppHandle,
+    id: String,
+    dry_run: bool,
+) -> Result<cleanup_plan::CleanupRun, String> {
+    run_blocking(move || cleanup_plan::run_now(&app, &id, dry_run)).await
 }

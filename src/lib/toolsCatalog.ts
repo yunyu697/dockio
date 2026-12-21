@@ -1,5 +1,6 @@
 import {
   Activity,
+  AlarmClock,
   CalendarClock,
   ClipboardList,
   Container,
@@ -69,7 +70,8 @@ export type ToolView =
   | "networkShares"
   | "monitors"
   | "wsl"
-  | "netdiag";
+  | "netdiag"
+  | "cleanupPlan";
 
 /** Detail views reachable from the grid (everything except the grid itself). */
 export type ToolDetailView = Exclude<ToolView, "grid">;
@@ -142,6 +144,7 @@ const TOOL_TONES: Record<string, ToolTone> = {
   policy: "orange",
   power: "orange",
   wsl: "orange",
+  cleanupPlan: "orange",
 };
 
 export function toneForTool(key: string): ToolTone {
@@ -162,6 +165,7 @@ export const TOOLS: readonly ToolEntry[] = [
   { key: "duplicates", view: "duplicates", icon: Copy, group: "cleanup" },
   { key: "diskUsage", view: "diskUsage", icon: PieChart, group: "cleanup" },
   { key: "wsl", view: "wsl", icon: Container, group: "cleanup" },
+  { key: "cleanupPlan", view: "cleanupPlan", icon: AlarmClock, group: "cleanup" },
   { key: "uninstall", view: "uninstall", icon: PackageX, group: "cleanup" },
 
   // 系统与硬件
