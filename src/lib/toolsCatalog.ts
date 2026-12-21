@@ -20,6 +20,7 @@ import {
   PieChart,
   Radar,
   Rocket,
+  ScrollText,
   Share2,
   Shield,
   Shuffle,
@@ -71,7 +72,8 @@ export type ToolView =
   | "monitors"
   | "wsl"
   | "netdiag"
-  | "cleanupPlan";
+  | "cleanupPlan"
+  | "cleanupLog";
 
 /** Detail views reachable from the grid (everything except the grid itself). */
 export type ToolDetailView = Exclude<ToolView, "grid">;
@@ -145,6 +147,7 @@ const TOOL_TONES: Record<string, ToolTone> = {
   power: "orange",
   wsl: "orange",
   cleanupPlan: "orange",
+  cleanupLog: "cyan",
 };
 
 export function toneForTool(key: string): ToolTone {
@@ -166,6 +169,7 @@ export const TOOLS: readonly ToolEntry[] = [
   { key: "diskUsage", view: "diskUsage", icon: PieChart, group: "cleanup" },
   { key: "wsl", view: "wsl", icon: Container, group: "cleanup" },
   { key: "cleanupPlan", view: "cleanupPlan", icon: AlarmClock, group: "cleanup" },
+  { key: "cleanupLog", view: "cleanupLog", icon: ScrollText, group: "cleanup" },
   { key: "uninstall", view: "uninstall", icon: PackageX, group: "cleanup" },
 
   // 系统与硬件

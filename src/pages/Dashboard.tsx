@@ -30,6 +30,10 @@ import {
   formatBytes,
   RULE_TARGET_KEYS,
   cleanupPlanStats,
+  cleanupLogList,
+  cleanupLogSummary,
+  type CleanupLogEntry,
+  type CleanupLogSummary,
   type CleanupStats,
   type RecycleBinInfo,
   type SearchIndexInfo,
@@ -39,14 +43,6 @@ import {
 } from "@/bridge/tauri";
 import { useEventsStore } from "@/stores/events.store";
 import { useWindowVisible } from "@/hooks/useWindowVisible";
-
-/** 成效卡里按动作拆账用的文案键。 */
-const ACTION_LABELS: Record<string, string> = {
-  temp_files: "tools.cpActTemp",
-  recycle_bin: "tools.cpActBin",
-  thumbnail_cache: "tools.cpActThumb",
-  wsl_compact: "tools.cpActWsl",
-};
 
 /** Ring gauge used by the disk card; stroke gradients are token colours only. */
 function Donut({ percent, label }: { percent: number | null; label: string }) {
@@ -125,6 +121,8 @@ export function Dashboard() {
   const [sys, setSys] = useState<SystemMetrics | null>(null);
   const [temp, setTemp] = useState<TempFilesInfo | null>(null);
   const [effect, setEffect] = useState<CleanupStats | null>(null);
+  const [ledger, setLedger] = useState<CleanupLogSummary | null>(null);
+  const [lastRun, setLastRun] = useState<CleanupLogEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [indexBusy, setIndexBusy] = useState(false);
   const [thumbBusy, setThumbBusy] = useState(false);
@@ -199,9 +197,20 @@ export function Dashboard() {
     refresh();
   }, [refresh]);
 
-  // 清理成效读的是计划历史，纯内存+一个小 JSON，不碰盘，所以不受窗口可见性限制。
+  // 清理成效读的是台账 + 计划：台账含手动清理，计划只用来算「下次什么时候跑」。
+  // 纯内存加一个小 JSON，不碰盘，所以不受窗口可见性限制。
   useEffect(() => {
     let cancelled = false;
+    cleanupLogSummary(7)
+      .then((sum) => {
+        if (!cancelled) setLedger(sum);
+      })
+      .catch(() => {});
+    cleanupLogList(7)
+      .then((rows) => {
+        if (!cancelled) setLastRun(rows[0] ?? null);
+      })
+      .catch(() => {});
     cleanupPlanStats(7)
       .then((stats) => {
         if (!cancelled) setEffect(stats);
@@ -392,21 +401,29 @@ export function Dashboard() {
           title={t("dashboard.cleanupEffect")}
           tone="green"
           action={
-            <button
-              className="btn btn-ghost h-8 px-3 text-callout"
-              onClick={() => navigate("/tools", { state: { view: "cleanupPlan" } })}
-            >
-              {t("dashboard.cleanupEffectOpen")}
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                className="btn btn-ghost h-8 px-3 text-callout"
+                onClick={() => navigate("/tools", { state: { view: "cleanupLog" } })}
+              >
+                {t("dashboard.cleanupLedgerOpen")}
+              </button>
+              <button
+                className="btn btn-ghost h-8 px-3 text-callout"
+                onClick={() => navigate("/tools", { state: { view: "cleanupPlan" } })}
+              >
+                {t("dashboard.cleanupEffectOpen")}
+              </button>
+            </div>
           }
         />
         <div className="mt-4 grid grid-cols-4 gap-4">
           <div>
             <div className="text-footnote text-secondary">
-              {t("dashboard.cleanupFreed", { days: effect?.days ?? 7 })}
+              {t("dashboard.cleanupFreed", { days: ledger?.days ?? 7 })}
             </div>
             <div className="kpi-value mt-0.5">
-              {effect ? formatBytes(effect.freed_bytes) : "—"}
+              {ledger ? formatBytes(ledger.bytes) : "—"}
             </div>
           </div>
           <div>
@@ -414,13 +431,21 @@ export function Dashboard() {
               {t("dashboard.cleanupRuns")}
             </div>
             <div className="text-subhead mt-1 text-primary">
-              {effect ? effect.runs : "—"}
+              {ledger ? ledger.entries : "—"}
             </div>
-            {effect && (effect.gated > 0 || effect.dry_runs > 0) && (
+            {ledger && (ledger.dry > 0 || ledger.skipped > 0) && (
               <div className="mt-1 text-caption text-tertiary">
                 {t("dashboard.cleanupSkipped", {
-                  gated: effect.gated,
-                  dry: effect.dry_runs,
+                  gated: ledger.skipped,
+                  dry: ledger.dry,
+                })}
+              </div>
+            )}
+            {ledger && (ledger.plan_entries > 0 || ledger.manual_entries > 0) && (
+              <div className="mt-1 text-caption text-tertiary">
+                {t("dashboard.cleanupSplit", {
+                  plan: ledger.plan_entries,
+                  manual: ledger.manual_entries,
                 })}
               </div>
             )}
@@ -457,28 +482,31 @@ export function Dashboard() {
               {t("dashboard.cleanupLast")}
             </div>
             <div className="text-subhead mt-1 text-primary">
-              {effect?.last_at
-                ? formatBytes(effect.last_freed)
-                : t("dashboard.cleanupNever")}
+              {lastRun ? formatBytes(lastRun.bytes) : t("dashboard.cleanupNever")}
             </div>
-            {effect?.last_at ? (
+            {lastRun ? (
               <div className="mt-1 text-caption text-tertiary">
-                {new Date(effect.last_at * 1000).toLocaleString()}
-                {effect.last_failed > 0
-                  ? ` · ${t("dashboard.cleanupLastFailed", { count: effect.last_failed })}`
+                {new Date(lastRun.at * 1000).toLocaleString()}
+                {` · ${
+                  lastRun.source === "plan"
+                    ? t("tools.clSource_plan")
+                    : t("tools.clSource_manual")
+                }`}
+                {!lastRun.ok && !lastRun.dry_run && !lastRun.skipped
+                  ? ` · ${t("tools.clStateFailed")}`
                   : ""}
               </div>
             ) : null}
           </div>
         </div>
-        {effect && effect.by_action.length > 0 ? (
+        {ledger && (ledger.plan_bytes > 0 || ledger.manual_bytes > 0) ? (
           <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-caption text-tertiary">
-            {effect.by_action.map((a) => (
-              <span key={a.key}>
-                {t(ACTION_LABELS[a.key] ?? a.key)} ·{" "}
-                {formatBytes(a.freed_bytes)}
-              </span>
-            ))}
+            <span>
+              {t("tools.clSource_plan")} · {formatBytes(ledger.plan_bytes)}
+            </span>
+            <span>
+              {t("tools.clSource_manual")} · {formatBytes(ledger.manual_bytes)}
+            </span>
           </div>
         ) : null}
       </div>

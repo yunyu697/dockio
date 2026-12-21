@@ -1601,3 +1601,51 @@ export interface CleanupStats {
 export function cleanupPlanStats(days = 7): Promise<CleanupStats> {
   return invoke<CleanupStats>("cleanup_plan_stats", { days });
 }
+
+/** 一条清理流水：计划到点跑的、工具页手动点的，都记在这本账上。 */
+export interface CleanupLogEntry {
+  at: number;
+  /** `manual` 手动 / `plan` 计划。 */
+  source: string;
+  plan_id: string;
+  plan_name: string;
+  /** `temp_files` / `recycle_bin` / `thumbnail_cache` / `wsl_compact`。 */
+  key: string;
+  bytes: number;
+  ok: boolean;
+  skipped: boolean;
+  dry_run: boolean;
+  note: string;
+}
+
+/** 台账汇总：只算真实删除，试运行与跳过单列。 */
+export interface CleanupLogSummary {
+  days: number;
+  bytes: number;
+  entries: number;
+  dry: number;
+  skipped: number;
+  failed: number;
+  plan_bytes: number;
+  manual_bytes: number;
+  plan_entries: number;
+  manual_entries: number;
+}
+
+/** 台账流水，按时间倒序；`source`/`key` 传 undefined 表示不筛。 */
+export function cleanupLogList(
+  days = 30,
+  source?: string,
+  key?: string,
+): Promise<CleanupLogEntry[]> {
+  return invoke<CleanupLogEntry[]>("cleanup_log_list", { days, source, key });
+}
+
+export function cleanupLogSummary(days = 30): Promise<CleanupLogSummary> {
+  return invoke<CleanupLogSummary>("cleanup_log_summary", { days });
+}
+
+/** 导出 CSV，返回写入路径；用户取消返回 null。 */
+export function cleanupLogExport(days = 30): Promise<string | null> {
+  return invoke<string | null>("cleanup_log_export", { days });
+}

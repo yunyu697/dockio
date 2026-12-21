@@ -28,6 +28,7 @@ import { DiskUsageView } from "@/components/DiskUsageView";
 import { UninstallView } from "@/components/UninstallView";
 import { WslView } from "@/components/WslView";
 import { CleanupPlanView } from "@/components/CleanupPlanView";
+import { CleanupLogView } from "@/components/CleanupLogView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import { VirtualRows } from "@/components/VirtualRows";
@@ -5417,6 +5418,10 @@ export function Tools() {
 
   if (view === "cleanupPlan") {
     return <CleanupPlanView onBack={() => setView("grid")} />;
+  }
+
+  if (view === "cleanupLog") {
+    return <CleanupLogView onBack={() => setView("grid")} />;
   }
 
   return (

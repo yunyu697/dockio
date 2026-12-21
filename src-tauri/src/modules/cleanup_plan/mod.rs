@@ -867,14 +867,16 @@ pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, S
     if !dry_run {
         plan.last_key = minute_key(&now);
     }
-    let notify_plan_ref = plan.clone();
+    let notified = plan.clone();
     file.history.push(run.clone());
     if file.history.len() > HISTORY_CAP {
         let drop = file.history.len() - HISTORY_CAP;
         file.history.drain(0..drop);
     }
     save_file(app, &file)?;
-    notify_plan(app, &notify_plan_ref, &run);
+    // 台账把手动执行也算进总账：成效卡上的回收量不能只算计划。
+    crate::modules::cleanup_log::record_run(app, "manual", &notified.id, &notified.name, &run);
+    notify_plan(app, &notified, &run);
     Ok(run)
 }
 
@@ -903,6 +905,7 @@ pub fn tick(app: &AppHandle) -> usize {
         }
         let _ = save_file(app, &file);
         for (plan, run) in notices {
+            crate::modules::cleanup_log::record_run(app, "plan", &plan.id, &plan.name, &run);
             notify_plan(app, &plan, &run);
         }
     }

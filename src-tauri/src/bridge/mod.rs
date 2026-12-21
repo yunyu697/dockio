@@ -6,6 +6,7 @@ use crate::core::settings;
 use crate::modules::recycle_bin::{self, RecycleBinInfo};
 use crate::modules::program_residue::{self, ResidueErase, ResidueScan};
 use crate::modules::cleanup_plan;
+use crate::modules::cleanup_log;
 use crate::modules::firewall;
 use crate::modules::service::{self, ServiceInfo};
 use crate::modules::search_index::{self, RebuildMode, SearchIndexInfo};
@@ -96,13 +97,21 @@ pub async fn query_recycle_bin(force: Option<bool>) -> Result<RecycleBinInfo, St
 
 /// F-01: Empty the Recycle Bin silently.
 #[tauri::command]
-pub async fn empty_recycle_bin() -> Result<EmptyBinResult, String> {
-    run_blocking(|| {
-        let before = recycle_bin::empty().map_err(|e| e.to_string())?;
-        Ok(EmptyBinResult {
-            freed_bytes: before.size_bytes,
-            item_count: before.item_count,
-        })
+pub async fn empty_recycle_bin(app: AppHandle) -> Result<EmptyBinResult, String> {
+    run_blocking(move || match recycle_bin::empty() {
+        Ok(before) => {
+            let note = format!("清空 {} 项", before.item_count);
+            crate::modules::cleanup_log::record_one(&app, "recycle_bin", before.size_bytes, true, &note);
+            Ok(EmptyBinResult {
+                freed_bytes: before.size_bytes,
+                item_count: before.item_count,
+            })
+        }
+        Err(err) => {
+            // 失败也留一条：界面只弹一句话，事后想知道「哪次没清掉、为什么」得有出处。
+            crate::modules::cleanup_log::record_one(&app, "recycle_bin", 0, false, &err.to_string());
+            Err(err.to_string())
+        }
     })
     .await
 }
@@ -130,8 +139,18 @@ pub async fn query_thumbnail_cache() -> Result<ThumbnailCacheInfo, String> {
 
 /// F-03: Delete unlocked thumbnail / icon cache databases.
 #[tauri::command]
-pub async fn cleanup_thumbnail_cache() -> Result<CleanupResult, String> {
-    run_blocking(|| thumbnail_cache::cleanup().map_err(|e| e.to_string())).await
+pub async fn cleanup_thumbnail_cache(app: AppHandle) -> Result<CleanupResult, String> {
+    run_blocking(move || {
+        let result = thumbnail_cache::cleanup().map_err(|e| e.to_string())?;
+        let note = format!(
+            "清理 {} 个缓存库，{} 个占用中",
+            result.removed_count,
+            result.locked_names.len()
+        );
+        crate::modules::cleanup_log::record_one(&app, "thumbnail_cache", result.freed_bytes, true, &note);
+        Ok(result)
+    })
+    .await
 }
 
 /// Read persisted settings and automation rules. Light store read; stays sync.
@@ -712,8 +731,17 @@ fn main_window_on_screen(app: &tauri::AppHandle) -> bool {
 /// F-05: Safely clear eligible temp files (skipping in-use, locked and recent
 /// entries), then refresh the cached snapshot.
 #[tauri::command]
-pub async fn cleanup_temp_files() -> Result<TempCleanupResult, String> {
-    run_blocking(|| Ok(temp_files::cleanup())).await
+pub async fn cleanup_temp_files(app: AppHandle) -> Result<TempCleanupResult, String> {
+    run_blocking(move || {
+        let result = temp_files::cleanup();
+        let note = format!(
+            "删除 {} 个，占用中 {} 个，太新跳过 {} 个",
+            result.removed_count, result.locked_count, result.skipped_age
+        );
+        crate::modules::cleanup_log::record_one(&app, "temp_files", result.freed_bytes, true, &note);
+        Ok(result)
+    })
+    .await
 }
 
 // ---------------------------------------------------------------- WSL
@@ -756,8 +784,19 @@ pub async fn wsl_export(app: AppHandle, name: String) -> Result<Option<wsl::WslE
 
 /// 压缩 vhdx（需管理员；会先 `wsl --shutdown`）。
 #[tauri::command]
-pub async fn wsl_compact(name: String) -> Result<wsl::WslCompact, String> {
-    run_blocking(move || wsl::compact(&name)).await
+pub async fn wsl_compact(app: AppHandle, name: String) -> Result<wsl::WslCompact, String> {
+    run_blocking(move || match wsl::compact(&name) {
+        Ok(result) => {
+            let note = format!("压缩 {name}：{} → {}", result.before_bytes, result.after_bytes);
+            crate::modules::cleanup_log::record_one(&app, "wsl_compact", result.freed_bytes, true, &note);
+            Ok(result)
+        }
+        Err(err) => {
+            crate::modules::cleanup_log::record_one(&app, "wsl_compact", 0, false, &err.to_string());
+            Err(err)
+        }
+    })
+    .await
 }
 
 /// 稀疏模式开关（WSL 2.0+）。返回刷新后的那一行。
@@ -849,4 +888,52 @@ pub async fn cleanup_plan_run(
     dry_run: bool,
 ) -> Result<cleanup_plan::CleanupRun, String> {
     run_blocking(move || cleanup_plan::run_now(&app, &id, dry_run)).await
+}
+// ---------------------------------------------------------------- 清理台账
+
+/// 台账流水。`days` 默认 30；`source`/`key` 传 `None` 或 `all` 表示不筛。
+#[tauri::command]
+pub fn cleanup_log_list(
+    app: AppHandle,
+    days: Option<u32>,
+    source: Option<String>,
+    key: Option<String>,
+) -> Vec<cleanup_log::LogEntry> {
+    cleanup_log::list(&app, days.unwrap_or(30), source.as_deref(), key.as_deref())
+}
+
+#[tauri::command]
+pub fn cleanup_log_summary(app: AppHandle, days: Option<u32>) -> cleanup_log::LogSummary {
+    cleanup_log::summary(&app, days.unwrap_or(30))
+}
+
+/// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
+#[tauri::command]
+pub async fn cleanup_log_export(app: AppHandle, days: Option<u32>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let dialog_app = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app.dialog()
+            .file()
+            .set_title("导出清理台账")
+            .set_file_name("dockio-cleanup-log.csv")
+            .add_filter("CSV", &["csv"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|err| format!("save dialog failed: {err}"))?;
+
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let mut path = picked.as_path().map(|p| p.to_path_buf()).ok_or("无效路径")?;
+    if path.extension().is_none() {
+        path.set_extension("csv");
+    }
+    let target = path.display().to_string();
+    run_blocking(move || {
+        cleanup_log::export_csv(&app, days.unwrap_or(30), &target).map(|written| Some(written))
+    })
+    .await
 }
