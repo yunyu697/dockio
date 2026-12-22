@@ -149,6 +149,29 @@ pub fn resolve_folder(path: &str) -> String {
     }
 }
 
+/// 还开着、且盯着这处目录的规则 id。
+///
+/// 一处目录本该只有一处调度：规则和清理计划都盯同一处时，谁先到点谁备批，另一处
+/// 会被 `folder_waiting` 挡下来——用户看到的是「这条规则一次都没跑」，而不是
+/// 「两个东西抢一个目录」。归口时用它挑出要停的规则。
+pub fn rules_watching_folder(rules: &[RuleConfig], path: &str) -> Vec<String> {
+    let want = resolve_folder(path);
+    if want.is_empty() {
+        return Vec::new();
+    }
+    rules
+        .iter()
+        .filter(|r| r.target == "folder" && r.enabled)
+        .filter(|r| {
+            r.path
+                .as_deref()
+                .map(|p| resolve_folder(p) == want)
+                .unwrap_or(false)
+        })
+        .map(|r| r.id.clone())
+        .collect()
+}
+
 /// 规则表的写入前校验。目前只管一件事：**两条目录规则不许盯同一个目录**。
 ///
 /// 放在后端而不是只放前端：规则也能被 JSON 直接改，守卫不能只活在界面上。
@@ -261,6 +284,31 @@ mod tests {
             "短名与长名必须是同一个键"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rules_watching_a_folder_ignores_disabled_and_other_paths() {
+        let mut off = folder_rule("off", "C:\\Apps");
+        off.enabled = false;
+        let rules = vec![
+            folder_rule("on", "C:\\Apps"),
+            off,
+            folder_rule("other", "C:\\Games"),
+            // 非目录规则（回收站、缩略图）即便是启用状态也不该被归口挑中。
+            RuleConfig {
+                target: "recycle_bin".into(),
+                ..folder_rule("bin", "C:\\Apps")
+            },
+        ];
+        assert_eq!(
+            rules_watching_folder(&rules, "c:/apps/"),
+            vec!["on".to_string()],
+            "只有启用中、盯着同一处的目录规则才算"
+        );
+        assert!(
+            rules_watching_folder(&rules, "   ").is_empty(),
+            "空路径不挑任何规则"
+        );
     }
 
     #[test]

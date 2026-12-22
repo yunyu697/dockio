@@ -3,6 +3,7 @@ import { FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   cleanupFolderCheckup,
+  cleanupFolderHandoff,
   cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
   cleanupRuleSetEnabled,
@@ -175,6 +176,38 @@ export function CleanupFolderCheckup({
 
   const bad = rows?.filter((row) => row.verdict !== "ok").length ?? 0;
 
+  /**
+   * 归口：把一处目录的配置收到一边。
+   *
+   * 规则和计划同时盯一处时，先到点的那个备了批，另一个被闸门挡下——用户看到的
+   * 是「这条规则一次都没跑」。两个都可能是他要的，所以这里只做二选一，不替他挑。
+   */
+  const handoff = useCallback(
+    async (path: string, keep: "rule" | "plan") => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      setPreview(null);
+      try {
+        const done = await cleanupFolderHandoff(path, keep);
+        setOpenPath(null);
+        // 规则开关和计划都在别的入口写，这里必须回读，否则界面还是旧状态。
+        await Promise.all([load(), refreshSettings()]);
+        setNote(
+          t("tools.frHandoffDone", {
+            rules: done.rules_disabled,
+            plans: done.plans_tuned,
+          }),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
+  );
+
   return (
     <div className="card mb-3">
       <div className="mb-2 flex items-center gap-2">
@@ -229,7 +262,10 @@ export function CleanupFolderCheckup({
                   })}
                 >
                   <span className="min-w-0 flex-1 truncate text-primary">{row.path}</span>
-                  <span className="w-20 shrink-0 truncate text-tertiary">
+                  <span
+                    className={`w-20 shrink-0 truncate ${row.conflict ? "text-warning" : "text-tertiary"}`}
+                    title={row.conflict ? t("tools.frConflictBadge") : undefined}
+                  >
                     {row.sources
                       .map((source) =>
                         SOURCE_LABEL[source] ? t(SOURCE_LABEL[source]) : source,
@@ -282,6 +318,34 @@ export function CleanupFolderCheckup({
                     <div className="text-footnote text-secondary">
                       {t("tools.frTuneTitle", { path: row.path })}
                     </div>
+                    {row.conflict && (
+                      <div className="space-y-1.5 rounded-md bg-inset px-2 py-1.5">
+                        <div className="text-footnote text-warning">
+                          {t("tools.frConflictTitle")}
+                        </div>
+                        <div className="text-caption text-tertiary">
+                          {t("tools.frConflictBody")}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy}
+                            onClick={() => void handoff(row.path, "rule")}
+                            title={t("tools.frKeepRuleHint")}
+                          >
+                            {t("tools.frKeepRule")}
+                          </button>
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy}
+                            onClick={() => void handoff(row.path, "plan")}
+                            title={t("tools.frKeepPlanHint")}
+                          >
+                            {t("tools.frKeepPlan")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {hasPlan && (
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="w-8 shrink-0 text-caption text-tertiary">

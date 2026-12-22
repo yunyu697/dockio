@@ -1074,6 +1074,52 @@ pub fn cleanup_log_folder_checkup(
     rows
 }
 
+/// 「目录归口」的结果：这处目录只留一种配置，另一种被收走。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct FolderHandoff {
+    /// 被停用的规则条数（`keep = "plan"` 时）。
+    pub rules_disabled: usize,
+    /// 被摘掉的计划目标处数（`keep = "rule"` 时）。
+    pub plans_tuned: usize,
+}
+
+/// 把一处目录的配置归到一边：`keep = "plan"` 停掉盯它的目录规则，
+/// `keep = "rule"` 把它从所有清理计划里摘掉。
+///
+/// 为什么要有这个：规则和计划同时盯一处时，先到点的那个备了批，另一个被
+/// `folder_waiting` 挡下，用户看到的是「这条规则从来没跑过」。界面能指出来还不够，
+/// 得有一个动作能当场收掉一边——但两边都可能是用户想要的，所以只做「二选一」，
+/// 不自动替他挑。
+#[tauri::command]
+pub fn cleanup_folder_handoff(
+    app: AppHandle,
+    path: String,
+    keep: String,
+) -> Result<FolderHandoff, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("目录不能为空".into());
+    }
+    let mut out = FolderHandoff::default();
+    match keep.as_str() {
+        // 留规则：把目录从计划里摘掉（沿用 tune 的备份与「摘空即停用」）。
+        "rule" => {
+            out.plans_tuned = cleanup_plan::tune_folder(&app, trimmed, None)?;
+        }
+        // 留计划：把盯这处目录的规则逐条停用；规则本身保留，随时能再打开。
+        "plan" => {
+            let rules = settings::load_settings(&app).rules;
+            for id in crate::core::config::rules_watching_folder(&rules, trimmed) {
+                if settings::set_rule_enabled(&app, &id, false)? {
+                    out.rules_disabled += 1;
+                }
+            }
+        }
+        other => return Err(format!("未知的归口方向：{other}")),
+    }
+    Ok(out)
+}
+
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
 #[tauri::command]
 pub async fn cleanup_log_export(app: AppHandle, days: Option<u32>) -> Result<Option<String>, String> {

@@ -336,6 +336,18 @@ pub struct FolderCheckup {
     /// 命中这处目录的计划目标路径（原样，界面要能显示）。
     #[serde(default)]
     pub plan_paths: Vec<String>,
+    /// 规则和计划**都启用着**盯这处目录：谁先到点谁备批，另一处会被挡下来。
+    /// 由 bridge 按 sources 判定——含 `rule` 说明至少一条启用规则，含 `plan` 同理。
+    #[serde(default)]
+    pub conflict: bool,
+}
+
+/// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
+///
+/// `sources` 里 `rule` 表示至少有一条启用规则盯着这处，`rule-off` 是停用的，
+/// 不构成冲突；计划同理。两处都启用才叫抢。
+pub fn conflict_of(sources: &[String]) -> bool {
+    sources.iter().any(|s| s == "rule") && sources.iter().any(|s| s == "plan")
 }
 
 pub fn verdict_of(runs: usize, bytes: i64, attempts: usize) -> &'static str {
@@ -367,6 +379,7 @@ pub fn folder_checkup_at(
                 path: path.clone(),
                 days,
                 sources: sources.clone(),
+                conflict: conflict_of(sources),
                 ..Default::default()
             };
             let want = crate::core::config::resolve_folder(path);
@@ -1031,6 +1044,26 @@ mod tests {
         assert_eq!(rows[0].runs, 2);
         assert_eq!(rows[0].bytes, 150 * 1024 * 1024);
         assert_eq!(rows[0].sources.len(), 2);
+        assert!(rows[0].conflict, "规则和计划都启用着盯同一处，要判成冲突");
+    }
+
+    #[test]
+    fn a_folder_watched_by_one_side_only_is_not_a_conflict() {
+        // 只有一方启用（另一方是停用状态）就没有抢的问题：不影响谁先跑。
+        assert!(!conflict_of(&["rule".into()]));
+        assert!(!conflict_of(&["plan".into(), "rule-off".into()]));
+        assert!(!conflict_of(&["rule".into(), "plan-off".into()]));
+        assert!(!conflict_of(&[]));
+        assert!(conflict_of(&["rule".into(), "plan".into()]));
+
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds: Vec<(String, Vec<String>)> = vec![
+            ("D:\\Apps".into(), vec!["rule".into()]),
+            ("D:\\Games".into(), vec!["plan".into()]),
+        ];
+        let rows = folder_checkup_at(&[], &seeds, 90, now);
+        assert!(rows.iter().all(|r| !r.conflict), "各自只有一方在管");
     }
 
     #[test]
@@ -1482,9 +1515,10 @@ mod tests {
         );
 
         let rows = folder_checkup_at(&entries, &seeds, 90, now_epoch());
+        let mut conflicts = 0usize;
         for row in &rows {
             println!(
-                "{} | 来源 {:?} | 记录 {}（真删 {} / 跳过 {} / 失败 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {}",
+                "{} | 来源 {:?} | 记录 {}（真删 {} / 跳过 {} / 失败 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {}{}",
                 row.path,
                 row.sources,
                 row.attempts,
@@ -1494,9 +1528,14 @@ mod tests {
                 row.dry,
                 human(row.bytes),
                 if row.last_at > 0 { fmt_at(row.last_at) } else { "—".into() },
-                row.verdict
+                row.verdict,
+                if row.conflict { " | 抢：规则和计划都在盯（只读探针，不写盘）" } else { "" }
             );
+            if row.conflict {
+                conflicts += 1;
+            }
         }
+        println!("判成冲突的目录：{conflicts} 个");
         if rows.is_empty() {
             println!("本机没有任何目录目标：界面上应看到空态「还没有任何目录被配上清理」");
         }

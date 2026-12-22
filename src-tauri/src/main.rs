@@ -212,6 +212,7 @@ fn main() {
             bridge::cleanup_plan_folder_tune,
             bridge::cleanup_plan_folder_preview,
             bridge::cleanup_rule_set_enabled,
+            bridge::cleanup_folder_handoff,
             bridge::cleanup_log_export,
             modules::disk_usage::disk_usage_drives,
             modules::disk_usage::disk_usage_scan,

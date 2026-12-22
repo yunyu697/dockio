@@ -1905,6 +1905,24 @@ export interface CleanupFolderCheckup {
   rule_ids?: string[];
   /** 命中这处目录的计划目标路径（原样）。 */
   plan_paths?: string[];
+  /** 规则和计划都启用着盯这处目录：谁先到点谁备批，另一处会被挡下来。 */
+  conflict?: boolean;
+}
+
+/** 「目录归口」的结果：这处目录只留一种配置，另一种被收走。 */
+export interface FolderHandoff {
+  /** 被停用的规则条数（keep = "plan"）。 */
+  rules_disabled: number;
+  /** 被摘掉的计划目标处数（keep = "rule"）。 */
+  plans_tuned: number;
+}
+
+/** 归口：keep = "rule" 把目录从计划里摘掉，keep = "plan" 停掉盯它的规则。 */
+export function cleanupFolderHandoff(
+  path: string,
+  keep: "rule" | "plan",
+): Promise<FolderHandoff> {
+  return invoke<FolderHandoff>("cleanup_folder_handoff", { path, keep });
 }
 
 /** 目录体检：规则与计划里配过的目录各一行，有问题的排在前面。 */
