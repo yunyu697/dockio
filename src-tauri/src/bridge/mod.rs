@@ -980,6 +980,49 @@ pub fn cleanup_log_folder_rollup(
     cleanup_log::folder_rollup(&app, days.unwrap_or(90))
 }
 
+/// 把同目录的配置合并成一条种子（路径 + 来源），路径按目录键归一。
+fn push_seed(seeds: &mut Vec<(String, Vec<String>)>, path: &str, source: &str) {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = crate::core::config::folder_key(trimmed);
+    for seed in seeds.iter_mut() {
+        if crate::core::config::folder_key(&seed.0) == key {
+            if !seed.1.iter().any(|s| s == source) {
+                seed.1.push(source.to_string());
+            }
+            return;
+        }
+    }
+    seeds.push((trimmed.to_string(), vec![source.to_string()]));
+}
+
+/// 目录体检：凡是规则或计划里配过的目录都过一遍，回答「这个目录到底有没有在干活」。
+#[tauri::command]
+pub fn cleanup_log_folder_checkup(
+    app: AppHandle,
+    days: Option<u32>,
+) -> Vec<cleanup_log::FolderCheckup> {
+    let days = days.unwrap_or(90);
+    let mut seeds: Vec<(String, Vec<String>)> = Vec::new();
+    for rule in settings::load_settings(&app).rules {
+        if rule.target == "folder" {
+            if let Some(path) = rule.path.as_deref() {
+                // 「配了但一直没跑」最常见的原因就是这一处被停用，来源里直接带上，
+                // 免得用户点开每个计划去对状态。
+                push_seed(&mut seeds, path, if rule.enabled { "rule" } else { "rule-off" });
+            }
+        }
+    }
+    for plan in cleanup_plan::list(&app) {
+        for target in &plan.targets {
+            push_seed(&mut seeds, &target.path, if plan.enabled { "plan" } else { "plan-off" });
+        }
+    }
+    cleanup_log::folder_checkup(&app, &seeds, days)
+}
+
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
 #[tauri::command]
 pub async fn cleanup_log_export(app: AppHandle, days: Option<u32>) -> Result<Option<String>, String> {

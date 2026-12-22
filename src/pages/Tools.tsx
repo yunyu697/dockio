@@ -5323,7 +5323,12 @@ export function Tools() {
   }
 
   if (view === "cleanupLog") {
-    return <CleanupLogView onBack={() => setView("grid")} />;
+    return (
+      <CleanupLogView
+        onBack={() => setView("grid")}
+        onGoPlans={() => setView("cleanupPlan")}
+      />
+    );
   }
 
   return (

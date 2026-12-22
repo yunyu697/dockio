@@ -1884,6 +1884,30 @@ export function cleanupFolderRollup(days = 90): Promise<CleanupFolderHistory[]> 
   return invoke<CleanupFolderHistory[]>("cleanup_log_folder_rollup", { days });
 }
 
+/** 体检结论：`ok` 在干活 / `thin` 删得太少 / `silent` 跑了但没删到 / `unused` 配了没跑过。 */
+export type FolderVerdict = "ok" | "thin" | "silent" | "unused";
+
+/** 一个配过的目录的体检结果；有一条记录都没有的目录也会出现。 */
+export interface CleanupFolderCheckup {
+  path: string;
+  days: number;
+  /** `rule` / `plan`，同一个目录可能两处都在配。 */
+  sources: string[];
+  attempts: number;
+  runs: number;
+  bytes: number;
+  skipped: number;
+  failed: number;
+  dry: number;
+  last_at: number;
+  verdict: FolderVerdict;
+}
+
+/** 目录体检：规则与计划里配过的目录各一行，有问题的排在前面。 */
+export function cleanupFolderCheckup(days = 90): Promise<CleanupFolderCheckup[]> {
+  return invoke<CleanupFolderCheckup[]>("cleanup_log_folder_checkup", { days });
+}
+
 /** 导出 CSV，返回写入路径；用户取消返回 null。 */
 export function cleanupLogExport(days = 30): Promise<string | null> {
   return invoke<string | null>("cleanup_log_export", { days });

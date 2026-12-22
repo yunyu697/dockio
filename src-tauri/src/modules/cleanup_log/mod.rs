@@ -304,6 +304,124 @@ pub fn folder_rollup(app: &AppHandle, days: u32) -> Vec<FolderHistory> {
     folder_rollup_at(&list(app, days, None, None), days, now_epoch())
 }
 
+/// 平均一次真删回收不到这么多字节，就算「删了但太少」——目录清理有年龄线，
+/// 一次真删下来通常是以 GB 计的；只有几 MB 说明年龄线对这些目录太松。
+const THIN_AVG_BYTES: i64 = 8 * 1024 * 1024;
+
+/// 一个**配了**的目录到底有没有在干活。比 rollup 多两件事：把「配了但从没跑过」
+/// 与「跑了但一次都没删到东西」也算出来，并且带上配置来源（规则 / 计划）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FolderCheckup {
+    pub path: String,
+    pub days: u32,
+    /// `rule` / `plan`，同一个目录可能两处都在配。
+    pub sources: Vec<String>,
+    /// 窗口内该目录的所有记录数（含试运行、跳过、失败）。
+    pub attempts: usize,
+    pub runs: usize,
+    pub bytes: i64,
+    pub skipped: usize,
+    pub failed: usize,
+    pub dry: usize,
+    pub last_at: i64,
+    /// `ok` / `thin` / `silent` / `unused`。
+    pub verdict: String,
+}
+
+pub fn verdict_of(runs: usize, bytes: i64, attempts: usize) -> &'static str {
+    if attempts == 0 {
+        // 配了，但这段时间里没有任何一条记录——计划没到点、被停用，或规则没响过。
+        "unused"
+    } else if runs == 0 {
+        // 跑了（或一直在试运行 / 被门槛挡 / 失败），但一次都没真删到东西。
+        "silent"
+    } else if bytes / (runs as i64) < THIN_AVG_BYTES {
+        "thin"
+    } else {
+        "ok"
+    }
+}
+
+/// `seeds` 是「配了哪些目录」——由调用方从规则与计划里收集，已按目录键合并。
+pub fn folder_checkup_at(
+    entries: &[LogEntry],
+    seeds: &[(String, Vec<String>)],
+    days: u32,
+    now: i64,
+) -> Vec<FolderCheckup> {
+    let cutoff = now - (days as i64) * 86_400;
+    let mut rows: Vec<FolderCheckup> = seeds
+        .iter()
+        .map(|(path, sources)| {
+            let mut row = FolderCheckup {
+                path: path.clone(),
+                days,
+                sources: sources.clone(),
+                ..Default::default()
+            };
+            let want = crate::core::config::folder_key(path);
+            for entry in entries {
+                let Some(target) = entry.key.strip_prefix("folder:") else {
+                    continue;
+                };
+                if crate::core::config::folder_key(target) != want {
+                    continue;
+                }
+                if entry.at < cutoff || entry.at > now {
+                    continue;
+                }
+                row.attempts += 1;
+                if entry.skipped {
+                    row.skipped += 1;
+                    continue;
+                }
+                if entry.dry_run {
+                    row.dry += 1;
+                    continue;
+                }
+                if !entry.ok {
+                    row.failed += 1;
+                    continue;
+                }
+                row.runs += 1;
+                row.bytes += entry.bytes;
+                if entry.at > row.last_at {
+                    row.last_at = entry.at;
+                }
+            }
+            row.verdict = verdict_of(row.runs, row.bytes, row.attempts).to_string();
+            row
+        })
+        .collect();
+    // 有问题的排前面，同档里回收多的靠前：先看该处理的，再看干得好的。
+    let rank = |v: &str| match v {
+        "unused" => 0,
+        "silent" => 1,
+        "thin" => 2,
+        _ => 3,
+    };
+    rows.sort_by(|a, b| {
+        rank(&a.verdict)
+            .cmp(&rank(&b.verdict))
+            .then(b.bytes.cmp(&a.bytes))
+            .then(a.path.cmp(&b.path))
+    });
+    rows
+}
+
+pub fn folder_checkup(
+    app: &AppHandle,
+    seeds: &[(String, Vec<String>)],
+    days: u32,
+) -> Vec<FolderCheckup> {
+    folder_checkup_at(
+        &list(app, days, None, None),
+        seeds,
+        days,
+        now_epoch(),
+    )
+}
+
 /// 台账页的动作筛选项里，「目录清理」是一类而不是一个值：实际键是
 /// `folder:<路径>`，用户在筛选框里选「目录清理」要选中这一类的全部。
 pub fn key_matches(filter: &str, key: &str) -> bool {
@@ -849,6 +967,63 @@ mod tests {
     }
 
     #[test]
+    fn folder_checkup_separates_never_ran_from_ran_but_deleted_nothing() {
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds: Vec<(String, Vec<String>)> = vec![
+            ("D:\\Idle".into(), vec!["rule".into()]),
+            ("D:\\NeverRan".into(), vec!["plan".into()]),
+            ("D:\\Thin".into(), vec!["plan".into(), "rule".into()]),
+            ("D:\\Big".into(), vec!["plan".into()]),
+        ];
+        let entries = vec![
+            // 配了，一直试运行 / 被门槛挡：跑了，但没真删。
+            LogEntry { dry_run: true, ..entry(now - day, "plan", "folder:D:\\Idle", 0) },
+            LogEntry { skipped: true, ..entry(now - 2 * day, "plan", "folder:D:\\Idle", 0) },
+            // 删到了，但每次只有几百 KB。
+            entry(now - day, "plan", "folder:D:\\Thin", 300 * 1024),
+            entry(now - 2 * day, "plan", "folder:D:\\Thin", 200 * 1024),
+            // 正常干活。
+            entry(now - day, "plan", "folder:D:\\Big", 900 * 1024 * 1024),
+        ];
+        let rows = folder_checkup_at(&entries, &seeds, 90, now);
+        assert_eq!(rows.len(), 4, "配了就要出现在体检表里，哪怕一条记录都没有");
+        assert_eq!(rows[0].path, "D:\\NeverRan");
+        assert_eq!(rows[0].verdict, "unused");
+        assert_eq!(rows[0].attempts, 0);
+        assert_eq!(rows[1].path, "D:\\Idle");
+        assert_eq!(rows[1].verdict, "silent");
+        assert_eq!(rows[1].dry, 1);
+        assert_eq!(rows[1].skipped, 1);
+        assert_eq!(rows[2].path, "D:\\Thin");
+        assert_eq!(rows[2].verdict, "thin");
+        assert_eq!(rows[2].runs, 2);
+        assert_eq!(rows[3].path, "D:\\Big");
+        assert_eq!(rows[3].verdict, "ok");
+        assert_eq!(rows[3].sources, vec!["plan".to_string()]);
+    }
+
+    #[test]
+    fn folder_checkup_merges_path_spellings_and_reports_both_sources() {
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds: Vec<(String, Vec<String>)> = vec![
+            ("D:\\Apps".into(), vec!["plan".into(), "rule".into()]),
+        ];
+        let entries = vec![
+            entry(now - day, "plan", "folder:d:/apps/", 100 * 1024 * 1024),
+            entry(now - 2 * day, "manual", "folder:D:\\Apps", 50 * 1024 * 1024),
+            entry(now - 3 * day, "plan", "folder:D:\\Other", 999 * 1024 * 1024),
+        ];
+        let rows = folder_checkup_at(&entries, &seeds, 90, now);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].attempts, 2, "别的目录不能串进来");
+        assert_eq!(rows[0].runs, 2);
+        assert_eq!(rows[0].bytes, 150 * 1024 * 1024);
+        assert_eq!(rows[0].sources.len(), 2);
+    }
+
+    #[test]
     fn folder_history_sums_only_that_directory_and_only_real_deletions() {
         let entries = vec![
             entry(100, "plan", "folder:D:\\Apps", 1000),
@@ -1208,6 +1383,112 @@ mod tests {
                 human(h.bytes),
                 fmt_at(h.last_at)
             );
+        }
+    }
+
+    /// 拿本机真实的 `settings.json` / `cleanup-plans.json` / `cleanup-log.json` 跑一遍
+    /// 目录体检，只读不改。台账文件不存在是常态（这台机没正式跑过清理），
+    /// 探针要如实报「没有配置」或「没有流水」，不能拿编造的数据冒充有数据。
+    /// `cargo test --offline probe_real_folder_checkup -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn probe_real_folder_checkup() {
+        fn push(seeds: &mut Vec<(String, Vec<String>)>, path: &str, source: &str) {
+            let key = crate::core::config::folder_key(path);
+            for seed in seeds.iter_mut() {
+                if crate::core::config::folder_key(&seed.0) == key {
+                    if !seed.1.iter().any(|s| s == source) {
+                        seed.1.push(source.to_string());
+                    }
+                    return;
+                }
+            }
+            seeds.push((path.to_string(), vec![source.to_string()]));
+        }
+
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            println!("没有 APPDATA，跳过");
+            return;
+        };
+        let dir = std::path::PathBuf::from(appdata).join("com.dockio.desktop");
+        let mut seeds: Vec<(String, Vec<String>)> = Vec::new();
+
+        if let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                let rules = value
+                    .pointer("/settings/rules")
+                    .and_then(|r| r.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for rule in rules {
+                    if rule.get("target").and_then(|t| t.as_str()) != Some("folder") {
+                        continue;
+                    }
+                    let Some(path) = rule.get("path").and_then(|p| p.as_str()) else {
+                        continue;
+                    };
+                    let on = rule.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false);
+                    push(&mut seeds, path, if on { "rule" } else { "rule-off" });
+                }
+            }
+        } else {
+            println!("没有 settings.json：{}", dir.display());
+        }
+
+        if let Ok(text) = std::fs::read_to_string(dir.join("cleanup-plans.json")) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                let plans = value
+                    .get("plans")
+                    .and_then(|p| p.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for plan in plans {
+                    let on = plan.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true);
+                    let targets = plan
+                        .get("targets")
+                        .and_then(|t| t.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    for target in targets {
+                        if let Some(path) = target.get("path").and_then(|p| p.as_str()) {
+                            push(&mut seeds, path, if on { "plan" } else { "plan-off" });
+                        }
+                    }
+                }
+            }
+        } else {
+            println!("没有 cleanup-plans.json（这台机没配过清理计划）");
+        }
+
+        let entries = std::fs::read_to_string(dir.join("cleanup-log.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("log").map(|v| parse(v.clone())))
+            .unwrap_or_default();
+        println!(
+            "配置里的目录目标 {} 个 / 台账条目 {} 条",
+            seeds.len(),
+            entries.len()
+        );
+
+        let rows = folder_checkup_at(&entries, &seeds, 90, now_epoch());
+        for row in &rows {
+            println!(
+                "{} | 来源 {:?} | 记录 {}（真删 {} / 跳过 {} / 失败 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {}",
+                row.path,
+                row.sources,
+                row.attempts,
+                row.runs,
+                row.skipped,
+                row.failed,
+                row.dry,
+                human(row.bytes),
+                if row.last_at > 0 { fmt_at(row.last_at) } else { "—".into() },
+                row.verdict
+            );
+        }
+        if rows.is_empty() {
+            println!("本机没有任何目录目标：界面上应看到空态「还没有任何目录被配上清理」");
         }
     }
 

@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { CleanupTrend } from "@/components/CleanupTrend";
 import { CleanupAdvice } from "@/components/CleanupAdvice";
-import { CleanupFolderRollup } from "@/components/CleanupFolderRollup";
+import { CleanupFolderCheckup } from "@/components/CleanupFolderCheckup";
 import {
   cleanupLogExport,
   cleanupLogList,
@@ -39,7 +39,14 @@ function stamp(unix: number): string {
  * 计划页只回答「这条计划下次什么时候跑」，成效卡只回答「最近回收了多少」；
  * 真出事要复盘「哪一天、哪个动作、清掉了哪些、为什么失败」，只能翻这本账。
  */
-export function CleanupLogView({ onBack }: { onBack: () => void }) {
+export function CleanupLogView({
+  onBack,
+  onGoPlans,
+}: {
+  onBack: () => void;
+  /** 体检发现问题时的出口：跳到清理计划页去改计划。 */
+  onGoPlans?: () => void;
+}) {
   const { t } = useTranslation();
   const [days, setDays] = useState<number>(30);
   const [source, setSource] = useState<SourceFilter>("all");
@@ -180,10 +187,11 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
       )}
 
       <CleanupTrend refreshKey={tick} />
-      <CleanupFolderRollup
+      <CleanupFolderCheckup
         days={days}
         refreshKey={tick}
         onDrill={(path) => setAction(`folder:${path}`)}
+        onGoPlans={onGoPlans}
       />
       <CleanupAdvice refreshKey={tick} />
 
