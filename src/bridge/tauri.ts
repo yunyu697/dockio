@@ -1948,6 +1948,10 @@ export interface CleanupTargetCheckup {
   enabled: number;
   /** 后台会不会真的动手；false = 只提醒。 */
   auto_exec: boolean;
+  /** 这个目标**有没有**自动动作可用，与规则怎么配无关（临时文件、搜索索引没有）。 */
+  supports_auto: boolean;
+  /** 能不能手动清一次（有对应命令）。搜索索引要重建，没有。 */
+  can_run_now: boolean;
   attempts: number;
   runs: number;
   bytes: number;
@@ -1957,10 +1961,36 @@ export interface CleanupTargetCheckup {
   last_at: number;
   verdict: TargetVerdict;
   rule_ids?: string[];
+  /**
+   * 这一行该给哪些处置按钮，按该点的顺序。判断在后端做，界面只负责翻译与派发：
+   * `enable` 全部启用 / `auto` 改成自动执行 / `run_now` 现在清一次 / `go_log` 看流水。
+   */
+  actions: TargetAction[];
 }
+
+export type TargetAction = "enable" | "auto" | "run_now" | "go_log";
 
 export function cleanupTargetCheckup(days = 90): Promise<CleanupTargetCheckup[]> {
   return invoke<CleanupTargetCheckup[]>("cleanup_target_checkup", { days });
+}
+
+/**
+ * 把一个固定目标下所有停用的规则一次打开，返回真变了的条数。
+ * 体检表里一个目标往往是一组规则，让用户去规则页一条条点没必要。
+ */
+export function cleanupTargetEnable(target: string): Promise<number> {
+  return invoke<number>("cleanup_target_enable", { target });
+}
+
+/**
+ * 改一个固定目标下所有规则的动作（`auto_execute` / `notify_only`）。
+ * 目标本身没有后台动作时后端会拒——存成自动执行只会留一条永远不动的配置。
+ */
+export function cleanupTargetActionSet(
+  target: string,
+  action: "auto_execute" | "notify_only",
+): Promise<number> {
+  return invoke<number>("cleanup_target_action_set", { target, action });
 }
 
 /**

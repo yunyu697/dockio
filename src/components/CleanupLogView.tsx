@@ -195,6 +195,7 @@ export function CleanupLogView({
         days={days}
         refreshKey={tick}
         onDrill={(path) => setAction(`folder:${path}`)}
+        onDrillTarget={(target) => setAction(target)}
         onGoPlans={onGoPlans}
         onGoRule={onGoRule}
       />

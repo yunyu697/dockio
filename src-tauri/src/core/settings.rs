@@ -116,6 +116,73 @@ pub fn save_settings(app: &AppHandle, mut settings: AppSettings) -> Result<(), S
     write_settings(app, &settings)
 }
 
+/// 打开或关闭**一个目标下**的所有规则。返回真的变了的条数。
+///
+/// 体检表里「配了没跑」最常见的原因就是这一组规则全被停着，而它们往往不止一条。
+/// 一条条点太慢，也没必要：同一个目标的多条规则对用户是一个决定。只动开关，
+/// 动作与阈值原样保留——阈值还没被这轮体检验证过，不能顺手改。
+pub fn apply_target_enabled(rules: &mut [RuleConfig], target: &str, enabled: bool) -> usize {
+    let mut changed = 0;
+    for rule in rules.iter_mut().filter(|r| r.target == target) {
+        if rule.enabled != enabled {
+            rule.enabled = enabled;
+            changed += 1;
+        }
+    }
+    changed
+}
+
+pub fn set_target_rules_enabled(
+    app: &AppHandle,
+    target: &str,
+    enabled: bool,
+) -> Result<usize, String> {
+    let mut settings = load_settings(app);
+    let changed = apply_target_enabled(&mut settings.rules, target, enabled);
+    if changed > 0 {
+        write_settings(app, &settings)?;
+    }
+    Ok(changed)
+}
+
+/// 改一个目标下所有规则的动作。
+///
+/// 两条守卫是必要的：动作只认这两个值；目标本身没有后台动作时，「自动执行」直接拒。
+/// 存下去的话它会变成一条**永远不会动**的配置，界面却显示「已自动执行」——
+/// 正是 Alpha9 花一整轮修掉的那种假象，不能从写入口再放回来。
+pub fn apply_target_action(
+    rules: &mut [RuleConfig],
+    target: &str,
+    action: &str,
+) -> Result<usize, String> {
+    match action {
+        "auto_execute" | "notify_only" => {}
+        other => return Err(format!("未知的动作：{other}")),
+    }
+    if action == "auto_execute" && !crate::core::scheduler::supports_auto(target) {
+        return Err(format!(
+            "{target} 在后台没有自动动作，改成自动执行也不会清——这类目标只能提醒或手动清"
+        ));
+    }
+    let mut changed = 0;
+    for rule in rules.iter_mut().filter(|r| r.target == target) {
+        if rule.action != action {
+            rule.action = action.to_string();
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+pub fn set_target_action(app: &AppHandle, target: &str, action: &str) -> Result<usize, String> {
+    let mut settings = load_settings(app);
+    let changed = apply_target_action(&mut settings.rules, target, action)?;
+    if changed > 0 {
+        write_settings(app, &settings)?;
+    }
+    Ok(changed)
+}
+
 /// 只改一条规则的开关。返回 `Some(是否真的改了)`，规则不存在时返回 `None`。
 ///
 /// 体检页要给「规则·停用」的目录一个就地打开的出口，但开的时候不能顺手改别的：
@@ -227,6 +294,56 @@ mod tests {
         // 找不到就是找不到，不能静默成功。
         assert_eq!(apply_rule_enabled(&mut rules, "rule-nope", true), None);
         assert_eq!(rules.len(), AppSettings::default().rules.len());
+    }
+
+    #[test]
+    fn target_actions_touch_only_that_target_and_refuse_what_cannot_run() {
+        let mut rules = AppSettings::default().rules.clone();
+        // 给回收站配两条：一条开着、一条停着，验证是「整组」而不是「第一条」。
+        let mut extra = rules
+            .iter()
+            .find(|r| r.target == "recycle_bin")
+            .cloned()
+            .expect("默认规则里应该有回收站");
+        extra.id = "rule-bin-2".into();
+        rules.push(extra);
+        let index_before = rules
+            .iter()
+            .find(|r| r.target == "search_index")
+            .cloned()
+            .expect("默认规则里应该有搜索索引");
+
+        assert_eq!(apply_target_enabled(&mut rules, "recycle_bin", true), 2);
+        for rule in rules.iter().filter(|r| r.target == "recycle_bin") {
+            assert!(rule.enabled, "{} 应该被打开", rule.id);
+            // 只动开关：动作仍是原来那个。
+            assert_eq!(rule.action, "notify_only");
+        }
+        // 搜索索引那条不受牵连。
+        let index_after = rules
+            .iter()
+            .find(|r| r.target == "search_index")
+            .cloned()
+            .expect("搜索索引规则不该消失");
+        assert_eq!(index_after.enabled, index_before.enabled);
+        assert_eq!(index_after.action, index_before.action);
+
+        // 回收站支持后台动手：允许改自动。
+        assert_eq!(
+            apply_target_action(&mut rules, "recycle_bin", "auto_execute"),
+            Ok(2)
+        );
+        // 搜索索引没有后台动作：改自动必须被拒，而不是存一条永远不动的配置。
+        assert!(apply_target_action(&mut rules, "search_index", "auto_execute").is_err());
+        // 没有规则盯着这个目标：改不出来，也不能报成功。
+        assert_eq!(apply_target_action(&mut rules, "temp_files", "notify_only"), Ok(0));
+        // 未知动作一律拒。
+        assert!(apply_target_action(&mut rules, "recycle_bin", "delete_all").is_err());
+        // 改回只提醒是允许的（随时能反悔）。
+        assert_eq!(
+            apply_target_action(&mut rules, "recycle_bin", "notify_only"),
+            Ok(2)
+        );
     }
 
     #[test]

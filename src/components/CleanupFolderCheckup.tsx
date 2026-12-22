@@ -7,7 +7,10 @@ import {
   cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
   cleanupRuleSetEnabled,
+  cleanupTargetActionSet,
   cleanupTargetCheckup,
+  cleanupTargetEnable,
+  cleanupTempFiles,
   formatBytes,
   type CleanupFolderCheckup as CheckupRow,
   type CleanupTargetCheckup as TargetRow,
@@ -77,12 +80,15 @@ export function CleanupFolderCheckup({
   days,
   refreshKey,
   onDrill,
+  onDrillTarget,
   onGoPlans,
   onGoRule,
 }: {
   days: number;
   refreshKey: number;
   onDrill: (path: string) => void;
+  /** 「看流水」的出口：按固定目标筛选下面的台账表（键就是目标名本身）。 */
+  onDrillTarget?: (target: string) => void;
   /** 有问题时的出口：去清理计划页改计划。 */
   onGoPlans?: () => void;
   /** 规则侧的出口：带着规则 id 跳到规则页，那边定位到具体那条规则。 */
@@ -97,6 +103,8 @@ export function CleanupFolderCheckup({
   const [failure, setFailure] = useState<string | null>(null);
   // 展开中的处置区（同一时间只开一行，避免多行按钮堆在一起）。
   const [openPath, setOpenPath] = useState<string | null>(null);
+  /** 固定目标展开中的处置区，与目录行各自独立（键是目标名，不会撞路径）。 */
+  const [openTarget, setOpenTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   /** 试跑结果：点年龄线先看能收到什么，确认之后才真改。 */
@@ -195,6 +203,85 @@ export function CleanupFolderCheckup({
       }
     },
     [load, refreshSettings, t],
+  );
+
+  /**
+   * 固定目标：把这个目标下的规则整组打开。
+   *
+   * 一个目标往往挂着不止一条规则，让用户对着「3 条规则 · 0 启用」去规则页一条条点，
+   * 正是这一版要消掉的零碎活。只动开关，阈值与动作原样——阈值还没被验证过。
+   */
+  const enableTarget = useCallback(
+    async (target: string) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const changed = await cleanupTargetEnable(target);
+        await Promise.all([load(), refreshSettings()]);
+        setNote(
+          changed > 0
+            ? t("tools.frTargetEnabled", { count: changed })
+            : t("tools.frTargetAlready"),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
+  );
+
+  /** 固定目标：把动作改成自动执行。目标没有后台动作时后端会拒，这里只显示那句话。 */
+  const setTargetAuto = useCallback(
+    async (target: string) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const changed = await cleanupTargetActionSet(target, "auto_execute");
+        await Promise.all([load(), refreshSettings()]);
+        setNote(
+          changed > 0
+            ? t("tools.frTargetAutoDone", { count: changed })
+            : t("tools.frTargetAlready"),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
+  );
+
+  /**
+   * 固定目标：现在手动清一次。只有「后台根本不会动手、但确实有清理命令」的目标
+   * 会拿到这个按钮（临时文件）。这是真删——所以走红色按钮，跟别的删除动作一致。
+   */
+  const runTargetNow = useCallback(
+    async (target: string) => {
+      if (target !== "temp_files") return;
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const res = await cleanupTempFiles();
+        await load();
+        setNote(
+          t("tools.frTargetRunDone", {
+            count: res.removed_count,
+            size: formatBytes(res.freed_bytes),
+          }),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
   );
 
   // 「待处理」只算真有问题的那几档：固定目标里的「只提醒」是配置方式，
@@ -491,58 +578,139 @@ export function CleanupFolderCheckup({
           })}
           {/* 固定目标：回收站 / 缩略图 / 临时文件 / 搜索索引。
               只提醒的目标也占一行——用户配完以为会自动清，不写出来就永远等不到。 */}
-          {targets.map((row) => (
-            <div
-              key={`target:${row.target}`}
-              className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
-              title={t(`tools.frHint_${row.verdict}`, {
-                days: row.days,
-                size: formatBytes(row.bytes),
-                avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
-                attempts: row.attempts,
-              })}
-            >
-              <span className="flex min-w-0 flex-1 items-center gap-2">
-                <span className="truncate text-primary">
-                  {t(TARGET_LABEL[row.target] ?? row.target)}
-                </span>
-                <span className="shrink-0 text-caption text-tertiary">
-                  {t("tools.frTargetRules", { rules: row.rules, on: row.enabled })}
-                </span>
-              </span>
-              <span className="w-20 shrink-0 truncate text-tertiary">
-                {t("tools.frSourceRule")}
-              </span>
-              <span className={`w-20 shrink-0 text-footnote ${VERDICT_COLOR[row.verdict]}`}>
-                {t(`tools.frVerdict_${row.verdict}`)}
-              </span>
-              <span className="w-12 shrink-0 text-right font-mono text-secondary">
-                {row.runs}
-                {row.attempts > row.runs && (
-                  <span className="text-tertiary">/{row.attempts}</span>
+          {targets.map((row) => {
+            // 后端算好的处置按钮；空数组说明这一行配置没问题，没什么可点的。
+            const actions = row.actions ?? [];
+            const open = openTarget === row.target;
+            return (
+              <Fragment key={`target:${row.target}`}>
+                <div
+                  className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
+                  title={t(`tools.frHint_${row.verdict}`, {
+                    days: row.days,
+                    size: formatBytes(row.bytes),
+                    avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
+                    attempts: row.attempts,
+                  })}
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <span className="truncate text-primary">
+                      {t(TARGET_LABEL[row.target] ?? row.target)}
+                    </span>
+                    <span className="shrink-0 text-caption text-tertiary">
+                      {t("tools.frTargetRules", { rules: row.rules, on: row.enabled })}
+                    </span>
+                  </span>
+                  <span className="w-20 shrink-0 truncate text-tertiary">
+                    {t("tools.frSourceRule")}
+                  </span>
+                  <span className={`w-20 shrink-0 text-footnote ${VERDICT_COLOR[row.verdict]}`}>
+                    {t(`tools.frVerdict_${row.verdict}`)}
+                  </span>
+                  <span className="w-12 shrink-0 text-right font-mono text-secondary">
+                    {row.runs}
+                    {row.attempts > row.runs && (
+                      <span className="text-tertiary">/{row.attempts}</span>
+                    )}
+                  </span>
+                  <span className="w-20 shrink-0 text-right font-mono text-primary">
+                    {formatBytes(row.bytes)}
+                  </span>
+                  <span className="w-20 shrink-0 text-right font-mono text-tertiary">
+                    {row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "—"}
+                  </span>
+                  <span className="w-24 shrink-0 text-right font-mono text-secondary">
+                    {stampDate(row.last_at)}
+                  </span>
+                  <span className="flex w-28 shrink-0 items-center justify-end gap-1">
+                    {actions.length > 0 && (
+                      <button
+                        className={`btn-ghost btn-sm ${open ? "text-accent" : ""}`}
+                        onClick={() => {
+                          setNote(null);
+                          setOpenTarget(open ? null : row.target);
+                        }}
+                        title={t("tools.frTargetFixHint")}
+                      >
+                        {t("tools.frFix")}
+                      </button>
+                    )}
+                    {onGoRule && row.rule_ids && row.rule_ids.length > 0 && (
+                      <button
+                        className="btn-ghost btn-sm"
+                        onClick={() => onGoRule(row.rule_ids?.[0] ?? "")}
+                      >
+                        {t("tools.frGoRule")}
+                      </button>
+                    )}
+                  </span>
+                </div>
+                {open && (
+                  <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
+                    <div className="text-footnote text-secondary">
+                      {t("tools.frTargetFixTitle", {
+                        target: t(TARGET_LABEL[row.target] ?? row.target),
+                      })}
+                    </div>
+                    <div className="text-caption text-tertiary">
+                      {t(`tools.frHint_${row.verdict}`, {
+                        days: row.days,
+                        size: formatBytes(row.bytes),
+                        avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
+                        attempts: row.attempts,
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {actions.includes("enable") && (
+                        <button
+                          className="btn btn-accent btn-sm"
+                          disabled={busy}
+                          onClick={() => void enableTarget(row.target)}
+                        >
+                          {t("tools.frTargetEnable", { count: row.rules })}
+                        </button>
+                      )}
+                      {actions.includes("auto") && (
+                        <button
+                          className="btn btn-accent btn-sm"
+                          disabled={busy}
+                          onClick={() => void setTargetAuto(row.target)}
+                        >
+                          {t("tools.frTargetAuto", { count: row.rules })}
+                        </button>
+                      )}
+                      {actions.includes("run_now") && (
+                        <button
+                          className="btn btn-danger btn-sm"
+                          disabled={busy}
+                          onClick={() => void runTargetNow(row.target)}
+                          title={t("tools.frTargetRunHint")}
+                        >
+                          {t("tools.frTargetRun")}
+                        </button>
+                      )}
+                      {actions.includes("go_log") && onDrillTarget && (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onDrillTarget(row.target)}
+                        >
+                          {t("tools.frDrill")}
+                        </button>
+                      )}
+                      {onGoRule && row.rule_ids && row.rule_ids.length > 0 && (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => onGoRule(row.rule_ids?.[0] ?? "")}
+                        >
+                          {t("tools.frGoRule")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 )}
-              </span>
-              <span className="w-20 shrink-0 text-right font-mono text-primary">
-                {formatBytes(row.bytes)}
-              </span>
-              <span className="w-20 shrink-0 text-right font-mono text-tertiary">
-                {row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "—"}
-              </span>
-              <span className="w-24 shrink-0 text-right font-mono text-secondary">
-                {stampDate(row.last_at)}
-              </span>
-              <span className="flex w-28 shrink-0 items-center justify-end gap-1">
-                {onGoRule && row.rule_ids && row.rule_ids.length > 0 && (
-                  <button
-                    className="btn-ghost btn-sm"
-                    onClick={() => onGoRule(row.rule_ids?.[0] ?? "")}
-                  >
-                    {t("tools.frGoRule")}
-                  </button>
-                )}
-              </span>
-            </div>
-          ))}
+              </Fragment>
+            );
+          })}
           {note && <div className="mt-2 text-footnote text-success">{note}</div>}
           {bad > 0 && onGoPlans && (
             <div className="mt-2 flex items-center gap-2 border-t border-border px-2 pt-2">

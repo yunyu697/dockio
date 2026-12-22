@@ -476,6 +476,11 @@ pub struct TargetCheckup {
     pub enabled: usize,
     /// 这个目标在后台会不会真的动手；`false` = 只提醒。
     pub auto_exec: bool,
+    /// 这个目标**有没有**自动动作可用，与具体规则怎么配无关。临时文件与搜索索引
+    /// 天生没有，「改成自动执行」对它们是空按钮，界面不能给。
+    pub supports_auto: bool,
+    /// 这个目标能不能手动清一次（有对应命令）。搜索索引要重建，没有。
+    pub can_run_now: bool,
     pub attempts: usize,
     pub runs: usize,
     pub bytes: i64,
@@ -487,6 +492,9 @@ pub struct TargetCheckup {
     pub verdict: String,
     #[serde(default)]
     pub rule_ids: Vec<String>,
+    /// 这一行该给哪些处置按钮，按该点的顺序。由后端判断、界面只负责翻译与派发：
+    /// 「什么情况该做什么」是判断，不是排版。
+    pub actions: Vec<String>,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -496,7 +504,50 @@ pub struct TargetSeed {
     pub rules: usize,
     pub enabled: usize,
     pub auto_exec: bool,
+    pub supports_auto: bool,
+    pub can_run_now: bool,
     pub rule_ids: Vec<String>,
+}
+
+/// 有没有「现在手动清一次」这条命令。回收站 / 缩略图 / 临时文件都有；
+/// 搜索索引要重建而不是删，没有可点的清，别给它假按钮。
+pub fn can_run_now(target: &str) -> bool {
+    matches!(target, "recycle_bin" | "thumbnail_cache" | "temp_files")
+}
+
+/// 固定目标这行该给的处置按钮，只给**能真正解决问题**的那一个：
+///
+/// 1. **一条都没启用 → 只给「启用」**。这时候给「改自动」是白改：规则关着，
+///    改完照样不跑，用户还以为修好了。（Alpha9 反向犯过一次：先看动作，把「停用」
+///    谎报成「只提醒」，人跑去改动作，压根没开这件事被漏掉。）
+/// 2. **启用着、后台不会自己动手 → 支持自动的给「改成自动执行」；
+///    天生没有后台动作的（临时文件 / 搜索索引）给「现在清一次」**，搜索索引连
+///    手动清都没有，就不给按钮，只留一句说明。
+/// 3. **跑过但没删到 / 删得太少 → 给「看流水」**，别在体检表上瞎猜原因。
+///
+/// 返回空数组也是结论：配置没问题，没有什么可点的。
+pub fn target_actions(
+    verdict: &str,
+    enabled: usize,
+    supports_auto: bool,
+    can_run_now: bool,
+) -> Vec<&'static str> {
+    if enabled == 0 {
+        return vec!["enable"];
+    }
+    match verdict {
+        "notify_only" => {
+            if supports_auto {
+                vec!["auto"]
+            } else if can_run_now {
+                vec!["run_now"]
+            } else {
+                Vec::new()
+            }
+        }
+        "silent" | "thin" => vec!["go_log"],
+        _ => Vec::new(),
+    }
 }
 
 /// 固定目标的判断。比目录多两档，因为固定目标有两个独立的坑，且优先级不同：
@@ -542,6 +593,8 @@ pub fn target_checkup_at(
                 rules: seed.rules,
                 enabled: seed.enabled,
                 auto_exec: seed.auto_exec,
+                supports_auto: seed.supports_auto,
+                can_run_now: seed.can_run_now,
                 rule_ids: seed.rule_ids.clone(),
                 ..Default::default()
             };
@@ -580,6 +633,15 @@ pub fn target_checkup_at(
                 row.attempts,
             )
             .to_string();
+            row.actions = target_actions(
+                &row.verdict,
+                row.enabled,
+                row.supports_auto,
+                row.can_run_now,
+            )
+            .into_iter()
+            .map(str::to_string)
+            .collect();
             row
         })
         .collect();
@@ -1146,6 +1208,8 @@ mod tests {
                 rules: 1,
                 enabled: 1,
                 auto_exec: true,
+                supports_auto: true,
+                can_run_now: true,
                 rule_ids: vec!["r1".into()],
             },
             TargetSeed {
@@ -1153,6 +1217,8 @@ mod tests {
                 rules: 2,
                 enabled: 1,
                 auto_exec: true,
+                supports_auto: true,
+                can_run_now: true,
                 rule_ids: vec![],
             },
         ];
@@ -1180,26 +1246,58 @@ mod tests {
             rules: 1,
             enabled: 1,
             auto_exec: false,
+            supports_auto: false,
+            can_run_now: true,
             rule_ids: vec!["r2".into()],
         }];
         let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000);
         assert_eq!(rows[0].verdict, "notify_only");
+        // 这一档能做的只有手动清一次：改自动对临时文件是空按钮。
+        assert_eq!(rows[0].actions, vec!["run_now".to_string()]);
         // 规则一条都没启用时，先报「配了没跑」——先去启用比去改动作更要紧。
         let off = vec![TargetSeed {
             target: "recycle_bin".into(),
             rules: 1,
             enabled: 0,
             auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
             rule_ids: vec!["r3".into()],
         }];
         assert_eq!(
             target_checkup_at(&[], &off, 30, 1_700_000_000)[0].verdict,
             "unused"
         );
+        // 停用的行只给「启用」：这时候改动作是白改，规则关着改完也不会跑。
+        assert_eq!(
+            target_checkup_at(&[], &off, 30, 1_700_000_000)[0].actions,
+            vec!["enable".to_string()]
+        );
         // 会动手、也启用着，却没有记录，同样算「配了没跑」。
         assert_eq!(verdict_of_target(1, true, 0, 0, 0), "unused");
         // 有记录之后按真实成效判，不再一律 notify_only。
         assert_eq!(verdict_of_target(1, false, 0, 0, 3), "silent");
+    }
+
+    #[test]
+    fn target_actions_only_offer_the_one_that_actually_fixes_it() {
+        // 启用着、支持自动、只提醒：改自动就是那件事。
+        assert_eq!(target_actions("notify_only", 1, true, true), vec!["auto"]);
+        // 停用着：只给启用。这时候「改自动」是假修复——规则关着，改完照样不跑。
+        assert_eq!(target_actions("notify_only", 0, true, true), vec!["enable"]);
+        assert_eq!(target_actions("unused", 0, false, true), vec!["enable"]);
+        // 天生没有后台动作、但有手动命令（临时文件）：给「现在清一次」。
+        assert_eq!(
+            target_actions("notify_only", 1, false, true),
+            vec!["run_now"]
+        );
+        // 连手动都没有（搜索索引）：不给按钮，别放空按钮骗点击。
+        assert!(target_actions("notify_only", 1, false, false).is_empty());
+        // 跑过没删到 / 删得太少：去看流水，别在体检表上猜原因。
+        assert_eq!(target_actions("silent", 1, true, false), vec!["go_log"]);
+        assert_eq!(target_actions("thin", 1, true, false), vec!["go_log"]);
+        // 一切正常：没有什么可点的。
+        assert!(target_actions("ok", 1, true, true).is_empty());
     }
 
     #[test]
@@ -1846,6 +1944,8 @@ mod tests {
                             rules: 1,
                             enabled: usize::from(on),
                             auto_exec: can,
+                            supports_auto: crate::core::scheduler::supports_auto(target),
+                            can_run_now: can_run_now(target),
                             rule_ids: vec![id],
                         }),
                     }
@@ -1865,7 +1965,7 @@ mod tests {
         let rows = target_checkup_at(&entries, &seeds, 90, now_epoch());
         for row in &rows {
             println!(
-                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {}",
+                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {}",
                 row.target,
                 row.rules,
                 row.enabled,
@@ -1877,7 +1977,12 @@ mod tests {
                 row.dry,
                 human(row.bytes),
                 if row.last_at > 0 { fmt_at(row.last_at) } else { "—".into() },
-                row.verdict
+                row.verdict,
+                if row.actions.is_empty() {
+                    "无".to_string()
+                } else {
+                    row.actions.join("+")
+                }
             );
         }
         if rows.is_empty() {

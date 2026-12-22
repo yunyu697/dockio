@@ -1139,6 +1139,8 @@ pub fn cleanup_target_checkup(
             continue;
         }
         let auto_exec = rule.action == "auto_execute" && crate::core::scheduler::supports_auto(&rule.target);
+        // 目标自身的能力，与这条规则怎么配无关：界面要按它决定给不给「改成自动执行」。
+        let supports_auto = crate::core::scheduler::supports_auto(&rule.target);
         match seeds.iter_mut().find(|s| s.target == rule.target) {
             Some(seed) => {
                 seed.rules += 1;
@@ -1155,11 +1157,33 @@ pub fn cleanup_target_checkup(
                 rules: 1,
                 enabled: usize::from(rule.enabled),
                 auto_exec,
+                supports_auto,
+                can_run_now: cleanup_log::can_run_now(&rule.target),
                 rule_ids: vec![rule.id.clone()],
             }),
         }
     }
     cleanup_log::target_checkup(&app, &seeds, days)
+}
+
+/// 体检行「启用」：把这个目标下所有停用的规则一次打开。返回真的变了的条数。
+///
+/// 为什么不复用 `cleanup_rule_set_enabled`：体检表里一个目标是**一组**规则，
+/// 让用户对着四行去规则页一条条点，就是这一整轮想消掉的那种零碎活。
+#[tauri::command]
+pub fn cleanup_target_enable(app: AppHandle, target: String) -> Result<usize, String> {
+    settings::set_target_rules_enabled(&app, &target, true)
+}
+
+/// 体检行「改成自动执行 / 改回只提醒」。目标没有后台动作时后端直接拒——
+/// 存成自动执行只会留一条永远不动的配置，界面还显示「已自动」，比不给按钮更糟。
+#[tauri::command]
+pub fn cleanup_target_action_set(
+    app: AppHandle,
+    target: String,
+    action: String,
+) -> Result<usize, String> {
+    settings::set_target_action(&app, &target, &action)
 }
 
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
