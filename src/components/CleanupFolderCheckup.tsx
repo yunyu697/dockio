@@ -13,6 +13,7 @@ import {
   cleanupTargetEnable,
   cleanupTargetRulesOff,
   cleanupTargetRunNow,
+  cleanupTargetRunPreview,
   cleanupTargetThresholdApply,
   cleanupTargetThresholdRelax,
   cleanupTempFiles,
@@ -24,9 +25,12 @@ import {
   type FolderPreview,
   type FolderVerdict,
   type ReceiptOutcome,
+  type RunNowPreview,
   type SchedulerHealth,
   type TargetVerdict,
-} from "@/bridge/tauri";import { useAppStore } from "@/stores/app.store";
+} from "@/bridge/tauri";
+import { useAppStore } from "@/stores/app.store";
+import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 
 function stampDate(unix: number): string {
   if (unix <= 0) return "—";
@@ -153,6 +157,8 @@ export function CleanupFolderCheckup({
   const [beat, setBeat] = useState<SchedulerHealth | null>(null);
   /** Dockio 自己的登录项到底有没有登记（读的是真实注册状态，不是偏好）。 */
   const [logon, setLogon] = useState<boolean | null>(null);
+  /** 系统占用「现在清一次」的确认：非空就是这一档带谨慎项，得先点头。 */
+  const [junkConfirm, setJunkConfirm] = useState<RunNowPreview | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -378,13 +384,36 @@ export function CleanupFolderCheckup({
    * 回执刚说完「N 天没动手」，再让用户等一个周期去验证同一件事，等于把
    * 「到底行不行」又推后一天。跑完流水就多一条，回执当场结案。
    */
+  /**
+   * 系统占用的「现在清一次」先过一道预览：这一档里有谨慎项（CBS 日志、
+   * Windows.old、预读取）就摆清单让人点头。返回 true 表示已经拦下、等确认。
+   *
+   * 别的目标一个动作对一个目录，删多删少用户心里有数，不拦。
+   */
+  const junkConfirmGate = useCallback(async (target: string): Promise<boolean> => {
+    if (target !== "system_junk") return false;
+    try {
+      const pv = await cleanupTargetRunPreview(target);
+      if (pv && pv.cautious.length > 0) {
+        setJunkConfirm(pv);
+        return true;
+      }
+    } catch (err) {
+      setFailure(String(err));
+      return true;
+    }
+    return false;
+  }, []);
+
   const runReceiptNow = useCallback(
-    async (target: string) => {
+    async (target: string, scope?: string, exclude?: string[]) => {
+      // 带了范围说明用户已经在弹窗里点过头，不再拦第二次。
+      if (scope === undefined && (await junkConfirmGate(target))) return;
       setBusy(true);
       setFailure(null);
       setNote(null);
       try {
-        const res = await cleanupTargetRunNow(target);
+        const res = await cleanupTargetRunNow(target, scope, exclude);
         await load();
         setNote(
           t("tools.frReceiptRan", {
@@ -399,7 +428,7 @@ export function CleanupFolderCheckup({
         setBusy(false);
       }
     },
-    [load, t],
+    [load, t, junkConfirmGate],
   );
 
   /**
@@ -1074,6 +1103,18 @@ export function CleanupFolderCheckup({
             </div>
           )}
         </>
+      )}
+      {junkConfirm && (
+        <JunkRunConfirmDialog
+          preview={junkConfirm}
+          busy={busy}
+          onCancel={() => setJunkConfirm(null)}
+          onConfirm={() => {
+            const pv = junkConfirm;
+            setJunkConfirm(null);
+            void runReceiptNow(pv.target, pv.scope, pv.excluded);
+          }}
+        />
       )}
     </div>
   );

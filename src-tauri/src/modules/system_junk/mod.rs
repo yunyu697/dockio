@@ -514,10 +514,20 @@ impl Grant {
     pub fn is_empty(&self) -> bool {
         self.ids().is_empty()
     }
+
+    /// 这份授权是不是 `wider` 的子集——只许窄、不许宽。
+    ///
+    /// 界面会在动手前把「这一档要删什么」摆给用户看，然后把看过的范围原样带回
+    /// 来执行。带回的参数来自前端，就必须验一遍：不然改个 scope 字符串就能绕过
+    /// 规则里配的范围，把用户没点头的谨慎项一起删掉。
+    pub fn within(&self, wider: &Grant) -> bool {
+        let allowed = wider.ids();
+        self.ids().iter().all(|id| allowed.contains(id))
+    }
 }
 
-// 说明：计划动作与体检「现在清一次」不走清单，直接 `clean_auto_in(elevated, SCOPE_SAFE)`，
-// 所以这里不再留 `auto_ids()` 这种只给测试用的安全档包装（留着就是 dead_code）。
+// 说明：计划动作与体检「现在清一次」都走 `Grant`（范围 + 排除项），这里不再留
+// `auto_ids()` 这类只给测试用的安全档包装（留着就是 dead_code）。
 
 /// 某个范围的估算：`(可回收字节, 拿不准的项数)`。
 ///
@@ -864,11 +874,26 @@ mod tests {
         }
     }
 
+    /// 界面把看过的范围带回执行时，后端只认「不比授权更宽」的份。
+    ///
+    /// 少了这道验，前端改一个 scope 字符串就能把规则里没配的谨慎项一起删掉。
+    #[test]
+    fn bring_back_scope_must_not_widen_the_grant() {
+        let safe = Grant::safe();
+        let wide = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        assert!(safe.within(&safe));
+        assert!(safe.within(&wide), "安全档是宽范围的子集");
+        assert!(!wide.within(&safe), "宽范围不许冒充安全档");
+        let narrowed = Grant::new(Some(SCOPE_SAFE_CAREFUL), Some(&vec!["cbs_logs".to_string()]));
+        assert!(narrowed.within(&wide));
+        assert!(narrowed.within(&narrowed));
+        assert!(!wide.within(&narrowed), "把排除项摘掉就是变宽");
+    }
+
     /// 范围只有两个合法值；拼错、空串、半截名字一律当安全档——宁可少清，
     /// 不能因为一个字段写错就半夜去删系统目录。
     #[test]
-    fn scope_falls_back_to_safe_on_anything_unexpected() {
-        assert_eq!(parse_scope(None), SCOPE_SAFE);
+    fn scope_falls_back_to_safe_on_anything_unexpected() {        assert_eq!(parse_scope(None), SCOPE_SAFE);
         assert_eq!(parse_scope(Some("")), SCOPE_SAFE);
         assert_eq!(parse_scope(Some("  ")), SCOPE_SAFE);
         assert_eq!(parse_scope(Some("careful")), SCOPE_SAFE);
@@ -1053,6 +1078,106 @@ mod tests {
             "可清理合计 {}，只报合计 {}",
             fmt_bytes(scan.cleanable as i64),
             fmt_bytes(scan.report_only as i64)
+        );
+    }
+
+    /// 本机只读探针：体检行「现在清一次」的预览到底是什么。
+    ///
+    /// 读本机 settings，挑出启用的系统占用规则里读数最宽的那份授权（与 bridge 同口径），
+    /// 打印这一档会动哪些项、其中哪些是谨慎项、多少项需管理员。不删任何文件。
+    ///
+    /// `cargo test --offline probe_real_run_preview -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn probe_real_run_preview() {
+        let elevated = crate::bridge::is_elevated();
+        let scan = scan(elevated);
+        let all = items();
+        let mut best: Option<(u64, Grant)> = None;
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let path = std::path::PathBuf::from(appdata)
+                .join("com.dockio.desktop")
+                .join("settings.json");
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    for rule in value
+                        .pointer("/settings/rules")
+                        .and_then(|r| r.as_array())
+                        .cloned()
+                        .unwrap_or_default()
+                    {
+                        let target = rule.get("target").and_then(|t| t.as_str()).unwrap_or("");
+                        let on = rule.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false);
+                        if target != "system_junk" || !on {
+                            continue;
+                        }
+                        let scope = rule.get("junk_scope").and_then(|s| s.as_str());
+                        let excl: Option<Vec<String>> =
+                            rule.get("junk_exclude").and_then(|e| e.as_array()).map(|arr| {
+                                arr.iter()
+                                    .filter_map(|v| v.as_str().map(str::to_string))
+                                    .collect()
+                            });
+                        let grant = Grant::new(scope, excl.as_ref());
+                        let (bytes, _) = grant.estimate(&scan);
+                        if best.as_ref().map(|(seen, _)| bytes > *seen).unwrap_or(true) {
+                            best = Some((bytes, grant));
+                        }
+                    }
+                }
+            }
+        }
+        let (grant, source) = match best {
+            Some((_, grant)) => (grant, "最宽启用规则"),
+            None => (Grant::safe(), "没有启用的规则，退回安全档"),
+        };
+        let ids = grant.ids();
+        let (bytes, unknown) = grant.estimate(&scan);
+        let cautious: Vec<&str> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                all.iter()
+                    .any(|it| it.id == *id && it.risk == RISK_CAREFUL)
+            })
+            .collect();
+        let needs_admin = ids
+            .iter()
+            .filter(|id| all.iter().any(|it| it.id == **id && it.needs_admin))
+            .count();
+        println!("授权来源：{source}，范围 {}", grant.describe());
+        println!(
+            "会动 {} 项，预计 {}，拿不准 {unknown} 项，需管理员 {needs_admin} 项",
+            ids.len(),
+            fmt_bytes(bytes as i64)
+        );
+        println!("清单：{ids:?}");
+        println!("谨慎项：{cautious:?}");
+        println!(
+            "要不要弹确认：{}",
+            if cautious.is_empty() { "不用" } else { "要" }
+        );
+        // 前端会把这个范围原样带回来执行：必须仍落在同一份授权里。
+        let echoed = Grant::new(Some(grant.scope), Some(&grant.excluded));
+        println!("带回执行仍在授权内：{}", echoed.within(&grant));
+
+        // 另一支：规则配成宽范围时，同一台机器会弹出什么。本机没启用的规则，
+        // 这里手动构造一份宽授权，把「谨慎项清单」按真机读数摆出来。
+        let wide = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        let wide_cautious: Vec<&str> = wide
+            .ids()
+            .into_iter()
+            .filter(|id| all.iter().any(|it| it.id == *id && it.risk == RISK_CAREFUL))
+            .collect();
+        let (wide_bytes, wide_unknown) = wide.estimate(&scan);
+        println!(
+            "宽范围预览：{}，谨慎项 {:?}，拿不准 {wide_unknown} 项",
+            fmt_bytes(wide_bytes as i64),
+            wide_cautious
+        );
+        println!(
+            "宽范围带回执行仍在授权内：{}",
+            Grant::new(Some(wide.scope), Some(&wide.excluded)).within(&wide)
         );
     }
 }

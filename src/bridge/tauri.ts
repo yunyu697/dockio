@@ -2184,9 +2184,42 @@ export interface RunNowResult {
   note: string;
 }
 
-/** 不等调度周期，当场真清一次并记账；回执会立刻结案。 */
-export function cleanupTargetRunNow(target: string): Promise<RunNowResult> {
-  return invoke<RunNowResult>("cleanup_target_run_now", { target });
+/**
+ * 「现在清一次」的预览：只有系统占用会返回，别的目标是一个动作对一个目录。
+ *
+ * `cautious` 非空说明这一档里有谨慎项（CBS 日志、Windows.old、预读取）——
+ * 这些删了不可逆，界面要先摆清单再让人点头。
+ */
+export interface RunNowPreview {
+  target: string;
+  /** `safe` / `safe_careful`。 */
+  scope: string;
+  excluded: string[];
+  ids: string[];
+  cautious: string[];
+  bytes: number;
+  /** 需管理员而当前没提权、读不出来的项数。 */
+  unknown: number;
+  /** 未提权时会被整项跳过的条数。 */
+  needs_admin: number;
+}
+
+export function cleanupTargetRunPreview(target: string): Promise<RunNowPreview | null> {
+  return invoke<RunNowPreview | null>("cleanup_target_run_preview", { target });
+}
+
+/**
+ * 不等调度周期，当场真清一次并记账；回执会立刻结案。
+ *
+ * `scope` / `exclude` 传预览里看过的范围：后端验一遍「不比规则授权更宽」再执行，
+ * 这样用户点确认时看到的那份清单就是真正动手的那份。
+ */
+export function cleanupTargetRunNow(
+  target: string,
+  scope?: string,
+  exclude?: string[],
+): Promise<RunNowResult> {
+  return invoke<RunNowResult>("cleanup_target_run_now", { target, scope, exclude });
 }
 
 /**

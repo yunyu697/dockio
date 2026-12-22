@@ -654,6 +654,15 @@ export const enUS: Messages = {
       "Either nothing is there, or the threshold was already below usage — the threshold is not the problem; check the log for why that run deleted nothing",
     frReceiptOffDone: "{{count}} rule(s) disabled; this fix is no longer reported",
     frReceiptRanLocked: ", {{count}} still in use",
+    frJunkConfirmTitle: "This scope deletes careful items",
+    frJunkConfirmBody:
+      "“Run once” follows the rule's scope. This time it is {{scope}}, about {{size}} in total. These cannot be recovered once deleted:",
+    frJunkConfirmOther: "{{count}} safe-tier item(s) will be cleared as well.",
+    frJunkConfirmAdmin:
+      "Not elevated: {{count}} item(s) need administrator rights and will be skipped entirely this round.",
+    frJunkConfirmUnknown: "{{count}} item(s) could not be sized without elevation, so the number above is low.",
+    frJunkConfirmOk: "Clean now",
+    frJunkConfirmCancel: "Cancel",
     frHint_notify_only:
       "Nothing here acts on its own in the background: temp files and the search index have no background action, or the rule is set to alert only. No record is expected — temp files can be cleaned right here, and the search index gets rebuilt rather than deleted, which is outside this tool's cleanup range.",
     frTargetRules: "{{rules}} rule(s) · {{on}} on",

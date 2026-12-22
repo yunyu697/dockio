@@ -220,6 +220,7 @@ fn main() {
             bridge::cleanup_target_threshold_apply,
             bridge::cleanup_target_rules_off,
             bridge::cleanup_target_run_now,
+            bridge::cleanup_target_run_preview,
             bridge::cleanup_scheduler_health,
             bridge::system_junk_scan,
             bridge::system_junk_items,

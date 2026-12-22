@@ -1446,6 +1446,66 @@ pub fn cleanup_target_rules_off(app: AppHandle, target: String) -> Result<usize,
     Ok(changed)
 }
 
+/// 「现在清一次」动手前的预览：这一档到底会删哪些项、能腾多少、哪些要管理员。
+///
+/// 体检行那个按钮在系统占用上会清到「最宽启用规则」的档位，可能包含谨慎项
+/// （CBS 日志、Windows.old、预读取）。这些项一旦被点掉是不可逆的，光靠一个
+/// 红色按钮不够：得先把清单摆出来，用户点头了再动。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RunNowPreview {
+    pub target: String,
+    /// 实际会用的范围（`safe` / `safe_careful`）。
+    pub scope: String,
+    pub excluded: Vec<String>,
+    /// 会被动的项，按清单顺序。
+    pub ids: Vec<String>,
+    /// 其中属于谨慎档、值得单独点出来的那些。
+    pub cautious: Vec<String>,
+    pub bytes: i64,
+    /// 需管理员而当前没提权、读不出来的项数（0 不是「没有」，是「看不见」）。
+    pub unknown: usize,
+    /// 需管理员、未提权时会被整项跳过的条数。
+    pub needs_admin: usize,
+}
+
+/// 只有系统占用需要预览：别的目标是一个动作对应一个目录，删多删少用户心里有数。
+#[tauri::command]
+pub fn cleanup_target_run_preview(app: AppHandle, target: String) -> Option<RunNowPreview> {
+    if target != "system_junk" {
+        return None;
+    }
+    let grant = widest_junk_grant(&app);
+    let elevated = is_elevated();
+    let scan = system_junk::scan_cached(elevated);
+    let ids = grant.ids();
+    let (bytes, unknown) = grant.estimate(&scan);
+    let items = system_junk::items();
+    let spec_of = |id: &str| items.iter().find(|it| it.id == id);
+    let needs_admin = ids
+        .iter()
+        .filter(|id| spec_of(id).map(|it| it.needs_admin).unwrap_or(false))
+        .count();
+    let cautious: Vec<String> = ids
+        .iter()
+        .filter(|id| {
+            spec_of(id)
+                .map(|it| it.risk == system_junk::RISK_CAREFUL)
+                .unwrap_or(false)
+        })
+        .map(|id| id.to_string())
+        .collect();
+    Some(RunNowPreview {
+        target,
+        scope: grant.scope.to_string(),
+        excluded: grant.excluded.clone(),
+        ids: ids.iter().map(|id| id.to_string()).collect(),
+        cautious,
+        bytes: bytes.min(i64::MAX as u64) as i64,
+        unknown,
+        needs_admin,
+    })
+}
+
 /// 回执行「现在跑一次」的结果。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RunNowResult {
@@ -1464,6 +1524,8 @@ pub struct RunNowResult {
 pub async fn cleanup_target_run_now(
     app: AppHandle,
     target: String,
+    scope: Option<String>,
+    exclude: Option<Vec<String>>,
 ) -> Result<RunNowResult, String> {
     match target.as_str() {
         "recycle_bin" => {
@@ -1505,7 +1567,17 @@ pub async fn cleanup_target_run_now(
         // 否则按钮报 457 MB、点下去只清 13 MB。真的没有规则时退回安全档。
         // 没提权时需要管理员的那几项会被跳过，这里如实回报，不假装清过。
         "system_junk" => {
-            let grant = widest_junk_grant(&app);
+            let allowed = widest_junk_grant(&app);
+            // 「最宽启用规则的授权」是这一行的上限。界面若把预览里看过的范围带回来，
+            // 就按那份清（用户点头的是那一份，不是此刻可能已经改过的配置）；
+            // 但只许窄不许宽——参数来自前端，不验就等于把范围交给了字符串。
+            let grant = match scope.as_deref() {
+                Some(s) => system_junk::Grant::new(Some(s), exclude.as_ref()),
+                None => allowed.clone(),
+            };
+            if !grant.within(&allowed) {
+                return Err("这次要清的范围比规则里授权的更宽，请重新看一眼再确认".to_string());
+            }
             if grant.is_empty() {
                 return Err("这条范围没有可清的项（都被排除了）".to_string());
             }
