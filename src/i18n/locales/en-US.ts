@@ -469,6 +469,10 @@ export const enUS: Messages = {
       "Pick the scope and what to leave alone. By default only error reports and the Delivery Optimization cache; the careful tier (CBS logs, Windows.old, prefetch) cannot be recovered once deleted.",
     cpJunkUnattended:
       "The scheduled run only clears the safe tier and leaves careful items alone. The wide scope applies only when you press “Run now” yourself — that step lists what will be deleted first.",
+    cpLeftoverTip:
+      "Last run left {{total}} items behind: {{admin}} need administrator rights, {{held}} are careful-tier items it did not touch on its own.",
+    cpLeftoverElevate: "Restart as admin",
+    cpLeftoverRun: "Finish this run",
     cpActWsl: "Compact WSL disks",
     cpActFolder: "Named folders",
     cpTargets: "Folder targets",

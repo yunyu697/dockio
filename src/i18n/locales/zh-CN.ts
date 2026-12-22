@@ -458,6 +458,10 @@ export const zhCN = {
     cpActJunkHint: "勾上后先选清到哪一档、哪些别动。缺省只清错误报告与传递优化缓存；谨慎档（CBS 日志、Windows.old、预读取）删了找不回来。",
     cpJunkUnattended:
       "到点自动跑的那一轮只清安全档，谨慎项留着不动；宽范围只在你自己点「立即执行」时生效（那一步会先把要删的项列出来）。",
+    cpLeftoverTip:
+      "上一轮还有 {{total}} 项没清到：{{admin}} 项要有管理员权限、{{held}} 项是谨慎档没敢自动动。",
+    cpLeftoverElevate: "以管理员重开",
+    cpLeftoverRun: "补清这一轮",
     cpActWsl: "WSL 虚盘压缩",
     cpActFolder: "指定目录",
     cpTargets: "目录目标",

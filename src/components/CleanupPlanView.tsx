@@ -6,6 +6,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { Switch } from "@/components/Switch";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
+import { JUNK_LABEL } from "@/lib/junkLabels";
 import {
   cleanupFolderRollup,
   cleanupPlanDelete,
@@ -22,14 +23,17 @@ import {
   cleanupPlanSetEnabled,
   folderKey,
   formatBytes,
+  isElevated,
   isRuleBatch,
   largeFilesOpenDir,
+  relaunchElevated,
   type CleanupActions,
   type CleanupFolderHistory,
   type CleanupPendingBatch,
   type CleanupPlan,
   type CleanupPlanTarget,
   type CleanupRun,
+  type JunkLeftover,
   type RunNowPreview,
 } from "@/bridge/tauri";
 
@@ -117,6 +121,25 @@ function stamp(unix: number): string {
 }
 
 /**
+ * 上一轮没清到的项分成两类：提权能解决的和必须有人看着的。
+ *
+ * 两类出口不同，所以不能压成一个数字——「还差 5 项」既可能是差一个管理员，
+ * 也可能是差一次人工确认，混着说等于没说。
+ */
+function leftoverOf(run: CleanupRun | null): {
+  admin: string[];
+  held: string[];
+  total: number;
+} {
+  const left: JunkLeftover | undefined = run?.leftover;
+  const admin = left?.skipped_admin ?? [];
+  const held = left?.withheld ?? [];
+  // 试运行什么都没打算动，不该在计划行上挂一条「没清到」。
+  if (run?.dry_run) return { admin: [], held: [], total: 0 };
+  return { admin, held, total: admin.length + held.length };
+}
+
+/**
  * 清理计划：按「星期 + 时刻」跑一组清理动作。
  *
  * 规则页管的是阈值（回收站超过 5 GB 就提醒），这里管的是时间（每周一 03:30
@@ -143,6 +166,8 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const [planConfirm, setPlanConfirm] = useState<{ plan: CleanupPlan; preview: RunNowPreview } | null>(null);
   /** 目录目标近 90 天的成效：配了计划却一直没回收到东西，要能一眼看见。 */
   const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
+  /** 当前进程有没有管理员权限：决定「补清」是直接点还是先提权重开。 */
+  const [elevated, setElevated] = useState(false);
 
   const load = useCallback(async () => {
     setFailure(null);
@@ -170,6 +195,12 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    isElevated()
+      .then(setElevated)
+      .catch(() => setElevated(false));
+  }, []);
 
   // 倒计时只在有批次时才有意义；没有就停掉，别让页面每秒白跑一次渲染。
   useEffect(() => {
@@ -940,6 +971,59 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                       {outcomeLine(last)}
                     </div>
                   )}
+                  {(() => {
+                    const left = leftoverOf(last);
+                    if (left.total === 0) return null;
+                    const names = [...left.admin, ...left.held].map((id) =>
+                      t(`tools.${JUNK_LABEL[id] ?? "sysJunkUnknown"}`),
+                    );
+                    return (
+                      <div
+                        className="px-4 pb-3"
+                        data-plan-leftover={plan.id}
+                        data-plan-leftover-total={left.total}
+                      >
+                        <div className="flex items-start gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-footnote text-warning">
+                              {t("tools.cpLeftoverTip", {
+                                total: left.total,
+                                admin: left.admin.length,
+                                held: left.held.length,
+                              })}
+                            </div>
+                            {names.length > 0 && (
+                              <div className="mt-1 text-caption text-tertiary">
+                                {names.join(" · ")}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {left.admin.length > 0 && !elevated && (
+                              <button
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => void relaunchElevated()}
+                                disabled={busy !== null}
+                              >
+                                {t("tools.cpLeftoverElevate")}
+                              </button>
+                            )}
+                            {left.held.length > 0 || elevated ? (
+                              // 谨慎档要人看着才清；只差管理员的那类，提权重开之后
+                              // 这里同样是它的出口——不然用户知道该怎么办，却没地方点。
+                              <button
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => void run(plan, false)}
+                                disabled={busy !== null || !plan.enabled}
+                              >
+                                {t("tools.cpLeftoverRun")}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })}

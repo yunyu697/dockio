@@ -1519,6 +1519,7 @@ mod tests {
             outcomes: vec![outcome("temp_files", 20, true), outcome("recycle_bin", 10, true)],
             gated: false,
             reason: String::new(),
+            leftover: Default::default(),
         };
         let entries = entries_of_run("plan", "p1", "夜间清理", &run);
         assert_eq!(entries.len(), 2);

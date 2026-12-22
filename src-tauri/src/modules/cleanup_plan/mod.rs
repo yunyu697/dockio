@@ -99,6 +99,31 @@ pub struct ActionOutcome {
     pub skipped: bool,
 }
 
+/// 这一轮没清到、但换个条件就能清的项。
+///
+/// 清理最怕的不是「没清干净」，是「没清干净还没人知道」：未提权时整项跳过的、
+/// 无人值守按下来不动的，以前只写在一句 note 里，看一眼就过去了，用户没法
+/// 判断该不该补一刀。分成两类记下来——提权能解决的和必须有人看着的，出口不同。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct JunkLeftover {
+    /// 未提权而整项跳过：以管理员身份再跑一次就能清。
+    #[serde(default)]
+    pub skipped_admin: Vec<String>,
+    /// 无人值守按下来没动：谨慎档，得有人看着、点名确认才清。
+    #[serde(default)]
+    pub withheld: Vec<String>,
+}
+
+impl JunkLeftover {
+    pub fn is_empty(&self) -> bool {
+        self.skipped_admin.is_empty() && self.withheld.is_empty()
+    }
+
+    pub fn total(&self) -> usize {
+        self.skipped_admin.len() + self.withheld.len()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CleanupRun {
     /// Unix 秒。
@@ -112,6 +137,10 @@ pub struct CleanupRun {
     /// 被挡掉的原因，给历史看。
     #[serde(default)]
     pub reason: String,
+    /// 这一轮没清到的项（需管理员 / 无人值守按下）。老记录里没有这个字段，
+    /// 缺省当「都清到了」——那时候也还没有这个概念。
+    #[serde(default)]
+    pub leftover: JunkLeftover,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1004,17 +1033,21 @@ fn run_system_junk(
     dry: bool,
     elevated: bool,
     grant: &crate::modules::system_junk::Grant,
-    withheld: usize,
-) -> ActionOutcome {
+    held: &JunkLeftover,
+) -> (ActionOutcome, JunkLeftover) {
+    let withheld = held.withheld.len();
     let held_note = if withheld > 0 {
         format!("；无人值守只清安全档，谨慎档 {withheld} 项未动")
     } else {
         String::new()
     };
     if grant.is_empty() {
-        return skipped_outcome(
-            "system_junk",
-            format!("范围 {} 下没有可清的项（都被排除了）{held_note}", grant.describe()),
+        return (
+            skipped_outcome(
+                "system_junk",
+                format!("范围 {} 下没有可清的项（都被排除了）{held_note}", grant.describe()),
+            ),
+            held.clone(),
         );
     }
     let scan = crate::modules::system_junk::scan_cached(elevated);
@@ -1029,17 +1062,23 @@ fn run_system_junk(
             note.push_str(&format!("；{unknown} 项需管理员，没提权估不准"));
         }
         note.push_str(&held_note);
-        return outcome("system_junk", estimate as i64, true, note);
+        // 试运行什么都没动，不产生「没清到」——不然界面上会挂着一批根本没打算清的东西。
+        return (outcome("system_junk", estimate as i64, true, note), held.clone());
     }
     let done = grant.clean(elevated);
+    let mut leftover = held.clone();
+    leftover.skipped_admin = done.skipped_admin.clone();
     if done.touched.is_empty() {
-        return skipped_outcome(
-            "system_junk",
-            format!(
-                "范围 {} 的 {} 项都需要管理员，未提权这一轮整条跳过{held_note}",
-                grant.describe(),
-                done.skipped_admin.len()
+        return (
+            skipped_outcome(
+                "system_junk",
+                format!(
+                    "范围 {} 的 {} 项都需要管理员，未提权这一轮整条跳过{held_note}",
+                    grant.describe(),
+                    done.skipped_admin.len()
+                ),
             ),
+            leftover,
         );
     }
     let mut note = format!(
@@ -1058,7 +1097,10 @@ fn run_system_junk(
         ));
     }
     note.push_str(&held_note);
-    outcome("system_junk", done.freed as i64, true, note)
+    (
+        outcome("system_junk", done.freed as i64, true, note),
+        leftover,
+    )
 }
 
 fn run_temp(dry: bool) -> ActionOutcome {
@@ -1263,7 +1305,13 @@ pub fn stage_folder(
     };
     let ms = now_ms();
     let junk = plan.junk_grant();
-    let (batch, _) = stage_targets(&plan, ms, review_minutes as i64 * 60, &junk, 0);
+    let (batch, _) = stage_targets(
+        &plan,
+        ms,
+        review_minutes as i64 * 60,
+        &junk,
+        &JunkLeftover::default(),
+    );
     let mut file = load_file(app);
     // 同一来源重复触发不要堆成两批：窗口里已经在等的，直接沿用。
     if let Some(existing) = file
@@ -1582,7 +1630,7 @@ fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
         &[],
         dry_run,
         &crate::modules::system_junk::Grant::safe(),
-        0,
+        &JunkLeftover::default(),
     )
 }
 
@@ -1591,9 +1639,10 @@ fn execute_with(
     targets: &[PlanTarget],
     dry_run: bool,
     junk: &crate::modules::system_junk::Grant,
-    junk_withheld: usize,
+    held: &JunkLeftover,
 ) -> CleanupRun {
     let mut outcomes = Vec::new();
+    let mut leftover = JunkLeftover::default();
     if actions.temp_files {
         outcomes.push(run_temp(dry_run));
     }
@@ -1607,12 +1656,9 @@ fn execute_with(
         outcomes.push(run_wsl_compact(dry_run));
     }
     if actions.system_junk {
-        outcomes.push(run_system_junk(
-            dry_run,
-            crate::bridge::is_elevated(),
-            junk,
-            junk_withheld,
-        ));
+        let (outcome, left) = run_system_junk(dry_run, crate::bridge::is_elevated(), junk, held);
+        outcomes.push(outcome);
+        leftover = left;
     }
     // 目录目标放在最后：固定动作都是有界的，用户点的目录可能是最慢的那一个，
     // 把它排在后面，前面的结果不会因为后面卡住而丢掉。
@@ -1630,6 +1676,7 @@ fn execute_with(
         outcomes,
         gated: false,
         reason: String::new(),
+        leftover,
     }
 }
 
@@ -1638,15 +1685,23 @@ fn execute_with(
 /// 无人值守（调度线程到点跑）只清安全档：谨慎项删了找不回来，不能交给半夜。
 /// 手动执行（用户在计划页亲手按下）按配置的完整范围走——那条路上界面会先把
 /// 谨慎项逐条点名，用户点头才动。
-fn plan_junk_job(
-    plan: &CleanupPlan,
-    unattended: bool,
-) -> (crate::modules::system_junk::Grant, usize) {
+fn plan_junk_job(plan: &CleanupPlan, unattended: bool) -> (crate::modules::system_junk::Grant, JunkLeftover) {
     let configured = plan.junk_grant();
     if !unattended {
-        return (configured, 0);
+        return (configured, JunkLeftover::default());
     }
-    (configured.safe_only(), configured.cautious_ids().len())
+    let held = configured
+        .cautious_ids()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    (
+        configured.safe_only(),
+        JunkLeftover {
+            skipped_admin: Vec::new(),
+            withheld: held,
+        },
+    )
 }
 
 /// 真跑一条计划：先按门槛判断，必要时整轮跳过。
@@ -1697,15 +1752,15 @@ fn run_plan_full(plan: &CleanupPlan, now_ms: i64, unattended: bool) -> (CleanupR
         run.at = now_ms / 1000;
         return (run, None);
     }
-    let (junk, withheld) = plan_junk_job(plan, unattended);
+    let (junk, held) = plan_junk_job(plan, unattended);
     let review = plan.review_minutes as i64 * 60;
     if plan.dry_run || plan.targets.is_empty() || review <= 0 {
         // 试运行、没有目录目标、或用户明确关掉复核：走原来那条一次做完的路。
-        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &junk, withheld);
+        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &junk, &held);
         run.at = now_ms / 1000;
         return (run, None);
     }
-    let (batch, mut run) = stage_targets(plan, now_ms, review, &junk, withheld);
+    let (batch, mut run) = stage_targets(plan, now_ms, review, &junk, &held);
     run.at = now_ms / 1000;
     (run, Some(batch))
 }
@@ -1716,10 +1771,10 @@ fn stage_targets(
     now_ms: i64,
     review_secs: i64,
     junk: &crate::modules::system_junk::Grant,
-    junk_withheld: usize,
+    held: &JunkLeftover,
 ) -> (PendingBatch, CleanupRun) {
     // 固定动作照常执行（它们有自己的系统边界，且早已被反复验证）。
-    let mut run = execute_with(&plan.actions, &[], plan.dry_run, junk, junk_withheld);
+    let mut run = execute_with(&plan.actions, &[], plan.dry_run, junk, held);
     let mut files = 0u64;
     let mut bytes = 0u64;
     for target in &plan.targets {
@@ -1832,7 +1887,13 @@ fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
         } else {
             String::new()
         };
-        format!("{}：回收 {}{}", plan.name, human_bytes(run.freed_bytes), tail)
+        // 没清到的部分不能只在应用里躺着：通知是最可能被看到的那一屏。
+        let left = if run.leftover.is_empty() {
+            String::new()
+        } else {
+            format!("，还有 {} 项没清到（见计划页）", run.leftover.total())
+        };
+        format!("{}：回收 {}{}{}", plan.name, human_bytes(run.freed_bytes), tail, left)
     };
     let _ = app
         .notification()
@@ -1864,7 +1925,7 @@ pub fn run_now(
     }
     let (run, batch) = if dry_run {
         (
-            execute_with(&source.actions, &source.targets, true, &source.junk_grant(), 0),
+            execute_with(&source.actions, &source.targets, true, &source.junk_grant(), &JunkLeftover::default()),
             None,
         )
     } else {
@@ -1976,6 +2037,7 @@ fn execute_batch(batch: &PendingBatch) -> CleanupRun {
         outcomes,
         gated: false,
         reason: String::new(),
+        leftover: JunkLeftover::default(),
     }
 }
 
@@ -2012,6 +2074,7 @@ pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
             .collect(),
         gated: false,
         reason: String::new(),
+        leftover: JunkLeftover::default(),
     };
     if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
         plan.last_run = Some(run.clone());
@@ -2130,9 +2193,9 @@ mod tests {
     }
 
     /// 到点自己跑的那一轮不许碰谨慎项：连排除项都没配的宽范围，也必须降到安全档，
-    /// 并且如实报出被按下几项。手动执行则按配置的完整范围走——那条路上有人在看。
+    /// 并且如实报出被按下哪几项。手动执行则按配置的完整范围走——那条路上有人在看。
     #[test]
-    fn unattended_run_downgrades_to_safe_and_says_how_many_it_held() {
+    fn unattended_run_downgrades_to_safe_and_names_what_it_held() {
         let mut p = plan("03:30", vec!["mon"], true);
         p.actions.system_junk = true;
         p.junk_scope = Some(crate::modules::system_junk::SCOPE_SAFE_CAREFUL.into());
@@ -2143,7 +2206,16 @@ mod tests {
             crate::modules::system_junk::SCOPE_SAFE,
             "无人值守必须降到安全档"
         );
-        assert!(held > 0, "宽范围里一定有谨慎项，要报出被按下几项");
+        assert!(held.total() > 0, "宽范围里一定有谨慎项，要报出被按下几项");
+        assert_eq!(
+            held.total(),
+            held.withheld.len(),
+            "无人值守按下的一定是谨慎档，不会混进需管理员那一类"
+        );
+        assert!(
+            !held.withheld.contains(&"wer_user".to_string()),
+            "安全档的项不该出现在「按下的」名单里"
+        );
         assert!(unattended.cautious_ids().is_empty());
 
         let (manual, held_manual) = plan_junk_job(&p, false);
@@ -2152,13 +2224,25 @@ mod tests {
             crate::modules::system_junk::SCOPE_SAFE_CAREFUL,
             "手动执行按配置的范围走"
         );
-        assert_eq!(held_manual, 0);
+        assert!(held_manual.is_empty());
 
         // 本来就是安全档的计划：原样执行，不用报「按下了几项」。
         p.junk_scope = None;
         let (safe, held_safe) = plan_junk_job(&p, true);
         assert_eq!(safe.scope, crate::modules::system_junk::SCOPE_SAFE);
-        assert_eq!(held_safe, 0);
+        assert!(held_safe.is_empty());
+    }
+
+    /// 老执行记录里没有 `leftover` 字段：读回来必须当成「都清到了」，
+    /// 不能让一条历史记录把整份计划文件读废。
+    #[test]
+    fn old_run_records_without_leftover_still_parse() {
+        let json = r#"{"at":1766300000,"dry_run":false,"freed_bytes":1024,
+            "outcomes":[],"gated":false,"reason":""}"#;
+        let run: CleanupRun = serde_json::from_str(json).expect("老记录要能读");
+        assert!(run.leftover.is_empty());
+        let again = serde_json::to_string(&run).expect("要能写回");
+        assert!(again.contains("leftover"), "写回后要带上这个字段");
     }
 
     /// 有效期只认计划里那个目录：别的目录、别的计划都不许被顺手改掉。
@@ -2295,6 +2379,7 @@ mod tests {
             outcomes,
             gated,
             reason: String::new(),
+            leftover: Default::default(),
         }
     }
 
@@ -2557,7 +2642,7 @@ mod tests {
                 estimate as f64 / 1024.0 / 1024.0,
                 grant.ids()
             );
-            let run = execute_with(&actions, &[], true, &grant, 0);
+            let run = execute_with(&actions, &[], true, &grant, &JunkLeftover::default());
             for row in &run.outcomes {
                 println!("  {}: {}", row.key, row.note);
             }
@@ -2569,9 +2654,59 @@ mod tests {
         );
     }
 
+    /// 真机只读探针：一条宽范围计划在无人值守下会留下哪几项，和「未提权时安全档里
+    /// 还会被整项跳过哪几项」。全程不删任何东西——补清出口要验的是「有没有把话说清」，
+    /// 不是「又删了几个 G」。
     #[test]
-    fn skipped_outcomes_are_not_failures() {
-        let s = skipped_outcome("wsl_compact", "有发行版在运行");
+    #[ignore]
+    fn probe_real_plan_leftover() {
+        use crate::modules::system_junk::{items, Grant, SCOPE_SAFE, SCOPE_SAFE_CAREFUL};
+        let elevated = crate::bridge::is_elevated();
+        let mut p = plan("03:30", vec!["mon"], true);
+        p.actions.system_junk = true;
+        p.junk_scope = Some(SCOPE_SAFE_CAREFUL.into());
+
+        let (unattended, held) = plan_junk_job(&p, true);
+        println!(
+            "无人值守：清 {}（{:?}），按下谨慎项 {} 项 {:?}",
+            unattended.describe(),
+            unattended.ids(),
+            held.withheld.len(),
+            held.withheld
+        );
+        let expect: Vec<String> = Grant::new(Some(SCOPE_SAFE_CAREFUL), None)
+            .cautious_ids()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(held.withheld, expect, "按下的必须正好是谨慎档那几项");
+
+        // 未提权时安全档里还有几项会整项跳过：这就是补清出口要说清的那一类。
+        let admin: Vec<&str> = items()
+            .iter()
+            .filter(|i| i.needs_admin && i.deletable)
+            .filter(|i| unattended.ids().contains(&i.id))
+            .map(|i| i.id)
+            .collect();
+        println!(
+            "提权={elevated}；安全档里需管理员 {} 项 {:?}{}",
+            admin.len(),
+            admin,
+            if elevated || admin.is_empty() {
+                "（这一轮不会有需管理员而跳过的）"
+            } else {
+                "（未提权这一轮会整项跳过，计划页要给出补清出口）"
+            }
+        );
+        let safe = Grant::new(Some(SCOPE_SAFE), None);
+        assert!(
+            safe.cautious_ids().is_empty(),
+            "安全档不该含谨慎项，否则「无人值守只清安全档」是句空话"
+        );
+    }
+
+    #[test]
+    fn skipped_outcomes_are_not_failures() {        let s = skipped_outcome("wsl_compact", "有发行版在运行");
         assert!(s.skipped);
         assert!(s.ok);
         assert_eq!(s.bytes, 0);

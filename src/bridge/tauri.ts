@@ -1690,6 +1690,14 @@ export interface CleanupPlanTarget {
   older_days: number;
 }
 
+/** 这一轮没清到、换个条件就能清的项：两类出口不同，不能混成一个数字。 */
+export interface JunkLeftover {
+  /** 未提权而整项跳过：以管理员身份再跑一次就能清。 */
+  skipped_admin: string[];
+  /** 无人值守按下来没动：谨慎档，要有人看着、点名确认才清。 */
+  withheld: string[];
+}
+
 export interface CleanupRun {
   at: number;
   dry_run: boolean;
@@ -1698,6 +1706,8 @@ export interface CleanupRun {
   /** 整轮被门槛挡掉，一个文件都没删。 */
   gated?: boolean;
   reason?: string;
+  /** 这一轮没清到的项。老记录里没有这个字段，按「都清到了」处理。 */
+  leftover?: JunkLeftover;
 }
 
 export interface CleanupPlan {
