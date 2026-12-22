@@ -25,7 +25,6 @@ use crate::modules::disk_drives::{self, DiskDrive};
 use crate::modules::memory_modules::{self, MemoryModule};
 use crate::modules::network_shares::{self, NetworkShare};
 use crate::modules::monitors::{self, Monitor};
-use crate::modules::large_files::{self, LargeFilesResult};
 use crate::modules::network_adapters::{self, AdapterInfo};
 use crate::modules::network_check::{self, PortProbe};
 use crate::modules::netdiag::{self, DiagnosticsReport, DiagnosticsRun};
@@ -627,13 +626,6 @@ pub async fn query_monitors() -> Result<Vec<Monitor>, String> {
 #[tauri::command]
 pub async fn compute_file_hash(path: String, algorithm: String) -> Result<FileHashResult, String> {
     run_blocking(move || Ok(file_hash::compute(&path, &algorithm))).await
-}
-
-/// Scan the user's personal folders for files at or above a size threshold.
-/// Read-only; nothing is deleted.
-#[tauri::command]
-pub async fn scan_large_files(threshold_bytes: u64) -> Result<LargeFilesResult, String> {
-    run_blocking(move || Ok(large_files::scan(threshold_bytes))).await
 }
 
 /// Find duplicate files above a size threshold, matched by size then SHA-256.

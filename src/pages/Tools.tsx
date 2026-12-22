@@ -7,7 +7,6 @@ import {
   ClipboardList,
   Copy,
   Download,
-  FileSearch,
   Globe,
   Hash,
   Lock,
@@ -25,6 +24,7 @@ import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
+import { LargeFilesView } from "@/components/LargeFilesView";
 import { UninstallView } from "@/components/UninstallView";
 import { WslView } from "@/components/WslView";
 import { CleanupPlanView } from "@/components/CleanupPlanView";
@@ -73,7 +73,6 @@ import {
   exportNetdiagReport,
   getBuildInfo,
   computeFileHash,
-  scanLargeFiles,
   findDuplicates,
   readClipboardText,
   writeClipboardText,
@@ -107,7 +106,6 @@ import {
   type NetdiagProbe,
   type ContextMenuEntry,
   type FileHashResult,
-  type LargeFilesResult,
   type DuplicatesResult,
   type ClipboardText,
   type RenameEntry,
@@ -162,15 +160,6 @@ function scopeLabelKey(scope: string): string {
     default:
       return "tools.nsScopeHkcu";
   }
-}
-
-function formatModified(ms: number): string {
-  if (!ms) return "—";
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`;
 }
 
 function splitName(name: string): { stem: string; ext: string } {
@@ -405,9 +394,6 @@ export function Tools() {
   const [hashResult, setHashResult] = useState<FileHashResult | null>(null);
   const [hashBusy, setHashBusy] = useState(false);
   const [hashCopied, setHashCopied] = useState(false);
-  const [lfThreshold, setLfThreshold] = useState("100");
-  const [lfResult, setLfResult] = useState<LargeFilesResult | null>(null);
-  const [lfBusy, setLfBusy] = useState(false);
   const [dupThreshold, setDupThreshold] = useState("1");
   const [dupResult, setDupResult] = useState<DuplicatesResult | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
@@ -1149,23 +1135,6 @@ export function Tools() {
       window.setTimeout(() => setHashCopied(false), 1500);
     } catch {
       /* clipboard unavailable; ignore */
-    }
-  }
-
-  async function runLargeFiles() {
-    const mb = Number.parseInt(lfThreshold, 10);
-    if (Number.isNaN(mb) || mb < 1) {
-      setError(t("tools.lfInvalid"));
-      return;
-    }
-    setLfBusy(true);
-    setError(null);
-    try {
-      setLfResult(await scanLargeFiles(mb * 1024 * 1024));
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setLfBusy(false);
     }
   }
 
@@ -4835,80 +4804,13 @@ export function Tools() {
     return (
       <div>
         <PageHeader title={t("tools.largeFiles")} subtitle={t("tools.lfSubtitle")} />
-        <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.lfBack")}
-            </button>
-          </div>
-
-          {error && <div className="mb-3 text-body text-danger">{error}</div>}
-
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="flex flex-col gap-1 text-footnote text-secondary">
-                {t("tools.lfThreshold")}
-                <input
-                  className="input w-24"
-                  value={lfThreshold}
-                  onChange={(e) => setLfThreshold(e.target.value)}
-                  inputMode="numeric"
-                />
-              </label>
-              <button
-                className="btn btn-secondary"
-                disabled={lfBusy}
-                onClick={() => void runLargeFiles()}
-              >
-                {lfBusy ? (
-                  <RefreshCw className="h-4 w-4 animate-spin" />
-                ) : (
-                  <FileSearch className="h-4 w-4" />
-                )}
-                {t("tools.lfScan")}
-              </button>
-            </div>
-
-            {lfResult &&
-              (lfResult.entries.length === 0 ? (
-                <div className="text-body text-secondary">{t("tools.lfEmpty")}</div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  <div className="text-footnote text-tertiary">
-                    {t("tools.lfCount", {
-                      count: lfResult.entries.length,
-                      scanned: lfResult.scanned_files,
-                    })}
-                  </div>
-                  {lfResult.entries.map((f, i) => (
-                    <div
-                      key={`${f.path}-${i}`}
-                      className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
-                    >
-                      <div className="icon-chip text-secondary">
-                        <FileSearch className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-body text-primary">{f.name}</div>
-                        <div className="truncate font-mono text-footnote text-secondary">
-                          {f.path}
-                        </div>
-                      </div>
-                      <span className="text-footnote text-tertiary">
-                        {formatModified(f.modified_ms)}
-                      </span>
-                      <span className="font-mono text-footnote text-secondary">
-                        {formatBytes(f.size_bytes)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ))}
-
-            <div className="text-footnote text-tertiary">{t("tools.lfHint")}</div>
-          </div>
+        <div className="mb-3 flex items-center justify-between">
+          <button className="btn btn-ghost" onClick={() => setView("grid")}>
+            <ArrowLeft className="h-4 w-4" />
+            {t("tools.lfBack")}
+          </button>
         </div>
+        <LargeFilesView />
       </div>
     );
   }

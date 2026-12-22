@@ -1024,24 +1024,106 @@ export function computeFileHash(path: string, algorithm: string): Promise<FileHa
   return invoke<FileHashResult>("compute_file_hash", { path, algorithm });
 }
 
-/** One qualifying large file found in the personal folders. */
-export interface LargeFile {
+/**
+ * Large-file scan v2. One hit: the file itself plus which subfolder of the
+ * scanned root it lives in (`""` = directly in the root).
+ */
+export interface LargeFileHit {
   name: string;
   path: string;
   size_bytes: number;
   modified_ms: number;
+  age_days: number;
+  group: string;
 }
 
-/** Result of a large-file scan. */
+/** One subfolder's share of the hits. */
+export interface LargeFilesGroup {
+  label: string;
+  bytes: number;
+  count: number;
+}
+
+export type LargeFilesStop = "none" | "cancelled" | "files" | "time";
+
+/** Result of a large-file scan. Read-only; nothing is deleted. */
 export interface LargeFilesResult {
+  roots: string[];
   threshold_bytes: number;
+  /** 0 means "any age". */
+  older_days: number;
   scanned_files: number;
-  entries: LargeFile[];
+  matched: number;
+  bytes: number;
+  denied: number;
+  stop_reason: LargeFilesStop;
+  elapsed_ms: number;
+  /** Hits exist beyond what `entries` carries. */
+  truncated: boolean;
+  groups: LargeFilesGroup[];
+  entries: LargeFileHit[];
 }
 
-/** Scan the user's personal folders for files at or above a size threshold. Read-only. */
-export function scanLargeFiles(thresholdBytes: number): Promise<LargeFilesResult> {
-  return invoke<LargeFilesResult>("scan_large_files", { threshold_bytes: thresholdBytes });
+export interface LargeFilesProgress {
+  scanned: number;
+  matched: number;
+  bytes: number;
+  current: string;
+  elapsed_ms: number;
+}
+
+export interface LargeFilesStatus {
+  running: boolean;
+  roots: string[];
+  progress: LargeFilesProgress;
+  finished: boolean;
+  stop_reason: LargeFilesStop;
+  /** Last finished answer, kept by the backend so a remounted view can restore it. */
+  result: LargeFilesResult | null;
+}
+
+/** A pickable scan root: a drive or one of the user's folders. */
+export interface LargeFilesRoot {
+  path: string;
+  label: string;
+  kind: "drive" | "folder";
+}
+
+export function largeFilesRoots(): Promise<LargeFilesRoot[]> {
+  return invoke<LargeFilesRoot[]>("large_files_roots");
+}
+
+/** Start a scan; results arrive as `large-files:done` / `large-files:progress`. */
+export function largeFilesScan(
+  roots: string[],
+  minBytes: number,
+  olderDays: number,
+): Promise<void> {
+  return invoke<void>("large_files_scan", {
+    roots,
+    min_bytes: minBytes,
+    older_days: olderDays,
+  });
+}
+
+export function largeFilesStatus(): Promise<LargeFilesStatus> {
+  return invoke<LargeFilesStatus>("large_files_status");
+}
+
+export function largeFilesCancel(): Promise<void> {
+  return invoke<void>("large_files_cancel");
+}
+
+export function onLargeFilesProgress(
+  handler: (event: LargeFilesProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<LargeFilesProgress>("large-files:progress", (ev) => handler(ev.payload));
+}
+
+export function onLargeFilesDone(
+  handler: (event: LargeFilesResult) => void,
+): Promise<UnlistenFn> {
+  return listen<LargeFilesResult>("large-files:done", (ev) => handler(ev.payload));
 }
 
 /** One file inside a duplicate group. */

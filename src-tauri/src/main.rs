@@ -71,6 +71,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_log::Builder::default().build())
         .manage(modules::disk_usage::DiskUsageState::default())
+        .manage(modules::large_files::LargeFilesState::default())
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -170,7 +171,6 @@ fn main() {
             bridge::query_network_shares,
             bridge::query_monitors,
             bridge::compute_file_hash,
-            bridge::scan_large_files,
             bridge::find_duplicates,
             bridge::read_clipboard_text,
             bridge::write_clipboard_text,
@@ -208,6 +208,10 @@ fn main() {
             modules::disk_usage::disk_usage_level,
             modules::disk_usage::disk_usage_status,
             modules::disk_usage::disk_usage_cancel,
+            modules::large_files::large_files_roots,
+            modules::large_files::large_files_scan,
+            modules::large_files::large_files_status,
+            modules::large_files::large_files_cancel,
             core::updater::app_build_info,
             core::updater::update_check,
             core::updater::update_install,

@@ -1,17 +1,67 @@
-// Large file scan: walk the user's common personal folders and list files at
-// or above a size threshold. Read-only — files are only stat'ed, never opened
-// for writing or removed. Symlinks are skipped to avoid loops, inaccessible
-// entries are ignored, and a hard file-count cap keeps the walk bounded.
+// Large file scan v2: pick the roots, a size floor and an age floor, walk them
+// once, and hand the UI the biggest hits plus which subfolder they live in.
+//
+// Why this is not a simple `read_dir` loop any more: on a real machine the
+// answer to "what is eating my disk" is spread over several drives (a full D:
+// here, a packed user folder there), and the interesting files are usually the
+// ones nobody touched for a year. The old version could only look at five
+// personal folders under the user profile, had no age dimension, and could not
+// be stopped — so it could not answer the question it was named after.
+//
+// Read-only: entries are stat'ed, never opened for writing or deleted. System
+// directories are skipped, symlinks are not followed, and a time budget plus a
+// file cap keep the walk bounded.
+//
+// Cancellation and progress follow the disk-usage module: the scan runs on a
+// blocking thread, pushes `large-files:progress` while it walks and
+// `large-files:done` when it stops, so the view can re-attach after a remount.
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
-use std::time::SystemTime;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use tauri::{AppHandle, Emitter, State};
 
-/// Largest number of qualifying files surfaced to the UI.
-const MAX_ENTRIES: usize = 200;
-/// Hard cap on files visited, so an oversized tree cannot run forever.
-const MAX_SCANNED_FILES: u64 = 50_000;
+/// Hits handed to the UI. Beyond this the list stops being readable anyway.
+const MAX_ENTRIES: usize = 400;
+/// Files we are willing to stat in one scan.
+const MAX_FILES: u64 = 1_500_000;
+/// Wall-clock budget: a scan that runs longer than this is answering a question
+/// the user already stopped caring about.
+const TIME_BUDGET: Duration = Duration::from_secs(60);
+/// Progress cadence.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// Directories that never belong in a "what is eating my disk" answer.
+const SKIP_NAMES: [&str; 10] = [
+    "System Volume Information",
+    "$Recycle.Bin",
+    "$WinREAgent",
+    "Config.Msi",
+    "Recovery",
+    "$SysReset",
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+];
+/// Files the OS owns and the user cannot act on. Listing a 39 GB pagefile.sys as
+/// "the biggest thing on your disk" is technically true and completely useless.
+const SKIP_FILES: [&str; 3] = ["pagefile.sys", "hiberfil.sys", "swapfile.sys"];
+const DAY_MS: i64 = 86_400_000;
+
+/// Why the walk ended. Mirrors `disk_usage::StopReason` so the UI can word the
+/// two the same way: a manual stop is not a cap and must not read like one.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    None,
+    Cancelled,
+    Files,
+    Time,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LargeFile {
@@ -20,13 +70,94 @@ pub struct LargeFile {
     pub size_bytes: u64,
     /// Last-modified time as epoch milliseconds; 0 when unknown.
     pub modified_ms: i64,
+    /// Whole days since the last write; 0 when the time is unknown.
+    pub age_days: u32,
+    /// First path component under the scanned root, `""` for files sitting
+    /// directly in it. The UI labels the empty case itself.
+    pub group: String,
+}
+
+/// One subfolder's share of the hits, largest first.
+#[derive(Debug, Clone, Serialize)]
+pub struct GroupBytes {
+    pub label: String,
+    pub bytes: u64,
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LargeFilesResult {
+    pub roots: Vec<String>,
     pub threshold_bytes: u64,
+    /// 0 means "any age".
+    pub older_days: u32,
     pub scanned_files: u64,
+    pub matched: u64,
+    pub bytes: u64,
+    /// Directories we were not allowed to read.
+    pub denied: u32,
+    pub stop_reason: StopReason,
+    pub elapsed_ms: u64,
+    /// True when hits exist beyond what `entries` carries.
+    pub truncated: bool,
+    pub groups: Vec<GroupBytes>,
     pub entries: Vec<LargeFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ScanProgress {
+    pub scanned: u64,
+    pub matched: u64,
+    pub bytes: u64,
+    pub current: String,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanStatus {
+    pub running: bool,
+    pub roots: Vec<String>,
+    pub progress: ScanProgress,
+    pub finished: bool,
+    pub stop_reason: StopReason,
+    /// The last finished answer, so leaving the page and coming back does not
+    /// throw away a scan the user just waited 30 seconds for.
+    pub result: Option<LargeFilesResult>,
+}
+
+/// A pickable scan root: a drive letter or one of the user's folders.
+#[derive(Debug, Clone, Serialize)]
+pub struct RootEntry {
+    pub path: String,
+    pub label: String,
+    /// `drive` or `folder` — the view shows the two differently.
+    pub kind: String,
+}
+
+/// Shared between the scanner thread and every command.
+pub struct LargeFilesState {
+    result: Arc<Mutex<Option<LargeFilesResult>>>,
+    progress: Arc<Mutex<ScanProgress>>,
+    cancel: Arc<Mutex<Arc<AtomicBool>>>,
+    running: Arc<AtomicBool>,
+}
+
+impl Default for LargeFilesState {
+    fn default() -> Self {
+        Self {
+            result: Arc::new(Mutex::new(None)),
+            progress: Arc::new(Mutex::new(ScanProgress::default())),
+            cancel: Arc::new(Mutex::new(Arc::new(AtomicBool::new(false)))),
+            running: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn modified_ms(meta: &fs::Metadata) -> i64 {
@@ -37,71 +168,526 @@ fn modified_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-/// Standard personal folders under the user profile; missing ones are dropped.
-fn personal_roots() -> Vec<PathBuf> {
-    let home = match std::env::var("USERPROFILE") {
-        Ok(h) => PathBuf::from(h),
-        Err(_) => return Vec::new(),
-    };
-    ["Desktop", "Documents", "Downloads", "Pictures", "Videos"]
-        .iter()
-        .map(|sub| home.join(sub))
-        .filter(|p| p.is_dir())
-        .collect()
+/// Whole days since `modified_ms`. Unknown times report 0 rather than a huge
+/// number: "we do not know" must not read as "ancient".
+fn age_days(modified_ms: i64, now: i64) -> u32 {
+    if modified_ms <= 0 || now <= modified_ms {
+        return 0;
+    }
+    ((now - modified_ms) / DAY_MS) as u32
 }
 
-/// Walk the personal folders and collect files at or above `threshold_bytes`.
-/// Heavy: callers must run this on a blocking thread.
-pub fn scan(threshold_bytes: u64) -> LargeFilesResult {
+/// Does one file qualify? `older_days == 0` means any age.
+fn qualifies(size: u64, modified_ms: i64, min_bytes: u64, older_days: u32, now: i64) -> bool {
+    if size < min_bytes {
+        return false;
+    }
+    if older_days == 0 {
+        return true;
+    }
+    // An unknown timestamp cannot prove the file is old, so it does not pass an
+    // age filter — the alternative would surface freshly written files as "old".
+    modified_ms > 0 && age_days(modified_ms, now) >= older_days
+}
+
+/// First path component of `path` under `root`, `""` when it sits directly in
+/// the root. Both come from the same walk, so a byte-prefix strip is enough and
+/// avoids re-parsing on every hit.
+fn group_of(root: &Path, path: &Path) -> String {
+    let rel = match path.strip_prefix(root) {
+        Ok(rel) => rel,
+        Err(_) => return String::new(),
+    };
+    let mut parts = rel.components();
+    match (parts.next(), parts.next()) {
+        // A file in the root has exactly one component: itself.
+        (Some(_), None) => String::new(),
+        (Some(first), Some(_)) => first.as_os_str().to_string_lossy().to_string(),
+        _ => String::new(),
+    }
+}
+
+fn skip_dir(name: &str) -> bool {
+    SKIP_NAMES.iter().any(|s| s.eq_ignore_ascii_case(name))
+}
+
+/// One pass over `roots`. Heavy — callers must run this off the main thread.
+///
+/// `on_progress` is called at most every `PROGRESS_EVERY` while walking.
+pub fn scan_roots(
+    roots: Vec<PathBuf>,
+    min_bytes: u64,
+    older_days: u32,
+    cancel: Arc<AtomicBool>,
+    on_progress: impl Fn(ScanProgress),
+) -> LargeFilesResult {
+    let started = Instant::now();
+    let now = now_ms();
     let mut entries: Vec<LargeFile> = Vec::new();
+    let mut groups: HashMap<String, (u64, u32)> = HashMap::new();
     let mut scanned: u64 = 0;
-    let mut stack: Vec<PathBuf> = personal_roots();
+    let mut matched: u64 = 0;
+    let mut bytes: u64 = 0;
+    let mut denied: u32 = 0;
+    let mut stop = StopReason::None;
+    let mut last_progress = Instant::now();
 
-    while let Some(dir) = stack.pop() {
-        if scanned >= MAX_SCANNED_FILES {
-            break;
-        }
-        let Ok(read) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for item in read.flatten() {
-            let path = item.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
+    'outer: for root in &roots {
+        let mut stack: Vec<PathBuf> = vec![root.clone()];
+        while let Some(dir) = stack.pop() {
+            if cancel.load(Ordering::SeqCst) {
+                stop = StopReason::Cancelled;
+                break 'outer;
+            }
+            if started.elapsed() >= TIME_BUDGET {
+                stop = StopReason::Time;
+                break 'outer;
+            }
+            let read = match fs::read_dir(&dir) {
+                Ok(read) => read,
+                Err(err) => {
+                    // A folder that vanished mid-walk is not a permission problem; only real
+                    // denials (ACL / in use) belong in the count the UI reports.
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        denied += 1;
+                    }
+                    continue;
+                }
             };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if !meta.is_file() {
-                continue;
-            }
+            for item in read.flatten() {
+                let path = item.path();
+                // file_type()/metadata() reuse what read_dir already fetched from the OS,
+                // so a walk of 30k files is one enumeration per folder, not one stat per file.
+                let Ok(kind) = item.file_type() else {
+                    continue;
+                };
+                if kind.is_symlink() {
+                    continue;
+                }
+                if kind.is_dir() {
+                    let name = item.file_name().to_string_lossy().to_string();
+                    if !skip_dir(&name) {
+                        stack.push(path);
+                    }
+                    continue;
+                }
+                if !kind.is_file() {
+                    continue;
+                }
+                let name = item.file_name().to_string_lossy().to_string();
+                if SKIP_FILES.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                    continue;
+                }
+                let Ok(meta) = item.metadata() else {
+                    continue;
+                };
 
-            scanned += 1;
-            let len = meta.len();
-            if len >= threshold_bytes {
-                entries.push(LargeFile {
-                    name: item.file_name().to_string_lossy().to_string(),
-                    path: path.to_string_lossy().to_string(),
-                    size_bytes: len,
-                    modified_ms: modified_ms(&meta),
-                });
-            }
-            if scanned >= MAX_SCANNED_FILES {
-                break;
+                scanned += 1;
+                let size = meta.len();
+                let modified = modified_ms(&meta);
+                if qualifies(size, modified, min_bytes, older_days, now) {
+                    let group = group_of(root, &path);
+                    matched += 1;
+                    bytes = bytes.saturating_add(size);
+                    let slot = groups.entry(group.clone()).or_insert((0, 0));
+                    slot.0 = slot.0.saturating_add(size);
+                    slot.1 += 1;
+                    entries.push(LargeFile {
+                        name: item.file_name().to_string_lossy().to_string(),
+                        path: path.to_string_lossy().to_string(),
+                        size_bytes: size,
+                        modified_ms: modified,
+                        age_days: age_days(modified, now),
+                        group,
+                    });
+                }
+
+                if last_progress.elapsed() >= PROGRESS_EVERY {
+                    last_progress = Instant::now();
+                    on_progress(ScanProgress {
+                        scanned,
+                        matched,
+                        bytes,
+                        current: path.to_string_lossy().to_string(),
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
+                if scanned >= MAX_FILES {
+                    stop = StopReason::Files;
+                    break 'outer;
+                }
             }
         }
     }
 
-    entries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    // Biggest first, path as the tie-break so the order is stable across runs.
+    entries.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let truncated = entries.len() > MAX_ENTRIES;
     entries.truncate(MAX_ENTRIES);
 
+    let mut group_rows: Vec<GroupBytes> = groups
+        .into_iter()
+        .map(|(label, (bytes, count))| GroupBytes {
+            label,
+            bytes,
+            count,
+        })
+        .collect();
+    group_rows.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    group_rows.truncate(12);
+
     LargeFilesResult {
-        threshold_bytes,
+        roots: roots
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        threshold_bytes: min_bytes,
+        older_days,
         scanned_files: scanned,
+        matched,
+        bytes,
+        denied,
+        stop_reason: stop,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        truncated,
+        groups: group_rows,
         entries,
+    }
+}
+
+/// Fixed drives plus the user's personal folders, as pickable roots.
+pub fn roots() -> Vec<RootEntry> {
+    let mut out = Vec::new();
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        let home = PathBuf::from(home);
+        for sub in ["Desktop", "Documents", "Downloads", "Pictures", "Videos"] {
+            let path = home.join(sub);
+            if path.is_dir() {
+                out.push(RootEntry {
+                    path: path.to_string_lossy().to_string(),
+                    label: sub.to_string(),
+                    kind: "folder".into(),
+                });
+            }
+        }
+    }
+    for letter in b'A'..=b'Z' {
+        let ch = letter as char;
+        let root = format!("{ch}:\\");
+        let Ok(meta) = fs::metadata(&root) else {
+            continue;
+        };
+        if meta.is_dir() {
+            out.push(RootEntry {
+                path: root,
+                label: format!("{ch}:"),
+                kind: "drive".into(),
+            });
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ commands
+
+/// Start a scan over `roots`. Returns immediately; completion arrives as
+/// `large-files:done`, live counters as `large-files:progress`.
+#[tauri::command]
+pub async fn large_files_scan(
+    app: AppHandle,
+    state: State<'_, LargeFilesState>,
+    roots: Vec<String>,
+    min_bytes: u64,
+    older_days: u32,
+) -> Result<(), String> {
+    if state.running.swap(true, Ordering::SeqCst) {
+        // A code, not a sentence: the view re-attaches instead of translating it.
+        return Err("busy".into());
+    }
+    let paths: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+    if paths.is_empty() || paths.iter().any(|p| !p.is_dir()) {
+        state.running.store(false, Ordering::SeqCst);
+        return Err("not_a_dir".into());
+    }
+
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = state.cancel.lock().map_err(|e| e.to_string())?;
+        *guard = flag.clone();
+    }
+    {
+        let mut progress = state.progress.lock().map_err(|e| e.to_string())?;
+        *progress = ScanProgress::default();
+    }
+    {
+        let mut result = state.result.lock().map_err(|e| e.to_string())?;
+        *result = None;
+    }
+
+    let shared_result = state.result.clone();
+    let shared_progress = state.progress.clone();
+    let running = state.running.clone();
+    let root_list = paths.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_progress = app.clone();
+        let progress_sink = shared_progress.clone();
+        let out = scan_roots(root_list, min_bytes, older_days, flag, move |p| {
+            if let Ok(mut guard) = progress_sink.lock() {
+                *guard = p.clone();
+            }
+            let _ = app_progress.emit("large-files:progress", &p);
+        });
+
+        if let Ok(mut guard) = shared_progress.lock() {
+            guard.scanned = out.scanned_files;
+            guard.matched = out.matched;
+            guard.bytes = out.bytes;
+            guard.elapsed_ms = out.elapsed_ms;
+        }
+        if let Ok(mut guard) = shared_result.lock() {
+            *guard = Some(out.clone());
+        }
+        running.store(false, Ordering::SeqCst);
+        let _ = app.emit("large-files:done", &out);
+    });
+
+    Ok(())
+}
+
+/// Whatever the backend is doing right now, so a remounted view can re-attach.
+#[tauri::command]
+pub fn large_files_status(state: State<'_, LargeFilesState>) -> Result<ScanStatus, String> {
+    let progress = state
+        .progress
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    let guard = state.result.lock().map_err(|e| e.to_string())?;
+    let (finished, stop, roots, last) = match guard.as_ref() {
+        Some(result) => (
+            true,
+            result.stop_reason,
+            result.roots.clone(),
+            Some(result.clone()),
+        ),
+        None => (false, StopReason::None, Vec::new(), None),
+    };
+    Ok(ScanStatus {
+        running: state.running.load(Ordering::SeqCst),
+        roots,
+        progress,
+        finished,
+        stop_reason: stop,
+        result: last,
+    })
+}
+
+#[tauri::command]
+pub fn large_files_cancel(state: State<'_, LargeFilesState>) -> Result<(), String> {
+    let guard = state.cancel.lock().map_err(|e| e.to_string())?;
+    guard.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn large_files_roots() -> Vec<RootEntry> {
+    roots()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms_days_ago(days: i64) -> i64 {
+        now_ms() - days * DAY_MS
+    }
+
+    #[test]
+    fn age_is_whole_days_and_unknown_reports_zero() {
+        assert_eq!(age_days(0, now_ms()), 0);
+        assert_eq!(age_days(now_ms() + 5_000, now_ms()), 0);
+        assert_eq!(age_days(ms_days_ago(10), now_ms()), 10);
+    }
+
+    #[test]
+    fn zero_days_means_any_age() {
+        let now = now_ms();
+        assert!(qualifies(10, ms_days_ago(0), 10, 0, now));
+        assert!(qualifies(10, 0, 10, 0, now));
+    }
+
+    #[test]
+    fn an_age_filter_never_passes_an_unknown_timestamp() {
+        let now = now_ms();
+        assert!(!qualifies(10, 0, 10, 180, now));
+        assert!(!qualifies(10, ms_days_ago(179), 10, 180, now));
+        assert!(qualifies(10, ms_days_ago(180), 10, 180, now));
+    }
+
+    #[test]
+    fn size_floor_is_inclusive() {
+        let now = now_ms();
+        assert!(!qualifies(99, ms_days_ago(1), 100, 0, now));
+        assert!(qualifies(100, ms_days_ago(1), 100, 0, now));
+    }
+
+    #[test]
+    fn group_is_the_first_folder_under_the_root() {
+        let root = Path::new("D:\\");
+        assert_eq!(group_of(root, Path::new("D:\\Users\\a\\b\\c.bin")), "Users");
+        assert_eq!(group_of(root, Path::new("D:\\top.bin")), "");
+        let folder = Path::new("C:\\Users\\t\\Downloads");
+        assert_eq!(
+            group_of(folder, Path::new("C:\\Users\\t\\Downloads\\x\\y.zip")),
+            "x"
+        );
+        assert_eq!(group_of(folder, Path::new("C:\\Users\\t\\Downloads\\y.zip")), "");
+    }
+
+    #[test]
+    fn system_directories_are_skipped() {
+        assert!(skip_dir("Windows"));
+        assert!(skip_dir("$RECYCLE.BIN"));
+        assert!(skip_dir("Program Files (x86)"));
+        assert!(!skip_dir("Users"));
+    }
+
+    #[test]
+    fn pagefile_style_system_files_never_show_up() {
+        // On a whole-drive scan pagefile.sys is always the largest hit and always
+        // unactionable, so it must not reach the list.
+        let root = std::env::temp_dir().join(format!("dockio-lf-sys-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("mkdir");
+        fs::write(root.join("pagefile.sys"), vec![b'a'; 4096]).expect("write");
+        fs::write(root.join("PAGEFILE.SYS"), vec![b'a'; 4096]).expect("write");
+        fs::write(root.join("hiberfil.sys"), vec![b'a'; 4096]).expect("write");
+        fs::write(root.join("real.iso"), vec![b'a'; 4096]).expect("write");
+
+        let out = scan_roots(
+            vec![root.clone()],
+            1024,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(out.matched, 1, "only the file the user can act on counts");
+        assert_eq!(out.entries[0].name, "real.iso");
+        assert_eq!(out.scanned_files, 1, "skipped files are not even counted");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn walk_respects_the_size_floor_and_sorts_desc() {
+        let root = std::env::temp_dir().join(format!("dockio-lf-{}", std::process::id()));
+        let inner = root.join("sub");
+        fs::create_dir_all(&inner).expect("mkdir");
+        fs::write(root.join("small.txt"), vec![b'a'; 10]).expect("write");
+        fs::write(inner.join("big.bin"), vec![b'a'; 2048]).expect("write");
+
+        let out = scan_roots(
+            vec![root.clone()],
+            1024,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(out.matched, 1);
+        assert_eq!(out.entries.len(), 1);
+        assert_eq!(out.entries[0].name, "big.bin");
+        assert_eq!(out.entries[0].group, "sub");
+        assert_eq!(out.groups[0].label, "sub");
+        assert!(!out.truncated);
+        assert_eq!(out.stop_reason, StopReason::None);
+        // Unreadable/absent roots are counted, not fatal.
+        let missing = scan_roots(
+            vec![root.join("nope")],
+            1024,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(missing.matched, 0);
+        assert_eq!(missing.denied, 0, "a missing root has no entries to deny");
+
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn cancel_stops_the_walk() {
+        let out = scan_roots(
+            vec![std::env::temp_dir()],
+            0,
+            0,
+            Arc::new(AtomicBool::new(true)),
+            |_| {},
+        );
+        assert_eq!(out.stop_reason, StopReason::Cancelled);
+        assert_eq!(out.matched, 0);
+    }
+
+    #[test]
+    fn empty_root_list_is_an_empty_answer() {
+        let out = scan_roots(vec![], 0, 0, Arc::new(AtomicBool::new(false)), |_| {});
+        assert_eq!(out.scanned_files, 0);
+        assert!(out.entries.is_empty());
+        assert_eq!(out.stop_reason, StopReason::None);
+    }
+
+    /// Reads files the way the view asks for them, against this machine.
+    /// `DOCKIO_LF_ROOT` + `DOCKIO_LF_MIN_MB` + `DOCKIO_LF_DAYS` point it at another drive/threshold.
+    #[test]
+    #[ignore]
+    fn probe_real_large_files() {
+        let target = std::env::var("DOCKIO_LF_ROOT")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_default();
+        let min_mb: u64 = std::env::var("DOCKIO_LF_MIN_MB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(256);
+        let days: u32 = std::env::var("DOCKIO_LF_DAYS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(180);
+        let root = PathBuf::from(&target);
+        let out = scan_roots(
+            vec![root],
+            min_mb * 1024 * 1024,
+            days,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        println!(
+            "根 {} 门槛 {}MB 年龄 {} 天 → 扫描 {} 个 / 命中 {} 个 / {} 字节 / 读取被拒 {} / 停止 {:?} / {} ms",
+            out.roots.join(","),
+            min_mb,
+            days,
+            out.scanned_files,
+            out.matched,
+            out.bytes,
+            out.denied,
+            out.stop_reason,
+            out.elapsed_ms
+        );
+        println!("截断 {}", out.truncated);
+        for group in &out.groups {
+            println!("分组 {} {} 字节 {}", group.label, group.bytes, group.count);
+        }
+        for entry in out.entries.iter().take(10) {
+            println!(
+                "  {} {} 字节 {} 天 {}",
+                entry.path, entry.size_bytes, entry.age_days, entry.group
+            );
+        }
     }
 }
