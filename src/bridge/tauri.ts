@@ -1913,6 +1913,12 @@ export interface CleanupFolderCheckup {
   since?: number;
   /** 处置动作：`enable` / `auto` / `tune` / `handoff`。 */
   watch?: string;
+  /** 处置回执：`waiting` / `fired_ok` / `fired_fail` / `expired`，空 = 不显示。 */
+  outcome?: ReceiptOutcome;
+  /** 处置后第一次动手的时刻（0 = 还没动过）。 */
+  first_after?: number;
+  /** 那一次真删到的字节数（没删到就是 0）。 */
+  first_bytes?: number;
 }
 
 /** 「目录归口」的结果：这处目录只留一种配置，另一种被收走。 */
@@ -1940,6 +1946,9 @@ export function cleanupFolderCheckup(days = 90): Promise<CleanupFolderCheckup[]>
  * 固定目标的体检结论。比目录多一档 `notify_only`：临时文件与搜索索引在后台
  * 根本不动手，没有记录是必然的，不能报成「配了没跑」。
  */
+/** 处置回执：等待 / 已生效 / 跑过没删到 / 到期没动手。 */
+export type ReceiptOutcome = "" | "waiting" | "fired_ok" | "fired_fail" | "expired";
+
 export type TargetVerdict = FolderVerdict | "notify_only";
 
 /** 回收站 / 缩略图缓存 / 临时文件 / 搜索索引各一行；只出有规则盯着的那几个。 */
@@ -1974,6 +1983,12 @@ export interface CleanupTargetCheckup {
   since?: number;
   /** 处置动作：`enable` / `auto`。 */
   watch?: string;
+  /** 处置回执：`waiting` / `fired_ok` / `fired_fail` / `expired`，空 = 不显示。 */
+  outcome?: ReceiptOutcome;
+  /** 处置后第一次动手的时刻（0 = 还没动过）。 */
+  first_after?: number;
+  /** 那一次真删到的字节数（没删到就是 0）。 */
+  first_bytes?: number;
 }
 
 export type TargetAction = "enable" | "auto" | "run_now" | "go_log";

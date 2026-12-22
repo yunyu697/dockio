@@ -336,6 +336,12 @@ const WATCH_KEY: &str = "watch";
 /// 守候期限。处置完要等到下一次调度才可能有记录（回收站规则按周期触发），
 /// 这个窗口必须比最长周期间隔长；超了就退回原判断，不能一直挂「待观察」。
 pub const WATCH_DAYS: i64 = 7;
+/// 回执的保质期。「上次处置已生效」是给最近这一下的回音，不是长期履历；
+/// 超过一个月还挂在行上，就变成没人看的噪音，还会跟后来的真实成效打架。
+pub const RECEIPT_DAYS: i64 = 30;
+/// 守候记录的落盘寿命。比回执期长，留出余量：界面不显示之后，
+/// 记录本身也没必要一直占着文件。
+const WATCH_KEEP_DAYS: i64 = 90;
 
 /// 一条守候：某个目标（或某处目录）在什么时刻被处置过、处置的是什么。
 ///
@@ -380,10 +386,11 @@ pub fn folder_watch_key(path: &str) -> String {
 /// 记一条守候。处置成功才调用——没改动配置就没有可等的。
 pub fn mark_watch(app: &AppHandle, key: &str, action: &str) -> Result<(), String> {
     let mut watch = load_watch(app);
-    // 顺手清掉过期的：守候只是「这段时间内别误报」，过期的没有意义，
-    // 留着会让 json 越长越大，也会让很久以后的一次误触发把旧守候重新点亮。
+    // 顺手清掉放太久的：回执期已过的记录没人再看，留着只会让 json 越长越大。
+    // 注意别按 `WATCH_DAYS` 清——那会把「到期未动手」这条最重要的回执一起删掉，
+    // 用户就永远不知道上次那一下没生效。
     let now = now_epoch();
-    watch.retain(|_, w| now - w.at < WATCH_DAYS * 86_400);
+    watch.retain(|_, w| now - w.at < WATCH_KEEP_DAYS * 86_400);
     watch.insert(
         key.to_string(),
         Watch {
@@ -393,6 +400,26 @@ pub fn mark_watch(app: &AppHandle, key: &str, action: &str) -> Result<(), String
     );
     save_watch(app, &watch)
 }
+
+/// 处置回执的四种状态。`since == 0` 或回执过期时返回空串，界面不显示。
+///
+/// 为什么要这一层：上一版只把「刚处置完」标成待观察，之后无论它变好还是到期，
+/// 行上的字都是**静默**改掉的——用户按了那一下，永远不知道成没成。回执就是那句
+/// 「成了 / 没成」，没有它，处置闭环只闭了一半。
+pub fn outcome_of(since: i64, first: Option<(i64, i64, bool)>, now: i64) -> &'static str {
+    if since <= 0 || now - since > RECEIPT_DAYS * 86_400 {
+        return "";
+    }
+    match first {
+        // 动过手就算结案：真删到了给回收量，没删到（失败/跳过/试运行）也算个结论。
+        Some((_, _, true)) => "fired_ok",
+        Some(_) => "fired_fail",
+        None if within_watch(since, now) => "waiting",
+        // 到期没动静：这一下没生效。必须说出来，不能悄悄退回原判断。
+        None => "expired",
+    }
+}
+
 
 /// 一个**配了**的目录到底有没有在干活。比 rollup 多两件事：把「配了但从没跑过」
 /// 与「跑了但一次都没删到东西」也算出来，并且带上配置来源（规则 / 计划）。
@@ -429,6 +456,15 @@ pub struct FolderCheckup {
     /// 处置动作：`enable` / `auto` / `tune`。
     #[serde(default)]
     pub watch: String,
+    /// 处置回执：`waiting` / `fired_ok` / `fired_fail` / `expired`，空串 = 不显示。
+    #[serde(default)]
+    pub outcome: String,
+    /// 处置后**第一次**动手的时刻（0 = 还没动过），界面用它说「X 日首次动手」。
+    #[serde(default)]
+    pub first_after: i64,
+    /// 那一次真删到的字节数（没删到就是 0）。
+    #[serde(default)]
+    pub first_bytes: i64,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -477,8 +513,9 @@ pub fn folder_checkup_at(
             let watch = watches.get(&format!("folder:{want}"));
             let since = watch.map(|w| w.at).unwrap_or(0);
             // 「处置之后有没有再动过手」要单独看：处置之前那些记录不能拿来
-            // 证明这次修复生效了。
+            // 证明这次修复生效了。第一次动手还要单独留一份，回执要用。
             let mut fired_since = false;
+            let mut first: Option<(i64, i64, bool)> = None;
             for entry in entries {
                 let Some(target) = entry.key.strip_prefix("folder:") else {
                     continue;
@@ -491,6 +528,10 @@ pub fn folder_checkup_at(
                 }
                 if since > 0 && entry.at >= since {
                     fired_since = true;
+                    if first.is_none() {
+                        let real = entry.ok && !entry.dry_run && !entry.skipped;
+                        first = Some((entry.at, if real { entry.bytes } else { 0 }, real));
+                    }
                 }
                 row.attempts += 1;
                 if entry.skipped {
@@ -514,6 +555,11 @@ pub fn folder_checkup_at(
             row.verdict = verdict_of(row.runs, row.bytes, row.attempts).to_string();
             row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
             row.since = since;
+            row.outcome = outcome_of(since, first, now).to_string();
+            if let Some((at, bytes, _)) = first {
+                row.first_after = at;
+                row.first_bytes = bytes;
+            }
             // 处置之后一次都没动过手：这段窗口里能看到的全是处置前的旧账，
             // 拿它判好坏等于拿整改前的成绩判整改结果，一律标待观察。
             if since > 0
@@ -603,6 +649,15 @@ pub struct TargetCheckup {
     /// 处置动作：`enable` / `auto`。
     #[serde(default)]
     pub watch: String,
+    /// 处置回执：`waiting` / `fired_ok` / `fired_fail` / `expired`，空串 = 不显示。
+    #[serde(default)]
+    pub outcome: String,
+    /// 处置后**第一次**动手的时刻（0 = 还没动过）。
+    #[serde(default)]
+    pub first_after: i64,
+    /// 那一次真删到的字节数（没删到就是 0）。
+    #[serde(default)]
+    pub first_bytes: i64,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -711,7 +766,9 @@ pub fn target_checkup_at(
             let watch = watches.get(&seed.target);
             let since = watch.map(|w| w.at).unwrap_or(0);
             // 处置之前那些记录不能拿来证明这次修复生效了，要单独看处置之后。
+            // 第一次动手另存一份给回执用。
             let mut fired_since = false;
+            let mut first: Option<(i64, i64, bool)> = None;
             for entry in entries {
                 // 固定目标的流水键就是目标名本身（`folder:<路径>` 不会相等）。
                 if entry.key != seed.target {
@@ -722,6 +779,10 @@ pub fn target_checkup_at(
                 }
                 if since > 0 && entry.at >= since {
                     fired_since = true;
+                    if first.is_none() {
+                        let real = entry.ok && !entry.dry_run && !entry.skipped;
+                        first = Some((entry.at, if real { entry.bytes } else { 0 }, real));
+                    }
                 }
                 row.attempts += 1;
                 if entry.skipped {
@@ -752,6 +813,11 @@ pub fn target_checkup_at(
             .to_string();
             row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
             row.since = since;
+            row.outcome = outcome_of(since, first, now).to_string();
+            if let Some((at, bytes, _)) = first {
+                row.first_after = at;
+                row.first_bytes = bytes;
+            }
             // 刚处置完、还没等到第一次动手：这段时间不该再报「配了没跑」。
             // 处置前的旧账同样不能拿来判这次修复，所以连同「跑了没删到/删得太少」
             // 一起标待观察。
@@ -1511,6 +1577,72 @@ mod tests {
     }
 
     #[test]
+    fn the_receipt_says_what_happened_after_the_fix() {
+        let day = 86_400;
+        let now = 200 * day;
+        let since = now - 2 * day;
+        // 还没到期、也没动过手：在等。
+        assert_eq!(outcome_of(since, None, now), "waiting");
+        // 动过手、真删到了：成了。
+        assert_eq!(
+            outcome_of(since, Some((now - day, 20 * 1024 * 1024, true)), now),
+            "fired_ok"
+        );
+        // 动过手但没删到（失败 / 跳过 / 试运行）：也算个结论，不能一直挂「在等」。
+        assert_eq!(outcome_of(since, Some((now - day, 0, false)), now), "fired_fail");
+        // 到期没动静：这一下没生效，必须报出来。
+        assert_eq!(outcome_of(now - 8 * day, None, now), "expired");
+        // 没处置过：没有回执。
+        assert_eq!(outcome_of(0, None, now), "");
+        // 回执有保质期：一个月后不再挂在行上。
+        assert_eq!(
+            outcome_of(now - 40 * day, Some((now - 39 * day, 1, true)), now),
+            ""
+        );
+    }
+
+    #[test]
+    fn the_receipt_takes_the_first_run_after_the_fix_not_a_later_one() {
+        let day = 86_400;
+        let now = 200 * day;
+        let since = now - 2 * day;
+        let seeds = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            rule_ids: vec![],
+        }];
+        let mut watches = WatchMap::new();
+        watches.insert(
+            "recycle_bin".into(),
+            Watch {
+                at: since,
+                action: "enable".into(),
+            },
+        );
+        let entries = vec![
+            // 处置前的旧账：不能当回执。
+            entry(since - day, "rule", "recycle_bin", 5 * 1024 * 1024),
+            // 处置后第一次：失败。
+            LogEntry {
+                ok: false,
+                ..entry(since + 100, "rule", "recycle_bin", 0)
+            },
+            // 之后才成功：回执仍取第一次，别拿后面的好成绩美化第一次。
+            entry(since + 200, "rule", "recycle_bin", 30 * 1024 * 1024),
+        ];
+        let rows = target_checkup_at(&entries, &seeds, 90, now, &watches);
+        assert_eq!(rows[0].outcome, "fired_fail");
+        assert_eq!(rows[0].first_after, since + 100);
+        assert_eq!(rows[0].first_bytes, 0);
+        // 真实判断仍按全部记录算：有成功就是 ok，回执不参与判分。
+        assert_eq!(rows[0].verdict, "ok");
+    }
+
+    #[test]
     fn a_fixed_folder_is_held_as_pending_under_the_same_rule() {
         let day = 86_400;
         let now = 200 * day;
@@ -2206,7 +2338,7 @@ mod tests {
         let rows = target_checkup_at(&entries, &seeds, 90, now_epoch(), &watches);
         for row in &rows {
             println!(
-                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {} | 守候 {}",
+                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {} | 守候 {} | 回执 {}",
                 row.target,
                 row.rules,
                 row.enabled,
@@ -2228,6 +2360,18 @@ mod tests {
                     format!("{} 起（{}）", row.watch, fmt_at(row.since))
                 } else {
                     "无".to_string()
+                },
+                if row.outcome.is_empty() {
+                    "无".to_string()
+                } else if row.first_after > 0 {
+                    format!(
+                        "{}（{} 首次动手，回收 {}）",
+                        row.outcome,
+                        fmt_at(row.first_after),
+                        human(row.first_bytes)
+                    )
+                } else {
+                    row.outcome.clone()
                 }
             );
         }

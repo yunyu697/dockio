@@ -16,6 +16,7 @@ import {
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
   type FolderVerdict,
+  type ReceiptOutcome,
   type TargetVerdict,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
@@ -25,6 +26,12 @@ function stampDate(unix: number): string {
   const d = new Date(unix * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** 处置到现在过了几天。刚处置当天算 1 天，别显示「已等 0 天」。 */
+function daysSince(unix?: number): number {
+  if (!unix) return 0;
+  return Math.max(1, Math.ceil((Date.now() / 1000 - unix) / 86_400));
 }
 
 /** 绿=在回收，黄=回收太弱，红=配了却一次没删到，灰=压根没跑过（还没有证据），
@@ -39,8 +46,18 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   notify_only: "text-secondary",
 };
 
-/** 固定目标的短名。规则页那套名字带「自动」，放体检表里太长。 */
-const TARGET_LABEL: Record<string, string> = {
+/**
+ * 处置回执的颜色。成了用成功色，跑了没删到用提醒色（不是错，是没删到），
+ * 到期没动手用危险色——那才是「你按的那一下没生效」。等待期用中性色。
+ */
+const RECEIPT_COLOR: Record<string, string> = {
+  waiting: "text-tertiary",
+  fired_ok: "text-success",
+  fired_fail: "text-warning",
+  expired: "text-danger",
+};
+
+/** 固定目标的短名。规则页那套名字带「自动」，放体检表里太长。 */const TARGET_LABEL: Record<string, string> = {
   recycle_bin: "tools.frTargetRecycleBin",
   thumbnail_cache: "tools.frTargetThumb",
   temp_files: "tools.frTargetTemp",
@@ -433,6 +450,19 @@ export function CleanupFolderCheckup({
                     )}
                   </span>
                 </div>
+                {row.outcome ? (
+                  <div
+                    className={`pb-1.5 pl-2 text-caption ${RECEIPT_COLOR[row.outcome as ReceiptOutcome] ?? "text-tertiary"}`}
+                  >
+                    {t(`tools.frReceipt_${row.outcome}`, {
+                      when: row.since ? stampDate(row.since) : "—",
+                      at: row.first_after ? stampDate(row.first_after) : "—",
+                      age: daysSince(row.since),
+                      size: formatBytes(row.first_bytes ?? 0),
+                      days: 7,
+                    })}
+                  </div>
+                ) : null}
                 {openPath === row.path && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
                     <div className="text-footnote text-secondary">
@@ -650,6 +680,19 @@ export function CleanupFolderCheckup({
                     )}
                   </span>
                 </div>
+                {row.outcome ? (
+                  <div
+                    className={`pb-1.5 pl-2 text-caption ${RECEIPT_COLOR[row.outcome as ReceiptOutcome] ?? "text-tertiary"}`}
+                  >
+                    {t(`tools.frReceipt_${row.outcome}`, {
+                      when: row.since ? stampDate(row.since) : "—",
+                      at: row.first_after ? stampDate(row.first_after) : "—",
+                      age: daysSince(row.since),
+                      size: formatBytes(row.first_bytes ?? 0),
+                      days: 7,
+                    })}
+                  </div>
+                ) : null}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
                     <div className="text-footnote text-secondary">
