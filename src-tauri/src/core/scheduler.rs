@@ -72,6 +72,15 @@ fn metric_for(metrics: &Metrics, target: &str) -> i64 {
     }
 }
 
+/// 某个固定目标**此刻**的占用。`-1` = 量不到（模块报错），调用方不能当成 0。
+///
+/// 体检表里的 `bytes` 是「窗口内累计回收量」，不是当前占用；谈门槛够不够，
+/// 只能现场量一次。这里走的是同一套 `collect_metrics`，口径与后台判规则时一致——
+/// 两处各量一套，就会出现「界面说 1.9 GB、调度按 2.1 GB 判跳过」的分裂。
+pub(crate) fn current_metric(target: &str) -> i64 {
+    metric_for(&collect_metrics(), target)
+}
+
 /// 目录规则的读数：现场量一遍（带 30 分钟缓存）。拿不到就是 `-1`，
 /// 让上层按「这次不知道」跳过，而不是当成 0 字节去比对阈值。
 fn folder_metric(rule: &RuleConfig) -> i64 {

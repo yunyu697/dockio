@@ -1989,7 +1989,14 @@ export interface CleanupTargetCheckup {
   first_after?: number;
   /** 那一次真删到的字节数（没删到就是 0）。 */
   first_bytes?: number;
+  /**
+   * 回执之后还能做什么，按该点的顺序。后端判断，界面只翻译与派发：
+   * `run_now` 现在跑一次 / `lower_threshold` 把门槛压到占用之下 / `off` 关掉这条配置。
+   */
+  receipt_actions?: ReceiptAction[];
 }
+
+export type ReceiptAction = "run_now" | "lower_threshold" | "off";
 
 export type TargetAction = "enable" | "auto" | "run_now" | "go_log";
 
@@ -2014,6 +2021,45 @@ export function cleanupTargetActionSet(
   action: "auto_execute" | "notify_only",
 ): Promise<number> {
   return invoke<number>("cleanup_target_action_set", { target, action });
+}
+
+/**
+ * 回执「跑过没删到」的出口：把门槛压到当前占用之下。返回 null 是**结论**——
+ * 占用本来就是空的，或门槛早就在占用之下，问题不在门槛，别报成失败。
+ */
+export interface ThresholdRelaxResult {
+  rules: number;
+  used: number;
+  from: number;
+  to: number;
+}
+
+export function cleanupTargetThresholdRelax(
+  target: string,
+): Promise<ThresholdRelaxResult | null> {
+  return invoke<ThresholdRelaxResult | null>("cleanup_target_threshold_relax", { target });
+}
+
+/**
+ * 回执「这一下没生效」的出口：停用这个目标下所有规则并撤掉守候。
+ * 只停用不撤守候，那行会继续挂着旧回执，而配置已经关掉了。
+ */
+export function cleanupTargetRulesOff(target: string): Promise<number> {
+  return invoke<number>("cleanup_target_rules_off", { target });
+}
+
+/** 回执「现在跑一次」的结果。 */
+export interface RunNowResult {
+  freed: number;
+  removed: number;
+  /** 被占用删不掉的项数。 */
+  locked: number;
+  note: string;
+}
+
+/** 不等调度周期，当场真清一次并记账；回执会立刻结案。 */
+export function cleanupTargetRunNow(target: string): Promise<RunNowResult> {
+  return invoke<RunNowResult>("cleanup_target_run_now", { target });
 }
 
 /**

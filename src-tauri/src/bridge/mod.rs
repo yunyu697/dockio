@@ -1172,6 +1172,8 @@ pub fn cleanup_target_checkup(
                 // 「这个目标会不会动手」是目标级的事，与这条规则开没开无关：
                 // 回收站规则被停用要报「配了没跑（停用）」，不能谎报成「只提醒」。
                 seed.auto_exec = seed.auto_exec || auto_exec;
+                // 一条规则带门槛，这个目标就谈得上「门槛比占用高」。
+                seed.has_threshold = seed.has_threshold || rule.threshold_bytes.is_some();
             }
             None => seeds.push(cleanup_log::TargetSeed {
                 target: rule.target.clone(),
@@ -1180,6 +1182,7 @@ pub fn cleanup_target_checkup(
                 auto_exec,
                 supports_auto,
                 can_run_now: cleanup_log::can_run_now(&rule.target),
+                has_threshold: rule.threshold_bytes.is_some(),
                 rule_ids: vec![rule.id.clone()],
             }),
         }
@@ -1214,6 +1217,122 @@ pub fn cleanup_target_action_set(
         cleanup_log::mark_watch(&app, &target, "auto")?;
     }
     Ok(changed)
+}
+
+/// 「跑过但没删到东西」的出口：把门槛压到当前占用之下，让下一次一定越线。
+///
+/// 门槛该给多少取决于**此刻**的占用，而占用只有后端量得准；让用户自己去规则页
+/// 填数字，等于把「差多少才够」这道计算丢给他，填高了下一轮还是跳过。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ThresholdRelaxResult {
+    /// 真被改到的规则条数。
+    pub rules: usize,
+    /// 现在的占用。
+    pub used: i64,
+    /// 原来的门槛（多条取最小）。
+    pub from: i64,
+    /// 新门槛。
+    pub to: i64,
+}
+
+#[tauri::command]
+pub fn cleanup_target_threshold_relax(
+    app: AppHandle,
+    target: String,
+) -> Result<Option<ThresholdRelaxResult>, String> {
+    let used = crate::core::scheduler::current_metric(&target);
+    if used < 0 {
+        return Err("这次量不到它现在的占用，等一轮巡检后再试".into());
+    }
+    let rules = settings::load_settings(&app).rules;
+    let current = rules
+        .iter()
+        .filter(|r| r.target == target)
+        .filter_map(|r| r.threshold_bytes)
+        .min();
+    // `None` 是结论，不是失败：占用本来就是 0，或门槛早就在占用之下——
+    // 这两种情况降门槛也没用，问题不在这儿，界面要说这句话而不是给个假成功。
+    let Some(to) = cleanup_log::relaxed_threshold(used, current) else {
+        return Ok(None);
+    };
+    let changed = settings::set_target_threshold(&app, &target, to)?;
+    if changed > 0 {
+        cleanup_log::mark_watch(&app, &target, "threshold")?;
+    }
+    Ok(Some(ThresholdRelaxResult {
+        rules: changed,
+        used,
+        from: current.unwrap_or(0),
+        to,
+    }))
+}
+
+/// 回执说「这一下没生效」，用户选择不再等：把这个目标下的规则全停用，
+/// 并撤掉守候。只看停用、不撤守候的话，那行会继续挂着「N 天没动手」的旧回执，
+/// 而配置已经被关掉——界面在报一件已经不存在的事。
+#[tauri::command]
+pub fn cleanup_target_rules_off(app: AppHandle, target: String) -> Result<usize, String> {
+    let changed = settings::set_target_rules_enabled(&app, &target, false)?;
+    cleanup_log::clear_watch(&app, &target)?;
+    Ok(changed)
+}
+
+/// 回执行「现在跑一次」的结果。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RunNowResult {
+    pub freed: i64,
+    pub removed: i64,
+    /// 没能处理掉的项数（被占用删不掉的），0 表示干净收工。
+    pub locked: i64,
+    pub note: String,
+}
+
+/// 回执行「现在跑一次」：不等调度周期，当场真清一次并记账。
+///
+/// 为什么这一跳重要：回执刚说完「N 天没动手」，再让用户等下一个周期去验证同一个
+/// 东西，等于把「到底行不行」又推后一天。手动跑一次，成败立刻进流水，回执当场结案。
+#[tauri::command]
+pub async fn cleanup_target_run_now(
+    app: AppHandle,
+    target: String,
+) -> Result<RunNowResult, String> {
+    match target.as_str() {
+        "recycle_bin" => {
+            let res = empty_recycle_bin(app).await?;
+            Ok(RunNowResult {
+                freed: res.freed_bytes,
+                removed: res.item_count,
+                locked: 0,
+                note: format!("清空 {} 项", res.item_count),
+            })
+        }
+        "thumbnail_cache" => {
+            let res = cleanup_thumbnail_cache(app).await?;
+            Ok(RunNowResult {
+                freed: res.freed_bytes,
+                removed: res.removed_count as i64,
+                locked: res.locked_names.len() as i64,
+                note: format!(
+                    "删 {} 个，占用中 {} 个",
+                    res.removed_count,
+                    res.locked_names.len()
+                ),
+            })
+        }
+        "temp_files" => {
+            let res = cleanup_temp_files(app).await?;
+            Ok(RunNowResult {
+                freed: res.freed_bytes,
+                removed: res.removed_count as i64,
+                locked: res.locked_count as i64,
+                note: format!(
+                    "删 {} 个，占用中 {} 个，太新跳过 {} 个",
+                    res.removed_count, res.locked_count, res.skipped_age
+                ),
+            })
+        }
+        other => Err(format!("{other} 没有可以当场跑一次的清理动作")),
+    }
 }
 
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。

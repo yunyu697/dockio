@@ -623,6 +623,15 @@ export const enUS: Messages = {
     frReceipt_fired_fail: "Ran {{at}} after the fix, but deleted nothing",
     frReceipt_expired:
       "No run within {{days}} days of the fix on {{when}} — it did not take effect",
+    frReceiptRun: "Run it now",
+    frReceiptLower: "Drop the threshold below usage",
+    frReceiptOff: "Turn this off",
+    frReceiptRan: "Ran once: {{count}} item(s) removed, {{size}} reclaimed{{locked}}",
+    frReceiptLowered: "Threshold {{from}} → {{to}}, {{count}} rule(s) updated — the next pass will fire",
+    frReceiptLowerNone:
+      "Either nothing is there, or the threshold was already below usage — the threshold is not the problem; check the log for why that run deleted nothing",
+    frReceiptOffDone: "{{count}} rule(s) disabled; this fix is no longer reported",
+    frReceiptRanLocked: ", {{count}} still in use",
     frHint_notify_only:
       "Nothing here acts on its own in the background: temp files and the search index have no background action, or the rule is set to alert only. No record is expected — temp files can be cleaned right here, and the search index gets rebuilt rather than deleted, which is outside this tool's cleanup range.",
     frTargetRules: "{{rules}} rule(s) · {{on}} on",

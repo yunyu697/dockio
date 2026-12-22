@@ -183,6 +183,36 @@ pub fn set_target_action(app: &AppHandle, target: &str, action: &str) -> Result<
     Ok(changed)
 }
 
+/// 把一个目标的门槛压到 `new_bytes`。**只降不升**：这个入口是给「规则响了却
+/// 没删到东西」收尾的，升门槛等于把规则调得更不可能动，那是另一个决定，
+/// 不能由「修一下」这个按钮顺手做掉。
+pub fn apply_target_threshold(rules: &mut [RuleConfig], target: &str, new_bytes: i64) -> usize {
+    let mut changed = 0;
+    for rule in rules.iter_mut().filter(|r| r.target == target) {
+        match rule.threshold_bytes {
+            Some(current) if current > new_bytes => {
+                rule.threshold_bytes = Some(new_bytes);
+                changed += 1;
+            }
+            _ => {}
+        }
+    }
+    changed
+}
+
+pub fn set_target_threshold(
+    app: &AppHandle,
+    target: &str,
+    new_bytes: i64,
+) -> Result<usize, String> {
+    let mut settings = load_settings(app);
+    let changed = apply_target_threshold(&mut settings.rules, target, new_bytes);
+    if changed > 0 {
+        write_settings(app, &settings)?;
+    }
+    Ok(changed)
+}
+
 /// 只改一条规则的开关。返回 `Some(是否真的改了)`，规则不存在时返回 `None`。
 ///
 /// 体检页要给「规则·停用」的目录一个就地打开的出口，但开的时候不能顺手改别的：
@@ -294,6 +324,37 @@ mod tests {
         // 找不到就是找不到，不能静默成功。
         assert_eq!(apply_rule_enabled(&mut rules, "rule-nope", true), None);
         assert_eq!(rules.len(), AppSettings::default().rules.len());
+    }
+
+    /// 「跑过没删到」的修法是降门槛，而修法不能顺手把门槛升高——
+    /// 升门槛等于把规则调得更不可能动，那是另一个决定。
+    #[test]
+    fn relaxing_a_threshold_only_ever_lowers_it() {
+        let mut rules = AppSettings::default().rules.clone();
+        let others: Vec<_> = rules
+            .iter()
+            .filter(|r| r.target != "recycle_bin")
+            .map(|r| (r.id.clone(), r.threshold_bytes))
+            .collect();
+        let before = rules
+            .iter()
+            .filter(|r| r.target == "recycle_bin")
+            .count();
+        let floor = 64 * 1024 * 1024;
+        assert_eq!(apply_target_threshold(&mut rules, "recycle_bin", floor), before);
+        for rule in rules.iter().filter(|r| r.target == "recycle_bin") {
+            assert_eq!(rule.threshold_bytes, Some(floor), "{} 该被压到地板价", rule.id);
+        }
+        // 再往上调：一条都不许动。
+        assert_eq!(
+            apply_target_threshold(&mut rules, "recycle_bin", 4 * 1024 * 1024 * 1024),
+            0
+        );
+        // 别的目标原样。
+        for (id, threshold) in others {
+            let rule = rules.iter().find(|r| r.id == id).expect("规则不该消失");
+            assert_eq!(rule.threshold_bytes, threshold, "{id} 被带动了");
+        }
     }
 
     #[test]

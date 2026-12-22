@@ -10,6 +10,9 @@ import {
   cleanupTargetActionSet,
   cleanupTargetCheckup,
   cleanupTargetEnable,
+  cleanupTargetRulesOff,
+  cleanupTargetRunNow,
+  cleanupTargetThresholdRelax,
   cleanupTempFiles,
   formatBytes,
   type CleanupFolderCheckup as CheckupRow,
@@ -301,6 +304,87 @@ export function CleanupFolderCheckup({
       }
     },
     [load, t],
+  );
+
+  /**
+   * 回执行「现在跑一次」：不等调度周期，当场真清一次。
+   *
+   * 回执刚说完「N 天没动手」，再让用户等一个周期去验证同一件事，等于把
+   * 「到底行不行」又推后一天。跑完流水就多一条，回执当场结案。
+   */
+  const runReceiptNow = useCallback(
+    async (target: string) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const res = await cleanupTargetRunNow(target);
+        await load();
+        setNote(
+          t("tools.frReceiptRan", {
+            count: res.removed,
+            size: formatBytes(res.freed),
+            locked: res.locked > 0 ? t("tools.frReceiptRanLocked", { count: res.locked }) : "",
+          }),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
+  /**
+   * 回执行「降门槛」：把门槛压到当前占用之下。
+   *
+   * 后端返回 null 是结论而不是失败——占用本来就是空的、或者门槛早就在占用之下，
+   * 这两种情况降门槛没用，实话实说比给一个假成功强。
+   */
+  const relaxReceipt = useCallback(
+    async (target: string) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const res = await cleanupTargetThresholdRelax(target);
+        await Promise.all([load(), refreshSettings()]);
+        setNote(
+          res
+            ? t("tools.frReceiptLowered", {
+                from: formatBytes(res.from),
+                to: formatBytes(res.to),
+                count: res.rules,
+              })
+            : t("tools.frReceiptLowerNone"),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
+  );
+
+  /** 回执行「关掉这条」：判定已经给出结论，停用规则并撤守候，这行不再报。 */
+  const offReceipt = useCallback(
+    async (target: string) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const changed = await cleanupTargetRulesOff(target);
+        await Promise.all([load(), refreshSettings()]);
+        setNote(t("tools.frReceiptOffDone", { count: changed }));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
   );
 
   // 「待处理」只算真有问题的那几档：固定目标里的「只提醒」是配置方式，
@@ -681,16 +765,51 @@ export function CleanupFolderCheckup({
                   </span>
                 </div>
                 {row.outcome ? (
-                  <div
-                    className={`pb-1.5 pl-2 text-caption ${RECEIPT_COLOR[row.outcome as ReceiptOutcome] ?? "text-tertiary"}`}
-                  >
-                    {t(`tools.frReceipt_${row.outcome}`, {
-                      when: row.since ? stampDate(row.since) : "—",
-                      at: row.first_after ? stampDate(row.first_after) : "—",
-                      age: daysSince(row.since),
-                      size: formatBytes(row.first_bytes ?? 0),
-                      days: 7,
-                    })}
+                  <div className="flex items-center gap-2 pb-1.5 pl-2 text-caption">
+                    <span
+                      className={`min-w-0 flex-1 ${RECEIPT_COLOR[row.outcome as ReceiptOutcome] ?? "text-tertiary"}`}
+                    >
+                      {t(`tools.frReceipt_${row.outcome}`, {
+                        when: row.since ? stampDate(row.since) : "—",
+                        at: row.first_after ? stampDate(row.first_after) : "—",
+                        age: daysSince(row.since),
+                        size: formatBytes(row.first_bytes ?? 0),
+                        days: 7,
+                      })}
+                    </span>
+                    {/* 回执只说成没成，出口还得给：知道「没删到」却无处可点，
+                        用户只能自己去规则页猜一个门槛数字。 */}
+                    {(row.receipt_actions ?? []).length > 0 && (
+                      <span className="flex shrink-0 items-center gap-1">
+                        {row.receipt_actions?.includes("run_now") && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy}
+                            onClick={() => void runReceiptNow(row.target)}
+                          >
+                            {t("tools.frReceiptRun")}
+                          </button>
+                        )}
+                        {row.receipt_actions?.includes("lower_threshold") && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy}
+                            onClick={() => void relaxReceipt(row.target)}
+                          >
+                            {t("tools.frReceiptLower")}
+                          </button>
+                        )}
+                        {row.receipt_actions?.includes("off") && (
+                          <button
+                            className="btn-ghost btn-sm text-danger"
+                            disabled={busy}
+                            onClick={() => void offReceipt(row.target)}
+                          >
+                            {t("tools.frReceiptOff")}
+                          </button>
+                        )}
+                      </span>
+                    )}
                   </div>
                 ) : null}
                 {open && (

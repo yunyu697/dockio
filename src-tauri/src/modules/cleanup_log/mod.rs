@@ -401,6 +401,75 @@ pub fn mark_watch(app: &AppHandle, key: &str, action: &str) -> Result<(), String
     save_watch(app, &watch)
 }
 
+/// 撤掉一条守候：判定已经给出结论，这条回执到此为止。
+///
+/// 用在「回执说这一下没生效 → 用户选择关掉这条配置」这一跳。如果只停用规则、
+/// 不清守候，那行会继续挂着「处置后 N 天没动手」的旧回执，而配置已经被关掉——
+/// 界面在报一件已经不存在的事。
+pub fn clear_watch(app: &AppHandle, key: &str) -> Result<bool, String> {
+    let mut watch = load_watch(app);
+    if watch.remove(key).is_none() {
+        return Ok(false);
+    }
+    save_watch(app, &watch)?;
+    Ok(true)
+}
+
+/// 门槛的绝对下限。降到几十 KB 会让规则每轮都被越线、天天响，比不响更烦。
+pub const MIN_THRESHOLD_BYTES: i64 = 64 * 1024 * 1024;
+
+/// 「跑过但没删到」时该把门槛降到多少。
+///
+/// 固定目标没删到东西，九成是门槛比当前占用还高：规则确实到点了，一看没越线
+/// 就跳过，流水里留下一条 `skipped`。让它下次一定越线，门槛就得压到当前占用
+/// 之下——留 20% 余量，避免刚好卡在等号上又跳过一轮。
+///
+/// 返回 `None` 的两种情形都是「问题不在门槛」，这时候不该给这个按钮：
+/// 现在的占用本来就是 0（没东西可删），或者门槛本来就在占用之下（那是动作本身坏了）。
+pub fn relaxed_threshold(used: i64, current: Option<i64>) -> Option<i64> {
+    let current = current?;
+    if used <= 0 || current <= used {
+        return None;
+    }
+    let target = (used * 4 / 5).max(MIN_THRESHOLD_BYTES);
+    if target >= current {
+        return None;
+    }
+    Some(target)
+}
+
+/// 回执之后还能做什么。回执只说「成没成」，不说「接下来怎么办」——
+/// 用户看到「跑过但没删到」却无处可点，只能自己去规则页猜一个门槛数字。
+///
+/// - `fired_fail`：门槛比占用高 → 降门槛（有尺寸门槛才给）；动作本身坏了 → 关掉这条。
+/// - `expired`：现在手动跑一次就知道是配置坏了还是没到点；不想试就关掉。
+/// - `waiting`：还在等周期，能手动跑的目标给「现在跑一次」，不必干等。
+/// - `fired_ok` 与空回执：成了就没什么要做的，别堆按钮。
+pub fn receipt_actions(
+    outcome: &str,
+    has_threshold: bool,
+    can_run_now: bool,
+) -> Vec<&'static str> {
+    match outcome {
+        "fired_fail" => {
+            if has_threshold {
+                vec!["lower_threshold", "off"]
+            } else {
+                vec!["off"]
+            }
+        }
+        "expired" => {
+            if can_run_now {
+                vec!["run_now", "off"]
+            } else {
+                vec!["off"]
+            }
+        }
+        "waiting" if can_run_now => vec!["run_now"],
+        _ => Vec::new(),
+    }
+}
+
 /// 处置回执的四种状态。`since == 0` 或回执过期时返回空串，界面不显示。
 ///
 /// 为什么要这一层：上一版只把「刚处置完」标成待观察，之后无论它变好还是到期，
@@ -658,6 +727,10 @@ pub struct TargetCheckup {
     /// 那一次真删到的字节数（没删到就是 0）。
     #[serde(default)]
     pub first_bytes: i64,
+    /// 回执之后能给哪些出口：`run_now`（现在跑一次）/ `lower_threshold`（把门槛
+    /// 降到当前占用之下）/ `off`（关掉这条配置）。由后端判断，界面只负责派发。
+    #[serde(default)]
+    pub receipt_actions: Vec<String>,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -669,6 +742,9 @@ pub struct TargetSeed {
     pub auto_exec: bool,
     pub supports_auto: bool,
     pub can_run_now: bool,
+    /// 这个目标的规则带不带尺寸门槛。带门槛才谈得上「门槛比占用高」，
+    /// 没门槛的目标（目录规则靠年龄线）不给「降门槛」这个按钮。
+    pub has_threshold: bool,
     pub rule_ids: Vec<String>,
 }
 
@@ -837,6 +913,13 @@ pub fn target_checkup_at(
             .into_iter()
             .map(str::to_string)
             .collect();
+            // 回执之后还得有出口：知道「没删到 / 没动手」却不给下一步，
+            // 等于让用户自己去规则页猜一个门槛数字。
+            row.receipt_actions =
+                receipt_actions(&row.outcome, seed.has_threshold, row.can_run_now)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect();
             row
         })
         .collect();
@@ -1412,6 +1495,7 @@ mod tests {
                 auto_exec: true,
                 supports_auto: true,
                 can_run_now: true,
+                has_threshold: true,
                 rule_ids: vec!["r1".into()],
             },
             TargetSeed {
@@ -1421,6 +1505,7 @@ mod tests {
                 auto_exec: true,
                 supports_auto: true,
                 can_run_now: true,
+                has_threshold: true,
                 rule_ids: vec![],
             },
         ];
@@ -1450,6 +1535,7 @@ mod tests {
             auto_exec: false,
             supports_auto: false,
             can_run_now: true,
+            has_threshold: true,
             rule_ids: vec!["r2".into()],
         }];
         let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000, &WatchMap::new());
@@ -1464,6 +1550,7 @@ mod tests {
             auto_exec: true,
             supports_auto: true,
             can_run_now: true,
+            has_threshold: true,
             rule_ids: vec!["r3".into()],
         }];
         assert_eq!(
@@ -1515,6 +1602,7 @@ mod tests {
             auto_exec: true,
             supports_auto: true,
             can_run_now: true,
+            has_threshold: true,
             rule_ids: vec!["r1".into()],
         }];
         // 启用后还没等到第一次动手：不能立刻判回「配了没跑」，否则用户以为按钮没生效。
@@ -1557,6 +1645,7 @@ mod tests {
             auto_exec: true,
             supports_auto: true,
             can_run_now: true,
+            has_threshold: true,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -1613,6 +1702,7 @@ mod tests {
             auto_exec: true,
             supports_auto: true,
             can_run_now: true,
+            has_threshold: true,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -1640,6 +1730,86 @@ mod tests {
         assert_eq!(rows[0].first_bytes, 0);
         // 真实判断仍按全部记录算：有成功就是 ok，回执不参与判分。
         assert_eq!(rows[0].verdict, "ok");
+    }
+
+    /// 回执之后必须给得出口。只报「没删到 / 没动手」而不给下一步，
+    /// 用户只能自己去规则页猜一个门槛数字。
+    #[test]
+    fn a_receipt_always_comes_with_the_next_step() {
+        // 没删到 + 有门槛：降门槛是第一选择，其次才是关掉这条。
+        assert_eq!(
+            receipt_actions("fired_fail", true, true),
+            vec!["lower_threshold", "off"]
+        );
+        // 没门槛可降（目录规则靠年龄线）：只剩「关掉」。
+        assert_eq!(receipt_actions("fired_fail", false, false), vec!["off"]);
+        // 到期没动手：能手动跑就先跑一次验证，不能就关掉。
+        assert_eq!(receipt_actions("expired", true, true), vec!["run_now", "off"]);
+        assert_eq!(receipt_actions("expired", true, false), vec!["off"]);
+        // 还在等：能手动跑的目标不必干等一个周期。
+        assert_eq!(receipt_actions("waiting", true, true), vec!["run_now"]);
+        // 搜索索引没有手动清，等就只是等。
+        assert!(receipt_actions("waiting", false, false).is_empty());
+        // 成了，或者压根没有回执：不堆按钮。
+        assert!(receipt_actions("fired_ok", true, true).is_empty());
+        assert!(receipt_actions("", true, true).is_empty());
+    }
+
+    /// 门槛该压到多少：占用之下留两成余量；问题不在门槛时返回 None 而不是乱改。
+    #[test]
+    fn the_threshold_only_drops_below_what_is_actually_there() {
+        let gb = 1024 * 1024 * 1024;
+        // 占用 1 GB、门槛 2 GB：压到 0.8 GB（858,993,459 B），下一次必然越线。
+        assert_eq!(relaxed_threshold(gb, Some(2 * gb)), Some(858_993_459));
+        // 占用小到不足 64 MB：地板价就是 64 MB，不能压成 0。
+        assert_eq!(
+            relaxed_threshold(1024, Some(2 * gb)),
+            Some(MIN_THRESHOLD_BYTES)
+        );
+        // 门槛本来就在占用之下：问题不在门槛，别动配置。
+        assert_eq!(relaxed_threshold(3 * gb, Some(2 * gb)), None);
+        // 现在就是空的：降门槛也不会删到东西。
+        assert_eq!(relaxed_threshold(0, Some(2 * gb)), None);
+        // 没有门槛的规则（目录目标）：无从降起。
+        assert_eq!(relaxed_threshold(gb, None), None);
+    }
+
+    /// 回执行上的按钮要真的出现在体检行上：后端算完就交给界面，界面不许自己猜。
+    #[test]
+    fn the_target_row_carries_the_receipt_actions() {
+        let day = 86_400;
+        let now = 200 * day;
+        let since = now - 2 * day;
+        let seeds = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            has_threshold: true,
+            rule_ids: vec![],
+        }];
+        let mut watches = WatchMap::new();
+        watches.insert(
+            "recycle_bin".into(),
+            Watch {
+                at: since,
+                action: "enable".into(),
+            },
+        );
+        let failed = vec![LogEntry {
+            ok: false,
+            ..entry(since + 100, "rule", "recycle_bin", 0)
+        }];
+        let rows = target_checkup_at(&failed, &seeds, 90, now, &watches);
+        assert_eq!(rows[0].outcome, "fired_fail");
+        assert_eq!(rows[0].receipt_actions, vec!["lower_threshold", "off"]);
+        // 成的行不该再挂按钮。
+        let ok = vec![entry(since + 100, "rule", "recycle_bin", 1024)];
+        let rows = target_checkup_at(&ok, &seeds, 90, now, &watches);
+        assert_eq!(rows[0].outcome, "fired_ok");
+        assert!(rows[0].receipt_actions.is_empty());
     }
 
     #[test]
@@ -2311,6 +2481,7 @@ mod tests {
                             auto_exec: can,
                             supports_auto: crate::core::scheduler::supports_auto(target),
                             can_run_now: can_run_now(target),
+                            has_threshold: true,
                             rule_ids: vec![id],
                         }),
                     }
@@ -2377,6 +2548,76 @@ mod tests {
         }
         if rows.is_empty() {
             println!("本机没有任何固定目标规则：这四个目标一行都不会出现");
+        }
+    }
+
+    /// 真机只读探针：对每个固定目标量一次当前占用，算出「降门槛」会给什么数。
+    ///
+    /// 只读——不改设置、不跑清理。要验的是「界面那句『压到 X』在本机到底算得出来
+    /// 还是算不出来」，而不是拿单测里的假数字自我安慰。
+    #[test]
+    #[ignore]
+    fn probe_real_receipt_exits() {
+        use crate::core::scheduler;
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            println!("没有 APPDATA，跳过");
+            return;
+        };
+        let dir = std::path::PathBuf::from(appdata).join("com.dockio.desktop");
+        let Some(settings) = std::fs::read_to_string(dir.join("settings.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            println!("没有 settings.json，本机还没配过规则");
+            return;
+        };
+        let rules = settings
+            .pointer("/settings/rules")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        println!("固定目标的回执出口（只读，不改本机）");
+        for target in ["recycle_bin", "search_index", "thumbnail_cache", "temp_files"] {
+            let mine: Vec<&serde_json::Value> = rules
+                .iter()
+                .filter(|r| r.get("target").and_then(|t| t.as_str()) == Some(target))
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let current = mine
+                .iter()
+                .filter_map(|r| r.get("threshold_bytes").and_then(|t| t.as_i64()))
+                .min();
+            let used = scheduler::current_metric(target);
+            let relax = if used < 0 {
+                "量不到占用".to_string()
+            } else {
+                match relaxed_threshold(used, current) {
+                    Some(to) => format!(
+                        "{} → {}（{} 条规则会改）",
+                        current.map(human).unwrap_or_else(|| "无门槛".into()),
+                        human(to),
+                        mine.iter()
+                            .filter(|r| r
+                                .get("threshold_bytes")
+                                .and_then(|t| t.as_i64())
+                                .map(|c| c > to)
+                                .unwrap_or(false))
+                            .count()
+                    ),
+                    None => "问题不在门槛（占用为空或门槛已在占用之下）".to_string(),
+                }
+            };
+            println!(
+                "{target} | 当前占用 {} | 门槛 {} | 降门槛 {} | 可当场跑 {} | 回执出口 {}",
+                if used < 0 { "—".to_string() } else { human(used) },
+                current.map(human).unwrap_or_else(|| "无".into()),
+                relax,
+                if can_run_now(target) { "是" } else { "否" },
+                receipt_actions("fired_fail", current.is_some(), can_run_now(target))
+                    .join("+")
+            );
         }
     }
 
