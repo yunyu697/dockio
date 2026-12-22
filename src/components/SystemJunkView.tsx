@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Loader2, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -210,6 +211,14 @@ export function SystemJunkView() {
             <span className="text-body text-secondary">
               {t("tools.sysJunkTotal", { size: formatBytes(cleanable) })}
             </span>
+            {/* 这一页能手动清，但不会自己盯着阈值。想「超阈值自动清安全档」的人
+                该去规则页配一条，所以这里必须给出口，否则等于让人每回来点一次。 */}
+            <Link
+              to="/rules"
+              className="text-footnote text-tertiary underline-offset-2 hover:text-secondary hover:underline"
+            >
+              {t("tools.sysJunkRuleExit")}
+            </Link>
             {!scan.elevated && (
               <>
                 <span className="flex items-center gap-1 text-footnote text-warning">

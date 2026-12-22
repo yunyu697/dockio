@@ -71,6 +71,7 @@ const RECEIPT_COLOR: Record<string, string> = {
   thumbnail_cache: "tools.frTargetThumb",
   temp_files: "tools.frTargetTemp",
   search_index: "tools.frTargetIndex",
+  system_junk: "tools.frTargetJunk",
 };
 
 /** 来源带上「停用」，因为「配了没跑」十次里有九次是这一处被关掉了。 */

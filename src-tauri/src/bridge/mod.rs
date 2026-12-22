@@ -1142,21 +1142,40 @@ pub fn cleanup_folder_handoff(
     Ok(out)
 }
 
-/// 固定目标体检：回收站 / 缩略图缓存 / 临时文件 / 搜索索引，各一行。
+/// 固定目标体检：回收站 / 缩略图缓存 / 临时文件 / 搜索索引 / 系统占用，各一行。
 ///
-/// 目录体检只覆盖目录目标，这四类一直是盲区：临时文件与搜索索引在后台**根本
-/// 不动手**（只提醒），回收站与缩略图会动手但直到 Alpha9 才记账。放进同一张表
-/// 才能回答「我配的清理到底哪些在干活」。只出**有规则盯着**的目标，没配的不占行。
+/// 目录体检只覆盖目录目标，这几类一直是盲区：临时文件与搜索索引在后台**根本
+/// 不动手**（只提醒），回收站、缩略图与系统占用会动手但只有真记账才看得见。
+/// 放进同一张表才能回答「我配的清理到底哪些在干活」。只出**有规则盯着**的目标，
+/// 没配的不占行。
+///
+/// 走 `spawn_blocking`：系统占用的读数是真扫盘（CBS 日志动辄几百 MB），同步命令
+/// 跑在主线程上会把整个界面卡住几秒。
 #[tauri::command]
-pub fn cleanup_target_checkup(
+pub async fn cleanup_target_checkup(
     app: AppHandle,
     days: Option<u32>,
 ) -> Vec<cleanup_log::TargetCheckup> {
+    let handle = app.clone();
+    run_blocking(move || -> Result<Vec<cleanup_log::TargetCheckup>, String> {
+        Ok(collect_target_checkup(&handle, days))
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log::TargetCheckup> {
     /// 规则能挂的固定目标。目录目标走 `folder_checkup`，不在这里。
-    const FIXED_TARGETS: [&str; 4] = ["recycle_bin", "thumbnail_cache", "temp_files", "search_index"];
+    const FIXED_TARGETS: [&str; 5] = [
+        "recycle_bin",
+        "thumbnail_cache",
+        "temp_files",
+        "search_index",
+        "system_junk",
+    ];
     let days = days.unwrap_or(90);
     let mut seeds: Vec<cleanup_log::TargetSeed> = Vec::new();
-    for rule in settings::load_settings(&app).rules {
+    for rule in settings::load_settings(app).rules {
         if !FIXED_TARGETS.contains(&rule.target.as_str()) {
             continue;
         }
@@ -1197,7 +1216,7 @@ pub fn cleanup_target_checkup(
             }),
         }
     }
-    cleanup_log::target_checkup(&app, &seeds, days)
+    cleanup_log::target_checkup(app, &seeds, days)
 }
 
 /// 体检行「启用」：把这个目标下所有停用的规则一次打开。返回真的变了的条数。
@@ -1421,6 +1440,37 @@ pub async fn cleanup_target_run_now(
                     "删 {} 个，占用中 {} 个，太新跳过 {} 个",
                     res.removed_count, res.locked_count, res.skipped_age
                 ),
+            })
+        }
+        // 系统占用：只清安全档，谨慎档留给「系统占用」页手动挑。没提权时
+        // 需要管理员的那几项会被跳过，这里如实回报，不假装清过。
+        "system_junk" => {
+            let done = system_junk::clean_auto(is_elevated());
+            system_junk::invalidate();
+            let skipped = done.skipped_admin.len() as i64;
+            if done.touched.is_empty() {
+                return Err(if skipped > 0 {
+                    format!("安全档 {skipped} 项都需要管理员，未提权这一轮什么都没删")
+                } else {
+                    "系统占用没有可清的项".to_string()
+                });
+            }
+            let note = if skipped > 0 {
+                format!(
+                    "删 {} 项 / {} 个条目，需管理员跳过 {} 项",
+                    done.touched.len(),
+                    done.removed,
+                    skipped
+                )
+            } else {
+                format!("删 {} 项 / {} 个条目", done.touched.len(), done.removed)
+            };
+            cleanup_log::record_one(&app, "system_junk", done.freed as i64, true, &note);
+            Ok(RunNowResult {
+                freed: done.freed as i64,
+                removed: done.removed as i64,
+                locked: done.failed as i64,
+                note,
             })
         }
         other => Err(format!("{other} 没有可以当场跑一次的清理动作")),

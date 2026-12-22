@@ -801,10 +801,13 @@ pub struct TargetSeed {
     pub rule_ids: Vec<String>,
 }
 
-/// 有没有「现在手动清一次」这条命令。回收站 / 缩略图 / 临时文件都有；
+/// 有没有「现在手动清一次」这条命令。回收站 / 缩略图 / 临时文件 / 系统占用都有；
 /// 搜索索引要重建而不是删，没有可点的清，别给它假按钮。
 pub fn can_run_now(target: &str) -> bool {
-    matches!(target, "recycle_bin" | "thumbnail_cache" | "temp_files")
+    matches!(
+        target,
+        "recycle_bin" | "thumbnail_cache" | "temp_files" | "system_junk"
+    )
 }
 
 /// 固定目标这行该给的处置按钮，只给**能真正解决问题**的那一个：

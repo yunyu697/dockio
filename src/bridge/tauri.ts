@@ -1464,8 +1464,9 @@ export const RULE_TARGET_KEYS: Record<string, string> = {
 /**
  * Rules whose `auto_execute` really does something in the background.
  * `folder` 也在内：它的动作是按年龄线备一批待确认，不是当场删。
+ * `system_junk` 也在内：只清安全档，谨慎档永远留手动。
  */
-export const AUTO_EXEC_RULE_TARGETS = ["recycle_bin", "thumbnail_cache", "folder"] as const;
+export const AUTO_EXEC_RULE_TARGETS = ["recycle_bin", "thumbnail_cache", "folder", "system_junk"] as const;
 
 /** Subscribe to rule-fired events. Returns the unlisten function. */
 export function onRuleFired(

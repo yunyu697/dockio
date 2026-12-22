@@ -46,6 +46,8 @@ struct Metrics {
     search_index: i64,
     thumbnail_cache: i64,
     temp_files: i64,
+    /// 系统占用「安全档」的可读字节合计。读不到的项当 0，所以是下限。
+    system_junk: i64,
     cpu_percent: f32,
     mem_percent: f32,
 }
@@ -68,6 +70,7 @@ fn metric_for(metrics: &Metrics, target: &str) -> i64 {
         "search_index" => metrics.search_index,
         "thumbnail_cache" => metrics.thumbnail_cache,
         "temp_files" => metrics.temp_files,
+        "system_junk" => metrics.system_junk,
         _ => -1,
     }
 }
@@ -148,11 +151,19 @@ fn collect_metrics() -> Metrics {
     let search_index = search_index::query().map(|i| i.edb_size_bytes).unwrap_or(-1);
     let thumbnail_cache = thumbnail_cache::scan().map(|i| i.size_bytes).unwrap_or(-1);
     let temp_files = temp_files::cached().map(|i| i.size_bytes).unwrap_or(-1);
+    // 系统占用：只算「安全档里读得到的分」。读不到的项（需管理员）贡献 0，
+    // 于是这是个读数下限——规则只会因此晚一点响，不会凭空响。
+    let system_junk = {
+        let scan = crate::modules::system_junk::scan_cached(crate::bridge::is_elevated());
+        let (bytes, _unknown) = crate::modules::system_junk::auto_estimate(&scan);
+        bytes.min(i64::MAX as u64) as i64
+    };
     Metrics {
         recycle_bin,
         search_index,
         thumbnail_cache,
         temp_files,
+        system_junk,
         cpu_percent: sys.cpu_percent,
         mem_percent,
     }
@@ -235,6 +246,31 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
         // Temp deletion is still a manual/notify-only action in this build; the
         // rule can surface a threshold alert but does not wipe temp on its own.
         "temp_files" => ActionResult::quiet("temp file cleanup is notify-only in this build"),
+        // 系统占用：只清安全档。谨慎档永远不会因为一条规则在半夜被删。
+        "system_junk" => {
+            let done = crate::modules::system_junk::clean_auto(crate::bridge::is_elevated());
+            if done.touched.is_empty() {
+                // 没提权、需要管理员：什么都没动。这不是失败，是前提不满足，
+                // 所以既不说「清完了」，也不写一条 0 字节的清理进台账。
+                return ActionResult::quiet(format!(
+                    "system junk needs admin: {} item(s) skipped, nothing deleted",
+                    done.skipped_admin.len()
+                ));
+            }
+            let mut note = format!(
+                "system junk: {} item(s), {} entries, {} bytes freed",
+                done.touched.len(),
+                done.removed,
+                done.freed
+            );
+            if done.failed > 0 {
+                note.push_str(&format!(", {} failed", done.failed));
+            }
+            if !done.skipped_admin.is_empty() {
+                note.push_str(&format!(", {} need admin", done.skipped_admin.len()));
+            }
+            ActionResult::done(note, Some(("system_junk", done.freed as i64, true)))
+        }
         // 目录规则命中后**不删**：按年龄线备一批，交给清理计划页的复核窗口。
         // 规则只是触发器，「删什么」仍然由那一套闸门决定。
         "folder" => {
@@ -410,6 +446,65 @@ mod tests {
         assert_eq!(key("D:\\Apps\\"), key("  D:\\Apps  "));
         assert_ne!(key("D:\\Apps"), key("D:\\Apps2"));
     }
+
+    fn junk_rule(threshold: i64) -> RuleConfig {
+        RuleConfig {
+            id: "rule-junk".into(),
+            enabled: true,
+            target: "system_junk".into(),
+            threshold_bytes: Some(threshold),
+            schedule: None,
+            action: "auto_execute".into(),
+            path: None,
+            older_days: None,
+        }
+    }
+
+    /// 系统占用有自己的读数，且能吃「自动执行」——否则规则页给了开关，
+    /// 后台却当成没有动作的目标只发通知，等于假开关。
+    #[test]
+    fn system_junk_has_its_own_metric_and_a_real_action() {
+        let metrics = Metrics {
+            system_junk: 4096,
+            ..Default::default()
+        };
+        assert_eq!(metric_for(&metrics, "system_junk"), 4096);
+        // 别的目标是各算各的，不能被这一项串味。
+        assert_eq!(metric_for(&metrics, "recycle_bin"), 0);
+        // 不认识的仍然返回 -1（量不到），不能当 0。
+        assert_eq!(metric_for(&metrics, "wildcard"), -1);
+
+        assert!(supports_auto("system_junk"));
+        // 搜索索引要重建而不是删，永远不该被当成自动清理目标。
+        assert!(!supports_auto("search_index"));
+    }
+
+    /// 系统占用的读数下限：读不到（-1）时整条跳过，绝不因为「读到 0」
+    /// 把一条配好的规则判成没越线又判成越线。
+    #[test]
+    fn system_junk_rule_respects_the_read_and_the_threshold() {
+        let rule = junk_rule(1024);
+        assert_eq!(evaluate_size_rule(&rule, -1), RuleVerdict::Idle);
+        assert_eq!(evaluate_size_rule(&rule, 1023), RuleVerdict::Idle);
+        assert_eq!(evaluate_size_rule(&rule, 1024), RuleVerdict::Triggered);
+    }
+
+    /// 真机探针：系统占用作为规则目标时，本机此刻读到多少、按各档阈值会怎么判。
+    /// 只读，不动任何文件。
+    #[test]
+    #[ignore]
+    fn probe_real_junk_metric() {
+        let used = current_metric("system_junk");
+        println!("system_junk 当前读数 = {used} bytes");
+        for threshold in [0i64, 1, 100 * 1024 * 1024, 500 * 1024 * 1024] {
+            println!(
+                "阈值 {threshold} → {:?}",
+                evaluate_size_rule(&junk_rule(threshold), used)
+            );
+        }
+        println!("supports_auto(system_junk) = {}", supports_auto("system_junk"));
+        println!("can_run_now(system_junk) = {}", crate::modules::cleanup_log::can_run_now("system_junk"));
+    }
 }
 
 /// Targets that have a real background action. Everything else is
@@ -418,7 +513,10 @@ mod tests {
 ///
 /// `folder` 也算：它的动作是「按年龄线备一批待确认」，不是当场删。
 pub fn supports_auto(target: &str) -> bool {
-    matches!(target, "recycle_bin" | "thumbnail_cache" | "folder")
+    matches!(
+        target,
+        "recycle_bin" | "thumbnail_cache" | "folder" | "system_junk"
+    )
 }
 
 fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {

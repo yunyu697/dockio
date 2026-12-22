@@ -40,6 +40,7 @@ const TARGET_META: Record<string, { icon: LucideIcon; labelKey: string }> = {
   thumbnail_cache: { icon: ImageIcon, labelKey: "rules.ruleThumb" },
   temp_files: { icon: FolderX, labelKey: "rules.ruleTemp" },
   folder: { icon: FolderSearch, labelKey: "rules.ruleFolder" },
+  system_junk: { icon: HardDrive, labelKey: "rules.ruleJunk" },
 };
 
 const TARGET_KEYS = Object.keys(TARGET_META);
@@ -583,6 +584,11 @@ export function Rules() {
       {d.action === "auto_execute" && d.target === "recycle_bin" && (
         <p className="w-full text-caption text-warning">
           {t("rules.autoBinWarning")}
+        </p>
+      )}
+      {d.target === "system_junk" && (
+        <p className="w-full text-caption text-tertiary">
+          {d.action === "auto_execute" ? t("rules.junkAutoNote") : t("rules.junkNotifyNote")}
         </p>
       )}
     </div>

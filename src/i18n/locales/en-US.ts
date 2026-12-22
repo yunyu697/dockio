@@ -125,6 +125,10 @@ export const enUS: Messages = {
     ruleThumb: "Thumbnail Cache Cleanup",
     ruleTemp: "Scheduled Temp Cleanup",
     ruleFolder: "Folder Size Limit",
+    ruleJunk: "System Junk Limit",
+    junkAutoNote:
+      "On a hit it only clears the safe tier (Windows error reports, Delivery Optimization cache, Windows Update cache). The careful tier always stays manual on the System Junk page, and admin-only items are skipped without elevation.",
+    junkNotifyNote: "On a hit it only notifies; nothing is deleted.",
     ruleDisk: "Disk Water-level Alert",
     folderPath: "Folder",
     folderPathPlaceholder: "D:\\Apps",
@@ -646,6 +650,7 @@ export const enUS: Messages = {
     frTargetThumb: "Thumbnail cache",
     frTargetTemp: "Temp files",
     frTargetIndex: "Search index",
+    frTargetJunk: "System junk",
     frFix: "Fix",
     frTargetFixHint: "Fix the config for this target, or clean it once now",
     frTargetFixTitle: "Fix {{target}}",
@@ -685,6 +690,7 @@ export const enUS: Messages = {
     sysJunkUnknown: "Unnamed item",
     sysJunkRescan: "Rescan",
     sysJunkTotal: "{{size}} can be reclaimed here",
+    sysJunkRuleExit: "Want the safe tier cleared on a threshold? Add a System Junk Limit rule",
     sysJunkNotElevated:
       "Not elevated: items that need admin show their size but cannot be deleted",
     sysJunkElevate: "Restart as admin",

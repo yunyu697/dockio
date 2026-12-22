@@ -82,12 +82,14 @@ impl Default for AppSettings {
 pub struct RuleConfig {
     pub id: String,
     pub enabled: bool,
-    /// recycle_bin | search_index | thumbnail_cache | temp_files | folder
+    /// recycle_bin | search_index | thumbnail_cache | temp_files | folder | system_junk
     /// Only recycle_bin and thumbnail_cache have a background action; the rest
     /// are threshold alerts and are forced to `notify_only` by the UI.
     ///
     /// `folder` 是个例外：它的「自动执行」不是当场删，而是备一批待确认
     /// （和清理计划的复核窗口同一套机制），所以它进 `supports_auto`。
+    ///
+    /// `system_junk` 也只清安全档，谨慎档／只报项任何时候都要人来点。
     pub target: String,
     /// Threshold in bytes, when the metric is size-based.
     pub threshold_bytes: Option<i64>,
