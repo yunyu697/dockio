@@ -209,6 +209,7 @@ fn main() {
             bridge::cleanup_log_folder_history,
             bridge::cleanup_log_folder_rollup,
             bridge::cleanup_log_folder_checkup,
+            bridge::cleanup_target_checkup,
             bridge::cleanup_plan_folder_tune,
             bridge::cleanup_plan_folder_preview,
             bridge::cleanup_rule_set_enabled,

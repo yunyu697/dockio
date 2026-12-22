@@ -63,10 +63,12 @@ pub struct LogSummary {
     pub skipped: usize,
     /// 失败条数。
     pub failed: usize,
-    /// 其中来自计划 / 手动的回收量。
+    /// 其中来自计划 / 规则 / 手动的回收量。
     pub plan_bytes: i64,
+    pub rule_bytes: i64,
     pub manual_bytes: i64,
     pub plan_entries: usize,
+    pub rule_entries: usize,
     pub manual_entries: usize,
 }
 
@@ -155,11 +157,11 @@ pub fn record_run(app: &AppHandle, source: &str, plan_id: &str, plan_name: &str,
     }
 }
 
-/// 手动清理只做一个动作，没有 run 结构，单独记一条。
-pub fn record_one(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) {
+/// 只做一个动作、没有 run 结构时记一条。`source` 是 `manual` / `rule` / `plan`。
+pub fn record_with(app: &AppHandle, source: &str, key: &str, bytes: i64, ok: bool, note: &str) {
     let entry = LogEntry {
         at: now_epoch(),
-        source: "manual".into(),
+        source: source.into(),
         key: key.into(),
         bytes,
         ok,
@@ -172,6 +174,20 @@ pub fn record_one(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) 
             std::time::Duration::ZERO,
         );
     }
+}
+
+/// 手动清理只做一个动作，没有 run 结构，单独记一条。
+pub fn record_one(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) {
+    record_with(app, "manual", key, bytes, ok, note);
+}
+
+/// 规则在后台真的动手时记一条。
+///
+/// 在这之前只有手动路径和计划路径记账：回收站规则到点清空了回收站，台账里
+/// 一个字都没有——成效视图（按目录聚合、体检、仪表盘卡）会把「规则一直在干活」
+/// 显示成「配了从来没跑」，用户以为规则坏了。规则自己也要留痕。
+pub fn record_rule(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) {
+    record_with(app, "rule", key, bytes, ok, note);
 }
 
 /// 台账页读的流水：按时间倒序，可按窗口 / 来源 / 动作筛。
@@ -445,6 +461,149 @@ pub fn folder_checkup(
     )
 }
 
+/// 固定目标（回收站 / 缩略图缓存 / 临时文件 / 搜索索引）的体检行。
+///
+/// 目录体检回答「这处目录配了有没有在干活」；固定目标一样会白配——规则可以挂在
+/// 临时文件或搜索索引上，但这两类在后台**根本不动手**，只发提醒。用户配完以为
+/// 会自动清，台账里永远没有记录。把四类放进同一张表，各自一行，才能回答
+/// 「我配的清理到底哪些在干活」。
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct TargetCheckup {
+    pub target: String,
+    pub days: u32,
+    /// 盯着它的规则数（含停用）与其中启用数。
+    pub rules: usize,
+    pub enabled: usize,
+    /// 这个目标在后台会不会真的动手；`false` = 只提醒。
+    pub auto_exec: bool,
+    pub attempts: usize,
+    pub runs: usize,
+    pub bytes: i64,
+    pub skipped: usize,
+    pub failed: usize,
+    pub dry: usize,
+    pub last_at: i64,
+    /// `ok` / `thin` / `silent` / `unused` / `notify_only`。
+    pub verdict: String,
+    #[serde(default)]
+    pub rule_ids: Vec<String>,
+}
+
+/// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
+#[derive(Debug, Default, Clone)]
+pub struct TargetSeed {
+    pub target: String,
+    pub rules: usize,
+    pub enabled: usize,
+    pub auto_exec: bool,
+    pub rule_ids: Vec<String>,
+}
+
+/// 固定目标的判断。比目录多两档，因为固定目标有两个独立的坑，且优先级不同：
+///
+/// 1. **规则全停用**——用户以为配上了，其实一条都没开。这是第一顺位，先去启用。
+/// 2. **动作是只提醒**——启用了也不会清。这一档只在这个目标确实启用时才给，
+///    否则用户会跑去改动作，却漏掉「规则压根没启用」这件更基本的事。
+///
+/// 两件都不成立又没有任何记录，才是和目录一样的「配了没跑」。
+pub fn verdict_of_target(
+    enabled: usize,
+    auto_exec: bool,
+    runs: usize,
+    bytes: i64,
+    attempts: usize,
+) -> &'static str {
+    if attempts == 0 {
+        if enabled == 0 {
+            return "unused";
+        }
+        if !auto_exec {
+            return "notify_only";
+        }
+        return "unused";
+    }
+    verdict_of(runs, bytes, attempts)
+}
+
+/// `seeds` 只包含「有规则盯着」的目标，没配的目标不出行。
+pub fn target_checkup_at(
+    entries: &[LogEntry],
+    seeds: &[TargetSeed],
+    days: u32,
+    now: i64,
+) -> Vec<TargetCheckup> {
+    let cutoff = now - (days as i64) * 86_400;
+    let mut rows: Vec<TargetCheckup> = seeds
+        .iter()
+        .map(|seed| {
+            let mut row = TargetCheckup {
+                target: seed.target.clone(),
+                days,
+                rules: seed.rules,
+                enabled: seed.enabled,
+                auto_exec: seed.auto_exec,
+                rule_ids: seed.rule_ids.clone(),
+                ..Default::default()
+            };
+            for entry in entries {
+                // 固定目标的流水键就是目标名本身（`folder:<路径>` 不会相等）。
+                if entry.key != seed.target {
+                    continue;
+                }
+                if entry.at < cutoff || entry.at > now {
+                    continue;
+                }
+                row.attempts += 1;
+                if entry.skipped {
+                    row.skipped += 1;
+                    continue;
+                }
+                if entry.dry_run {
+                    row.dry += 1;
+                    continue;
+                }
+                if !entry.ok {
+                    row.failed += 1;
+                    continue;
+                }
+                row.runs += 1;
+                row.bytes += entry.bytes;
+                if entry.at > row.last_at {
+                    row.last_at = entry.at;
+                }
+            }
+            row.verdict = verdict_of_target(
+                row.enabled,
+                row.auto_exec,
+                row.runs,
+                row.bytes,
+                row.attempts,
+            )
+            .to_string();
+            row
+        })
+        .collect();
+    // 需要处理/知情的排前面：配了没跑 → 跑了没删到 → 只提醒 → 删得太少 → 正常。
+    let rank = |v: &str| match v {
+        "unused" => 0,
+        "silent" => 1,
+        "notify_only" => 2,
+        "thin" => 3,
+        _ => 4,
+    };
+    rows.sort_by(|a, b| {
+        rank(&a.verdict)
+            .cmp(&rank(&b.verdict))
+            .then(b.bytes.cmp(&a.bytes))
+            .then(a.target.cmp(&b.target))
+    });
+    rows
+}
+
+pub fn target_checkup(app: &AppHandle, seeds: &[TargetSeed], days: u32) -> Vec<TargetCheckup> {
+    target_checkup_at(&list(app, days, None, None), seeds, days, now_epoch())
+}
+
 /// 台账页的动作筛选项里，「目录清理」是一类而不是一个值：实际键是
 /// `folder:<路径>`，用户在筛选框里选「目录清理」要选中这一类的全部。
 pub fn key_matches(filter: &str, key: &str) -> bool {
@@ -481,6 +640,9 @@ pub fn summary_of(entries: &[LogEntry], days: u32) -> LogSummary {
         if entry.source == "plan" {
             sum.plan_entries += 1;
             sum.plan_bytes += entry.bytes;
+        } else if entry.source == "rule" {
+            sum.rule_entries += 1;
+            sum.rule_bytes += entry.bytes;
         } else {
             sum.manual_entries += 1;
             sum.manual_bytes += entry.bytes;
@@ -950,6 +1112,94 @@ mod tests {
         assert_eq!(s.failed, 1);
         assert_eq!(s.manual_bytes, 500);
         assert_eq!(s.plan_bytes, 0);
+    }
+
+    #[test]
+    fn rule_entries_get_their_own_tally() {
+        let entries = vec![
+            entry(100, "rule", "recycle_bin", 40),
+            entry(100, "manual", "recycle_bin", 10),
+            LogEntry { ok: false, ..entry(100, "rule", "thumbnail_cache", 0) },
+        ];
+        let s = summary_of(&entries, 7);
+        assert_eq!(s.rule_entries, 1);
+        assert_eq!(s.rule_bytes, 40);
+        assert_eq!(s.manual_entries, 1);
+        assert_eq!(s.manual_bytes, 10);
+        // 失败那条进 failed，不进任何来源的分项——分项只回答「谁真删到了」。
+        assert_eq!(s.failed, 1);
+    }
+
+    #[test]
+    fn target_checkup_splits_by_key_and_keeps_failures_apart() {
+        let now = 1_700_000_000;
+        let entries = vec![
+            entry(now - 100, "rule", "recycle_bin", 20 * 1024 * 1024),
+            LogEntry { ok: false, ..entry(now - 50, "rule", "recycle_bin", 0) },
+            entry(now - 10, "manual", "thumbnail_cache", 1024),
+            // 目录流水是 `folder:<路径>`，不能混进任何一个固定目标。
+            entry(now - 5, "plan", "folder:C:\\Temp", 9 * 1024 * 1024),
+        ];
+        let seeds = vec![
+            TargetSeed {
+                target: "recycle_bin".into(),
+                rules: 1,
+                enabled: 1,
+                auto_exec: true,
+                rule_ids: vec!["r1".into()],
+            },
+            TargetSeed {
+                target: "thumbnail_cache".into(),
+                rules: 2,
+                enabled: 1,
+                auto_exec: true,
+                rule_ids: vec![],
+            },
+        ];
+        let rows = target_checkup_at(&entries, &seeds, 30, now);
+        assert_eq!(rows.len(), 2);
+        let bin = rows.iter().find(|r| r.target == "recycle_bin").unwrap();
+        assert_eq!(bin.attempts, 2);
+        assert_eq!(bin.runs, 1);
+        assert_eq!(bin.failed, 1);
+        assert_eq!(bin.bytes, 20 * 1024 * 1024);
+        assert_eq!(bin.verdict, "ok");
+        assert_eq!(bin.rule_ids, vec!["r1".to_string()]);
+        let thumb = rows.iter().find(|r| r.target == "thumbnail_cache").unwrap();
+        // 手动清的也算这个目标在回收；「谁删的」看来源分布，不在这里判。
+        assert_eq!(thumb.runs, 1);
+        assert_eq!(thumb.verdict, "thin");
+        assert_eq!(thumb.rules, 2);
+        assert_eq!(thumb.enabled, 1);
+    }
+
+    #[test]
+    fn a_target_without_a_background_action_is_not_reported_as_dead() {
+        let seeds = vec![TargetSeed {
+            target: "temp_files".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: false,
+            rule_ids: vec!["r2".into()],
+        }];
+        let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000);
+        assert_eq!(rows[0].verdict, "notify_only");
+        // 规则一条都没启用时，先报「配了没跑」——先去启用比去改动作更要紧。
+        let off = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 0,
+            auto_exec: true,
+            rule_ids: vec!["r3".into()],
+        }];
+        assert_eq!(
+            target_checkup_at(&[], &off, 30, 1_700_000_000)[0].verdict,
+            "unused"
+        );
+        // 会动手、也启用着，却没有记录，同样算「配了没跑」。
+        assert_eq!(verdict_of_target(1, true, 0, 0, 0), "unused");
+        // 有记录之后按真实成效判，不再一律 notify_only。
+        assert_eq!(verdict_of_target(1, false, 0, 0, 3), "silent");
     }
 
     #[test]
@@ -1538,6 +1788,100 @@ mod tests {
         println!("判成冲突的目录：{conflicts} 个");
         if rows.is_empty() {
             println!("本机没有任何目录目标：界面上应看到空态「还没有任何目录被配上清理」");
+        }
+    }
+
+    /// 固定目标体检的真机探针：读本机 settings 里挂在固定目标上的规则，配真实台账
+    /// 跑一遍，打印每行的规则数 / 启用数 / 是否动手 / 判断。
+    ///
+    /// `cargo test --offline probe_real_target_checkup -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn probe_real_target_checkup() {
+        const FIXED: [&str; 4] = ["recycle_bin", "thumbnail_cache", "temp_files", "search_index"];
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            println!("没有 APPDATA，跳过");
+            return;
+        };
+        let dir = std::path::PathBuf::from(appdata).join("com.dockio.desktop");
+        let mut seeds: Vec<TargetSeed> = Vec::new();
+        if let Ok(text) = std::fs::read_to_string(dir.join("settings.json")) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                let rules = value
+                    .pointer("/settings/rules")
+                    .and_then(|r| r.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for rule in rules {
+                    let Some(target) = rule.get("target").and_then(|t| t.as_str()) else {
+                        continue;
+                    };
+                    if !FIXED.contains(&target) {
+                        continue;
+                    }
+                    let on = rule.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false);
+                    let action = rule
+                        .get("action")
+                        .and_then(|a| a.as_str())
+                        .unwrap_or("notify_only");
+                    // 与 bridge 同一口径：「目标会不会动手」不看这条规则开没开。
+                    let can = action == "auto_execute"
+                        && crate::core::scheduler::supports_auto(target);
+                    let id = rule
+                        .get("id")
+                        .and_then(|i| i.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    match seeds.iter_mut().find(|s| s.target == target) {
+                        Some(seed) => {
+                            seed.rules += 1;
+                            if on {
+                                seed.enabled += 1;
+                            }
+                            seed.auto_exec = seed.auto_exec || can;
+                            seed.rule_ids.push(id);
+                        }
+                        None => seeds.push(TargetSeed {
+                            target: target.to_string(),
+                            rules: 1,
+                            enabled: usize::from(on),
+                            auto_exec: can,
+                            rule_ids: vec![id],
+                        }),
+                    }
+                }
+            }
+        }
+        let entries = std::fs::read_to_string(dir.join("cleanup-log.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("log").map(|v| parse(v.clone())))
+            .unwrap_or_default();
+        println!(
+            "固定目标 {} 个 / 台账条目 {} 条",
+            seeds.len(),
+            entries.len()
+        );
+        let rows = target_checkup_at(&entries, &seeds, 90, now_epoch());
+        for row in &rows {
+            println!(
+                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {}",
+                row.target,
+                row.rules,
+                row.enabled,
+                if row.auto_exec { "auto_execute" } else { "notify_only" },
+                row.attempts,
+                row.runs,
+                row.failed,
+                row.skipped,
+                row.dry,
+                human(row.bytes),
+                if row.last_at > 0 { fmt_at(row.last_at) } else { "—".into() },
+                row.verdict
+            );
+        }
+        if rows.is_empty() {
+            println!("本机没有任何固定目标规则：这四个目标一行都不会出现");
         }
     }
 

@@ -1843,8 +1843,10 @@ export interface CleanupLogSummary {
   skipped: number;
   failed: number;
   plan_bytes: number;
+  rule_bytes: number;
   manual_bytes: number;
   plan_entries: number;
+  rule_entries: number;
   manual_entries: number;
 }
 
@@ -1928,6 +1930,37 @@ export function cleanupFolderHandoff(
 /** 目录体检：规则与计划里配过的目录各一行，有问题的排在前面。 */
 export function cleanupFolderCheckup(days = 90): Promise<CleanupFolderCheckup[]> {
   return invoke<CleanupFolderCheckup[]>("cleanup_log_folder_checkup", { days });
+}
+
+/**
+ * 固定目标的体检结论。比目录多一档 `notify_only`：临时文件与搜索索引在后台
+ * 根本不动手，没有记录是必然的，不能报成「配了没跑」。
+ */
+export type TargetVerdict = FolderVerdict | "notify_only";
+
+/** 回收站 / 缩略图缓存 / 临时文件 / 搜索索引各一行；只出有规则盯着的那几个。 */
+export interface CleanupTargetCheckup {
+  /** `recycle_bin` / `thumbnail_cache` / `temp_files` / `search_index`。 */
+  target: string;
+  days: number;
+  /** 盯着它的规则数（含停用）与其中启用数。 */
+  rules: number;
+  enabled: number;
+  /** 后台会不会真的动手；false = 只提醒。 */
+  auto_exec: boolean;
+  attempts: number;
+  runs: number;
+  bytes: number;
+  skipped: number;
+  failed: number;
+  dry: number;
+  last_at: number;
+  verdict: TargetVerdict;
+  rule_ids?: string[];
+}
+
+export function cleanupTargetCheckup(days = 90): Promise<CleanupTargetCheckup[]> {
+  return invoke<CleanupTargetCheckup[]>("cleanup_target_checkup", { days });
 }
 
 /**

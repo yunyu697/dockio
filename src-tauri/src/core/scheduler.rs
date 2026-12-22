@@ -149,36 +149,83 @@ fn collect_metrics() -> Metrics {
     }
 }
 
-/// Run the background action for an auto-execute rule. Returns
-/// (did_run, human-readable detail). Index rebuild is intentionally not run
-/// here: it is a heavy full-crawl and stays notify-only.
-fn execute_action(app: &AppHandle, rule: &RuleConfig) -> (bool, String) {
+/// 规则在后台动手的结果，外加「该记一条台账」的信息。
+///
+/// 在这之前规则动手**完全不记账**：回收站规则到点清空，台账里一个字都没有，
+/// 成效视图会把「规则一直在干活」显示成「配了从来没跑」。所以动作本身要把
+/// 「键 + 回收字节 + 成败」一起带出来，由调用方写台账。
+struct ActionResult {
+    executed: bool,
+    message: String,
+    /// `(台账键, 回收字节, 是否成功)`。只有真的动过手的目标才给——备批（folder）
+    /// 与只提醒（temp_files / search_index）都没删东西，不能记成一次清理。
+    log: Option<(&'static str, i64, bool)>,
+}
+
+impl ActionResult {
+    fn done(message: String, log: Option<(&'static str, i64, bool)>) -> Self {
+        Self {
+            executed: true,
+            message,
+            log,
+        }
+    }
+
+    fn failed(message: String, log: Option<(&'static str, i64, bool)>) -> Self {
+        Self {
+            executed: false,
+            message,
+            log,
+        }
+    }
+
+    fn quiet(message: impl Into<String>) -> Self {
+        Self {
+            executed: false,
+            message: message.into(),
+            log: None,
+        }
+    }
+}
+
+/// Run the background action for an auto-execute rule. Index rebuild is
+/// intentionally not run here: it is a heavy full-crawl and stays notify-only.
+fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
     match rule.target.as_str() {
         "recycle_bin" => match recycle_bin::empty() {
-            Ok(before) => (
-                true,
-                format!(
-                    "emptied recycle bin: {} items, {} bytes freed",
-                    before.item_count, before.size_bytes
-                ),
-            ),
-            Err(e) => (false, e.to_string()),
+            Ok(before) => {
+                // `empty` 返回的是清空前的快照；清空后缓存已作废，再量一次才知道
+                // 真实回收量（有删不掉的项时，清前数字会高估）。规则一天最多动
+                // 一次手，多这一次扫盘值得。
+                let after = recycle_bin::query_cached(true)
+                    .map(|i| i.size_bytes)
+                    .unwrap_or(0);
+                let freed = (before.size_bytes - after).max(0);
+                ActionResult::done(
+                    format!(
+                        "emptied recycle bin: {} items, {} bytes freed",
+                        before.item_count, freed
+                    ),
+                    Some(("recycle_bin", freed, true)),
+                )
+            }
+            Err(e) => ActionResult::failed(e.to_string(), Some(("recycle_bin", 0, false))),
         },
         "thumbnail_cache" => match thumbnail_cache::cleanup() {
-            Ok(res) => (
-                true,
+            Ok(res) => ActionResult::done(
                 format!(
                     "removed {} cache files, {} bytes freed, {} locked",
                     res.removed_count,
                     res.freed_bytes,
                     res.locked_names.len()
                 ),
+                Some(("thumbnail_cache", res.freed_bytes, true)),
             ),
-            Err(e) => (false, e.to_string()),
+            Err(e) => ActionResult::failed(e.to_string(), Some(("thumbnail_cache", 0, false))),
         },
         // Temp deletion is still a manual/notify-only action in this build; the
         // rule can surface a threshold alert but does not wipe temp on its own.
-        "temp_files" => (false, "temp file cleanup is notify-only in this build".to_string()),
+        "temp_files" => ActionResult::quiet("temp file cleanup is notify-only in this build"),
         // 目录规则命中后**不删**：按年龄线备一批，交给清理计划页的复核窗口。
         // 规则只是触发器，「删什么」仍然由那一套闸门决定。
         "folder" => {
@@ -188,7 +235,7 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> (bool, String) {
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
             else {
-                return (false, "rule has no folder path".to_string());
+                return ActionResult::quiet("rule has no folder path");
             };
             let days = rule.older_days.unwrap_or(30).clamp(1, 3650);
             let label = format!("规则：{}", short_dir(path));
@@ -200,8 +247,7 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> (bool, String) {
                 &label,
                 10,
             ) {
-                Ok(batch) => (
-                    true,
+                Ok(batch) => ActionResult::done(
                     format!(
                         "staged {} files / {} bytes from {} ({}+ days), confirm within 10 min",
                         batch.files,
@@ -209,11 +255,13 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> (bool, String) {
                         short_dir(path),
                         days
                     ),
+                    // 备批不是删除，台账按目录流水算「删过几次」的口径不能被他污染。
+                    None,
                 ),
-                Err(e) => (false, e),
+                Err(e) => ActionResult::failed(e, None),
             }
         }
-        other => (false, format!("no background action for target {other}")),
+        other => ActionResult::quiet(format!("no background action for target {other}")),
     }
 }
 
@@ -360,24 +408,32 @@ mod tests {
 /// to have run.
 ///
 /// `folder` 也算：它的动作是「按年龄线备一批待确认」，不是当场删。
-fn supports_auto(target: &str) -> bool {
+pub fn supports_auto(target: &str) -> bool {
     matches!(target, "recycle_bin" | "thumbnail_cache" | "folder")
 }
 
 fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {
-    let (executed, message) = if rule.action == "auto_execute" && supports_auto(&rule.target) {
+    let result = if rule.action == "auto_execute" && supports_auto(&rule.target) {
         execute_action(app, rule)
     } else if rule.action == "auto_execute" {
-        (
-            false,
-            format!(
-                "target {} has no background action in this build; notification only",
-                rule.target
-            ),
-        )
+        ActionResult::quiet(format!(
+            "target {} has no background action in this build; notification only",
+            rule.target
+        ))
     } else {
-        (false, "threshold exceeded; notification only".to_string())
+        ActionResult::quiet("threshold exceeded; notification only")
     };
+
+    // 规则动手也进台账：不写的话，成效视图只能看到手动与计划两种来源，
+    // 规则清掉的几十 GB 一个字节都不算进「回收量」。
+    if let Some((key, bytes, ok)) = result.log {
+        let note = if ok {
+            format!("rule:{} {}", rule.id, result.message)
+        } else {
+            format!("rule:{} failed: {}", rule.id, result.message)
+        };
+        crate::modules::cleanup_log::record_rule(app, key, bytes, ok, &note);
+    }
 
     let payload = RuleFiredEvent {
         rule_id: rule.id.clone(),
@@ -385,8 +441,8 @@ fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {
         action: rule.action.clone(),
         metric_bytes: metric,
         threshold_bytes: rule.threshold_bytes.unwrap_or(-1),
-        executed,
-        message,
+        executed: result.executed,
+        message: result.message,
     };
     let _ = app.emit(RULE_FIRED_EVENT, payload);
 }

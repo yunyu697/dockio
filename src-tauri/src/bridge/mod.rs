@@ -1120,6 +1120,48 @@ pub fn cleanup_folder_handoff(
     Ok(out)
 }
 
+/// 固定目标体检：回收站 / 缩略图缓存 / 临时文件 / 搜索索引，各一行。
+///
+/// 目录体检只覆盖目录目标，这四类一直是盲区：临时文件与搜索索引在后台**根本
+/// 不动手**（只提醒），回收站与缩略图会动手但直到 Alpha9 才记账。放进同一张表
+/// 才能回答「我配的清理到底哪些在干活」。只出**有规则盯着**的目标，没配的不占行。
+#[tauri::command]
+pub fn cleanup_target_checkup(
+    app: AppHandle,
+    days: Option<u32>,
+) -> Vec<cleanup_log::TargetCheckup> {
+    /// 规则能挂的固定目标。目录目标走 `folder_checkup`，不在这里。
+    const FIXED_TARGETS: [&str; 4] = ["recycle_bin", "thumbnail_cache", "temp_files", "search_index"];
+    let days = days.unwrap_or(90);
+    let mut seeds: Vec<cleanup_log::TargetSeed> = Vec::new();
+    for rule in settings::load_settings(&app).rules {
+        if !FIXED_TARGETS.contains(&rule.target.as_str()) {
+            continue;
+        }
+        let auto_exec = rule.action == "auto_execute" && crate::core::scheduler::supports_auto(&rule.target);
+        match seeds.iter_mut().find(|s| s.target == rule.target) {
+            Some(seed) => {
+                seed.rules += 1;
+                if rule.enabled {
+                    seed.enabled += 1;
+                }
+                seed.rule_ids.push(rule.id.clone());
+                // 「这个目标会不会动手」是目标级的事，与这条规则开没开无关：
+                // 回收站规则被停用要报「配了没跑（停用）」，不能谎报成「只提醒」。
+                seed.auto_exec = seed.auto_exec || auto_exec;
+            }
+            None => seeds.push(cleanup_log::TargetSeed {
+                target: rule.target.clone(),
+                rules: 1,
+                enabled: usize::from(rule.enabled),
+                auto_exec,
+                rule_ids: vec![rule.id.clone()],
+            }),
+        }
+    }
+    cleanup_log::target_checkup(&app, &seeds, days)
+}
+
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
 #[tauri::command]
 pub async fn cleanup_log_export(app: AppHandle, days: Option<u32>) -> Result<Option<String>, String> {

@@ -7,10 +7,13 @@ import {
   cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
   cleanupRuleSetEnabled,
+  cleanupTargetCheckup,
   formatBytes,
   type CleanupFolderCheckup as CheckupRow,
+  type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
   type FolderVerdict,
+  type TargetVerdict,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
 
@@ -22,11 +25,21 @@ function stampDate(unix: number): string {
 }
 
 /** 绿=在回收，黄=回收太弱，红=配了却一次没删到，灰=压根没跑过（还没有证据）。 */
-const VERDICT_COLOR: Record<FolderVerdict, string> = {
+const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   ok: "text-success",
   thin: "text-warning",
   silent: "text-danger",
   unused: "text-tertiary",
+  // 只提醒不是故障，是配置方式——中性色，别用红色吓人。
+  notify_only: "text-secondary",
+};
+
+/** 固定目标的短名。规则页那套名字带「自动」，放体检表里太长。 */
+const TARGET_LABEL: Record<string, string> = {
+  recycle_bin: "tools.frTargetRecycleBin",
+  thumbnail_cache: "tools.frTargetThumb",
+  temp_files: "tools.frTargetTemp",
+  search_index: "tools.frTargetIndex",
 };
 
 /** 来源带上「停用」，因为「配了没跑」十次里有九次是这一处被关掉了。 */
@@ -79,6 +92,8 @@ export function CleanupFolderCheckup({
   const settings = useAppStore((s) => s.settings);
   const refreshSettings = useAppStore((s) => s.refresh);
   const [rows, setRows] = useState<CheckupRow[] | null>(null);
+  /** 固定目标（回收站 / 缩略图 / 临时文件 / 搜索索引）的体检行。 */
+  const [targets, setTargets] = useState<TargetRow[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
   // 展开中的处置区（同一时间只开一行，避免多行按钮堆在一起）。
   const [openPath, setOpenPath] = useState<string | null>(null);
@@ -90,11 +105,19 @@ export function CleanupFolderCheckup({
 
   const load = useCallback(async () => {
     try {
-      setRows(await cleanupFolderCheckup(days));
+      // 目录与固定目标一起取：一张表回答「我配的清理到底哪些在干活」，
+      // 只列目录的话回收站/临时文件这些配了白配的目标就看不见。
+      const [folderRows, targetRows] = await Promise.all([
+        cleanupFolderCheckup(days),
+        cleanupTargetCheckup(days),
+      ]);
+      setRows(folderRows);
+      setTargets(targetRows);
       setFailure(null);
     } catch (err) {
       setFailure(String(err));
       setRows([]);
+      setTargets([]);
     }
   }, [days]);
 
@@ -174,7 +197,13 @@ export function CleanupFolderCheckup({
     [load, refreshSettings, t],
   );
 
-  const bad = rows?.filter((row) => row.verdict !== "ok").length ?? 0;
+  // 「待处理」只算真有问题的那几档：固定目标里的「只提醒」是配置方式，
+  // 不是故障，算进去会让每一台机器都挂着一条红字。
+  const bad =
+    (rows?.filter((row) => row.verdict !== "ok").length ?? 0) +
+    targets.filter((row) => row.verdict === "unused" || row.verdict === "silent" || row.verdict === "thin")
+      .length;
+  const total = (rows?.length ?? 0) + targets.length;
 
   /**
    * 归口：把一处目录的配置收到一边。
@@ -216,9 +245,9 @@ export function CleanupFolderCheckup({
         <span className="text-footnote text-tertiary">
           {t("tools.frSubtitle", { days })}
         </span>
-        {rows && rows.length > 0 && (
+        {rows && total > 0 && (
           <span className="ml-auto text-footnote text-tertiary">
-            {t("tools.frSummary", { total: rows.length, bad })}
+            {t("tools.frSummary", { total, bad })}
           </span>
         )}
       </div>
@@ -232,7 +261,7 @@ export function CleanupFolderCheckup({
           <Loader2 className="h-4 w-4 animate-spin" />
           {t("common.loading")}
         </div>
-      ) : rows.length === 0 ? (
+      ) : total === 0 ? (
         <div className="text-body text-secondary">{t("tools.frEmpty", { days })}</div>
       ) : (
         <>
@@ -460,6 +489,60 @@ export function CleanupFolderCheckup({
               </Fragment>
             );
           })}
+          {/* 固定目标：回收站 / 缩略图 / 临时文件 / 搜索索引。
+              只提醒的目标也占一行——用户配完以为会自动清，不写出来就永远等不到。 */}
+          {targets.map((row) => (
+            <div
+              key={`target:${row.target}`}
+              className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
+              title={t(`tools.frHint_${row.verdict}`, {
+                days: row.days,
+                size: formatBytes(row.bytes),
+                avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
+                attempts: row.attempts,
+              })}
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="truncate text-primary">
+                  {t(TARGET_LABEL[row.target] ?? row.target)}
+                </span>
+                <span className="shrink-0 text-caption text-tertiary">
+                  {t("tools.frTargetRules", { rules: row.rules, on: row.enabled })}
+                </span>
+              </span>
+              <span className="w-20 shrink-0 truncate text-tertiary">
+                {t("tools.frSourceRule")}
+              </span>
+              <span className={`w-20 shrink-0 text-footnote ${VERDICT_COLOR[row.verdict]}`}>
+                {t(`tools.frVerdict_${row.verdict}`)}
+              </span>
+              <span className="w-12 shrink-0 text-right font-mono text-secondary">
+                {row.runs}
+                {row.attempts > row.runs && (
+                  <span className="text-tertiary">/{row.attempts}</span>
+                )}
+              </span>
+              <span className="w-20 shrink-0 text-right font-mono text-primary">
+                {formatBytes(row.bytes)}
+              </span>
+              <span className="w-20 shrink-0 text-right font-mono text-tertiary">
+                {row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "—"}
+              </span>
+              <span className="w-24 shrink-0 text-right font-mono text-secondary">
+                {stampDate(row.last_at)}
+              </span>
+              <span className="flex w-28 shrink-0 items-center justify-end gap-1">
+                {onGoRule && row.rule_ids && row.rule_ids.length > 0 && (
+                  <button
+                    className="btn-ghost btn-sm"
+                    onClick={() => onGoRule(row.rule_ids?.[0] ?? "")}
+                  >
+                    {t("tools.frGoRule")}
+                  </button>
+                )}
+              </span>
+            </div>
+          ))}
           {note && <div className="mt-2 text-footnote text-success">{note}</div>}
           {bad > 0 && onGoPlans && (
             <div className="mt-2 flex items-center gap-2 border-t border-border px-2 pt-2">

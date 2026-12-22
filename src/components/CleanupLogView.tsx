@@ -23,7 +23,7 @@ const ACTION_KEYS = [
 ] as const;
 const WINDOWS = [7, 30, 90] as const;
 
-type SourceFilter = "all" | "plan" | "manual";
+type SourceFilter = "all" | "plan" | "rule" | "manual";
 
 function stamp(unix: number): string {
   const d = new Date(unix * 1000);
@@ -119,6 +119,7 @@ export function CleanupLogView({
   const totals = useMemo(
     () => ({
       plan: summary ? summary.plan_entries : 0,
+      rule: summary ? summary.rule_entries : 0,
       manual: summary ? summary.manual_entries : 0,
     }),
     [summary],
@@ -173,7 +174,7 @@ export function CleanupLogView({
             <span className="ml-2 font-mono">{summary.entries}</span>
           </div>
           <div className="text-secondary">
-            {t("tools.clSplit", { plan: totals.plan, manual: totals.manual })}
+            {t("tools.clSplit", { plan: totals.plan, rule: totals.rule, manual: totals.manual })}
           </div>
           {summary.dry > 0 && (
             <div className="text-secondary">{t("tools.clDryCount", { count: summary.dry })}</div>
@@ -214,7 +215,7 @@ export function CleanupLogView({
             ))}
           </div>
           <div className="flex items-center gap-1">
-            {(["all", "plan", "manual"] as SourceFilter[]).map((s) => (
+            {(["all", "plan", "rule", "manual"] as SourceFilter[]).map((s) => (
               <button
                 key={s}
                 className={`btn ${source === s ? "btn-secondary" : "btn-ghost"}`}
@@ -286,7 +287,11 @@ export function CleanupLogView({
                   <span className="w-32 shrink-0 font-mono text-secondary">{stamp(row.at)}</span>
                   <span className="w-14 shrink-0">
                     <span className="badge">
-                      {row.source === "plan" ? t("tools.clSource_plan") : t("tools.clSource_manual")}
+                      {row.source === "plan"
+                        ? t("tools.clSource_plan")
+                        : row.source === "rule"
+                          ? t("tools.clSource_rule")
+                          : t("tools.clSource_manual")}
                     </span>
                   </span>
                   <span
