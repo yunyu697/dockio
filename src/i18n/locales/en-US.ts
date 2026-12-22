@@ -608,6 +608,7 @@ export const enUS: Messages = {
     frVerdict_silent: "Nothing deleted",
     frVerdict_unused: "Never ran",
     frVerdict_notify_only: "Alerts only",
+    frVerdict_pending: "Waiting to fire",
     frHint_ok: "Reclaimed {{size}} in the last {{days}} days, {{avg}} per run.",
     frHint_thin:
       "Only {{avg}} per run — the age cutoff may be too loose, or there simply isn't much to remove.",
@@ -615,6 +616,8 @@ export const enUS: Messages = {
       "Ran {{attempts}} time(s) in the last {{days}} days and never deleted anything: it may be stuck in dry run, blocked by the size threshold, or every file was locked.",
     frHint_unused:
       "Configured as a cleanup target, but no record in the last {{days}} days: the plan is off, or the rule never fired.",
+    frHint_pending:
+      "Fixed on {{when}}; waiting for the first run. Cleanup only happens when the schedule is due and the threshold is passed, so one cycle has to elapse. If nothing happens within 7 days it goes back to \"Never ran\" and is worth investigating then.",
     frHint_notify_only:
       "Nothing here acts on its own in the background: temp files and the search index have no background action, or the rule is set to alert only. No record is expected — temp files can be cleaned right here, and the search index gets rebuilt rather than deleted, which is outside this tool's cleanup range.",
     frTargetRules: "{{rules}} rule(s) · {{on}} on",

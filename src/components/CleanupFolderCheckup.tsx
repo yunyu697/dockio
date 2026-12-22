@@ -27,12 +27,14 @@ function stampDate(unix: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/** 绿=在回收，黄=回收太弱，红=配了却一次没删到，灰=压根没跑过（还没有证据）。 */
+/** 绿=在回收，黄=回收太弱，红=配了却一次没删到，灰=压根没跑过（还没有证据），
+ *  蓝=刚处置完在等它动手（既不是好也不是坏，没有证据）。 */
 const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   ok: "text-success",
   thin: "text-warning",
   silent: "text-danger",
   unused: "text-tertiary",
+  pending: "text-accent",
   // 只提醒不是故障，是配置方式——中性色，别用红色吓人。
   notify_only: "text-secondary",
 };
@@ -285,9 +287,10 @@ export function CleanupFolderCheckup({
   );
 
   // 「待处理」只算真有问题的那几档：固定目标里的「只提醒」是配置方式，
-  // 不是故障，算进去会让每一台机器都挂着一条红字。
+  // 不是故障，算进去会让每一台机器都挂着一条红字。刚处置完的「待观察」同理——
+  // 用户刚按过按钮，再给他数一条问题，就是自己制造的一条假待办。
   const bad =
-    (rows?.filter((row) => row.verdict !== "ok").length ?? 0) +
+    (rows?.filter((row) => row.verdict !== "ok" && row.verdict !== "pending").length ?? 0) +
     targets.filter((row) => row.verdict === "unused" || row.verdict === "silent" || row.verdict === "thin")
       .length;
   const total = (rows?.length ?? 0) + targets.length;
@@ -375,6 +378,7 @@ export function CleanupFolderCheckup({
                     size: formatBytes(row.bytes),
                     avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
                     attempts: row.attempts,
+                    when: row.since ? stampDate(row.since) : "—",
                   })}
                 >
                   <span className="min-w-0 flex-1 truncate text-primary">{row.path}</span>
@@ -591,6 +595,7 @@ export function CleanupFolderCheckup({
                     size: formatBytes(row.bytes),
                     avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
                     attempts: row.attempts,
+                    when: row.since ? stampDate(row.since) : "—",
                   })}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">

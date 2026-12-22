@@ -1887,7 +1887,7 @@ export function cleanupFolderRollup(days = 90): Promise<CleanupFolderHistory[]> 
 }
 
 /** 体检结论：`ok` 在干活 / `thin` 删得太少 / `silent` 跑了但没删到 / `unused` 配了没跑过。 */
-export type FolderVerdict = "ok" | "thin" | "silent" | "unused";
+export type FolderVerdict = "ok" | "thin" | "silent" | "unused" | "pending";
 
 /** 一个配过的目录的体检结果；有一条记录都没有的目录也会出现。 */
 export interface CleanupFolderCheckup {
@@ -1909,6 +1909,10 @@ export interface CleanupFolderCheckup {
   plan_paths?: string[];
   /** 规则和计划都启用着盯这处目录：谁先到点谁备批，另一处会被挡下来。 */
   conflict?: boolean;
+  /** 处置过的时刻（0 = 没处置过）；`verdict = pending` 时用它说「从哪天起在等」。 */
+  since?: number;
+  /** 处置动作：`enable` / `auto` / `tune` / `handoff`。 */
+  watch?: string;
 }
 
 /** 「目录归口」的结果：这处目录只留一种配置，另一种被收走。 */
@@ -1966,6 +1970,10 @@ export interface CleanupTargetCheckup {
    * `enable` 全部启用 / `auto` 改成自动执行 / `run_now` 现在清一次 / `go_log` 看流水。
    */
   actions: TargetAction[];
+  /** 处置过的时刻（0 = 没处置过）；`verdict = pending` 时用它说「从哪天起在等」。 */
+  since?: number;
+  /** 处置动作：`enable` / `auto`。 */
+  watch?: string;
 }
 
 export type TargetAction = "enable" | "auto" | "run_now" | "go_log";

@@ -168,7 +168,19 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
 /// 体检页里「规则·停用」那一行要能就地打开，但不能因此把整份设置重写一遍。
 #[tauri::command]
 pub fn cleanup_rule_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<bool, String> {
-    settings::set_rule_enabled(&app, &id, enabled)
+    let changed = settings::set_rule_enabled(&app, &id, enabled)?;
+    // 打开了才记守候：关掉不需要等什么。守候键要与流水键同口径——规则盯目录就记
+    // 目录键，盯固定目标就记目标名，否则体检表那行认不出来。
+    if changed && enabled {
+        if let Some(rule) = settings::load_settings(&app).rules.iter().find(|r| r.id == id) {
+            let key = match rule.target.as_str() {
+                "folder" => cleanup_log::folder_watch_key(rule.path.as_deref().unwrap_or("")),
+                other => other.to_string(),
+            };
+            cleanup_log::mark_watch(&app, &key, "enable")?;
+        }
+    }
+    Ok(changed)
 }
 
 /// Report whether the app was installed machine-wide (for all users).
@@ -995,7 +1007,12 @@ pub fn cleanup_plan_folder_tune(
     path: String,
     older_days: Option<u32>,
 ) -> Result<usize, String> {
-    cleanup_plan::tune_folder(&app, &path, older_days)
+    let changed = cleanup_plan::tune_folder(&app, &path, older_days)?;
+    // 改了年龄线（没摘掉目标）就记守候：下一次到点前，目录体检不该还拿旧成效说事。
+    if changed > 0 && older_days.is_some() {
+        cleanup_log::mark_watch(&app, &cleanup_log::folder_watch_key(&path), "tune")?;
+    }
+    Ok(changed)
 }
 
 /// 按年龄线预演一个目录：能收多少、收哪些、卡在哪。只读，不写盘也不建批次。
@@ -1117,6 +1134,10 @@ pub fn cleanup_folder_handoff(
         }
         other => return Err(format!("未知的归口方向：{other}")),
     }
+    // 归口后这处目录只剩一边在管，原来那条「谁在跑」的账全作废，重新守候。
+    if out.plans_tuned > 0 || out.rules_disabled > 0 {
+        cleanup_log::mark_watch(&app, &cleanup_log::folder_watch_key(trimmed), "handoff")?;
+    }
     Ok(out)
 }
 
@@ -1172,7 +1193,11 @@ pub fn cleanup_target_checkup(
 /// 让用户对着四行去规则页一条条点，就是这一整轮想消掉的那种零碎活。
 #[tauri::command]
 pub fn cleanup_target_enable(app: AppHandle, target: String) -> Result<usize, String> {
-    settings::set_target_rules_enabled(&app, &target, true)
+    let changed = settings::set_target_rules_enabled(&app, &target, true)?;
+    if changed > 0 {
+        cleanup_log::mark_watch(&app, &target, "enable")?;
+    }
+    Ok(changed)
 }
 
 /// 体检行「改成自动执行 / 改回只提醒」。目标没有后台动作时后端直接拒——
@@ -1183,7 +1208,12 @@ pub fn cleanup_target_action_set(
     target: String,
     action: String,
 ) -> Result<usize, String> {
-    settings::set_target_action(&app, &target, &action)
+    let changed = settings::set_target_action(&app, &target, &action)?;
+    // 改成自动执行才需要等它动手；改回只提醒是用户的明确选择，不必守候。
+    if changed > 0 && action == "auto_execute" {
+        cleanup_log::mark_watch(&app, &target, "auto")?;
+    }
+    Ok(changed)
 }
 
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。

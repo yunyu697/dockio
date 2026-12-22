@@ -327,6 +327,73 @@ pub fn folder_rollup(app: &AppHandle, days: u32) -> Vec<FolderHistory> {
 /// 一次真删下来通常是以 GB 计的；只有几 MB 说明年龄线对这些目录太松。
 const THIN_AVG_BYTES: i64 = 8 * 1024 * 1024;
 
+// ---------------------------------------------------------------------------
+// 处置后的守候
+// ---------------------------------------------------------------------------
+
+const WATCH_STORE: &str = "cleanup-watch.json";
+const WATCH_KEY: &str = "watch";
+/// 守候期限。处置完要等到下一次调度才可能有记录（回收站规则按周期触发），
+/// 这个窗口必须比最长周期间隔长；超了就退回原判断，不能一直挂「待观察」。
+pub const WATCH_DAYS: i64 = 7;
+
+/// 一条守候：某个目标（或某处目录）在什么时刻被处置过、处置的是什么。
+///
+/// 为什么需要它：用户点完「全部启用」，配置当场就变了，而**记录要等规则真的
+/// 动一次手**才出现。中间这几天体检表只能报「配了没跑」——刚修完就报同一行红字，
+/// 用户以为按钮没生效。守候把这段空白显式标成「待观察」，并且到期自动退回。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Watch {
+    /// Unix 秒。
+    pub at: i64,
+    /// `enable`（刚启用）/ `auto`（刚改成自动执行）/ `tune`（刚改年龄线）。
+    #[serde(default)]
+    pub action: String,
+}
+
+/// 键：固定目标就是目标名本身；目录是 `folder:<归一后的路径>`，与流水键同口径。
+pub type WatchMap = std::collections::BTreeMap<String, Watch>;
+
+fn load_watch(app: &AppHandle) -> WatchMap {
+    let Ok(store) = app.store(WATCH_STORE) else {
+        return WatchMap::new();
+    };
+    let Some(value) = store.get(WATCH_KEY) else {
+        return WatchMap::new();
+    };
+    serde_json::from_value(value).unwrap_or_default()
+}
+
+fn save_watch(app: &AppHandle, watch: &WatchMap) -> Result<(), String> {
+    let store = app.store(WATCH_STORE).map_err(|e| e.to_string())?;
+    let value = serde_json::to_value(watch).map_err(|e| e.to_string())?;
+    store.set(WATCH_KEY, value);
+    store.save().map_err(|e| e.to_string())
+}
+
+/// 目录的守候键。必须与流水键同口径（`resolve_folder` 归一），否则 8.3 短名
+/// 一处、长名一处会各记一条，守候和流水对不上（DT-1433 的同一类错）。
+pub fn folder_watch_key(path: &str) -> String {
+    format!("folder:{}", crate::core::config::resolve_folder(path))
+}
+
+/// 记一条守候。处置成功才调用——没改动配置就没有可等的。
+pub fn mark_watch(app: &AppHandle, key: &str, action: &str) -> Result<(), String> {
+    let mut watch = load_watch(app);
+    // 顺手清掉过期的：守候只是「这段时间内别误报」，过期的没有意义，
+    // 留着会让 json 越长越大，也会让很久以后的一次误触发把旧守候重新点亮。
+    let now = now_epoch();
+    watch.retain(|_, w| now - w.at < WATCH_DAYS * 86_400);
+    watch.insert(
+        key.to_string(),
+        Watch {
+            at: now,
+            action: action.to_string(),
+        },
+    );
+    save_watch(app, &watch)
+}
+
 /// 一个**配了**的目录到底有没有在干活。比 rollup 多两件事：把「配了但从没跑过」
 /// 与「跑了但一次都没删到东西」也算出来，并且带上配置来源（规则 / 计划）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -356,6 +423,12 @@ pub struct FolderCheckup {
     /// 由 bridge 按 sources 判定——含 `rule` 说明至少一条启用规则，含 `plan` 同理。
     #[serde(default)]
     pub conflict: bool,
+    /// 这处目录被处置过的时刻（0 = 没处置过）。`verdict = pending` 时界面用它说「从哪天起在等」。
+    #[serde(default)]
+    pub since: i64,
+    /// 处置动作：`enable` / `auto` / `tune`。
+    #[serde(default)]
+    pub watch: String,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -381,11 +454,13 @@ pub fn verdict_of(runs: usize, bytes: i64, attempts: usize) -> &'static str {
 }
 
 /// `seeds` 是「配了哪些目录」——由调用方从规则与计划里收集，已按目录键合并。
+/// `watches` 是处置后的守候表：刚修过的目录不该立刻又被判「配了没跑」。
 pub fn folder_checkup_at(
     entries: &[LogEntry],
     seeds: &[(String, Vec<String>)],
     days: u32,
     now: i64,
+    watches: &WatchMap,
 ) -> Vec<FolderCheckup> {
     let cutoff = now - (days as i64) * 86_400;
     let mut rows: Vec<FolderCheckup> = seeds
@@ -399,6 +474,11 @@ pub fn folder_checkup_at(
                 ..Default::default()
             };
             let want = crate::core::config::resolve_folder(path);
+            let watch = watches.get(&format!("folder:{want}"));
+            let since = watch.map(|w| w.at).unwrap_or(0);
+            // 「处置之后有没有再动过手」要单独看：处置之前那些记录不能拿来
+            // 证明这次修复生效了。
+            let mut fired_since = false;
             for entry in entries {
                 let Some(target) = entry.key.strip_prefix("folder:") else {
                     continue;
@@ -408,6 +488,9 @@ pub fn folder_checkup_at(
                 }
                 if entry.at < cutoff || entry.at > now {
                     continue;
+                }
+                if since > 0 && entry.at >= since {
+                    fired_since = true;
                 }
                 row.attempts += 1;
                 if entry.skipped {
@@ -429,15 +512,28 @@ pub fn folder_checkup_at(
                 }
             }
             row.verdict = verdict_of(row.runs, row.bytes, row.attempts).to_string();
+            row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
+            row.since = since;
+            // 处置之后一次都没动过手：这段窗口里能看到的全是处置前的旧账，
+            // 拿它判好坏等于拿整改前的成绩判整改结果，一律标待观察。
+            if since > 0
+                && !fired_since
+                && within_watch(since, now)
+                && matches!(row.verdict.as_str(), "unused" | "thin" | "silent")
+            {
+                row.verdict = "pending".to_string();
+            }
             row
         })
         .collect();
     // 有问题的排前面，同档里回收多的靠前：先看该处理的，再看干得好的。
+    // 「待观察」排在正常之前：它是刚处置完、还没验证，值得比「在干活」多看半眼。
     let rank = |v: &str| match v {
         "unused" => 0,
         "silent" => 1,
         "thin" => 2,
-        _ => 3,
+        "pending" => 3,
+        _ => 4,
     };
     rows.sort_by(|a, b| {
         rank(&a.verdict)
@@ -446,6 +542,11 @@ pub fn folder_checkup_at(
             .then(a.path.cmp(&b.path))
     });
     rows
+}
+
+/// 守候是否还在有效期内。过期就该按真实记录重判，不能永远挂「待观察」。
+pub fn within_watch(since: i64, now: i64) -> bool {
+    since > 0 && now - since < WATCH_DAYS * 86_400
 }
 
 pub fn folder_checkup(
@@ -458,6 +559,7 @@ pub fn folder_checkup(
         seeds,
         days,
         now_epoch(),
+        &load_watch(app),
     )
 }
 
@@ -495,6 +597,12 @@ pub struct TargetCheckup {
     /// 这一行该给哪些处置按钮，按该点的顺序。由后端判断、界面只负责翻译与派发：
     /// 「什么情况该做什么」是判断，不是排版。
     pub actions: Vec<String>,
+    /// 处置过的时刻（0 = 没处置过）。`verdict = pending` 时界面用它说「从哪天起在等」。
+    #[serde(default)]
+    pub since: i64,
+    /// 处置动作：`enable` / `auto`。
+    #[serde(default)]
+    pub watch: String,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -577,11 +685,13 @@ pub fn verdict_of_target(
 }
 
 /// `seeds` 只包含「有规则盯着」的目标，没配的目标不出行。
+/// `watches` 是处置后的守候表：刚改完配置不该立刻被判回「配了没跑」。
 pub fn target_checkup_at(
     entries: &[LogEntry],
     seeds: &[TargetSeed],
     days: u32,
     now: i64,
+    watches: &WatchMap,
 ) -> Vec<TargetCheckup> {
     let cutoff = now - (days as i64) * 86_400;
     let mut rows: Vec<TargetCheckup> = seeds
@@ -598,6 +708,10 @@ pub fn target_checkup_at(
                 rule_ids: seed.rule_ids.clone(),
                 ..Default::default()
             };
+            let watch = watches.get(&seed.target);
+            let since = watch.map(|w| w.at).unwrap_or(0);
+            // 处置之前那些记录不能拿来证明这次修复生效了，要单独看处置之后。
+            let mut fired_since = false;
             for entry in entries {
                 // 固定目标的流水键就是目标名本身（`folder:<路径>` 不会相等）。
                 if entry.key != seed.target {
@@ -605,6 +719,9 @@ pub fn target_checkup_at(
                 }
                 if entry.at < cutoff || entry.at > now {
                     continue;
+                }
+                if since > 0 && entry.at >= since {
+                    fired_since = true;
                 }
                 row.attempts += 1;
                 if entry.skipped {
@@ -633,6 +750,18 @@ pub fn target_checkup_at(
                 row.attempts,
             )
             .to_string();
+            row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
+            row.since = since;
+            // 刚处置完、还没等到第一次动手：这段时间不该再报「配了没跑」。
+            // 处置前的旧账同样不能拿来判这次修复，所以连同「跑了没删到/删得太少」
+            // 一起标待观察。
+            if since > 0
+                && !fired_since
+                && within_watch(since, now)
+                && matches!(row.verdict.as_str(), "unused" | "thin" | "silent")
+            {
+                row.verdict = "pending".to_string();
+            }
             row.actions = target_actions(
                 &row.verdict,
                 row.enabled,
@@ -645,13 +774,14 @@ pub fn target_checkup_at(
             row
         })
         .collect();
-    // 需要处理/知情的排前面：配了没跑 → 跑了没删到 → 只提醒 → 删得太少 → 正常。
+    // 需要处理/知情的排前面：配了没跑 → 跑了没删到 → 只提醒 → 删得太少 → 待观察 → 正常。
     let rank = |v: &str| match v {
         "unused" => 0,
         "silent" => 1,
         "notify_only" => 2,
         "thin" => 3,
-        _ => 4,
+        "pending" => 4,
+        _ => 5,
     };
     rows.sort_by(|a, b| {
         rank(&a.verdict)
@@ -663,7 +793,13 @@ pub fn target_checkup_at(
 }
 
 pub fn target_checkup(app: &AppHandle, seeds: &[TargetSeed], days: u32) -> Vec<TargetCheckup> {
-    target_checkup_at(&list(app, days, None, None), seeds, days, now_epoch())
+    target_checkup_at(
+        &list(app, days, None, None),
+        seeds,
+        days,
+        now_epoch(),
+        &load_watch(app),
+    )
 }
 
 /// 台账页的动作筛选项里，「目录清理」是一类而不是一个值：实际键是
@@ -1222,7 +1358,7 @@ mod tests {
                 rule_ids: vec![],
             },
         ];
-        let rows = target_checkup_at(&entries, &seeds, 30, now);
+        let rows = target_checkup_at(&entries, &seeds, 30, now, &WatchMap::new());
         assert_eq!(rows.len(), 2);
         let bin = rows.iter().find(|r| r.target == "recycle_bin").unwrap();
         assert_eq!(bin.attempts, 2);
@@ -1250,7 +1386,7 @@ mod tests {
             can_run_now: true,
             rule_ids: vec!["r2".into()],
         }];
-        let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000);
+        let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000, &WatchMap::new());
         assert_eq!(rows[0].verdict, "notify_only");
         // 这一档能做的只有手动清一次：改自动对临时文件是空按钮。
         assert_eq!(rows[0].actions, vec!["run_now".to_string()]);
@@ -1265,12 +1401,12 @@ mod tests {
             rule_ids: vec!["r3".into()],
         }];
         assert_eq!(
-            target_checkup_at(&[], &off, 30, 1_700_000_000)[0].verdict,
+            target_checkup_at(&[], &off, 30, 1_700_000_000, &WatchMap::new())[0].verdict,
             "unused"
         );
         // 停用的行只给「启用」：这时候改动作是白改，规则关着改完也不会跑。
         assert_eq!(
-            target_checkup_at(&[], &off, 30, 1_700_000_000)[0].actions,
+            target_checkup_at(&[], &off, 30, 1_700_000_000, &WatchMap::new())[0].actions,
             vec!["enable".to_string()]
         );
         // 会动手、也启用着，却没有记录，同样算「配了没跑」。
@@ -1298,6 +1434,103 @@ mod tests {
         assert_eq!(target_actions("thin", 1, true, false), vec!["go_log"]);
         // 一切正常：没有什么可点的。
         assert!(target_actions("ok", 1, true, true).is_empty());
+        // 刚处置完、还在守候：不给按钮——这时候能做的只有等。
+        assert!(target_actions("pending", 1, true, true).is_empty());
+    }
+
+    #[test]
+    fn a_fresh_fix_is_held_as_pending_until_it_actually_fires() {
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            rule_ids: vec!["r1".into()],
+        }];
+        // 启用后还没等到第一次动手：不能立刻判回「配了没跑」，否则用户以为按钮没生效。
+        let mut watches = WatchMap::new();
+        watches.insert(
+            "recycle_bin".into(),
+            Watch {
+                at: now - day,
+                action: "enable".into(),
+            },
+        );
+        let rows = target_checkup_at(&[], &seeds, 90, now, &watches);
+        assert_eq!(rows[0].verdict, "pending");
+        assert_eq!(rows[0].since, now - day);
+        assert_eq!(rows[0].watch, "enable");
+        assert!(rows[0].actions.is_empty(), "等的时候没有可点的按钮");
+
+        // 处置之后真动了一次手（哪怕失败）：守候作废，按真实结果说话。
+        let fired = vec![LogEntry {
+            ok: false,
+            ..entry(now - 3600, "rule", "recycle_bin", 0)
+        }];
+        let rows = target_checkup_at(&fired, &seeds, 90, now, &watches);
+        assert_eq!(rows[0].verdict, "silent", "动过手就不再挂待观察");
+
+        // 处置之前的旧记录不算这次修复的成效：仍按待观察等它真动手。
+        let before = vec![entry(now - 3 * day, "rule", "recycle_bin", 1024)];
+        let rows = target_checkup_at(&before, &seeds, 90, now, &watches);
+        assert_eq!(rows[0].verdict, "pending", "整改前的旧账不算整改结果");
+    }
+
+    #[test]
+    fn the_watch_gives_up_after_a_week_instead_of_hiding_the_problem() {
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            rule_ids: vec![],
+        }];
+        let mut watches = WatchMap::new();
+        watches.insert(
+            "recycle_bin".into(),
+            Watch {
+                at: now - (WATCH_DAYS + 1) * day,
+                action: "enable".into(),
+            },
+        );
+        let rows = target_checkup_at(&[], &seeds, 90, now, &watches);
+        // 逾期没动静就必须报出来：守候是给一个周期的耐心，不是把问题藏起来。
+        assert_eq!(rows[0].verdict, "unused");
+        // 保留处置痕迹，界面才能说清「处置过、但一个周期都没等到」。
+        assert_eq!(rows[0].watch, "enable");
+        assert!(!within_watch(now - (WATCH_DAYS + 1) * day, now));
+        assert!(within_watch(now - day, now));
+    }
+
+    #[test]
+    fn a_fixed_folder_is_held_as_pending_under_the_same_rule() {
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds = vec![("D:\\Apps".to_string(), vec!["rule".to_string()])];
+        let mut watches = WatchMap::new();
+        watches.insert(
+            folder_watch_key("D:\\Apps"),
+            Watch {
+                at: now - day,
+                action: "enable".into(),
+            },
+        );
+        // 目录键要能被短名/长名两种写法命中，否则守候和流水对不上。
+        assert_eq!(folder_watch_key("d:/apps"), folder_watch_key("D:\\Apps"));
+        let rows = folder_checkup_at(&[], &seeds, 90, now, &watches);
+        assert_eq!(rows[0].verdict, "pending");
+        assert_eq!(rows[0].since, now - day);
+        let fired = vec![entry(now - 600, "rule", "folder:D:\\Apps", 64 * 1024 * 1024)];
+        let rows = folder_checkup_at(&fired, &seeds, 90, now, &watches);
+        assert_eq!(rows[0].verdict, "ok");
     }
 
     #[test]
@@ -1357,7 +1590,7 @@ mod tests {
             // 正常干活。
             entry(now - day, "plan", "folder:D:\\Big", 900 * 1024 * 1024),
         ];
-        let rows = folder_checkup_at(&entries, &seeds, 90, now);
+        let rows = folder_checkup_at(&entries, &seeds, 90, now, &WatchMap::new());
         assert_eq!(rows.len(), 4, "配了就要出现在体检表里，哪怕一条记录都没有");
         assert_eq!(rows[0].path, "D:\\NeverRan");
         assert_eq!(rows[0].verdict, "unused");
@@ -1386,7 +1619,7 @@ mod tests {
             entry(now - 2 * day, "manual", "folder:D:\\Apps", 50 * 1024 * 1024),
             entry(now - 3 * day, "plan", "folder:D:\\Other", 999 * 1024 * 1024),
         ];
-        let rows = folder_checkup_at(&entries, &seeds, 90, now);
+        let rows = folder_checkup_at(&entries, &seeds, 90, now, &WatchMap::new());
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].attempts, 2, "别的目录不能串进来");
         assert_eq!(rows[0].runs, 2);
@@ -1410,7 +1643,7 @@ mod tests {
             ("D:\\Apps".into(), vec!["rule".into()]),
             ("D:\\Games".into(), vec!["plan".into()]),
         ];
-        let rows = folder_checkup_at(&[], &seeds, 90, now);
+        let rows = folder_checkup_at(&[], &seeds, 90, now, &WatchMap::new());
         assert!(rows.iter().all(|r| !r.conflict), "各自只有一方在管");
     }
 
@@ -1862,7 +2095,7 @@ mod tests {
             entries.len()
         );
 
-        let rows = folder_checkup_at(&entries, &seeds, 90, now_epoch());
+        let rows = folder_checkup_at(&entries, &seeds, 90, now_epoch(), &WatchMap::new());
         let mut conflicts = 0usize;
         for row in &rows {
             println!(
@@ -1957,15 +2190,23 @@ mod tests {
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .and_then(|value| value.get("log").map(|v| parse(v.clone())))
             .unwrap_or_default();
+        // 守候表按真文件读：比喂一个空表更能验出存储键与字段名对不对（只读，不改本机）。
+        let watches: WatchMap = std::fs::read_to_string(dir.join("cleanup-watch.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("watch").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
         println!(
-            "固定目标 {} 个 / 台账条目 {} 条",
+            "固定目标 {} 个 / 台账条目 {} 条 / 守候 {} 条",
             seeds.len(),
-            entries.len()
+            entries.len(),
+            watches.len()
         );
-        let rows = target_checkup_at(&entries, &seeds, 90, now_epoch());
+        let rows = target_checkup_at(&entries, &seeds, 90, now_epoch(), &watches);
         for row in &rows {
             println!(
-                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {}",
+                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {} | 守候 {}",
                 row.target,
                 row.rules,
                 row.enabled,
@@ -1982,6 +2223,11 @@ mod tests {
                     "无".to_string()
                 } else {
                     row.actions.join("+")
+                },
+                if row.since > 0 {
+                    format!("{} 起（{}）", row.watch, fmt_at(row.since))
+                } else {
+                    "无".to_string()
                 }
             );
         }
