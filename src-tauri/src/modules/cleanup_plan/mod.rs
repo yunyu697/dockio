@@ -801,7 +801,9 @@ fn apply_tune(
     if let Some(value) = min_bytes {
         plan.min_bytes = value;
     }
-    if !plan.actions.any() {
+    // 四个开关被删空不等于计划没活干：它还可能有目录目标。停用只看 has_work()，
+    // 否则「建议去掉一个从不回收的动作」会把一条还在清目录的计划顺手关掉。
+    if !plan.has_work() {
         plan.enabled = false;
     }
     Ok(())
@@ -2103,6 +2105,21 @@ mod tests {
         assert!(!plan.actions.temp_files);
         assert_eq!(plan.min_bytes, gib);
         assert!(!plan.enabled, "动作被去空，计划顺手停用");
+    }
+
+    /// 去掉最后一个固定动作时，如果这条计划还带着目录目标，就不能被停用：
+    /// 建议面板说「temp_files 从来不回收」，不等于这条计划没活干。
+    #[test]
+    fn apply_tune_keeps_a_plan_that_still_has_folder_targets() {
+        let mut plan = plan("03:30", vec!["mon"], true);
+        plan.targets.push(PlanTarget {
+            path: std::env::temp_dir().to_string_lossy().to_string(),
+            older_days: 30,
+        });
+        assert!(apply_tune(&mut plan, &["temp_files".into()], None).is_ok());
+        assert!(!plan.actions.temp_files);
+        assert!(plan.enabled, "还有目录目标在，计划必须继续启用");
+        assert!(plan.has_work());
     }
 
     #[test]
