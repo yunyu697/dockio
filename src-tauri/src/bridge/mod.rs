@@ -980,6 +980,17 @@ pub fn cleanup_log_folder_rollup(
     cleanup_log::folder_rollup(&app, days.unwrap_or(90))
 }
 
+/// 按目录调整计划：把年龄线改成 `older_days`，或摘掉这处目标（传 null）。
+/// 返回改动了几个目标。只动目标，不碰计划的时间、动作与开关。
+#[tauri::command]
+pub fn cleanup_plan_folder_tune(
+    app: AppHandle,
+    path: String,
+    older_days: Option<u32>,
+) -> Result<usize, String> {
+    cleanup_plan::tune_folder(&app, &path, older_days)
+}
+
 /// 把同目录的配置合并成一条种子（路径 + 来源），路径按目录键归一。
 fn push_seed(seeds: &mut Vec<(String, Vec<String>)>, path: &str, source: &str) {
     let trimmed = path.trim();

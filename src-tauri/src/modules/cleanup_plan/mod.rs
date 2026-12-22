@@ -872,6 +872,78 @@ pub fn tune(
     Ok(updated)
 }
 
+// ------------------------------------------------------------------ 按目录调整
+//
+// 目录体检查出「配了却白配」，处方在这里：要么把年龄线收紧到真能命中，要么干脆
+// 把这处目录从计划里摘掉。只动目标，不碰计划的时间、动作和开关——除非摘完之后
+// 这份计划既没有动作也没有目标，那它只剩空跑，顺手停用。
+
+/// 把一个目录在所有计划里的年龄线改成 `older_days`；`None` 表示摘掉这处目标。
+/// 返回改动条数。目录按 `folder_key` 归一，`D:\Apps` 与 `d:/apps/` 算同一处。
+pub fn tune_folder_targets(
+    plans: &mut [CleanupPlan],
+    path: &str,
+    older_days: Option<u32>,
+) -> usize {
+    let want = crate::core::config::folder_key(path);
+    let mut touched = 0usize;
+    for plan in plans.iter_mut() {
+        match older_days {
+            Some(days) => {
+                let days = days.max(1);
+                for target in plan.targets.iter_mut() {
+                    if crate::core::config::folder_key(&target.path) == want
+                        && target.older_days != days
+                    {
+                        target.older_days = days;
+                        touched += 1;
+                    }
+                }
+            }
+            None => {
+                let before = plan.targets.len();
+                plan.targets
+                    .retain(|t| crate::core::config::folder_key(&t.path) != want);
+                touched += before - plan.targets.len();
+                if plan.targets.is_empty() && !plan.actions.any() {
+                    plan.enabled = false;
+                }
+            }
+        }
+    }
+    touched
+}
+
+/// 改盘前留一份原件：这是用户手写的计划文件，改错了要能翻回去。
+fn backup_before_tune(app: &AppHandle) {
+    let Ok(dir) = app.path().app_data_dir() else {
+        return;
+    };
+    let src = dir.join(STORE_PATH);
+    if src.exists() {
+        let _ = std::fs::copy(&src, dir.join("cleanup-plans.before-folder-tune.json"));
+    }
+}
+
+pub fn tune_folder(app: &AppHandle, path: &str, older_days: Option<u32>) -> Result<usize, String> {
+    if path.trim().is_empty() {
+        return Err("目录不能为空".into());
+    }
+    if let Some(days) = older_days {
+        if days < 1 {
+            return Err("年龄线至少 1 天".into());
+        }
+    }
+    let mut file = load_file(app);
+    let touched = tune_folder_targets(&mut file.plans, path, older_days);
+    if touched == 0 {
+        return Ok(0);
+    }
+    backup_before_tune(app);
+    save_file(app, &file)?;
+    Ok(touched)
+}
+
 // ------------------------------------------------------------------ 执行
 
 fn outcome(key: &str, bytes: i64, ok: bool, note: impl Into<String>) -> ActionOutcome {
@@ -1832,6 +1904,64 @@ mod tests {
             targets: Vec::new(),
             review_minutes: 10,
         }
+    }
+
+    /// 有效期只认计划里那个目录：别的目录、别的计划都不许被顺手改掉。
+    #[test]
+    fn folder_tune_changes_only_the_named_directory() {
+        let mut a = plan("03:30", vec!["mon"], true);
+        a.id = "a".into();
+        a.targets = vec![
+            PlanTarget { path: "D:\\Apps".into(), older_days: 30 },
+            PlanTarget { path: "D:\\Logs".into(), older_days: 30 },
+        ];
+        let mut b = plan("04:00", vec!["tue"], true);
+        b.id = "b".into();
+        b.targets = vec![PlanTarget { path: "d:/apps/".into(), older_days: 90 }];
+        let mut plans = vec![a, b];
+
+        let touched = tune_folder_targets(&mut plans, "D:\\Apps", Some(7));
+        assert_eq!(touched, 2, "同一目录换种写法也算命中，两条都要改");
+        assert_eq!(plans[0].targets[0].older_days, 7);
+        assert_eq!(plans[0].targets[1].older_days, 30, "别的目录不许动");
+        assert_eq!(plans[1].targets[0].older_days, 7);
+        assert_eq!(plans[1].targets[0].path, "d:/apps/", "只改年龄线，不改用户写的路径");
+
+        let again = tune_folder_targets(&mut plans, "D:\\Apps", Some(7));
+        assert_eq!(again, 0, "已经是 7 天，不该重复计数");
+    }
+
+    /// 摘掉最后一个目标、又没有任何固定动作，这条计划只会白跑：顺手停用。
+    #[test]
+    fn folder_tune_removal_disables_a_plan_left_with_nothing_to_do() {
+        let mut empty = plan("03:30", vec!["mon"], true);
+        empty.id = "empty".into();
+        empty.actions = CleanupActions {
+            temp_files: false,
+            recycle_bin: false,
+            thumbnail_cache: false,
+            wsl_compact: false,
+        };
+        empty.targets = vec![PlanTarget { path: "D:\\Apps".into(), older_days: 30 }];
+
+        let mut keep = plan("04:00", vec!["tue"], true);
+        keep.id = "keep".into();
+        keep.targets = vec![
+            PlanTarget { path: "D:\\Apps".into(), older_days: 30 },
+            PlanTarget { path: "D:\\Logs".into(), older_days: 60 },
+        ];
+
+        let mut plans = vec![empty, keep];
+        let touched = tune_folder_targets(&mut plans, "D:\\Apps", None);
+        assert_eq!(touched, 2);
+        assert!(plans[0].targets.is_empty());
+        assert!(!plans[0].enabled, "没有动作也没有目标，必须停用，不能留着空跑");
+        assert_eq!(plans[1].targets.len(), 1);
+        assert_eq!(plans[1].targets[0].path, "D:\\Logs");
+        assert!(plans[1].enabled, "还留着别的目标，计划照旧启用");
+
+        let none = tune_folder_targets(&mut plans, "E:\\Nowhere", None);
+        assert_eq!(none, 0, "没配过这处目录就该报 0，让调用方别写盘");
     }
 
     /// 会毁数据的开关，缺字段时必须倒向「不动」：真机丢过 24 GB。

@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   cleanupFolderCheckup,
+  cleanupPlanFolderTune,
   formatBytes,
   type CleanupFolderCheckup as CheckupRow,
   type FolderVerdict,
@@ -31,6 +32,14 @@ const SOURCE_LABEL: Record<string, string> = {
   "plan-off": "tools.frSourcePlanOff",
 };
 
+/** 处置档位：目录清理本来就有年龄线，能真正命中的常见值是 7 / 14 / 30 天。 */
+const TUNE_DAYS = [7, 14, 30] as const;
+
+/** 只有被计划盯着的目录才给「处置」入口；规则那侧到规则页改。 */
+function inPlans(row: CheckupRow): boolean {
+  return row.sources.some((source) => source === "plan" || source === "plan-off");
+}
+
 /**
  * 目录体检。
  *
@@ -54,6 +63,10 @@ export function CleanupFolderCheckup({
   const { t } = useTranslation();
   const [rows, setRows] = useState<CheckupRow[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  // 展开中的处置区（同一时间只开一行，避免多行按钮堆在一起）。
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -68,6 +81,30 @@ export function CleanupFolderCheckup({
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
+
+  const tune = useCallback(
+    async (path: string, olderDays: number | null) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const changed = await cleanupPlanFolderTune(path, olderDays);
+        await load();
+        setNote(
+          changed === 0
+            ? t("tools.frTunedNone")
+            : olderDays === null
+              ? t("tools.frTunedRemove", { count: changed })
+              : t("tools.frTunedDays", { count: changed, days: olderDays }),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
 
   const bad = rows?.filter((row) => row.verdict !== "ok").length ?? 0;
 
@@ -107,11 +144,11 @@ export function CleanupFolderCheckup({
             <span className="w-20 shrink-0 text-right">{t("tools.frColBytes")}</span>
             <span className="w-20 shrink-0 text-right">{t("tools.frColAvg")}</span>
             <span className="w-24 shrink-0 text-right">{t("tools.frColLast")}</span>
-            <span className="w-16 shrink-0" />
+            <span className="w-28 shrink-0" />
           </div>
           {rows.map((row) => (
+            <Fragment key={row.path}>
             <div
-              key={row.path}
               className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
               title={t(`tools.frHint_${row.verdict}`, {
                 days: row.days,
@@ -146,7 +183,7 @@ export function CleanupFolderCheckup({
               <span className="w-24 shrink-0 text-right font-mono text-secondary">
                 {stampDate(row.last_at)}
               </span>
-              <span className="w-16 shrink-0 text-right">
+              <span className="flex w-28 shrink-0 items-center justify-end gap-1">
                 <button
                   className="btn-ghost btn-sm"
                   onClick={() => onDrill(row.path)}
@@ -154,9 +191,55 @@ export function CleanupFolderCheckup({
                 >
                   {t("tools.frDrill")}
                 </button>
+                {inPlans(row) && (
+                  <button
+                    className={`btn-ghost btn-sm ${openPath === row.path ? "text-accent" : ""}`}
+                    onClick={() => {
+                      setNote(null);
+                      setOpenPath(openPath === row.path ? null : row.path);
+                    }}
+                    title={t("tools.frTuneHint")}
+                  >
+                    {t("tools.frTune")}
+                  </button>
+                )}
               </span>
             </div>
-          ))}
+            {openPath === row.path && (
+              <div className="mb-1 ml-2 rounded-md border border-border px-3 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-footnote text-secondary">
+                    {t("tools.frTuneTitle", { path: row.path })}
+                  </span>
+                  {TUNE_DAYS.map((value) => (
+                    <button
+                      key={value}
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy}
+                      onClick={() => void tune(row.path, value)}
+                    >
+                      {t("tools.frTuneDays", { days: value })}
+                    </button>
+                  ))}
+                  <button
+                    className="btn btn-danger btn-sm"
+                    disabled={busy}
+                    onClick={() => void tune(row.path, null)}
+                  >
+                    {t("tools.frTuneRemove")}
+                  </button>
+                </div>
+                <div className="mt-1 text-caption text-tertiary">{t("tools.frTuneFootnote")}</div>
+                {row.dry > 0 && (
+                  <div className="mt-1 text-caption text-warning">
+                    {t("tools.frTuneDry", { count: row.dry })}
+                  </div>
+                )}
+              </div>
+            )}
+          </Fragment>
+        ))}
+          {note && <div className="mt-2 text-footnote text-success">{note}</div>}
           {bad > 0 && onGoPlans && (
             <div className="mt-2 flex items-center gap-2 border-t border-border px-2 pt-2">
               <span className="text-footnote text-tertiary">

@@ -552,6 +552,18 @@ export const enUS: Messages = {
     frFixHint:
       "{{bad}} folder(s) are configured but reclaim nothing — usually an off plan or rule, or too loose an age cutoff.",
     frGoPlans: "Edit cleanup plans",
+    frTune: "Fix",
+    frTuneHint: "Adjust the plans for this folder",
+    frTuneTitle: "Adjust the plans for {{path}}",
+    frTuneDays: "Cutoff {{days}} d",
+    frTuneRemove: "Remove from plans",
+    frTuneFootnote:
+      "Only the age cutoff of this folder changes — time, actions and switches stay as they are. If a plan is left with no target and no action it turns itself off. A copy of the plan file is kept as cleanup-plans.before-folder-tune.json first.",
+    frTunedDays: "Updated {{count}} target(s): cutoff now {{days}} days",
+    frTunedRemove: "Removed {{count}} target(s) from plans",
+    frTunedNone: "No plan lists this folder, nothing changed",
+    frTuneDry:
+      "Note: {{count}} run(s) here were dry runs — a tighter cutoff still won't delete until dry run is off for that plan.",
     frEmpty:
       "No folder is configured for cleaning yet. Point a rule or a cleanup plan at a folder and this table will check whether it actually reclaims anything.",
     frColPath: "Folder",

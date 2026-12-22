@@ -1908,6 +1908,17 @@ export function cleanupFolderCheckup(days = 90): Promise<CleanupFolderCheckup[]>
   return invoke<CleanupFolderCheckup[]>("cleanup_log_folder_checkup", { days });
 }
 
+/**
+ * 按目录调整计划：`olderDays` 给天数就改年龄线，传 null 就把这处目录从计划里摘掉。
+ * 返回改动了几个目标（0 表示计划里本来就没有这处目录）。
+ */
+export function cleanupPlanFolderTune(
+  path: string,
+  olderDays: number | null,
+): Promise<number> {
+  return invoke<number>("cleanup_plan_folder_tune", { path, olderDays });
+}
+
 /** 导出 CSV，返回写入路径；用户取消返回 null。 */
 export function cleanupLogExport(days = 30): Promise<string | null> {
   return invoke<string | null>("cleanup_log_export", { days });
