@@ -3,6 +3,7 @@ import { Loader2, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   formatBytes,
+  relaunchElevated,
   systemJunkDelete,
   systemJunkScan,
   type JunkRow,
@@ -126,8 +127,21 @@ export function SystemJunkView() {
     [rows],
   );
 
-  const toggle = (row: JunkRow) => {
-    if (!row.deletable) return;
+  /** 以管理员重启：UAC 被取消就留在这里，什么都不会变。 */
+  const elevate = useCallback(async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      const result = await relaunchElevated();
+      if (!result.elevated) setFailure(t("tools.sysJunkElevateCancelled"));
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [t]);
+
+  const toggle = (row: JunkRow) => {    if (!row.deletable) return;
     setPicked((old) => {
       const next = new Set(old);
       if (next.has(row.id)) next.delete(row.id);
@@ -197,10 +211,22 @@ export function SystemJunkView() {
               {t("tools.sysJunkTotal", { size: formatBytes(cleanable) })}
             </span>
             {!scan.elevated && (
-              <span className="flex items-center gap-1 text-footnote text-warning">
-                <ShieldAlert className="h-3.5 w-3.5" />
-                {t("tools.sysJunkNotElevated")}
-              </span>
+              <>
+                <span className="flex items-center gap-1 text-footnote text-warning">
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  {t("tools.sysJunkNotElevated")}
+                </span>
+                {/* 光说「没提权」等于把问题丢回去：这一页的大件全在管理员那边，
+                    不给重启入口，用户只能自己去右键。 */}
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void elevate()}
+                >
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  {t("tools.sysJunkElevate")}
+                </button>
+              </>
             )}
           </div>
 
@@ -303,6 +329,7 @@ export function SystemJunkView() {
                   )}
                 </div>
               ))}
+              <div className="mt-1 text-caption text-tertiary">{t("tools.sysJunkLogged")}</div>
             </div>
           )}
         </>

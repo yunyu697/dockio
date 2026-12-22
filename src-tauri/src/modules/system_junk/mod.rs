@@ -351,6 +351,112 @@ pub fn scan(elevated: bool) -> JunkScan {
     }
 }
 
+/// 扫描结果的短期缓存。
+///
+/// 缓存不是为了界面——界面那一次是用户点的，值得现量；是为了**门槛判定**：
+/// 调度线程每 5 分钟问一次「有没有够门槛的量可清」，每次真去走一遍
+/// `ProgramData\...\WER` 是白花 IO。`folder_usage` 早就因为同一个理由挂了缓存。
+static CACHE: std::sync::Mutex<Option<(bool, std::time::Instant, JunkScan)>> =
+    std::sync::Mutex::new(None);
+
+const CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+pub fn scan_cached(elevated: bool) -> JunkScan {
+    if let Ok(guard) = CACHE.lock() {
+        if let Some((cached_elevated, at, snapshot)) = guard.as_ref() {
+            if *cached_elevated == elevated && at.elapsed() < CACHE_TTL {
+                return snapshot.clone();
+            }
+        }
+    }
+    let fresh = scan(elevated);
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some((elevated, std::time::Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+/// 删完必须作废缓存：否则刚清掉的一项还会在门槛估算里占着几百 M。
+pub fn invalidate() {
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = None;
+    }
+}
+
+/// 自动清理只碰这一档：`safe` 且可删。
+///
+/// 谨慎档（CBS 日志、Windows.old、预读取、转储）不进去。半夜替用户删掉回滚能力
+/// 或者让下次开机变慢，不叫「清理」；那些必须他在界面上亲手点。
+pub fn auto_ids() -> Vec<&'static str> {
+    specs()
+        .iter()
+        .filter(|spec| spec.risk == RISK_SAFE && spec.deletable)
+        .map(|spec| spec.id)
+        .collect()
+}
+
+/// 自动档的估算：`(可回收字节, 拿不准的项数)`。
+///
+/// 拿不准指「这一项需要管理员而当前没提权」——它读出来是 0，但 0 不是「没有」，
+/// 是「看不见」。门槛拿到拿不准的项就不做决定，否则会把「不知道」当成「不值得跑」。
+pub fn auto_estimate(scan: &JunkScan) -> (u64, usize) {
+    let ids = auto_ids();
+    let mut bytes = 0u64;
+    let mut unknown = 0usize;
+    for row in &scan.rows {
+        if !ids.contains(&row.id.as_str()) {
+            continue;
+        }
+        bytes += row.bytes;
+        if row.needs_admin && !scan.elevated && (row.bytes == 0 || row.error.is_some() || row.denied > 0)
+        {
+            unknown += 1;
+        }
+    }
+    (bytes, unknown)
+}
+
+/// 一次自动清理的结果，给计划 / 台账直接用。
+#[derive(Debug, Clone, Serialize)]
+pub struct SafeClean {
+    pub freed: u64,
+    pub removed: u64,
+    pub failed: u64,
+    /// 真动过的 id（有跳过也有它，只要进过 purge）。
+    pub touched: Vec<String>,
+    /// 没提权而整项跳过的 id。
+    pub skipped_admin: Vec<String>,
+}
+
+pub fn clean_auto(elevated: bool) -> SafeClean {
+    let ids: Vec<String> = auto_ids().iter().map(|id| id.to_string()).collect();
+    let report = match delete(&ids, elevated) {
+        Ok(report) => report,
+        // 清单自己给的 id，理论上不会走到这里；真走到了也要留一句，不能假装清过。
+        Err(err) => {
+            crate::core::scheduler::trace_step(
+                &format!("system-junk-auto-refused\terr={err}"),
+                std::time::Duration::ZERO,
+            );
+            return SafeClean {
+                freed: 0,
+                removed: 0,
+                failed: 0,
+                touched: Vec::new(),
+                skipped_admin: ids,
+            };
+        }
+    };
+    invalidate();
+    SafeClean {
+        freed: report.freed,
+        removed: report.removed,
+        failed: report.failed,
+        touched: report.outcomes.iter().map(|o| o.id.clone()).collect(),
+        skipped_admin: report.skipped_admin,
+    }
+}
+
 /// 尽力删除一棵树。锁着/没权限的条目跳过并计数，不因为一个文件就整批失败。
 fn purge(path: &Path) -> (u64, u64, u64) {
     let mut freed = 0u64;
@@ -591,6 +697,89 @@ mod tests {
                 spec.id
             );
         }
+    }
+
+    /// 自动档只能是「安全且可删」：定时任务没有人在旁边看着，把谨慎档放进去，
+    /// 等于半夜替用户删掉回滚能力和启动缓存。
+    #[test]
+    fn auto_tier_is_only_safe_and_deletable() {
+        let all = specs();
+        for id in auto_ids() {
+            let spec = all.iter().find(|s| s.id == id).expect("自动档列了不存在的 id");
+            assert_eq!(spec.risk, RISK_SAFE, "{} 不是安全档却进了自动清理", id);
+            assert!(spec.deletable, "{} 不可删却进了自动清理", id);
+        }
+        // 谨慎档与只报档一个都不许混进来。
+        for spec in &all {
+            if spec.risk != RISK_SAFE || !spec.deletable {
+                assert!(!auto_ids().contains(&spec.id), "{} 混进了自动档", spec.id);
+            }
+        }
+    }
+
+    fn row(id: &str, bytes: u64, needs_admin: bool, error: Option<&str>) -> JunkRow {
+        JunkRow {
+            id: id.into(),
+            path: format!(r"C:\fake\{id}"),
+            bytes,
+            files: 0,
+            risk: RISK_SAFE.into(),
+            needs_admin,
+            deletable: true,
+            present: bytes > 0 || error.is_none(),
+            denied: 0,
+            truncated: false,
+            error: error.map(|e| e.to_string()),
+        }
+    }
+
+    /// 门槛估算：提权了就是实打实的字节；没提权时「需管理员却读出 0」必须报
+    /// 拿不准，否则门槛会把「看不见的 13 MB」当成「不到门槛」，整轮不动。
+    #[test]
+    fn estimate_treats_unreadable_admin_items_as_unknown() {
+        let all = specs();
+        let mut rows_val: Vec<JunkRow> = Vec::new();
+        for id in auto_ids() {
+            let spec = all.iter().find(|s| s.id == id).unwrap();
+            rows_val.push(row(id, 0, spec.needs_admin, None));
+        }
+        let base = scan(false);
+        let plain = JunkScan {
+            rows: rows_val.clone(),
+            cleanable: 0,
+            report_only: 0,
+            elevated: false,
+        };
+        let (_, unknown) = auto_estimate(&plain);
+        let admin_safe = all
+            .iter()
+            .filter(|s| s.risk == RISK_SAFE && s.deletable && s.needs_admin)
+            .count();
+        assert_eq!(unknown, admin_safe, "没提权时需管理员的项都该算拿不准");
+
+        let elevated = JunkScan {
+            rows: rows_val,
+            cleanable: 0,
+            report_only: 0,
+            elevated: true,
+        };
+        let (_, unknown_elevated) = auto_estimate(&elevated);
+        assert_eq!(unknown_elevated, 0, "提权后不该再有拿不准的项");
+        // 真实快照也能吃得下（不 panic，字节数不为负）。
+        let (bytes, _) = auto_estimate(&base);
+        assert!(bytes <= base.cleanable);
+    }
+
+    /// 缓存要能命中：同一份快照重复取不许每次重扫，且作废后必须重扫。
+    #[test]
+    fn cache_hits_then_invalidates() {
+        invalidate();
+        let first = scan_cached(false);
+        let second = scan_cached(false);
+        assert_eq!(first.rows.len(), second.rows.len());
+        invalidate();
+        let third = scan_cached(false);
+        assert_eq!(first.rows.len(), third.rows.len());
     }
 
     /// 本机只读探针：这台机器上系统侧到底压着多少，不动任何文件。

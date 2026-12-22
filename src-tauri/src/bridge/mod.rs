@@ -1326,8 +1326,29 @@ pub fn system_junk_scan() -> system_junk::JunkScan {
 /// 早晚会被拿去删别的东西。没提权时需管理员的项整项跳过并如实回报，
 /// 不报成失败（那是前提不满足，不是删不掉）。
 #[tauri::command]
-pub fn system_junk_delete(ids: Vec<String>) -> Result<system_junk::PurgeReport, String> {
-    system_junk::delete(&ids, is_elevated())
+pub fn system_junk_delete(app: AppHandle, ids: Vec<String>) -> Result<system_junk::PurgeReport, String> {
+    let report = system_junk::delete(&ids, is_elevated())?;
+    // 台账是唯一的流水页：这里清了不记账，成效卡上看不见，用户就会以为
+    // 「这页的清理没进总账」。计划路径由 execute_with 走 record_run，页面上
+    // 手动点的这一下必须自己记。
+    let cleanable_left = report.scan.cleanable;
+    let mut note = format!(
+        "删除 {} 项、{} 个条目",
+        report.outcomes.len(),
+        report.removed
+    );
+    if report.failed > 0 {
+        note.push_str(&format!("；{} 项没删掉", report.failed));
+    }
+    if !report.skipped_admin.is_empty() {
+        note.push_str(&format!("；{} 项需管理员，跳过", report.skipped_admin.len()));
+    }
+    note.push_str(&format!(
+        "；可清余量 {:.1} MB",
+        cleanable_left as f64 / 1024.0 / 1024.0
+    ));
+    cleanup_log::record_one(&app, "system_junk", report.freed as i64, true, &note);
+    Ok(report)
 }
 
 /// 后台心跳：调度线程还活着吗、上次动是什么时候。///

@@ -1652,6 +1652,8 @@ export interface CleanupActions {
   thumbnail_cache: boolean;
   /** 压缩 WSL2 的 ext4.vhdx；有发行版在跑时整条跳过。 */
   wsl_compact: boolean;
+  /** 系统占用的「安全」档（错误报告、传递优化缓存）；谨慎档永远要手动点。 */
+  system_junk: boolean;
 }
 
 export interface CleanupActionOutcome {
@@ -1660,6 +1662,7 @@ export interface CleanupActionOutcome {
     | "recycle_bin"
     | "thumbnail_cache"
     | "wsl_compact"
+    | "system_junk"
     | "folder"
     | string;
   bytes: number;

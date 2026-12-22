@@ -34,17 +34,27 @@ pub struct CleanupActions {
     /// `wsl --shutdown`，半夜把跑着容器的发行版踢下来不算「清理」。
     #[serde(default)]
     pub wsl_compact: bool,
+    /// 系统占用里「安全」档的那几项（错误报告、传递优化缓存）。
+    ///
+    /// 只到安全档为止：谨慎档（CBS 日志、Windows.old、预读取、转储）不进自动清理——
+    /// 半夜替用户删掉回滚能力、让下次开机变慢，不叫清理。那些必须他亲手点。
+    #[serde(default)]
+    pub system_junk: bool,
 }
 
 impl CleanupActions {
     pub fn any(&self) -> bool {
-        self.temp_files || self.recycle_bin || self.thumbnail_cache || self.wsl_compact
+        self.temp_files
+            || self.recycle_bin
+            || self.thumbnail_cache
+            || self.wsl_compact
+            || self.system_junk
     }
 
     /// 能被「回收量门槛」判定的动作。WSL 压缩的可回收量只有压缩后才知道，
     /// 停着的发行版也不唤醒去估，所以它不参加门槛：门槛不该把它挡掉。
     pub fn measurable(&self) -> bool {
-        self.temp_files || self.recycle_bin || self.thumbnail_cache
+        self.temp_files || self.recycle_bin || self.thumbnail_cache || self.system_junk
     }
 }
 
@@ -967,6 +977,47 @@ fn skipped_outcome(key: &str, note: impl Into<String>) -> ActionOutcome {
     }
 }
 
+/// 系统占用的安全档。
+///
+/// 试运行只报「可清多少」不动手；真跑时逐项删、跳过没权限的。没提权时整条
+/// 记成「跳过」而不是失败——需要管理员是前提不满足，不是清理出错。
+fn run_system_junk(dry: bool, elevated: bool) -> ActionOutcome {
+    let scan = crate::modules::system_junk::scan_cached(elevated);
+    let (estimate, unknown) = crate::modules::system_junk::auto_estimate(&scan);
+    if dry {
+        let mut note = format!("可清 {}（试运行，未删）", human_bytes(estimate as i64));
+        if unknown > 0 {
+            note.push_str(&format!("；{unknown} 项需管理员，没提权估不准"));
+        }
+        return outcome("system_junk", estimate as i64, true, note);
+    }
+    let done = crate::modules::system_junk::clean_auto(elevated);
+    if done.touched.is_empty() {
+        return skipped_outcome(
+            "system_junk",
+            format!(
+                "安全档 {} 项都需要管理员，未提权这一轮整条跳过",
+                done.skipped_admin.len()
+            ),
+        );
+    }
+    let mut note = format!(
+        "删除 {} 项、{} 个条目",
+        done.touched.len(),
+        done.removed
+    );
+    if done.failed > 0 {
+        note.push_str(&format!("；{} 项没删掉（被占用或没权限）", done.failed));
+    }
+    if !done.skipped_admin.is_empty() {
+        note.push_str(&format!(
+            "；{} 项需管理员，跳过",
+            done.skipped_admin.len()
+        ));
+    }
+    outcome("system_junk", done.freed as i64, true, note)
+}
+
 fn run_temp(dry: bool) -> ActionOutcome {
     // refresh() 会真走一遍 %TEMP%；这个动作被选中时这一步无法避免，因为要先
     // 知道有多少可删。走盘线程本身已降优先级（temp_files 内部处理）。
@@ -1461,6 +1512,15 @@ fn gauge_cached(actions: &CleanupActions) -> (i64, usize) {
             Err(_) => unknown += 1,
         }
     }
+    if actions.system_junk {
+        // 走缓存：调度每 5 分钟问一次，不该每次都重走一遍 WER 目录。
+        let scan = crate::modules::system_junk::scan_cached(crate::bridge::is_elevated());
+        let (bytes, blind) = crate::modules::system_junk::auto_estimate(&scan);
+        total += bytes as i64;
+        // 没提权时「需管理员」的项读出来是 0，但 0 不是「没有」。拿不准就不能
+        // 拿门槛下结论，否则整轮会以「不到门槛」被挡掉。
+        unknown += blind;
+    }
     (total, unknown)
 }
 
@@ -1487,6 +1547,9 @@ fn execute_with(actions: &CleanupActions, targets: &[PlanTarget], dry_run: bool)
     }
     if actions.wsl_compact {
         outcomes.push(run_wsl_compact(dry_run));
+    }
+    if actions.system_junk {
+        outcomes.push(run_system_junk(dry_run, crate::bridge::is_elevated()));
     }
     // 目录目标放在最后：固定动作都是有界的，用户点的目录可能是最慢的那一个，
     // 把它排在后面，前面的结果不会因为后面卡住而丢掉。
@@ -1640,6 +1703,9 @@ impl CleanupActions {
         }
         if self.wsl_compact {
             keys.push("wsl_compact");
+        }
+        if self.system_junk {
+            keys.push("system_junk");
         }
         keys
     }
@@ -1945,6 +2011,7 @@ mod tests {
                 recycle_bin: false,
                 thumbnail_cache: false,
                 wsl_compact: false,
+                system_junk: false,
             },
             enabled,
             last_run: None,
@@ -1992,6 +2059,7 @@ mod tests {
             recycle_bin: false,
             thumbnail_cache: false,
             wsl_compact: false,
+            system_junk: false,
         };
         empty.targets = vec![PlanTarget { path: "D:\\Apps".into(), older_days: 30 }];
 
@@ -2267,6 +2335,7 @@ mod tests {
             recycle_bin: false,
             thumbnail_cache: false,
             wsl_compact: true,
+            system_junk: false,
         };
         assert!(actions.any());
         // WSL 压缩的回收量压缩前不可知，所以它不参加门槛判定。
@@ -2281,10 +2350,73 @@ mod tests {
             recycle_bin: true,
             thumbnail_cache: true,
             wsl_compact: true,
+            system_junk: true,
         };
         assert_eq!(
             actions.selected_keys(),
-            vec!["temp_files", "recycle_bin", "thumbnail_cache", "wsl_compact"]
+            vec![
+                "temp_files",
+                "recycle_bin",
+                "thumbnail_cache",
+                "wsl_compact",
+                "system_junk"
+            ]
+        );
+    }
+
+    /// 系统占用参加门槛：它的量能在扫的时候算出来，跟临时文件一样可估。
+    #[test]
+    fn junk_action_is_measurable() {
+        let actions = CleanupActions {
+            system_junk: true,
+            ..Default::default()
+        };
+        assert!(actions.any());
+        assert!(actions.measurable(), "系统占用必须能被门槛判定");
+    }
+
+    /// 系统占用只做安全档：试运行那句必须说「可清多少」而不是「已清」。
+    #[test]
+    fn junk_dry_run_never_deletes() {
+        let actions = CleanupActions {
+            system_junk: true,
+            ..Default::default()
+        };
+        let run = execute(&actions, true);
+        let row = run
+            .outcomes
+            .iter()
+            .find(|o| o.key == "system_junk")
+            .expect("系统占用这一条必须出现在结果里");
+        assert!(row.note.contains("试运行"), "试运行要说清楚没删：{}", row.note);
+        assert!(run.dry_run);
+    }
+
+    /// 本机探针：系统占用接进计划后的真实读数与估算（只读，不删）。
+    #[test]
+    #[ignore]
+    fn probe_real_junk_plan() {
+        let actions = CleanupActions {
+            system_junk: true,
+            ..Default::default()
+        };
+        let (estimate, unknown) = gauge_cached(&actions);
+        println!(
+            "门槛估算 {} 字节（{:.1} MB），拿不准 {unknown} 项",
+            estimate,
+            estimate as f64 / 1024.0 / 1024.0
+        );
+        let run = execute(&actions, true);
+        for row in &run.outcomes {
+            println!(
+                "{}: ok={} skipped={} bytes={} ({})",
+                row.key, row.ok, row.skipped, row.bytes, row.note
+            );
+        }
+        println!(
+            "提权={}，若真跑会动的是安全档：{:?}",
+            crate::bridge::is_elevated(),
+            crate::modules::system_junk::auto_ids()
         );
     }
 
@@ -2650,6 +2782,7 @@ mod tests {
             recycle_bin: true,
             thumbnail_cache: true,
             wsl_compact: true,
+            system_junk: false,
         };
         let run = execute(&actions, true);
         for outcome in &run.outcomes {

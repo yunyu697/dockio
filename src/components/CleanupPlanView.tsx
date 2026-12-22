@@ -32,12 +32,19 @@ import {
 const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 type DayKey = (typeof DAY_KEYS)[number];
 
-const ACTION_KEYS = ["temp_files", "recycle_bin", "thumbnail_cache", "wsl_compact"] as const;
+const ACTION_KEYS = [
+  "temp_files",
+  "recycle_bin",
+  "thumbnail_cache",
+  "system_junk",
+  "wsl_compact",
+] as const;
 
 const EMPTY_ACTIONS: CleanupActions = {
   temp_files: false,
   recycle_bin: false,
   thumbnail_cache: false,
+  system_junk: false,
   wsl_compact: false,
 };
 
@@ -173,7 +180,9 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             ? t("tools.cpActThumb")
             : key === "wsl_compact"
               ? t("tools.cpActWsl")
-              : key === "folder"
+              : key === "system_junk"
+                ? t("tools.cpActJunk")
+                : key === "folder"
                 ? t("tools.cpActFolder")
                 : key,
     [t],
@@ -209,6 +218,7 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
       !actions.temp_files &&
       !actions.recycle_bin &&
       !actions.thumbnail_cache &&
+      !actions.system_junk &&
       !actions.wsl_compact &&
       draft.targets.length === 0
     ) {
@@ -576,7 +586,14 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                       })
                     }
                   />
-                  <span>{actionLabel(key)}</span>
+                  <span className="flex flex-col">
+                    <span>{actionLabel(key)}</span>
+                    {key === "system_junk" && (
+                      <span className="text-caption text-tertiary">
+                        {t("tools.cpActJunkHint")}
+                      </span>
+                    )}
+                  </span>
                 </label>
               ))}
             </div>

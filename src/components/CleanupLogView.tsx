@@ -18,6 +18,7 @@ const ACTION_KEYS = [
   "temp_files",
   "recycle_bin",
   "thumbnail_cache",
+  "system_junk",
   "wsl_compact",
   "folder",
 ] as const;

@@ -293,6 +293,7 @@ export function LargeFilesView() {
                 temp_files: false,
                 recycle_bin: false,
                 thumbnail_cache: false,
+                system_junk: false,
                 wsl_compact: false,
               },
               enabled: true,
