@@ -3,11 +3,13 @@ import { FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   cleanupFolderCheckup,
+  cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
   cleanupRuleSetEnabled,
   folderKey,
   formatBytes,
   type CleanupFolderCheckup as CheckupRow,
+  type FolderPreview,
   type FolderVerdict,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
@@ -80,6 +82,9 @@ export function CleanupFolderCheckup({
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  /** 试跑结果：点年龄线先看能收到什么，确认之后才真改。 */
+  const [preview, setPreview] = useState<FolderPreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -115,6 +120,7 @@ export function CleanupFolderCheckup({
       setNote(null);
       try {
         const changed = await cleanupPlanFolderTune(path, olderDays);
+        setPreview(null);
         await load();
         setNote(
           changed === 0
@@ -131,6 +137,21 @@ export function CleanupFolderCheckup({
     },
     [load, t],
   );
+
+  /** 试跑：只读一遍目录，回答「这条年龄线现在能收到多少」。 */
+  const runPreview = useCallback(async (path: string, days: number) => {
+    setPreviewing(true);
+    setFailure(null);
+    setNote(null);
+    setPreview(null);
+    try {
+      setPreview(await cleanupPlanFolderPreview(path, days));
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setPreviewing(false);
+    }
+  }, []);
 
   const enableRule = useCallback(
     async (id: string) => {
@@ -245,6 +266,7 @@ export function CleanupFolderCheckup({
                         className={`btn-ghost btn-sm ${openPath === row.path ? "text-accent" : ""}`}
                         onClick={() => {
                           setNote(null);
+                          setPreview(null);
                           setOpenPath(openPath === row.path ? null : row.path);
                         }}
                         title={t("tools.frTuneHint")}
@@ -268,10 +290,10 @@ export function CleanupFolderCheckup({
                           <button
                             key={value}
                             className="btn btn-secondary btn-sm"
-                            disabled={busy}
-                            onClick={() => void tune(row.path, value)}
+                            disabled={busy || previewing}
+                            onClick={() => void runPreview(row.path, value)}
                           >
-                            {t("tools.frTuneDays", { days: value })}
+                            {t("tools.frPreviewDays", { days: value })}
                           </button>
                         ))}
                         <button
@@ -314,11 +336,58 @@ export function CleanupFolderCheckup({
                             {t("tools.frEnableRule")}
                           </button>
                         )}
+                        {rule && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy || previewing}
+                            onClick={() => void runPreview(row.path, rule.older_days ?? 30)}
+                          >
+                            {t("tools.frRulePreview", { days: rule.older_days ?? 30 })}
+                          </button>
+                        )}
                         {!rule && (
                           <span className="text-caption text-tertiary">
                             {t("tools.frRuleMissing")}
                           </span>
                         )}
+                      </div>
+                    )}
+                    {previewing && (
+                      <div className="flex items-center gap-1.5 text-caption text-tertiary">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        {t("tools.frPreviewing")}
+                      </div>
+                    )}
+                    {preview && preview.path === row.path && (
+                      <div className="rounded-md bg-inset px-2 py-1.5" title={preview.note}>
+                        <div
+                          className={`text-footnote ${preview.files > 0 ? "text-primary" : "text-secondary"}`}
+                        >
+                          {preview.files > 0
+                            ? t("tools.frPreviewHit", {
+                                days: preview.older_days,
+                                files: preview.files,
+                                size: formatBytes(preview.bytes),
+                              })
+                            : t("tools.frPreviewEmpty", { days: preview.older_days })}
+                        </div>
+                        <div className="mt-1 flex items-center gap-2">
+                          {preview.files > 0 && (
+                            <button
+                              className="btn btn-accent btn-sm"
+                              disabled={busy}
+                              onClick={() => void tune(row.path, preview.older_days)}
+                            >
+                              {t("tools.frPreviewApply", { days: preview.older_days })}
+                            </button>
+                          )}
+                          <button
+                            className="btn-ghost btn-sm"
+                            onClick={() => setPreview(null)}
+                          >
+                            {t("tools.frPreviewCancel")}
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>

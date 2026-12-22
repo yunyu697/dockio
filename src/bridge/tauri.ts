@@ -1927,6 +1927,25 @@ export function cleanupRuleSetEnabled(id: string, enabled: boolean): Promise<boo
   return invoke<boolean>("cleanup_rule_set_enabled", { id, enabled });
 }
 
+/** 按年龄线预演一个目录能收到什么。只读：不写盘、不建批次、不删文件。 */
+export interface FolderPreview {
+  path: string;
+  older_days: number;
+  files: number;
+  bytes: number;
+  /** 后端给的一句完整说明，含目录尾名与天龄口径。 */
+  note: string;
+  /** 目录能不能读；不能读时 note 里写原因。 */
+  ok: boolean;
+}
+
+export function cleanupPlanFolderPreview(
+  path: string,
+  olderDays: number,
+): Promise<FolderPreview> {
+  return invoke<FolderPreview>("cleanup_plan_folder_preview", { path, olderDays });
+}
+
 /** 导出 CSV，返回写入路径；用户取消返回 null。 */
 export function cleanupLogExport(days = 30): Promise<string | null> {
   return invoke<string | null>("cleanup_log_export", { days });

@@ -1181,6 +1181,56 @@ pub fn stage_folder(
     Ok(batch)
 }
 
+/// 一次「如果按这条年龄线收，现在能收到什么」的读数。
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderPreview {
+    pub path: String,
+    pub older_days: u32,
+    /// 这条年龄线眼下能覆盖的文件数与字节数（试运行口径，什么都不删）。
+    pub files: u64,
+    pub bytes: i64,
+    /// 面向用户的一句话，含目录尾名与天龄口径。
+    pub note: String,
+    /// 目录本身能不能读；不可读时 note 里写原因。
+    pub ok: bool,
+}
+
+/// 按年龄线预演一个目录：**不写盘、不建批次、不删任何文件**。
+///
+/// 处置区要回答的是「把年龄线改成 7 天，到底能收到东西吗」。没有这一步，用户改完
+/// 只能等下一轮调度，第二天才发现仍然空跑。这里走的是真正执行时用的那次遍历
+/// （`run_target_at` 的干跑分支），所以预览数与真正备批的数同源，不是另算一套。
+pub fn preview_target_at(
+    path: &str,
+    older_days: u32,
+    now_ms: i64,
+) -> Result<FolderPreview, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("目录路径为空".into());
+    }
+    let days = older_days.clamp(1, 3650);
+    target_guard(trimmed)?;
+    let target = PlanTarget {
+        path: trimmed.to_string(),
+        older_days: days,
+    };
+    let out = run_target_at(&target, true, now_ms);
+    Ok(FolderPreview {
+        path: trimmed.to_string(),
+        older_days: days,
+        files: files_in_note(&out.note),
+        bytes: out.bytes.max(0),
+        ok: out.ok,
+        note: out.note,
+    })
+}
+
+/// 同上，按当前时刻。谁都不写盘，调用它没有副作用。
+pub fn preview_target(path: &str, older_days: u32) -> Result<FolderPreview, String> {
+    preview_target_at(path, older_days, now_ms())
+}
+
 /// 校验一个目录目标。写入计划、执行计划两处都调它——用户能改 JSON，
 /// 守卫不能只活在前端或只在写入那一刻。
 pub fn target_guard(path: &str) -> Result<(), String> {
@@ -2307,6 +2357,57 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// 预演只读：不改设置、不建批次、不删文件，只回答「这条年龄线能收到多少」，
+    /// 且读数必须与真正执行时那次遍历同源。
+    #[test]
+    fn preview_reports_the_same_numbers_without_touching_anything() {
+        let dir = sandbox("preview");
+        write_file(&dir, "a.bin", 1000);
+        write_file(&dir, "b.bin", 2000);
+        let path = dir.to_string_lossy().to_string();
+        let now = now_ms();
+
+        // 刚写的文件：30 天线一个都不算，目录本身仍然是可读的。
+        let fresh = preview_target_at(&path, 30, now).expect("预演");
+        assert!(fresh.ok, "{}", fresh.note);
+        assert_eq!(fresh.files, 0, "{}", fresh.note);
+        assert_eq!(fresh.bytes, 0);
+
+        // 把「现在」往后挪 31 天：同一批文件都够老。
+        let later = now + 31 * 86_400_000;
+        let old = preview_target_at(&path, 30, later).expect("预演");
+        assert_eq!(old.files, 2, "{}", old.note);
+        assert_eq!(old.bytes, 3000, "{}", old.note);
+
+        // 与真正干跑同源：两个数都得对得上，否则界面上的「能收」是另算的一套。
+        let real = run_target_at(
+            &PlanTarget {
+                path: path.clone(),
+                older_days: 30,
+            },
+            true,
+            later,
+        );
+        assert_eq!(old.bytes, real.bytes, "预演字节数与干跑不一致");
+        assert_eq!(old.files, files_in_note(&real.note), "预演文件数与干跑不一致");
+
+        // 预演不删东西：两个文件都还在。
+        assert_eq!(
+            std::fs::read_dir(&dir).expect("读目录").count(),
+            2,
+            "预演不该动任何一个文件"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 目录不可读要报错，不能回 0——回 0 会被读成「这条年龄线没有可删的」。
+    #[test]
+    fn preview_rejects_a_folder_that_is_gone() {
+        let path = std::env::temp_dir().join("dockio-cp-gone-preview");
+        let err = preview_target_at(&path.to_string_lossy(), 7, now_ms()).expect_err("该报错");
+        assert!(err.contains("不存在") || err.contains("文件夹"), "{err}");
+    }
+
     /// 真删：够老的文件走，太新的留下，目录本身不许被删掉——它的存在就是
     /// 用户的意图，删了下一轮会报「文件夹已经不存在了」。
     #[test]
@@ -2506,6 +2607,36 @@ mod tests {
             started.elapsed().as_millis()
         );
         println!("note={}", run.note);
+    }
+
+    /// 真机预演：走一遍真实目录，确认读数与那句话在真机上站得住。
+    ///
+    /// `DOCKIO_TARGET_DIR=D:\Apps DOCKIO_TARGET_DAYS=7 cargo test --offline
+    ///  probe_real_preview -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn probe_real_preview() {
+        let dir = std::env::var("DOCKIO_TARGET_DIR").expect("DOCKIO_TARGET_DIR");
+        let days: u32 = std::env::var("DOCKIO_TARGET_DAYS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(7);
+        let started = std::time::Instant::now();
+        match preview_target(&dir, days) {
+            Ok(p) => {
+                println!(
+                    "path={} days={} ok={} files={} bytes={} ms={}",
+                    p.path,
+                    p.older_days,
+                    p.ok,
+                    p.files,
+                    p.bytes,
+                    started.elapsed().as_millis()
+                );
+                println!("note={}", p.note);
+            }
+            Err(err) => println!("预演失败：{err}"),
+        }
     }
 
     /// 真机只跑试运行：四个动作各走一遍真实盘点，一个文件都不删、不动 WSL。

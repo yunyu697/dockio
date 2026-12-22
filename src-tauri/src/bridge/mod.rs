@@ -998,6 +998,16 @@ pub fn cleanup_plan_folder_tune(
     cleanup_plan::tune_folder(&app, &path, older_days)
 }
 
+/// 按年龄线预演一个目录：能收多少、收哪些、卡在哪。只读，不写盘也不建批次。
+/// 目录可能有几万文件，遍历放阻塞线程里跑，别卡住界面线程。
+#[tauri::command]
+pub async fn cleanup_plan_folder_preview(
+    path: String,
+    older_days: u32,
+) -> Result<cleanup_plan::FolderPreview, String> {
+    run_blocking(move || cleanup_plan::preview_target(&path, older_days)).await
+}
+
 /// 把同目录的配置合并成一条种子（路径 + 来源），路径按目录键归一。
 fn push_seed(seeds: &mut Vec<(String, Vec<String>)>, path: &str, source: &str) {
     let trimmed = path.trim();

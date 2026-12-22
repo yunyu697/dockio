@@ -570,6 +570,13 @@ export const enUS: Messages = {
     frRuleEnabled: "Rule enabled — its next trigger will stage a batch",
     frRuleAlready: "This rule was already enabled",
     frRuleMissing: "No such rule any more — it may have just been deleted",
+    frPreviewDays: "Dry run {{days}} d",
+    frPreviewHit: "At {{days}} d: {{files}} file(s) removable · {{size}}",
+    frPreviewEmpty: "At {{days}} d: nothing to remove now — files are all newer, or it was just cleaned",
+    frPreviewApply: "Switch to {{days}} d",
+    frPreviewCancel: "Cancel dry run",
+    frRulePreview: "Dry run at {{days}} d",
+    frPreviewing: "Walking the folder…",
     frEmpty:
       "No folder is configured for cleaning yet. Point a rule or a cleanup plan at a folder and this table will check whether it actually reclaims anything.",
     frColPath: "Folder",
