@@ -524,6 +524,33 @@ impl Grant {
         let allowed = wider.ids();
         self.ids().iter().all(|id| allowed.contains(id))
     }
+
+    /// 这一档里属于谨慎档的项：删了找不回来，无人值守必须留下来。
+    pub fn cautious_ids(&self) -> Vec<&'static str> {
+        let all = specs();
+        self.ids()
+            .into_iter()
+            .filter(|id| {
+                all.iter()
+                    .any(|spec| spec.id == *id && spec.risk == RISK_CAREFUL)
+            })
+            .collect()
+    }
+
+    /// 无人值守执行用的授权：只清安全档，排除项照留。
+    ///
+    /// 谨慎项（CBS 日志、Windows.old、预读取）删了不可逆，必须有人在界面旁边看着
+    /// 清单再动手。计划是半夜跑的，没人点头——那就只做安全档那部分，剩下的留给
+    /// 用户自己在系统占用页点，或者在计划页手动执行（那里会先点名）。
+    pub fn safe_only(&self) -> Grant {
+        if self.scope == SCOPE_SAFE {
+            return self.clone();
+        }
+        Grant {
+            scope: SCOPE_SAFE,
+            excluded: self.excluded.clone(),
+        }
+    }
 }
 
 // 说明：计划动作与体检「现在清一次」都走 `Grant`（范围 + 排除项），这里不再留

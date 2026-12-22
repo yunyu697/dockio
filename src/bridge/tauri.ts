@@ -1798,8 +1798,23 @@ export function cleanupPlanSetEnabled(id: string, enabled: boolean): Promise<Cle
 }
 
 /** 立即执行；`dryRun` 只统计不删除。 */
-export function cleanupPlanRun(id: string, dryRun: boolean): Promise<CleanupRun> {
-  return invoke<CleanupRun>("cleanup_plan_run", { id, dryRun });
+export function cleanupPlanRun(
+  id: string,
+  dryRun: boolean,
+  scope?: string,
+  exclude?: string[],
+): Promise<CleanupRun> {
+  return invoke<CleanupRun>("cleanup_plan_run", { id, dryRun, scope, exclude });
+}
+
+/**
+ * 计划手动执行的预览：只有「勾了系统占用且范围含谨慎档」才会有值。
+ *
+ * 无人值守时谨慎项一律不动（调度线程只清安全档），所以在场按下「立即执行」
+ * 才需要把会删的项点名一次。
+ */
+export function cleanupPlanRunPreview(id: string): Promise<RunNowPreview | null> {
+  return invoke<RunNowPreview | null>("cleanup_plan_run_preview", { id });
 }
 
 /** 单个动作在统计窗口里的成效。 */

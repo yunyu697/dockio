@@ -910,13 +910,83 @@ pub fn cleanup_plan_set_enabled(
 }
 
 /// 立即执行一条计划。`dry_run` 只统计不删除。
+///
+/// 系统占用那一路如果配了谨慎档，界面会先调 `cleanup_plan_run_preview` 把会删的项
+/// 摆出来，用户点头后把那份范围带回来；这里验一遍它不比计划配的授权更宽再执行。
 #[tauri::command]
 pub async fn cleanup_plan_run(
     app: AppHandle,
     id: String,
     dry_run: bool,
+    scope: Option<String>,
+    exclude: Option<Vec<String>>,
 ) -> Result<cleanup_plan::CleanupRun, String> {
-    run_blocking(move || cleanup_plan::run_now(&app, &id, dry_run)).await
+    let confirm = match scope {
+        Some(scope) => {
+            let allowed = cleanup_plan::list(&app)
+                .into_iter()
+                .find(|plan| plan.id == id)
+                .map(|plan| plan.junk_grant())
+                .ok_or_else(|| format!("没有这个计划：{id}"))?;
+            let asked = system_junk::Grant::new(Some(&scope), exclude.as_ref());
+            if !asked.within(&allowed) {
+                return Err("这次要清的范围比计划里配的更宽，请重新看一眼再确认".to_string());
+            }
+            Some((scope, exclude.unwrap_or_default()))
+        }
+        None => None,
+    };
+    run_blocking(move || cleanup_plan::run_now(&app, &id, dry_run, confirm)).await
+}
+
+/// 计划手动执行前的预览：系统占用那一档会删哪些项。
+///
+/// 无人值守时这些谨慎项本来就按着不动（调度线程只清安全档），只有在场按下
+/// 「立即执行」它们才会被删——所以点名这一下只在这个入口出现。
+#[tauri::command]
+pub fn cleanup_plan_run_preview(app: AppHandle, id: String) -> Option<RunNowPreview> {
+    let plan = cleanup_plan::list(&app).into_iter().find(|plan| plan.id == id)?;
+    if !plan.actions.system_junk {
+        return None;
+    }
+    let grant = plan.junk_grant();
+    if grant.cautious_ids().is_empty() {
+        return None;
+    }
+    Some(junk_preview(&grant, "plan"))
+}
+
+/// 把一份授权渲染成预览：清单、谨慎项、字节、需管理员条数。
+fn junk_preview(grant: &system_junk::Grant, target: &str) -> RunNowPreview {
+    let elevated = is_elevated();
+    let scan = system_junk::scan_cached(elevated);
+    let ids = grant.ids();
+    let (bytes, unknown) = grant.estimate(&scan);
+    let items = system_junk::items();
+    let spec_of = |id: &str| items.iter().find(|it| it.id == id);
+    let needs_admin = ids
+        .iter()
+        .filter(|id| spec_of(id).map(|it| it.needs_admin).unwrap_or(false))
+        .count();
+    let cautious: Vec<String> = ids
+        .iter()
+        .filter(|id| {
+            spec_of(id)
+                .map(|it| it.risk == system_junk::RISK_CAREFUL)
+                .unwrap_or(false)
+        })
+        .map(|id| id.to_string())
+        .collect();
+    RunNowPreview {
+        target: target.to_string(),
+        scope: grant.scope.to_string(),
+        excluded: grant.excluded.clone(),
+        ids: ids.iter().map(|id| id.to_string()).collect(),
+        cautious,
+        bytes: bytes.min(i64::MAX as u64) as i64,
+        unknown,
+        needs_admin,
+    }
 }
 
 /// 量一个目录现在占多大。规则页填阈值时先看一眼实际占用。
@@ -1475,35 +1545,7 @@ pub fn cleanup_target_run_preview(app: AppHandle, target: String) -> Option<RunN
         return None;
     }
     let grant = widest_junk_grant(&app);
-    let elevated = is_elevated();
-    let scan = system_junk::scan_cached(elevated);
-    let ids = grant.ids();
-    let (bytes, unknown) = grant.estimate(&scan);
-    let items = system_junk::items();
-    let spec_of = |id: &str| items.iter().find(|it| it.id == id);
-    let needs_admin = ids
-        .iter()
-        .filter(|id| spec_of(id).map(|it| it.needs_admin).unwrap_or(false))
-        .count();
-    let cautious: Vec<String> = ids
-        .iter()
-        .filter(|id| {
-            spec_of(id)
-                .map(|it| it.risk == system_junk::RISK_CAREFUL)
-                .unwrap_or(false)
-        })
-        .map(|id| id.to_string())
-        .collect();
-    Some(RunNowPreview {
-        target,
-        scope: grant.scope.to_string(),
-        excluded: grant.excluded.clone(),
-        ids: ids.iter().map(|id| id.to_string()).collect(),
-        cautious,
-        bytes: bytes.min(i64::MAX as u64) as i64,
-        unknown,
-        needs_admin,
-    })
+    Some(junk_preview(&grant, &target))
 }
 
 /// 回执行「现在跑一次」的结果。

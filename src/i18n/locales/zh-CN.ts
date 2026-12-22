@@ -456,6 +456,8 @@ export const zhCN = {
     cpActThumb: "缩略图缓存",
     cpActJunk: "系统占用",
     cpActJunkHint: "勾上后先选清到哪一档、哪些别动。缺省只清错误报告与传递优化缓存；谨慎档（CBS 日志、Windows.old、预读取）删了找不回来。",
+    cpJunkUnattended:
+      "到点自动跑的那一轮只清安全档，谨慎项留着不动；宽范围只在你自己点「立即执行」时生效（那一步会先把要删的项列出来）。",
     cpActWsl: "WSL 虚盘压缩",
     cpActFolder: "指定目录",
     cpTargets: "目录目标",

@@ -997,11 +997,24 @@ fn skipped_outcome(key: &str, note: impl Into<String>) -> ActionOutcome {
 ///
 /// 试运行只报「可清多少」不动手；真跑时逐项删、跳过没权限的。没提权时整条
 /// 记成「跳过」而不是失败——需要管理员是前提不满足，不是清理出错。
-fn run_system_junk(dry: bool, elevated: bool, grant: &crate::modules::system_junk::Grant) -> ActionOutcome {
+///
+/// `withheld` 是无人值守时被按下没动的谨慎项数：流水里必须写明这一轮只清了安全档，
+/// 否则用户下个月看台账会以为宽范围一直在生效。
+fn run_system_junk(
+    dry: bool,
+    elevated: bool,
+    grant: &crate::modules::system_junk::Grant,
+    withheld: usize,
+) -> ActionOutcome {
+    let held_note = if withheld > 0 {
+        format!("；无人值守只清安全档，谨慎档 {withheld} 项未动")
+    } else {
+        String::new()
+    };
     if grant.is_empty() {
         return skipped_outcome(
             "system_junk",
-            format!("范围 {} 下没有可清的项（都被排除了）", grant.describe()),
+            format!("范围 {} 下没有可清的项（都被排除了）{held_note}", grant.describe()),
         );
     }
     let scan = crate::modules::system_junk::scan_cached(elevated);
@@ -1015,6 +1028,7 @@ fn run_system_junk(dry: bool, elevated: bool, grant: &crate::modules::system_jun
         if unknown > 0 {
             note.push_str(&format!("；{unknown} 项需管理员，没提权估不准"));
         }
+        note.push_str(&held_note);
         return outcome("system_junk", estimate as i64, true, note);
     }
     let done = grant.clean(elevated);
@@ -1022,7 +1036,7 @@ fn run_system_junk(dry: bool, elevated: bool, grant: &crate::modules::system_jun
         return skipped_outcome(
             "system_junk",
             format!(
-                "范围 {} 的 {} 项都需要管理员，未提权这一轮整条跳过",
+                "范围 {} 的 {} 项都需要管理员，未提权这一轮整条跳过{held_note}",
                 grant.describe(),
                 done.skipped_admin.len()
             ),
@@ -1043,6 +1057,7 @@ fn run_system_junk(dry: bool, elevated: bool, grant: &crate::modules::system_jun
             done.skipped_admin.len()
         ));
     }
+    note.push_str(&held_note);
     outcome("system_junk", done.freed as i64, true, note)
 }
 
@@ -1247,7 +1262,8 @@ pub fn stage_folder(
         junk_exclude: Vec::new(),
     };
     let ms = now_ms();
-    let (batch, _) = stage_targets(&plan, ms, review_minutes as i64 * 60);
+    let junk = plan.junk_grant();
+    let (batch, _) = stage_targets(&plan, ms, review_minutes as i64 * 60, &junk, 0);
     let mut file = load_file(app);
     // 同一来源重复触发不要堆成两批：窗口里已经在等的，直接沿用。
     if let Some(existing) = file
@@ -1566,6 +1582,7 @@ fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
         &[],
         dry_run,
         &crate::modules::system_junk::Grant::safe(),
+        0,
     )
 }
 
@@ -1574,6 +1591,7 @@ fn execute_with(
     targets: &[PlanTarget],
     dry_run: bool,
     junk: &crate::modules::system_junk::Grant,
+    junk_withheld: usize,
 ) -> CleanupRun {
     let mut outcomes = Vec::new();
     if actions.temp_files {
@@ -1589,7 +1607,12 @@ fn execute_with(
         outcomes.push(run_wsl_compact(dry_run));
     }
     if actions.system_junk {
-        outcomes.push(run_system_junk(dry_run, crate::bridge::is_elevated(), junk));
+        outcomes.push(run_system_junk(
+            dry_run,
+            crate::bridge::is_elevated(),
+            junk,
+            junk_withheld,
+        ));
     }
     // 目录目标放在最后：固定动作都是有界的，用户点的目录可能是最慢的那一个，
     // 把它排在后面，前面的结果不会因为后面卡住而丢掉。
@@ -1610,13 +1633,30 @@ fn execute_with(
     }
 }
 
+/// 这条计划这一轮到底按哪份授权清，以及有多少谨慎项被按下没动。
+///
+/// 无人值守（调度线程到点跑）只清安全档：谨慎项删了找不回来，不能交给半夜。
+/// 手动执行（用户在计划页亲手按下）按配置的完整范围走——那条路上界面会先把
+/// 谨慎项逐条点名，用户点头才动。
+fn plan_junk_job(
+    plan: &CleanupPlan,
+    unattended: bool,
+) -> (crate::modules::system_junk::Grant, usize) {
+    let configured = plan.junk_grant();
+    if !unattended {
+        return (configured, 0);
+    }
+    (configured.safe_only(), configured.cautious_ids().len())
+}
+
 /// 真跑一条计划：先按门槛判断，必要时整轮跳过。
 ///
 /// 带目录目标的计划不参与门槛：门槛靠缓存快照估算，目录的量只能走一遍才知道，
 /// 为了「判断要不要跑」先去扫一遍用户点的大目录，等于把最贵的一步提前做了。
-fn gate_run(plan: &CleanupPlan) -> Option<CleanupRun> {
+fn gate_run(plan: &CleanupPlan, unattended: bool) -> Option<CleanupRun> {
     if plan.actions.measurable() && plan.min_bytes > 0 && plan.targets.is_empty() {
-        let (estimated, unknown) = gauge_cached(&plan.actions, &plan.junk_grant());
+        let (junk, _) = plan_junk_job(plan, unattended);
+        let (estimated, unknown) = gauge_cached(&plan.actions, &junk);
         if gate_blocks(plan.min_bytes, estimated, unknown) {
             let reason = format!(
                 "可回收约 {}，低于门槛 {}，本轮未执行",
@@ -1652,27 +1692,34 @@ fn now_ms() -> i64 {
 ///
 /// 固定动作照旧立刻做；目录目标如果开了复核窗口，就只测算、进 pending，
 /// 由用户在窗口内撤销或立刻执行，超时由调度线程替用户按下确认。
-fn run_plan_full(plan: &CleanupPlan, now_ms: i64) -> (CleanupRun, Option<PendingBatch>) {
-    if let Some(mut run) = gate_run(plan) {
+fn run_plan_full(plan: &CleanupPlan, now_ms: i64, unattended: bool) -> (CleanupRun, Option<PendingBatch>) {
+    if let Some(mut run) = gate_run(plan, unattended) {
         run.at = now_ms / 1000;
         return (run, None);
     }
+    let (junk, withheld) = plan_junk_job(plan, unattended);
     let review = plan.review_minutes as i64 * 60;
     if plan.dry_run || plan.targets.is_empty() || review <= 0 {
         // 试运行、没有目录目标、或用户明确关掉复核：走原来那条一次做完的路。
-        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &plan.junk_grant());
+        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &junk, withheld);
         run.at = now_ms / 1000;
         return (run, None);
     }
-    let (batch, mut run) = stage_targets(plan, now_ms, review);
+    let (batch, mut run) = stage_targets(plan, now_ms, review, &junk, withheld);
     run.at = now_ms / 1000;
     (run, Some(batch))
 }
 
 /// 建立批次：把「会删多少」量出来，切点冻结在这一刻。
-fn stage_targets(plan: &CleanupPlan, now_ms: i64, review_secs: i64) -> (PendingBatch, CleanupRun) {
+fn stage_targets(
+    plan: &CleanupPlan,
+    now_ms: i64,
+    review_secs: i64,
+    junk: &crate::modules::system_junk::Grant,
+    junk_withheld: usize,
+) -> (PendingBatch, CleanupRun) {
     // 固定动作照常执行（它们有自己的系统边界，且早已被反复验证）。
-    let mut run = execute_with(&plan.actions, &[], plan.dry_run, &plan.junk_grant());
+    let mut run = execute_with(&plan.actions, &[], plan.dry_run, junk, junk_withheld);
     let mut files = 0u64;
     let mut bytes = 0u64;
     for target in &plan.targets {
@@ -1796,21 +1843,33 @@ fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
 }
 
 /// 手动执行一条计划（试运行也走这里）。试运行不受门槛影响：它本来就是量尺。
-pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, String> {
+pub fn run_now(
+    app: &AppHandle,
+    id: &str,
+    dry_run: bool,
+    confirm: Option<(String, Vec<String>)>,
+) -> Result<CleanupRun, String> {
     let mut file = load_file(app);
     let idx = file
         .plans
         .iter()
         .position(|p| p.id == id)
         .ok_or_else(|| format!("没有这个计划：{id}"))?;
-    let source = file.plans[idx].clone();
+    let mut source = file.plans[idx].clone();
+    // 手动执行时界面把「看过的范围」带回来：按那一份清，而不是按此刻文件里的配置。
+    // 授权是否被放大由 bridge 先验过，这里只负责用它。
+    if let Some((scope, exclude)) = confirm {
+        source.junk_scope = Some(scope);
+        source.junk_exclude = exclude;
+    }
     let (run, batch) = if dry_run {
         (
-            execute_with(&source.actions, &source.targets, true, &source.junk_grant()),
+            execute_with(&source.actions, &source.targets, true, &source.junk_grant(), 0),
             None,
         )
     } else {
-        run_plan_full(&source, now_ms())
+        // 手动执行：人在场，按配置的完整范围走（界面会先点名谨慎项）。
+        run_plan_full(&source, now_ms(), false)
     };
     if let Some(batch) = batch {
         file.pending.push(batch);
@@ -1871,7 +1930,8 @@ pub fn tick(app: &AppHandle) -> usize {
             continue;
         }
         let source = file.plans[i].clone();
-        let (run, batch) = run_plan_full(&source, ms);
+        // 调度线程到点跑：没人点头，谨慎档一律按下来不动。
+        let (run, batch) = run_plan_full(&source, ms, true);
         if let Some(batch) = batch {
             file.pending.push(batch);
         }
@@ -2069,10 +2129,41 @@ mod tests {
         }
     }
 
+    /// 到点自己跑的那一轮不许碰谨慎项：连排除项都没配的宽范围，也必须降到安全档，
+    /// 并且如实报出被按下几项。手动执行则按配置的完整范围走——那条路上有人在看。
+    #[test]
+    fn unattended_run_downgrades_to_safe_and_says_how_many_it_held() {
+        let mut p = plan("03:30", vec!["mon"], true);
+        p.actions.system_junk = true;
+        p.junk_scope = Some(crate::modules::system_junk::SCOPE_SAFE_CAREFUL.into());
+
+        let (unattended, held) = plan_junk_job(&p, true);
+        assert_eq!(
+            unattended.scope,
+            crate::modules::system_junk::SCOPE_SAFE,
+            "无人值守必须降到安全档"
+        );
+        assert!(held > 0, "宽范围里一定有谨慎项，要报出被按下几项");
+        assert!(unattended.cautious_ids().is_empty());
+
+        let (manual, held_manual) = plan_junk_job(&p, false);
+        assert_eq!(
+            manual.scope,
+            crate::modules::system_junk::SCOPE_SAFE_CAREFUL,
+            "手动执行按配置的范围走"
+        );
+        assert_eq!(held_manual, 0);
+
+        // 本来就是安全档的计划：原样执行，不用报「按下了几项」。
+        p.junk_scope = None;
+        let (safe, held_safe) = plan_junk_job(&p, true);
+        assert_eq!(safe.scope, crate::modules::system_junk::SCOPE_SAFE);
+        assert_eq!(held_safe, 0);
+    }
+
     /// 有效期只认计划里那个目录：别的目录、别的计划都不许被顺手改掉。
     #[test]
-    fn folder_tune_changes_only_the_named_directory() {
-        let mut a = plan("03:30", vec!["mon"], true);
+    fn folder_tune_changes_only_the_named_directory() {        let mut a = plan("03:30", vec!["mon"], true);
         a.id = "a".into();
         a.targets = vec![
             PlanTarget { path: "D:\\Apps".into(), older_days: 30 },
@@ -2466,7 +2557,7 @@ mod tests {
                 estimate as f64 / 1024.0 / 1024.0,
                 grant.ids()
             );
-            let run = execute_with(&actions, &[], true, &grant);
+            let run = execute_with(&actions, &[], true, &grant, 0);
             for row in &run.outcomes {
                 println!("  {}: {}", row.key, row.note);
             }
@@ -2703,7 +2794,7 @@ mod tests {
 
         // 把「现在」放到文件后面两天，这一批确实有东西可删。
         let staged_at = now_ms() + 2 * 86_400_000;
-        let (run, batch) = run_plan_full(&p, staged_at);
+        let (run, batch) = run_plan_full(&p, staged_at, false);
         let batch = batch.expect("带目录目标的真跑必须压成批次");
         assert!(batch.files >= 2, "{} 个文件", batch.files);
         assert_eq!(batch.bytes, 2000, "批次读数要等于试运行读数");
@@ -2732,7 +2823,7 @@ mod tests {
             path: dir.to_string_lossy().to_string(),
             older_days: 1,
         });
-        let (_, batch) = run_plan_full(&p, now_ms() + 2 * 86_400_000);
+        let (_, batch) = run_plan_full(&p, now_ms() + 2 * 86_400_000, false);
         assert!(batch.is_none(), "关掉复核就不该有批次");
         std::fs::remove_dir_all(&dir).ok();
     }

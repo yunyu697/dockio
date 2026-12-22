@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { Switch } from "@/components/Switch";
 import { JunkGrantField } from "@/components/JunkGrantField";
+import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 import {
   cleanupFolderRollup,
   cleanupPlanDelete,
@@ -16,6 +17,7 @@ import {
   type CleanupStats,
   cleanupPlanList,
   cleanupPlanRun,
+  cleanupPlanRunPreview,
   cleanupPlanSave,
   cleanupPlanSetEnabled,
   folderKey,
@@ -28,6 +30,7 @@ import {
   type CleanupPlan,
   type CleanupPlanTarget,
   type CleanupRun,
+  type RunNowPreview,
 } from "@/bridge/tauri";
 
 const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
@@ -136,6 +139,8 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const [pending, setPending] = useState<CleanupPendingBatch[]>([]);
   /** 每秒走一次的钟，只用来刷倒计时文字。 */
   const [clock, setClock] = useState(() => Date.now());
+  /** 系统占用含谨慎档时的手动执行确认：非空就是等用户点头。 */
+  const [planConfirm, setPlanConfirm] = useState<{ plan: CleanupPlan; preview: RunNowPreview } | null>(null);
   /** 目录目标近 90 天的成效：配了计划却一直没回收到东西，要能一眼看见。 */
   const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
 
@@ -300,10 +305,34 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   };
 
   const run = async (plan: CleanupPlan, dryRun: boolean) => {
+    setFailure(null);
+    // 真跑且这条计划勾了系统占用：先把这一档会删的项拿出来看。有谨慎项就弹确认，
+    // 点头之后带回去的才是真正执行的范围。试运行只量尺，不动手，不拦。
+    if (!dryRun) {
+      try {
+        const pv = await cleanupPlanRunPreview(plan.id);
+        if (pv && pv.cautious.length > 0) {
+          setPlanConfirm({ plan, preview: pv });
+          return;
+        }
+      } catch (err) {
+        setFailure(String(err));
+        return;
+      }
+    }
+    await runConfirmed(plan, dryRun);
+  };
+
+  const runConfirmed = async (
+    plan: CleanupPlan,
+    dryRun: boolean,
+    scope?: string,
+    exclude?: string[],
+  ) => {
     setBusy(`run:${plan.id}:${dryRun ? "dry" : "real"}`);
     setFailure(null);
     try {
-      const result = await cleanupPlanRun(plan.id, dryRun);
+      const result = await cleanupPlanRun(plan.id, dryRun, scope, exclude);
       // 手动「立即执行」也要过复核窗口：目录目标那部分会变成一批待确认。
       const staged = !dryRun && result.outcomes.some((o) => o.note.startsWith("等待确认："));
       setMessage(
@@ -618,6 +647,14 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                 auto
                 busy={busy !== null}
               />
+            )}
+            {/* 宽范围在计划里只在「在场手动执行」时生效：到点自己跑的那一轮
+                只清安全档，谨慎项留着等有人看着再删。这句话必须挨着选择器，
+                不能只写在 release notes 里。 */}
+            {draft.actions.system_junk && draft.junkScope === "safe_careful" && (
+              <p className="mt-2 text-caption text-warning">
+                {t("tools.cpJunkUnattended")}
+              </p>
             )}
           </div>
 
@@ -943,6 +980,18 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             ))}
           </div>
         </div>
+      )}
+      {planConfirm && (
+        <JunkRunConfirmDialog
+          preview={planConfirm.preview}
+          busy={busy !== null}
+          onCancel={() => setPlanConfirm(null)}
+          onConfirm={() => {
+            const { plan, preview } = planConfirm;
+            setPlanConfirm(null);
+            void runConfirmed(plan, false, preview.scope, preview.excluded);
+          }}
+        />
       )}
     </div>
   );
