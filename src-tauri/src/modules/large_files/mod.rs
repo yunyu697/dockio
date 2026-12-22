@@ -85,6 +85,23 @@ pub struct GroupBytes {
     pub count: u32,
 }
 
+/// A folder in the size tree. `bytes` counts everything below it (all files, not
+/// only hits) so the numbers answer "what is inside this folder", not "how much
+/// of it happened to be big". `direct_*` is what sits immediately in the folder;
+/// `children` is already pruned, so the UI can show the leftover as one row.
+#[derive(Debug, Clone, Serialize)]
+pub struct DirNode {
+    pub path: String,
+    pub label: String,
+    /// 1 = a folder directly under a scanned root.
+    pub depth: u32,
+    pub bytes: u64,
+    pub files: u64,
+    pub direct_bytes: u64,
+    pub direct_files: u64,
+    pub children: Vec<DirNode>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LargeFilesResult {
     pub roots: Vec<String>,
@@ -102,6 +119,9 @@ pub struct LargeFilesResult {
     pub truncated: bool,
     pub groups: Vec<GroupBytes>,
     pub entries: Vec<LargeFile>,
+    /// Size tree of every scanned file, so "124 GB of Users" can be opened up
+    /// instead of guessed at.
+    pub tree: Vec<DirNode>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -343,6 +363,9 @@ pub fn scan_roots(
     let now = now_ms();
     let mut entries: Vec<LargeFile> = Vec::new();
     let mut groups: HashMap<String, (u64, u32)> = HashMap::new();
+    // 每个目录的累计体积（不含该目录自身的文件名）：扫描时就地累加到各层祖先，
+    // 这样「Users 里有 124 GB」下面每一层都是全量数字，不是只统计命中项的残差。
+    let mut tree_totals: HashMap<PathBuf, (u64, u64)> = HashMap::new();
     let mut scanned: u64 = 0;
     let mut matched: u64 = 0;
     let mut bytes: u64 = 0;
@@ -403,6 +426,8 @@ pub fn scan_roots(
                 scanned += 1;
                 let size = meta.len();
                 let modified = modified_ms(&meta);
+                // 目录体积累加先做：不管这个文件够不够大，它都占着所在目录的空间。
+                add_to_tree(&mut tree_totals, root, &path, size);
                 if qualifies(size, modified, min_bytes, older_days, now) {
                     let group = group_of(root, &path);
                     matched += 1;
@@ -462,6 +487,8 @@ pub fn scan_roots(
     });
     group_rows.truncate(12);
 
+    let tree = build_tree(&tree_totals, &roots);
+
     LargeFilesResult {
         roots: roots
             .iter()
@@ -478,7 +505,142 @@ pub fn scan_roots(
         truncated,
         groups: group_rows,
         entries,
+        tree,
     }
+}
+
+// ------------------------------------------------------------------ size tree
+
+/// How deep the size tree goes. Five levels is "drive → user → folder → project
+/// → build"; past that the answer is a file name, which the list above already
+/// gives you.
+const MAX_TREE_DEPTH: usize = 5;
+/// Nodes kept after pruning. The tree exists to point at the few folders that
+/// matter, not to mirror the filesystem.
+const MAX_TREE_NODES: usize = 1500;
+
+/// Add one file's size to its root and to every folder between them, up to
+/// `MAX_TREE_DEPTH`. The root is always credited — otherwise a drive holding only
+/// top-level files would have no node at all.
+fn add_to_tree(totals: &mut HashMap<PathBuf, (u64, u64)>, root: &Path, file: &Path, size: u64) {
+    let Ok(rel) = file.strip_prefix(root) else {
+        return;
+    };
+    let slots = rel.components().count().saturating_sub(1);
+    let mut walked = root.to_path_buf();
+    for component in rel.components().take(slots.min(MAX_TREE_DEPTH)) {
+        walked.push(component);
+        let slot = totals.entry(walked.clone()).or_insert((0, 0));
+        slot.0 = slot.0.saturating_add(size);
+        slot.1 += 1;
+    }
+    // Files sitting directly in the root still count for the root itself.
+    let slot = totals.entry(root.to_path_buf()).or_insert((0, 0));
+    slot.0 = slot.0.saturating_add(size);
+    slot.1 += 1;
+}
+
+/// Turn the flat totals into nested nodes, then drop the tail that would only
+/// clutter the view. Parents keep their true totals; the pruned part shows up in
+fn build_tree(totals: &HashMap<PathBuf, (u64, u64)>, roots: &[PathBuf]) -> Vec<DirNode> {
+    if totals.is_empty() {
+        return Vec::new();
+    }
+    let total_bytes: u64 = roots
+        .iter()
+        .filter_map(|root| totals.get(root))
+        .map(|(b, _)| *b)
+        .sum();
+    // Prune so the biggest few hundred folders survive: below 1/500 of everything
+    // scanned, a folder cannot be the answer to "what is eating my disk", and
+    // there can be tens of thousands of them.
+    let floor = (total_bytes / 500).max(64 * 1024 * 1024);
+
+    // path -> (bytes, files, depth under its root, parent). A root itself is depth 0.
+    let mut by_path: HashMap<PathBuf, (u64, u64, u32, PathBuf)> = HashMap::new();
+    for (path, (bytes, files)) in totals {
+        let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+            continue;
+        };
+        let rel = match path.strip_prefix(root) {
+            Ok(rel) => rel,
+            Err(_) => continue,
+        };
+        let count = rel.components().count() as u32;
+        let mut parent = root.clone();
+        for component in rel.components().take(count.saturating_sub(1) as usize) {
+            parent.push(component);
+        }
+        by_path.insert(
+            path.clone(),
+            (*bytes, *files, count.min(MAX_TREE_DEPTH as u32), parent),
+        );
+    }
+
+    let mut children: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for (path, (_, _, _, parent)) in &by_path {
+        // 根节点的父目录算出来就是它自己，别把它挂成自己的子节点。
+        if parent != path && !parent.as_os_str().is_empty() && by_path.contains_key(parent) {
+            children.entry(parent.clone()).or_default().push(path.clone());
+        }
+    }
+
+    fn label_of(path: &Path) -> String {
+        path.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string_lossy().to_string())
+    }
+
+    fn build_node(
+        path: &Path,
+        by_path: &HashMap<PathBuf, (u64, u64, u32, PathBuf)>,
+        children: &HashMap<PathBuf, Vec<PathBuf>>,
+        floor: u64,
+        budget: &mut usize,
+    ) -> DirNode {
+        let (bytes, files, depth, _) = by_path[path];
+        let mut list: Vec<DirNode> = Vec::new();
+        let mut child_bytes = 0u64;
+        let mut child_files = 0u64;
+        let mut kids = children.get(path).cloned().unwrap_or_default();
+        kids.sort_by(|a, b| by_path[b].0.cmp(&by_path[a].0).then_with(|| a.cmp(b)));
+        for kid in kids {
+            let (kid_bytes, kid_files, kid_depth, _) = by_path[&kid];
+            child_bytes = child_bytes.saturating_add(kid_bytes);
+            child_files = child_files.saturating_add(kid_files);
+            // 根下一层永远保留：哪怕它很小，「这块盘里就这点东西」也是答案。
+            if *budget > 0 && (kid_depth <= 1 || kid_bytes >= floor) {
+                *budget -= 1;
+                list.push(build_node(&kid, by_path, children, floor, budget));
+            }
+        }
+        DirNode {
+            path: path.to_string_lossy().to_string(),
+            label: label_of(path),
+            depth,
+            bytes,
+            files,
+            direct_bytes: bytes.saturating_sub(child_bytes),
+            direct_files: files.saturating_sub(child_files),
+            children: list,
+        }
+    }
+
+    let mut top: Vec<DirNode> = Vec::new();
+    let mut budget = MAX_TREE_NODES;
+    for root in roots {
+        let Some((root_bytes, _, _, _)) = by_path.get(root) else {
+            continue;
+        };
+        // 用户扫的就是这个根，再小也得给一个节点——把空结果报成「盘是空的」是本末倒置。
+        if *root_bytes == 0 || budget == 0 {
+            continue;
+        }
+        budget -= 1;
+        top.push(build_node(root, &by_path, &children, floor, &mut budget));
+    }
+    top.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    top
 }
 
 /// Fixed drives plus the user's personal folders, as pickable roots.
@@ -784,6 +946,115 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // ------------------------------------------------------------- size tree
+
+    #[test]
+    fn tree_covers_every_file_not_only_hits() {
+        let root = std::env::temp_dir().join(format!("dockio-lf-tree-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("big").join("deep")).expect("mkdir");
+        fs::create_dir_all(root.join("small").join("deeper")).expect("mkdir");
+        fs::write(root.join("top.bin"), vec![b'a'; 1000]).expect("write");
+        fs::write(root.join("big").join("x.bin"), vec![b'a'; 3000]).expect("write");
+        fs::write(
+            root.join("big").join("deep").join("y.bin"),
+            vec![b'a'; 5000],
+        )
+        .expect("write");
+        fs::write(
+            root.join("small").join("deeper").join("z.bin"),
+            vec![b'a'; 10],
+        )
+        .expect("write");
+
+        // A threshold nothing can pass: the tree still has to describe the disk.
+        let out = scan_roots(
+            vec![root.clone()],
+            1u64 << 40,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        );
+        assert_eq!(out.matched, 0);
+        assert_eq!(out.tree.len(), 1, "one scanned root, one node");
+        let node = &out.tree[0];
+        assert_eq!(node.bytes, 9010, "counts every file below, hit or not");
+        assert_eq!(node.files, 4);
+        assert_eq!(node.direct_bytes, 1000, "what sits right in the root");
+        assert_eq!(node.depth, 0);
+        assert_eq!(node.children.len(), 2, "depth 1 is always kept");
+        assert_eq!(node.children[0].label, "big");
+        assert_eq!(node.children[0].bytes, 8000);
+        assert_eq!(node.children[0].direct_bytes, 3000);
+        // Its own subfolder is below the pruning floor, so it becomes the gap
+        // between 8000 and 3000 — the UI shows that gap instead of a fake zero.
+        assert!(node.children[0].children.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tree_prunes_small_folders_but_keeps_big_branches() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        let root = PathBuf::from("D:\\scan");
+        let mut totals: HashMap<PathBuf, (u64, u64)> = HashMap::new();
+        totals.insert(root.clone(), (40 * GB, 10));
+        totals.insert(root.join("Users"), (30 * GB, 8));
+        totals.insert(root.join("Users").join("Videos"), (25 * GB, 2));
+        totals.insert(root.join("Users").join("Notes"), (1_000_000, 3));
+        totals.insert(root.join("Apps"), (9 * GB, 2));
+
+        let tree = build_tree(&totals, &[root]);
+        assert_eq!(tree.len(), 1);
+        let top = &tree[0];
+        assert_eq!(top.bytes, 40 * GB);
+        assert_eq!(top.direct_bytes, 1 * GB, "1 GB sits straight in the root");
+        assert_eq!(top.children.len(), 2);
+        assert_eq!(top.children[0].label, "Users");
+        assert_eq!(top.children[0].children.len(), 1, "25 GB branch survives");
+        assert_eq!(top.children[0].children[0].label, "Videos");
+        // 1 MB folder is dropped; the parent's gap still accounts for it.
+        assert_eq!(
+            top.children[0].bytes - top.children[0].children[0].bytes,
+            5 * GB
+        );
+    }
+
+    #[test]
+    fn tree_depth_is_capped() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        let root = PathBuf::from("D:\\scan");
+        let mut deep = root.clone();
+        for level in 1..=8 {
+            deep.push(format!("l{level}"));
+        }
+        let mut totals: HashMap<PathBuf, (u64, u64)> = HashMap::new();
+        totals.insert(root.clone(), (10 * GB, 1));
+        totals.insert(deep, (10 * GB, 1));
+
+        // Walking this file must credit ancestors only up to MAX_TREE_DEPTH.
+        let mut walked: HashMap<PathBuf, (u64, u64)> = HashMap::new();
+        add_to_tree(
+            &mut walked,
+            &root,
+            Path::new(&root.join("a").join("b").join("c").join("d").join("e").join("f").join("g").join("file.bin")),
+            1,
+        );
+        // Root + at most MAX_TREE_DEPTH folders below it, however deep the file sits.
+        assert_eq!(
+            walked.len(),
+            MAX_TREE_DEPTH + 1,
+            "no unbounded ancestor chain"
+        );
+        assert!(walked.contains_key(&root), "the root is always credited");
+        assert!(walked.contains_key(&root.join("a")));
+        assert!(
+            !walked.contains_key(&root.join("a").join("b").join("c").join("d").join("e").join("f")),
+            "depth beyond the cap must not be credited"
+        );
+        let _ = build_tree(&totals, &[root]);
+    }
+
     #[test]
     fn pagefile_style_system_files_never_show_up() {
         // On a whole-drive scan pagefile.sys is always the largest hit and always
@@ -912,5 +1183,30 @@ mod tests {
                 entry.path, entry.size_bytes, entry.age_days, entry.group
             );
         }
+
+        fn count(nodes: &[DirNode]) -> usize {
+            nodes.iter().map(|n| 1 + count(&n.children)).sum()
+        }
+        fn show(nodes: &[DirNode], indent: usize) {
+            for node in nodes {
+                println!(
+                    "{}{} {} 字节 {} 个（直属 {} 字节 {} 个）",
+                    "  ".repeat(indent),
+                    node.label,
+                    node.bytes,
+                    node.files,
+                    node.direct_bytes,
+                    node.direct_files
+                );
+                show(&node.children, indent + 1);
+            }
+        }
+        println!("树节点 {} 个，顶层 {} 个", count(&out.tree), out.tree.len());
+        let tree_bytes: u64 = out.tree.iter().map(|n| n.bytes).sum();
+        println!(
+            "树合计 {} 字节（命中合计 {} 字节，全盘文件应远大于命中）",
+            tree_bytes, out.bytes
+        );
+        show(&out.tree, 0);
     }
 }

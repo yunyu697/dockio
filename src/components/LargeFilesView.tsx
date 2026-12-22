@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, FileSearch, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, FileSearch, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
 import {
   formatBytes,
   largeFilesCancel,
@@ -12,6 +12,7 @@ import {
   onLargeFilesDone,
   onLargeFilesProgress,
   writeClipboardText,
+  type LargeFilesDirNode,
   type LargeFilesProgress,
   type LargeFilesResult,
   type LargeFilesRoot,
@@ -64,6 +65,9 @@ export function LargeFilesView() {
   const [purging, setPurging] = useState(false);
   const [purgeReport, setPurgeReport] = useState<PurgeReport | null>(null);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
+  // 卷内构成树：默认展开前两层，深处折叠；点目录即把下面的命中表收窄到该目录。
+  const [toggled, setToggled] = useState<Map<string, boolean>>(new Map());
+  const [treeFocus, setTreeFocus] = useState<string | null>(null);
 
   // 可扫的根：个人目录默认勾上，盘符留给用户自己加——整盘扫一遍是要花时间的。
   useEffect(() => {
@@ -141,6 +145,8 @@ export function LargeFilesView() {
     setSelected(new Set());
     setPurgeReport(null);
     setRemoved(new Set());
+    setToggled(new Map());
+    setTreeFocus(null);
     setScanning(true);
     try {
       await largeFilesScan(picked, minMb * 1024 * 1024, olderDays);
@@ -177,12 +183,17 @@ export function LargeFilesView() {
   );
 
   const rows = useMemo(() => {
-    const list = result ? result.entries.filter((row) => !removed.has(row.path)) : [];
+    let list = result ? result.entries.filter((row) => !removed.has(row.path)) : [];
+    if (treeFocus) {
+      // 目录过滤按路径前缀，大小写不敏感（Windows 路径两套写法都可能出现）。
+      const prefix = (treeFocus.endsWith("\\") ? treeFocus : treeFocus + "\\").toLowerCase();
+      list = list.filter((row) => row.path.toLowerCase().startsWith(prefix));
+    }
     if (sort === "size") list.sort((a, b) => b.size_bytes - a.size_bytes);
     if (sort === "age") list.sort((a, b) => b.age_days - a.age_days);
     if (sort === "name") list.sort((a, b) => a.name.localeCompare(b.name));
     return list;
-  }, [removed, result, sort]);
+  }, [removed, result, sort, treeFocus]);
 
   const selectedRows = useMemo(
     () => rows.filter((row) => selected.has(row.path)),
@@ -240,8 +251,33 @@ export function LargeFilesView() {
     }
   }, [selected, t]);
 
-  const topGroups = result ? result.groups.slice(0, 6) : [];
-  const groupPeak = topGroups.length > 0 ? topGroups[0].bytes : 0;
+  // 树的可见行：折叠的目录连同子树一起藏起来。
+  const treeRows = useMemo(() => {
+    const out: { node: LargeFilesDirNode; depth: number }[] = [];
+    const walk = (nodes: LargeFilesDirNode[], depth: number) => {
+      for (const node of nodes) {
+        out.push({ node, depth });
+        const open = toggled.get(node.path) ?? depth <= 1;
+        if (open && node.children.length > 0) walk(node.children, depth + 1);
+      }
+    };
+    if (result) walk(result.tree, 0);
+    return out;
+  }, [result, toggled]);
+
+  const treePeak = result && result.tree.length > 0 ? result.tree[0].bytes : 0;
+  const focusNode = useMemo(() => {
+    if (!result || !treeFocus) return null;
+    let found: LargeFilesDirNode | null = null;
+    const walk = (nodes: LargeFilesDirNode[]) => {
+      for (const node of nodes) {
+        if (node.path === treeFocus) found = node;
+        else walk(node.children);
+      }
+    };
+    walk(result.tree);
+    return found as LargeFilesDirNode | null;
+  }, [result, treeFocus]);
 
   const stopLabel = (stopReason: LargeFilesResult["stop_reason"]) => {
     if (stopReason === "cancelled") return t("tools.lfStopCancelled");
@@ -367,27 +403,71 @@ export function LargeFilesView() {
             )}
           </div>
 
-          {topGroups.length > 0 && (
+          {treeRows.length > 0 && (
             <div className="mb-3">
-              <div className="mb-1.5 text-footnote text-secondary">{t("tools.lfByFolder")}</div>
-              <div className="flex flex-col gap-1">
-                {topGroups.map((group) => {
-                  const width = groupPeak > 0 ? Math.max(2, (group.bytes / groupPeak) * 100) : 0;
+              <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
+                <span className="text-footnote text-secondary">{t("tools.lfTreeTitle")}</span>
+                <span className="text-caption text-tertiary">{t("tools.lfTreeHint")}</span>
+              </div>
+              <div className="flex flex-col">
+                {treeRows.map(({ node, depth }) => {
+                  const open = toggled.get(node.path) ?? depth <= 1;
+                  const hasKids = node.children.length > 0;
+                  const focused = treeFocus === node.path;
+                  const width =
+                    treePeak > 0 ? Math.max(1.5, Math.min(100, (node.bytes / treePeak) * 100)) : 0;
                   return (
-                    <div key={group.label || "__root__"} className="flex items-center gap-2">
-                      <span className="w-40 truncate text-footnote text-secondary">
-                        {group.label || t("tools.lfInRoot")}
-                      </span>
+                    <div
+                      key={node.path}
+                      className={`row-hover flex items-center gap-2 rounded-md py-1 pr-1.5 ${
+                        focused ? "bg-surface-raised" : ""
+                      }`}
+                      style={{ paddingLeft: 4 + depth * 14 }}
+                    >
+                      {hasKids ? (
+                        <button
+                          type="button"
+                          className="btn-ghost flex h-4 w-4 shrink-0 items-center justify-center rounded-sm"
+                          aria-label={node.label}
+                          title={node.label}
+                          onClick={() =>
+                            setToggled((prev) => {
+                              const next = new Map(prev);
+                              next.set(node.path, !open);
+                              return next;
+                            })
+                          }
+                        >
+                          {open ? (
+                            <ChevronDown className="h-3 w-3" />
+                          ) : (
+                            <ChevronRight className="h-3 w-3" />
+                          )}
+                        </button>
+                      ) : (
+                        <span className="h-4 w-4 shrink-0" />
+                      )}
+                      <button
+                        type="button"
+                        className={`max-w-[16rem] truncate text-left text-footnote ${
+                          focused ? "text-primary" : "text-secondary"
+                        }`}
+                        title={node.path}
+                        onClick={() => setTreeFocus(focused ? null : node.path)}
+                      >
+                        {node.label}
+                      </button>
                       <span
-                        className="h-2 rounded-pill"
+                        className="h-1.5 shrink rounded-pill"
                         style={{
                           width: `${width}%`,
                           maxWidth: "100%",
                           background: "var(--color-accent)",
+                          opacity: focused ? 1 : 0.45,
                         }}
                       />
-                      <span className="font-mono text-caption text-tertiary">
-                        {formatBytes(group.bytes)} · {group.count}
+                      <span className="ml-auto shrink-0 font-mono text-caption text-tertiary">
+                        {formatBytes(node.bytes)} · {node.files}
                       </span>
                     </div>
                   );
@@ -396,8 +476,26 @@ export function LargeFilesView() {
             </div>
           )}
 
+          {focusNode && (
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <span className="badge text-primary">
+                {t("tools.lfTreeScope", { folder: focusNode.label })}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost text-caption"
+                onClick={() => setTreeFocus(null)}
+              >
+                {t("tools.lfTreeAll")}
+              </button>
+              {rows.length === 0 && (
+                <span className="text-caption text-tertiary">{t("tools.lfTreeScopeEmpty")}</span>
+              )}
+            </div>
+          )}
+
           {rows.length === 0 ? (
-            <div className="text-body text-secondary">{t("tools.lfEmpty")}</div>
+            focusNode ? null : <div className="text-body text-secondary">{t("tools.lfEmpty")}</div>
           ) : (
             <div className="flex flex-col">
               <div className="flex items-center gap-3 border-b border-border px-2 pb-1 text-caption text-tertiary">

@@ -1044,6 +1044,19 @@ export interface LargeFilesGroup {
   count: number;
 }
 
+/** One folder in the volume tree. `bytes`/`files` count everything below it, hit or not. */
+export interface LargeFilesDirNode {
+  path: string;
+  label: string;
+  depth: number;
+  bytes: number;
+  files: number;
+  /** Bytes sitting directly in this folder rather than in a kept child. */
+  direct_bytes: number;
+  direct_files: number;
+  children: LargeFilesDirNode[];
+}
+
 export type LargeFilesStop = "none" | "cancelled" | "files" | "time";
 
 /** Result of a large-file scan. Read-only; nothing is deleted. */
@@ -1062,6 +1075,8 @@ export interface LargeFilesResult {
   truncated: boolean;
   groups: LargeFilesGroup[];
   entries: LargeFileHit[];
+  /** Volume tree: every scanned file by folder, not only the hits. */
+  tree: LargeFilesDirNode[];
 }
 
 export interface LargeFilesProgress {
