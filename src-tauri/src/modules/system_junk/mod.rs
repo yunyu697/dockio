@@ -331,6 +331,29 @@ fn measure(spec: &Spec) -> JunkRow {
     }
 }
 
+/// 清单里的一项（不含读数），给「清理范围 / 排除项」的编辑器用。
+///
+/// 只给 id、档位、能不能删、要不要管理员：名字和后果的措辞属于界面，要跟着语言走。
+#[derive(Debug, Clone, Serialize)]
+pub struct JunkItem {
+    pub id: &'static str,
+    pub risk: &'static str,
+    pub needs_admin: bool,
+    pub deletable: bool,
+}
+
+pub fn items() -> Vec<JunkItem> {
+    specs()
+        .iter()
+        .map(|spec| JunkItem {
+            id: spec.id,
+            risk: spec.risk,
+            needs_admin: spec.needs_admin,
+            deletable: spec.deletable,
+        })
+        .collect()
+}
+
 pub fn scan(elevated: bool) -> JunkScan {
     let rows: Vec<JunkRow> = specs().iter().map(measure).collect();
     let cleanable = rows
@@ -405,7 +428,14 @@ pub fn parse_scope(raw: Option<&str>) -> &'static str {
 /// 谨慎档（CBS 日志、Windows.old、预读取、转储）默认不进去：半夜替用户删掉回滚
 /// 能力或者让下次开机变慢，不叫「清理」；那些必须他在界面上亲手点，或者显式把
 /// 规则的范围改成 `safe_careful`。
+#[cfg(test)]
 pub fn auto_ids_in(scope: &str) -> Vec<&'static str> {
+    ids_for(scope, &[])
+}
+
+/// 范围 + 排除项之后的真实清单。排除项只按 id 比对，不认路径——路径能被拼错、
+/// 能被写短名，id 不会。
+fn ids_for(scope: &str, excluded: &[String]) -> Vec<&'static str> {
     let careful = parse_scope(Some(scope)) == SCOPE_SAFE_CAREFUL;
     specs()
         .iter()
@@ -413,8 +443,77 @@ pub fn auto_ids_in(scope: &str) -> Vec<&'static str> {
             spec.deletable
                 && (spec.risk == RISK_SAFE || (careful && spec.risk == RISK_CAREFUL))
         })
+        .filter(|spec| !excluded.iter().any(|id| id.as_str() == spec.id))
         .map(|spec| spec.id)
         .collect()
+}
+
+/// 把持久化里的排除项收敛：只留清单里真实存在、可删的 id，去重并按清单顺序排。
+///
+/// 写错的、只报项的、拼成路径的排除项一律丢掉：排除项的语义是「少删一点」，
+/// 收敛掉无效项正好也是少删一点，不会把范围放大。
+pub fn sanitize_excluded(raw: Option<&Vec<String>>) -> Vec<String> {
+    let Some(list) = raw else {
+        return Vec::new();
+    };
+    specs()
+        .iter()
+        .filter(|spec| spec.deletable && list.iter().any(|id| id.trim() == spec.id))
+        .map(|spec| spec.id.to_string())
+        .collect()
+}
+
+/// 一次「允许清到哪」的授权：范围 + 排除项。
+///
+/// 规则、计划动作、体检「现在清一次」三条路径都从这里取授权。之前每条路径各拼
+/// 一份清单，用户在两处看到的范围能不一样——尺子和剪刀必须同源。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grant {
+    pub scope: &'static str,
+    pub excluded: Vec<String>,
+}
+
+impl Grant {
+    pub fn new(scope: Option<&str>, excluded: Option<&Vec<String>>) -> Self {
+        Grant {
+            scope: parse_scope(scope),
+            excluded: sanitize_excluded(excluded),
+        }
+    }
+
+    /// 安全档的裸授权。没有系统占用规则的机器上，「现在清一次」就按这个来。
+    pub fn safe() -> Self {
+        Grant {
+            scope: SCOPE_SAFE,
+            excluded: Vec::new(),
+        }
+    }
+
+    pub fn ids(&self) -> Vec<&'static str> {
+        ids_for(self.scope, &self.excluded)
+    }
+
+    pub fn estimate(&self, scan: &JunkScan) -> (u64, usize) {
+        estimate_ids(scan, &self.ids())
+    }
+
+    pub fn clean(&self, elevated: bool) -> SafeClean {
+        clean_ids(elevated, self.ids())
+    }
+
+    /// 台账 / 回执上用的一句话范围：`safe`、`safe_careful`、`safe_careful-windows_old`。
+    pub fn describe(&self) -> String {
+        if self.excluded.is_empty() {
+            return self.scope.to_string();
+        }
+        format!("{} -{}", self.scope, self.excluded.join(","))
+    }
+
+    /// 排除项把这一档排空了（例如宽范围却把所有谨慎项都排除、又没留安全项）。
+    /// 清空不是错误，但不能假装「清过了」。
+    pub fn is_empty(&self) -> bool {
+        self.ids().is_empty()
+    }
 }
 
 // 说明：计划动作与体检「现在清一次」不走清单，直接 `clean_auto_in(elevated, SCOPE_SAFE)`，
@@ -424,8 +523,12 @@ pub fn auto_ids_in(scope: &str) -> Vec<&'static str> {
 ///
 /// 拿不准指「这一项需要管理员而当前没提权」——它读出来是 0，但 0 不是「没有」，
 /// 是「看不见」。门槛拿到拿不准的项就不做决定，否则会把「不知道」当成「不值得跑」。
+#[cfg(test)]
 pub fn auto_estimate_in(scan: &JunkScan, scope: &str) -> (u64, usize) {
-    let ids = auto_ids_in(scope);
+    estimate_ids(scan, &auto_ids_in(scope))
+}
+
+fn estimate_ids(scan: &JunkScan, ids: &[&'static str]) -> (u64, usize) {
     let mut bytes = 0u64;
     let mut unknown = 0usize;
     for row in &scan.rows {
@@ -441,6 +544,7 @@ pub fn auto_estimate_in(scan: &JunkScan, scope: &str) -> (u64, usize) {
     (bytes, unknown)
 }
 
+#[cfg(test)]
 pub fn auto_estimate(scan: &JunkScan) -> (u64, usize) {
     auto_estimate_in(scan, SCOPE_SAFE)
 }
@@ -457,13 +561,22 @@ pub struct SafeClean {
     pub skipped_admin: Vec<String>,
 }
 
-pub fn clean_auto(elevated: bool) -> SafeClean {
-    clean_auto_in(elevated, SCOPE_SAFE)
-}
+// 说明：清理只有一条正规入口——`Grant::clean`。范围、排除项、清单三件事在
+// `Grant` 里合成一次，以前那些 `clean_auto` / `clean_auto_in` 包装已经没有人
+// 该走（留着就是给别的路径留后门去绕开排除项）。
 
-/// 按范围清一次：`safe` 只清安全档，`safe_careful` 连谨慎档一起。
-pub fn clean_auto_in(elevated: bool, scope: &str) -> SafeClean {
-    let ids: Vec<String> = auto_ids_in(scope).iter().map(|id| id.to_string()).collect();
+fn clean_ids(elevated: bool, ids: Vec<&'static str>) -> SafeClean {
+    let ids: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    // 授权被范围与排除项削空了：连扫盘都不必做，直接回一份空账。
+    if ids.is_empty() {
+        return SafeClean {
+            freed: 0,
+            removed: 0,
+            failed: 0,
+            touched: Vec::new(),
+            skipped_admin: Vec::new(),
+        };
+    }
     let report = match delete(&ids, elevated) {
         Ok(report) => report,
         // 清单自己给的 id，理论上不会走到这里；真走到了也要留一句，不能假装清过。
@@ -813,8 +926,45 @@ mod tests {
         assert!(wide_bytes > safe_bytes);
     }
 
-    fn row(id: &str, bytes: u64, needs_admin: bool, error: Option<&str>) -> JunkRow {
-        JunkRow {
+    /// 排除项只按 id 认，写错的一律丢掉；只报项、不可删项就算写进来也不算数。
+    #[test]
+    fn exclusions_drop_unusable_ids_and_never_grow_the_scope() {
+        let raw = vec![
+            "windows_old".to_string(),
+            "windows_old".to_string(),
+            "hibernate".to_string(),
+            r"C:\Windows\Temp".to_string(),
+            "NOT_A_THING".to_string(),
+            "  cbs_logs  ".to_string(),
+        ];
+        let cleaned = sanitize_excluded(Some(&raw));
+        assert_eq!(cleaned, vec!["cbs_logs".to_string(), "windows_old".to_string()]);
+
+        let wide = auto_ids_in(SCOPE_SAFE_CAREFUL);
+        let grant = Grant::new(Some(SCOPE_SAFE_CAREFUL), Some(&raw));
+        assert!(grant.ids().len() < wide.len());
+        assert!(!grant.ids().contains(&"windows_old"));
+        assert!(!grant.ids().contains(&"cbs_logs"));
+        // 没被点名的谨慎项照旧在授权里。
+        assert!(grant.ids().contains(&"system_temp"));
+        assert_eq!(grant.describe(), "safe_careful -cbs_logs,windows_old");
+    }
+
+    /// 排除项把清单削空时不做假动作：`is_empty` 让调用方明确记成「没有可清的东西」，
+    /// 而不是清一次 0 项还往台账写一条。
+    #[test]
+    fn exclusions_can_empty_the_grant_without_pretending_to_clean() {
+        let safe = auto_ids_in(SCOPE_SAFE);
+        let exclude: Vec<String> = safe.iter().map(|id| id.to_string()).collect();
+        let grant = Grant::new(Some(SCOPE_SAFE), Some(&exclude));
+        assert!(grant.is_empty());
+        // 空授权直接回一份空账，不去扫盘、不去删。
+        let done = grant.clean(false);
+        assert_eq!(done.touched.len(), 0);
+        assert_eq!(done.freed, 0);
+    }
+
+    fn row(id: &str, bytes: u64, needs_admin: bool, error: Option<&str>) -> JunkRow {        JunkRow {
             id: id.into(),
             path: format!(r"C:\fake\{id}"),
             bytes,

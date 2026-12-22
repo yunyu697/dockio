@@ -37,6 +37,7 @@ mod tests {
             path: None,
             older_days: None,
             junk_scope: None,
+            junk_exclude: None,
         }
     }
 

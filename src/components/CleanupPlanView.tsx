@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { Switch } from "@/components/Switch";
+import { JunkGrantField } from "@/components/JunkGrantField";
 import {
   cleanupFolderRollup,
   cleanupPlanDelete,
@@ -63,6 +64,9 @@ interface Draft {
   targets: CleanupPlanTarget[];
   /** 复核窗口（分钟）：带目录目标的计划到点先备批、留这么久可撤销；0 = 直接执行。 */
   reviewMin: string;
+  /** 系统占用清到哪一档（safe / safe_careful）与点名不动的项。 */
+  junkScope: string;
+  junkExclude: string[];
 }
 
 function emptyDraft(): Draft {
@@ -77,6 +81,8 @@ function emptyDraft(): Draft {
     dryRun: true,
     targets: [],
     reviewMin: "10",
+    junkScope: "safe",
+    junkExclude: [],
   };
 }
 
@@ -94,6 +100,8 @@ function draftOf(plan: CleanupPlan): Draft {
     dryRun: plan.dry_run,
     targets: (plan.targets ?? []).map((target) => ({ ...target })),
     reviewMin: String(plan.review_minutes ?? 10),
+    junkScope: plan.junk_scope ?? "safe",
+    junkExclude: plan.junk_exclude ?? [],
   };
 }
 
@@ -253,6 +261,8 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
           0,
           Math.min(1440, Math.round(Number(draft.reviewMin.trim() || "0")) || 0),
         ),
+        junk_scope: draft.junkScope === "safe_careful" ? "safe_careful" : "safe",
+        junk_exclude: draft.junkExclude,
       });
       setMessage(t("tools.cpSaved", { name: saved.name, time: scheduleLabel(saved) }));
       setDraft(null);
@@ -597,6 +607,18 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                 </label>
               ))}
             </div>
+            {/* 系统占用勾上就地把「清到哪一档、哪些别动」选清楚：范围只在规则页
+                能选、计划拿到就按安全档跑，等于同一台机器上两套尺子。 */}
+            {draft.actions.system_junk && (
+              <JunkGrantField
+                scope={draft.junkScope}
+                exclude={draft.junkExclude}
+                onScope={(scope) => setDraft({ ...draft, junkScope: scope })}
+                onExclude={(exclude) => setDraft({ ...draft, junkExclude: exclude })}
+                auto
+                busy={busy !== null}
+              />
+            )}
           </div>
 
           <div className="mb-3 flex flex-col gap-1">

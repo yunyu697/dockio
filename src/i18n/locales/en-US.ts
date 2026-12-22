@@ -134,6 +134,12 @@ export const enUS: Messages = {
     junkCarefulNote:
       "The careful tier covers CBS / DISM logs, the system temp folder, crash dumps, Windows.old and prefetch: deletion is permanent, and you lose the rollback image and next-boot warm-up. Hibernate / swap / pagefile are never touched by any scope.",
     junkNotifyNote: "On a hit it only notifies; nothing is deleted.",
+    junkKeepTitle: "Allowed to clean (uncheck = leave it)",
+    junkKeepSummary: "{{keep}} of {{all}} items will be cleaned",
+    junkKeepEmpty: "Nothing cleanable in this tier",
+    junkItemsLoading: "Loading the list…",
+    junkItemsFailed: "Cannot read the list; cleaning by tier only",
+    junkExcludedCount: "· {{n}} kept",
     ruleDisk: "Disk Water-level Alert",
     folderPath: "Folder",
     folderPathPlaceholder: "D:\\Apps",
@@ -458,9 +464,9 @@ export const enUS: Messages = {
     cpActTemp: "Temp files",
     cpActBin: "Recycle bin",
     cpActThumb: "Thumbnail cache",
-    cpActJunk: "System storage (safe tier)",
+    cpActJunk: "System storage",
     cpActJunkHint:
-      "Only error reports and the Delivery Optimization cache. The careful tier (CBS logs, Windows.old, prefetch) is never deleted automatically — it needs your hand.",
+      "Pick the scope and what to leave alone. By default only error reports and the Delivery Optimization cache; the careful tier (CBS logs, Windows.old, prefetch) cannot be recovered once deleted.",
     cpActWsl: "Compact WSL disks",
     cpActFolder: "Named folders",
     cpTargets: "Folder targets",
@@ -695,7 +701,7 @@ export const enUS: Messages = {
     sysJunkUnknown: "Unnamed item",
     sysJunkRescan: "Rescan",
     sysJunkTotal: "{{size}} can be reclaimed here",
-    sysJunkRuleExit: "Want the safe tier cleared on a threshold? Add a System Junk Limit rule",
+    sysJunkRuleExit: "Want it cleared on a threshold? Add a System Junk Limit rule and pick the scope there",
     sysJunkNotElevated:
       "Not elevated: items that need admin show their size but cannot be deleted",
     sysJunkElevate: "Restart as admin",

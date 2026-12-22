@@ -19,6 +19,8 @@ import {
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
+import { JunkGrantField } from "@/components/JunkGrantField";
+import { JUNK_LABEL } from "@/lib/junkLabels";
 import { Switch } from "@/components/Switch";
 import {
   AUTO_EXEC_RULE_TARGETS,
@@ -70,6 +72,8 @@ interface RuleDraft {
   olderDays: string;
   /** 系统占用规则的清理范围：safe（默认）/ safe_careful。 */
   junkScope: string;
+  /** 系统占用里点名不动的项（按 id）。范围是「最多清到哪」，排除项是「这些别动」。 */
+  junkExclude: string[];
 }
 
 function bytesToDraft(bytes: number | null): { value: string; unit: SizeUnit } {
@@ -117,6 +121,7 @@ const DEFAULT_DRAFT: RuleDraft = {
   path: "",
   olderDays: "30",
   junkScope: "safe",
+  junkExclude: [],
 };
 
 export function Rules() {
@@ -333,6 +338,7 @@ export function Rules() {
       path: rule.path ?? "",
       olderDays: String(rule.older_days ?? 30),
       junkScope: rule.junk_scope ?? "safe",
+      junkExclude: rule.junk_exclude ?? [],
     });
     setEditingId(rule.id);
     setCreating(false);
@@ -353,8 +359,11 @@ export function Rules() {
         : { path: null, older_days: null };
     const junk =
       d.target === "system_junk"
-        ? { junk_scope: d.junkScope === "safe_careful" ? "safe_careful" : "safe" }
-        : { junk_scope: null };
+        ? {
+            junk_scope: d.junkScope === "safe_careful" ? "safe_careful" : "safe",
+            junk_exclude: d.junkExclude,
+          }
+        : { junk_scope: null, junk_exclude: null };
     return { ...folder, ...junk };
   };
 
@@ -601,33 +610,14 @@ export function Rules() {
         </p>
       )}
       {d.target === "system_junk" && (
-        <div className="flex w-full flex-wrap items-end gap-3 rounded-[--radius-sm] border border-border px-3 py-2">
-          <label className="flex items-center gap-2 text-footnote text-secondary">
-            {t("rules.junkScope")}
-            <select
-              className="input"
-              value={d.junkScope}
-              onChange={(e) => setD({ ...d, junkScope: e.target.value })}
-              disabled={busy}
-            >
-              <option value="safe">{t("rules.junkScopeSafe")}</option>
-              <option value="safe_careful">{t("rules.junkScopeCareful")}</option>
-            </select>
-          </label>
-          {/* 范围和尖刀必须同一把：阈值的读数按同一个范围算，界面要说出来，
-              否则用户会以为「安全档 13 MB 没过门槛」等于「这一轮什么都没清」。 */}
-          <p
-            className={`w-full text-caption ${
-              d.junkScope === "safe_careful" ? "text-warning" : "text-tertiary"
-            }`}
-          >
-            {d.action !== "auto_execute"
-              ? t("rules.junkNotifyNote")
-              : d.junkScope === "safe_careful"
-                ? t("rules.junkCarefulNote")
-                : t("rules.junkAutoNote")}
-          </p>
-        </div>
+        <JunkGrantField
+          scope={d.junkScope}
+          exclude={d.junkExclude}
+          onScope={(scope) => setD({ ...d, junkScope: scope })}
+          onExclude={(exclude) => setD({ ...d, junkExclude: exclude })}
+          auto={d.action === "auto_execute"}
+          busy={busy}
+        />
       )}
     </div>
     );
@@ -746,16 +736,25 @@ export function Rules() {
                       </div>
                     )}
                     {/* 范围要跟规则一起显示：只写「自动执行」，用户会以为它连
-                        Windows.old 都敢半夜删。 */}
+                        Windows.old 都敢半夜删。排除项同理——列在里面的一项是
+                        用户亲手保下来的，别让它在界面上消失。 */}
                     {rule.target === "system_junk" && (
                       <div
                         className={`truncate text-caption ${
                           rule.junk_scope === "safe_careful" ? "text-warning" : "text-tertiary"
                         }`}
+                        title={(rule.junk_exclude ?? [])
+                          .map((id) => t(`tools.${JUNK_LABEL[id] ?? "sysJunkWerUser"}`))
+                          .join("、")}
                       >
                         {rule.junk_scope === "safe_careful"
                           ? t("rules.junkScopeCareful")
                           : t("rules.junkScopeSafe")}
+                        {(rule.junk_exclude ?? []).length > 0 && (
+                          <span className="ml-1">
+                            {t("rules.junkExcludedCount", { n: (rule.junk_exclude ?? []).length })}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>

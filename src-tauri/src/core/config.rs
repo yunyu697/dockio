@@ -53,6 +53,7 @@ impl Default for AppSettings {
                     path: None,
                     older_days: None,
                     junk_scope: None,
+                    junk_exclude: None,
                 },
                 RuleConfig {
                     id: "rule-index".into(),
@@ -64,6 +65,7 @@ impl Default for AppSettings {
                     path: None,
                     older_days: None,
                     junk_scope: None,
+                    junk_exclude: None,
                 },
                 RuleConfig {
                     id: "rule-thumb".into(),
@@ -75,6 +77,7 @@ impl Default for AppSettings {
                     path: None,
                     older_days: None,
                     junk_scope: None,
+                    junk_exclude: None,
                 },
             ],
         }
@@ -113,6 +116,11 @@ pub struct RuleConfig {
     /// 报 13 MB、后台能清 350 MB，两边说的不是一件事。
     #[serde(default)]
     pub junk_scope: Option<String>,
+    /// `target == "system_junk"` 时点名不动的项（按 id）。范围是「最多清到哪」，
+    /// 排除项是「这些别动」——用户真正想要的是后者，例如「宽范围，但留着
+    /// Windows.old 以防要回滚」。只认清单里的可删 id，写错的一律忽略。
+    #[serde(default)]
+    pub junk_exclude: Option<Vec<String>>,
 }
 
 /// 目录规则的去重键：大小写不敏感、去掉尾部反斜杠/斜杠。
@@ -217,6 +225,7 @@ mod tests {
             path: Some(path.into()),
             older_days: Some(30),
             junk_scope: None,
+            junk_exclude: None,
         }
     }
 

@@ -1245,6 +1245,29 @@ fn target_used(app: &AppHandle, target: &str) -> i64 {
     best
 }
 
+/// 系统占用这个目标下**最宽的启用规则授权**：体检行「现在清一次」用它。
+///
+/// 体检行的读数是「最宽规则的读数」，按钮要清也得清到那儿，否则两个数字对不上。
+/// 一条启用规则都没有时退回安全档——检查行在那时本来也只是一句「还没配规则」。
+fn widest_junk_grant(app: &AppHandle) -> system_junk::Grant {
+    let scan = system_junk::scan_cached(is_elevated());
+    let mut best: Option<(i64, system_junk::Grant)> = None;
+    for rule in settings::load_settings(app)
+        .rules
+        .iter()
+        .filter(|r| r.target == "system_junk" && r.enabled)
+    {
+        let grant = system_junk::Grant::new(rule.junk_scope.as_deref(), rule.junk_exclude.as_ref());
+        let (bytes, _) = grant.estimate(&scan);
+        let bytes = bytes.min(i64::MAX as u64) as i64;
+        if best.as_ref().map(|(seen, _)| bytes > *seen).unwrap_or(true) {
+            best = Some((bytes, grant));
+        }
+    }
+    best.map(|(_, grant)| grant)
+        .unwrap_or_else(system_junk::Grant::safe)
+}
+
 /// 体检行「启用」：把这个目标下所有停用的规则一次打开。返回真的变了的条数。
 ///
 /// 为什么不复用 `cleanup_rule_set_enabled`：体检表里一个目标是**一组**规则，
@@ -1355,6 +1378,15 @@ pub fn cleanup_target_threshold_apply(
         from: current.unwrap_or(0),
         to,
     }))
+}
+
+/// 系统占用的**清单**（不含读数）：哪些 id、什么档、能不能删、要不要管理员。
+///
+/// 规则页与计划页的「清理范围 / 排除项」要在没有扫盘结果时也能把选项画出来——
+/// 让前端自己维护一份 15 项的字面量，早晚跟后端长歪。只读，不扫盘。
+#[tauri::command]
+pub fn system_junk_items() -> Vec<system_junk::JunkItem> {
+    system_junk::items()
 }
 
 /// 系统级占用：扫一遍系统侧的垃圾目录（更新缓存、传递优化、错误报告、
@@ -1468,31 +1500,40 @@ pub async fn cleanup_target_run_now(
                 ),
             })
         }
-        // 系统占用：这一下**只清安全档**——体检行是按目标给的按钮，不是按规则，
-        // 它不该替某条「安全档+谨慎档」规则去删 Windows.old。谨慎档永远留
-        // 「系统占用」页手动挑，或者由那条规则按自己的范围动手。
+        // 系统占用：按**这个目标下最宽的那条启用规则的授权**清（范围 + 排除项）。
+        // 体检行是按目标给的按钮，尺子已经是「最宽规则的读数」；剪刀就得是同一把，
+        // 否则按钮报 457 MB、点下去只清 13 MB。真的没有规则时退回安全档。
         // 没提权时需要管理员的那几项会被跳过，这里如实回报，不假装清过。
         "system_junk" => {
-            let done = system_junk::clean_auto(is_elevated());
+            let grant = widest_junk_grant(&app);
+            if grant.is_empty() {
+                return Err("这条范围没有可清的项（都被排除了）".to_string());
+            }
+            let done = grant.clean(is_elevated());
             system_junk::invalidate();
             let skipped = done.skipped_admin.len() as i64;
             if done.touched.is_empty() {
                 return Err(if skipped > 0 {
-                    format!("安全档 {skipped} 项都需要管理员，未提权这一轮什么都没删")
+                    format!(
+                        "{} 档 {skipped} 项都需要管理员，未提权这一轮什么都没删",
+                        grant.describe()
+                    )
                 } else {
                     "系统占用没有可清的项".to_string()
                 });
             }
             let note = if skipped > 0 {
                 format!(
-                    "仅安全档：删 {} 项 / {} 个条目，需管理员跳过 {} 项",
+                    "范围 {}：删 {} 项 / {} 个条目，需管理员跳过 {} 项",
+                    grant.describe(),
                     done.touched.len(),
                     done.removed,
                     skipped
                 )
             } else {
                 format!(
-                    "仅安全档：删 {} 项 / {} 个条目",
+                    "范围 {}：删 {} 项 / {} 个条目",
+                    grant.describe(),
                     done.touched.len(),
                     done.removed
                 )

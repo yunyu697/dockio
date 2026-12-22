@@ -166,9 +166,12 @@ fn collect_metrics() -> Metrics {
 /// 范围与清理动作必须是同一个：规则选「安全档+谨慎档」，读数就含谨慎档；否则
 /// 尺子和剪刀不是一把，会出现「读到 13 MB 没过门槛，而这一轮本来能清 350 MB」。
 pub(crate) fn junk_metric(rule: &RuleConfig) -> i64 {
-    let scope = crate::modules::system_junk::parse_scope(rule.junk_scope.as_deref());
+    let grant = crate::modules::system_junk::Grant::new(
+        rule.junk_scope.as_deref(),
+        rule.junk_exclude.as_ref(),
+    );
     let scan = crate::modules::system_junk::scan_cached(crate::bridge::is_elevated());
-    let (bytes, _unknown) = crate::modules::system_junk::auto_estimate_in(&scan, scope);
+    let (bytes, _unknown) = grant.estimate(&scan);
     bytes.min(i64::MAX as u64) as i64
 }
 
@@ -249,12 +252,19 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
         // Temp deletion is still a manual/notify-only action in this build; the
         // rule can surface a threshold alert but does not wipe temp on its own.
         "temp_files" => ActionResult::quiet("temp file cleanup is notify-only in this build"),
-        // 系统占用：按这条规则自己的范围清。缺省只动安全档；只有规则显式选了
-        // `safe_careful` 才会连谨慎档一起清，只报项（休眠 / 交换 / 页面文件）永不进来。
+        // 系统占用：按这条规则自己的范围与排除项清。缺省只动安全档；只有规则显式
+        // 选了 `safe_careful` 才会连谨慎档一起清，排除项列到的永远不动，只报项
+        // （休眠 / 交换 / 页面文件）任何范围都不进来。
         "system_junk" => {
-            let scope = crate::modules::system_junk::parse_scope(rule.junk_scope.as_deref());
-            let done =
-                crate::modules::system_junk::clean_auto_in(crate::bridge::is_elevated(), scope);
+            let grant = crate::modules::system_junk::Grant::new(
+                rule.junk_scope.as_deref(),
+                rule.junk_exclude.as_ref(),
+            );
+            if grant.is_empty() {
+                // 范围与排除项把清单削空了：没有可清的东西，也不该记一条 0 字节的清理。
+                return ActionResult::quiet("system junk scope is empty after exclusions");
+            }
+            let done = grant.clean(crate::bridge::is_elevated());
             if done.touched.is_empty() {
                 // 没提权、需要管理员：什么都没动。这不是失败，是前提不满足，
                 // 所以既不说「清完了」，也不写一条 0 字节的清理进台账。
@@ -265,7 +275,7 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
             }
             let mut note = format!(
                 "system junk[{}]: {} item(s), {} entries, {} bytes freed",
-                scope,
+                grant.describe(),
                 done.touched.len(),
                 done.removed,
                 done.freed
@@ -388,6 +398,7 @@ mod tests {
             path: path.map(str::to_string),
             older_days: Some(30),
             junk_scope: None,
+            junk_exclude: None,
         }
     }
 
@@ -470,7 +481,15 @@ mod tests {
             path: None,
             older_days: None,
             junk_scope: scope.map(str::to_string),
+            junk_exclude: None,
         }
+    }
+
+    /// 带排除项的规则：范围与排除项一起决定读数。
+    fn junk_rule_ex(scope: Option<&str>, exclude: &[&str]) -> RuleConfig {
+        let mut rule = junk_rule_in(1, scope);
+        rule.junk_exclude = Some(exclude.iter().map(|s| s.to_string()).collect());
+        rule
     }
 
     /// 系统占用能吃「自动执行」——否则规则页给了开关，后台却当成没有动作的
@@ -485,6 +504,24 @@ mod tests {
         let metrics = Metrics::default();
         assert_eq!(metric_for(&metrics, "system_junk"), -1);
         assert_eq!(metric_for(&metrics, "wildcard"), -1);
+    }
+
+    /// 规则上的范围与排除项必须真的走到授权里：读数、动作、台账备注取的是同一个
+    /// 授权，否则界面选的「别动 Windows.old」在后台等于不存在。
+    #[test]
+    fn junk_rule_scope_and_exclusions_reach_the_grant() {
+        let rule = junk_rule_ex(
+            Some(crate::modules::system_junk::SCOPE_SAFE_CAREFUL),
+            &["windows_old"],
+        );
+        let grant = crate::modules::system_junk::Grant::new(
+            rule.junk_scope.as_deref(),
+            rule.junk_exclude.as_ref(),
+        );
+        assert_eq!(grant.scope, crate::modules::system_junk::SCOPE_SAFE_CAREFUL);
+        assert!(grant.ids().contains(&"cbs_logs"));
+        assert!(!grant.ids().contains(&"windows_old"));
+        assert_eq!(grant.describe(), "safe_careful -windows_old");
     }
 
     /// 系统占用的读数下限：读不到（-1）时整条跳过，绝不因为「读到 0」

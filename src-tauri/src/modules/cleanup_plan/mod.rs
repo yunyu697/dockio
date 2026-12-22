@@ -156,10 +156,26 @@ pub struct CleanupPlan {
     /// 上来就是直接删。
     #[serde(default = "ten")]
     pub review_minutes: u32,
+    /// 系统占用这一动作的清到哪：`safe`（缺省）/ `safe_careful`。
+    ///
+    /// 缺字段时是安全档——老计划升级上来不会因为多了一个字段就半夜去删 Windows.old。
+    #[serde(default)]
+    pub junk_scope: Option<String>,
+    /// 系统占用里点名不动的项（按 id）。范围与排除项一起决定这一轮到底碰什么，
+    /// 也一起决定门槛读数——尺子和剪刀不能是两把。
+    #[serde(default)]
+    pub junk_exclude: Vec<String>,
 }
 
 fn ten() -> u32 {
     10
+}
+
+impl CleanupPlan {
+    /// 这条计划对系统占用的授权：范围 + 排除项。
+    pub fn junk_grant(&self) -> crate::modules::system_junk::Grant {
+        crate::modules::system_junk::Grant::new(self.junk_scope.as_deref(), Some(&self.junk_exclude))
+    }
 }
 
 /// 一条「等着被确认」的目录清理。
@@ -977,32 +993,44 @@ fn skipped_outcome(key: &str, note: impl Into<String>) -> ActionOutcome {
     }
 }
 
-/// 系统占用的安全档。
+/// 系统占用：按计划给的范围与排除项清。
 ///
 /// 试运行只报「可清多少」不动手；真跑时逐项删、跳过没权限的。没提权时整条
 /// 记成「跳过」而不是失败——需要管理员是前提不满足，不是清理出错。
-fn run_system_junk(dry: bool, elevated: bool) -> ActionOutcome {
+fn run_system_junk(dry: bool, elevated: bool, grant: &crate::modules::system_junk::Grant) -> ActionOutcome {
+    if grant.is_empty() {
+        return skipped_outcome(
+            "system_junk",
+            format!("范围 {} 下没有可清的项（都被排除了）", grant.describe()),
+        );
+    }
     let scan = crate::modules::system_junk::scan_cached(elevated);
-    let (estimate, unknown) = crate::modules::system_junk::auto_estimate(&scan);
+    let (estimate, unknown) = grant.estimate(&scan);
     if dry {
-        let mut note = format!("可清 {}（试运行，未删）", human_bytes(estimate as i64));
+        let mut note = format!(
+            "范围 {}：可清 {}（试运行，未删）",
+            grant.describe(),
+            human_bytes(estimate as i64)
+        );
         if unknown > 0 {
             note.push_str(&format!("；{unknown} 项需管理员，没提权估不准"));
         }
         return outcome("system_junk", estimate as i64, true, note);
     }
-    let done = crate::modules::system_junk::clean_auto(elevated);
+    let done = grant.clean(elevated);
     if done.touched.is_empty() {
         return skipped_outcome(
             "system_junk",
             format!(
-                "安全档 {} 项都需要管理员，未提权这一轮整条跳过",
+                "范围 {} 的 {} 项都需要管理员，未提权这一轮整条跳过",
+                grant.describe(),
                 done.skipped_admin.len()
             ),
         );
     }
     let mut note = format!(
-        "删除 {} 项、{} 个条目",
+        "范围 {}：删除 {} 项、{} 个条目",
+        grant.describe(),
         done.touched.len(),
         done.removed
     );
@@ -1215,6 +1243,8 @@ pub fn stage_folder(
             older_days: days,
         }],
         review_minutes,
+        junk_scope: None,
+        junk_exclude: Vec::new(),
     };
     let ms = now_ms();
     let (batch, _) = stage_targets(&plan, ms, review_minutes as i64 * 60);
@@ -1491,7 +1521,7 @@ fn human_bytes(bytes: i64) -> String {
 /// 不重新扫盘：临时文件那一遍要两分多钟，为了判断「要不要跑」再扫一次，等于
 /// 把计划的执行时间翻倍。返回 `(估算字节, 取不到快照的动作数)`——有任何一项
 /// 取不到就不拿门槛做决定，否则会把「不知道」当成「没有」。
-fn gauge_cached(actions: &CleanupActions) -> (i64, usize) {
+fn gauge_cached(actions: &CleanupActions, junk: &crate::modules::system_junk::Grant) -> (i64, usize) {
     let mut total = 0i64;
     let mut unknown = 0usize;
     if actions.temp_files {
@@ -1515,7 +1545,7 @@ fn gauge_cached(actions: &CleanupActions) -> (i64, usize) {
     if actions.system_junk {
         // 走缓存：调度每 5 分钟问一次，不该每次都重走一遍 WER 目录。
         let scan = crate::modules::system_junk::scan_cached(crate::bridge::is_elevated());
-        let (bytes, blind) = crate::modules::system_junk::auto_estimate(&scan);
+        let (bytes, blind) = junk.estimate(&scan);
         total += bytes as i64;
         // 没提权时「需管理员」的项读出来是 0，但 0 不是「没有」。拿不准就不能
         // 拿门槛下结论，否则整轮会以「不到门槛」被挡掉。
@@ -1531,10 +1561,20 @@ fn gate_blocks(min_bytes: i64, estimated: i64, unknown: usize) -> bool {
 }
 
 fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
-    execute_with(actions, &[], dry_run)
+    execute_with(
+        actions,
+        &[],
+        dry_run,
+        &crate::modules::system_junk::Grant::safe(),
+    )
 }
 
-fn execute_with(actions: &CleanupActions, targets: &[PlanTarget], dry_run: bool) -> CleanupRun {
+fn execute_with(
+    actions: &CleanupActions,
+    targets: &[PlanTarget],
+    dry_run: bool,
+    junk: &crate::modules::system_junk::Grant,
+) -> CleanupRun {
     let mut outcomes = Vec::new();
     if actions.temp_files {
         outcomes.push(run_temp(dry_run));
@@ -1549,7 +1589,7 @@ fn execute_with(actions: &CleanupActions, targets: &[PlanTarget], dry_run: bool)
         outcomes.push(run_wsl_compact(dry_run));
     }
     if actions.system_junk {
-        outcomes.push(run_system_junk(dry_run, crate::bridge::is_elevated()));
+        outcomes.push(run_system_junk(dry_run, crate::bridge::is_elevated(), junk));
     }
     // 目录目标放在最后：固定动作都是有界的，用户点的目录可能是最慢的那一个，
     // 把它排在后面，前面的结果不会因为后面卡住而丢掉。
@@ -1576,7 +1616,7 @@ fn execute_with(actions: &CleanupActions, targets: &[PlanTarget], dry_run: bool)
 /// 为了「判断要不要跑」先去扫一遍用户点的大目录，等于把最贵的一步提前做了。
 fn gate_run(plan: &CleanupPlan) -> Option<CleanupRun> {
     if plan.actions.measurable() && plan.min_bytes > 0 && plan.targets.is_empty() {
-        let (estimated, unknown) = gauge_cached(&plan.actions);
+        let (estimated, unknown) = gauge_cached(&plan.actions, &plan.junk_grant());
         if gate_blocks(plan.min_bytes, estimated, unknown) {
             let reason = format!(
                 "可回收约 {}，低于门槛 {}，本轮未执行",
@@ -1620,7 +1660,7 @@ fn run_plan_full(plan: &CleanupPlan, now_ms: i64) -> (CleanupRun, Option<Pending
     let review = plan.review_minutes as i64 * 60;
     if plan.dry_run || plan.targets.is_empty() || review <= 0 {
         // 试运行、没有目录目标、或用户明确关掉复核：走原来那条一次做完的路。
-        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run);
+        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &plan.junk_grant());
         run.at = now_ms / 1000;
         return (run, None);
     }
@@ -1632,7 +1672,7 @@ fn run_plan_full(plan: &CleanupPlan, now_ms: i64) -> (CleanupRun, Option<Pending
 /// 建立批次：把「会删多少」量出来，切点冻结在这一刻。
 fn stage_targets(plan: &CleanupPlan, now_ms: i64, review_secs: i64) -> (PendingBatch, CleanupRun) {
     // 固定动作照常执行（它们有自己的系统边界，且早已被反复验证）。
-    let mut run = execute_with(&plan.actions, &[], plan.dry_run);
+    let mut run = execute_with(&plan.actions, &[], plan.dry_run, &plan.junk_grant());
     let mut files = 0u64;
     let mut bytes = 0u64;
     for target in &plan.targets {
@@ -1765,7 +1805,10 @@ pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, S
         .ok_or_else(|| format!("没有这个计划：{id}"))?;
     let source = file.plans[idx].clone();
     let (run, batch) = if dry_run {
-        (execute_with(&source.actions, &source.targets, true), None)
+        (
+            execute_with(&source.actions, &source.targets, true, &source.junk_grant()),
+            None,
+        )
     } else {
         run_plan_full(&source, now_ms())
     };
@@ -2021,6 +2064,8 @@ mod tests {
             dry_run: false,
             targets: Vec::new(),
             review_minutes: 10,
+            junk_scope: None,
+            junk_exclude: Vec::new(),
         }
     }
 
@@ -2393,30 +2438,43 @@ mod tests {
     }
 
     /// 本机探针：系统占用接进计划后的真实读数与估算（只读，不删）。
+    ///
+    /// 三份授权各走一遍：安全档、宽范围、宽范围但排除 Windows.old。读数与试运行
+    /// 说明必须跟着授权变——这正是「尺子和剪刀同源」的现场证据。
     #[test]
     #[ignore]
     fn probe_real_junk_plan() {
+        use crate::modules::system_junk::{
+            Grant, SCOPE_SAFE, SCOPE_SAFE_CAREFUL,
+        };
+        let exclude = vec!["windows_old".to_string()];
+        let grants = [
+            Grant::safe(),
+            Grant::new(Some(SCOPE_SAFE_CAREFUL), None),
+            Grant::new(Some(SCOPE_SAFE_CAREFUL), Some(&exclude)),
+        ];
         let actions = CleanupActions {
             system_junk: true,
             ..Default::default()
         };
-        let (estimate, unknown) = gauge_cached(&actions);
-        println!(
-            "门槛估算 {} 字节（{:.1} MB），拿不准 {unknown} 项",
-            estimate,
-            estimate as f64 / 1024.0 / 1024.0
-        );
-        let run = execute(&actions, true);
-        for row in &run.outcomes {
+        for grant in grants {
+            let (estimate, unknown) = gauge_cached(&actions, &grant);
             println!(
-                "{}: ok={} skipped={} bytes={} ({})",
-                row.key, row.ok, row.skipped, row.bytes, row.note
+                "授权 {} → 门槛估算 {} 字节（{:.1} MB），拿不准 {unknown} 项，清单 {:?}",
+                grant.describe(),
+                estimate,
+                estimate as f64 / 1024.0 / 1024.0,
+                grant.ids()
             );
+            let run = execute_with(&actions, &[], true, &grant);
+            for row in &run.outcomes {
+                println!("  {}: {}", row.key, row.note);
+            }
         }
         println!(
-            "提权={}，若真跑会动的是安全档：{:?}",
+            "提权={}，安全档清单={:?}",
             crate::bridge::is_elevated(),
-            crate::modules::system_junk::auto_ids_in(crate::modules::system_junk::SCOPE_SAFE)
+            crate::modules::system_junk::auto_ids_in(SCOPE_SAFE)
         );
     }
 

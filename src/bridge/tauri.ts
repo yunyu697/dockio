@@ -308,6 +308,11 @@ export interface RuleConfig {
    * `safe_careful`（连谨慎档一起清）。阈值的读数按同一个范围算，两处不能各算一套。
    */
   junk_scope?: string | null;
+  /**
+   * `target === "system_junk"` 时点名不动的项（按 id）。范围是「最多清到哪」，
+   * 排除项是「这些别动」——两件事一起决定这一轮碰什么、阈值读多少。
+   */
+  junk_exclude?: string[] | null;
 }
 
 /** 一个目录现在占多大；`error` 非空表示没量成，不是 0 字节。 */
@@ -1722,6 +1727,13 @@ export interface CleanupPlan {
    * 留这么久可以撤销；超时自动执行。0 = 关掉复核，到点就删。缺字段按 10 分钟。
    */
   review_minutes?: number;
+  /**
+   * 系统占用这一动作清到哪：`safe`（缺省，只清安全档）/ `safe_careful`。
+   * 与规则上的同名字段一个口径；缺字段按安全档，老计划升级不会突然去删系统目录。
+   */
+  junk_scope?: string | null;
+  /** 系统占用里点名不动的项（按 id）。 */
+  junk_exclude?: string[];
 }
 
 /** 一条备好、等着被确认的目录清理。 */
@@ -2118,6 +2130,20 @@ export interface JunkPurgeReport {
 /** 只读扫描系统侧占用。 */
 export function systemJunkScan(): Promise<JunkScan> {
   return invoke<JunkScan>("system_junk_scan");
+}
+
+/** 清单里的一项（不含读数），给「清理范围 / 排除项」编辑器画选项用。 */
+export interface JunkItem {
+  id: string;
+  /** safe | careful | report */
+  risk: string;
+  needs_admin: boolean;
+  deletable: boolean;
+}
+
+/** 清单不扫盘，只报 id 与档位；名字与后果的措辞由界面负责。 */
+export function systemJunkItems(): Promise<JunkItem[]> {
+  return invoke<JunkItem[]>("system_junk_items");
 }
 
 /** 按 id 清理。**不可逆**，不进回收站；只收 id，不收路径。 */

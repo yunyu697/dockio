@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Loader2, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { JUNK_HINT as HINT, JUNK_LABEL as LABEL, JUNK_RISK_COLOR as RISK_COLOR } from "@/lib/junkLabels";
 import {
   formatBytes,
   relaunchElevated,
@@ -12,57 +13,8 @@ import {
   type JunkPurgeReport,
 } from "@/bridge/tauri";
 
-/**
- * 每个 id 的名字与一句「删了会怎样」。
- *
- * 名字和解释放在前端而不是后端：后端只说「这是什么目录、多大、要不要提权」，
- * 该用什么口气劝人，是界面的事，也要跟着语言走。
- */
-const LABEL: Record<string, string> = {
-  wer_user: "sysJunkWerUser",
-  wer_system: "sysJunkWerSystem",
-  delivery_opt: "sysJunkDelivery",
-  update_cache: "sysJunkUpdateCache",
-  system_temp: "sysJunkSystemTemp",
-  cbs_logs: "sysJunkCbsLogs",
-  dism_logs: "sysJunkDismLogs",
-  live_kernel: "sysJunkLiveKernel",
-  crash_dumps: "sysJunkDumps",
-  memory_dump: "sysJunkMemoryDump",
-  windows_old: "sysJunkWinOld",
-  prefetch: "sysJunkPrefetch",
-  hibernate: "sysJunkHibernate",
-  swapfile: "sysJunkSwapfile",
-  pagefile: "sysJunkPagefile",
-  pagefile2: "sysJunkPagefile2",
-};
-
-const HINT: Record<string, string> = {
-  wer_user: "sysJunkWerHint",
-  wer_system: "sysJunkWerHint",
-  delivery_opt: "sysJunkDeliveryHint",
-  update_cache: "sysJunkUpdateHint",
-  system_temp: "sysJunkSystemTempHint",
-  cbs_logs: "sysJunkCbsLogsHint",
-  dism_logs: "sysJunkDismLogsHint",
-  live_kernel: "sysJunkLiveKernelHint",
-  crash_dumps: "sysJunkDumpsHint",
-  memory_dump: "sysJunkMemoryDumpHint",
-  windows_old: "sysJunkWinOldHint",
-  prefetch: "sysJunkPrefetchHint",
-  hibernate: "sysJunkHibernateHint",
-  swapfile: "sysJunkSwapfileHint",
-  pagefile: "sysJunkPagefileHint",
-  pagefile2: "sysJunkPagefileHint",
-};
-
-/** 风险档的颜色：安全=中性、谨慎=提醒色、只报=次要。危险色留给「正在删」。 */
-const RISK_COLOR: Record<string, string> = {
-  safe: "text-secondary",
-  careful: "text-warning",
-  report: "text-tertiary",
-};
-
+// 名字、解释与档位配色统一放在 `@/lib/junkLabels`：规则页与计划页的「清理范围 /
+// 排除项」也要用同一份措辞，同一项在三处叫三个名字是迟早的事。
 /**
  * 系统占用。
  *
