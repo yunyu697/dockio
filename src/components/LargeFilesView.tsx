@@ -227,14 +227,16 @@ export function LargeFilesView() {
   }, []);
 
   const purgeSelected = useCallback(async () => {
-    if (selected.size === 0) return;
+    // 只删「此刻看得见并被勾上」的那些：切了目录过滤后，藏起来的勾选不能跟着一起删。
+    const targets = selectedRows.map((row) => row.path);
+    if (targets.length === 0) return;
     setPurging(true);
     setError(null);
     try {
-      const report = await largeFilesPurge([...selected]);
+      const report = await largeFilesPurge(targets);
       setPurgeReport(report);
       const failedPaths = new Set(report.failed.map((row) => row.path));
-      const gone = [...selected].filter((path) => !failedPaths.has(path));
+      const gone = targets.filter((path) => !failedPaths.has(path));
       setRemoved((prev) => {
         const next = new Set(prev);
         for (const path of gone) next.add(path);
@@ -249,7 +251,7 @@ export function LargeFilesView() {
     } finally {
       setPurging(false);
     }
-  }, [selected, t]);
+  }, [selectedRows, t]);
 
   // 树的可见行：折叠的目录连同子树一起藏起来。
   const treeRows = useMemo(() => {
@@ -453,7 +455,11 @@ export function LargeFilesView() {
                           focused ? "text-primary" : "text-secondary"
                         }`}
                         title={node.path}
-                        onClick={() => setTreeFocus(focused ? null : node.path)}
+                        onClick={() => {
+                          setTreeFocus(focused ? null : node.path);
+                          // 换目录就把勾选清掉：看不见的选中项最容易被误删。
+                          setSelected(new Set());
+                        }}
                       >
                         {node.label}
                       </button>
@@ -484,7 +490,10 @@ export function LargeFilesView() {
               <button
                 type="button"
                 className="btn btn-ghost text-caption"
-                onClick={() => setTreeFocus(null)}
+                onClick={() => {
+                  setTreeFocus(null);
+                  setSelected(new Set());
+                }}
               >
                 {t("tools.lfTreeAll")}
               </button>
