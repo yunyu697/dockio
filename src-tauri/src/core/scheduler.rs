@@ -476,6 +476,7 @@ pub fn spawn_scheduler(app: AppHandle) {
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(POLL_INTERVAL_SECS);
             trace_step("thread-up", Duration::from_millis(0));
+            crate::core::heartbeat::mark_started(&app, interval);
             std::thread::sleep(Duration::from_secs(STARTUP_DELAY_SECS));
             let mut fired: HashMap<String, FireState> = HashMap::new();
             trace_tid("scheduler");
@@ -545,6 +546,9 @@ pub fn spawn_scheduler(app: AppHandle) {
                 }
 
                 trace_step("pass-total", pass.elapsed());
+                // 一轮跑完就打一次心跳：这个数是「后台还在看」的唯一证据，
+                // 体检表里那些「一直没跑」的行要能区分「没在跑」和「配错了」。
+                crate::core::heartbeat::mark_pass(&app);
 
                 // 清理计划要按分钟触发，而这一轮采集的周期是 5 分钟。长睡会
                 // 让「周三 03:30」这种计划整分钟被睡过去，所以把长睡切成 20 秒

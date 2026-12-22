@@ -661,6 +661,20 @@ export const enUS: Messages = {
     frSuggestNone:
       "Either this amount is not worth cleaning, or the threshold was already below usage — no lower number is invented for you",
     frTargetOff: "Turn this off",
+    frSpanSec: "{{count}}s",
+    frSpanMin: "{{count}} min",
+    frSpanHour: "{{count}} h",
+    frSpanDay: "{{count}} d",
+    frBeatRunning: "Background is running: a pass every {{lapse}}, last one {{ago}} ago",
+    frBeatStarting: "Background just started; the first pass has not finished yet (one pass is about {{lapse}})",
+    frBeatStopped:
+      "The background has been idle for {{down}}. While Dockio is closed, no rule or cleanup plan fires at all.",
+    frBeatUnknown:
+      "No heartbeat recorded yet — the first background pass in this version writes it",
+    frBeatPasses: "{{count}} passes so far",
+    frBeatAutoHint: "It is not registered as a logon item, so it will not come back after a reboot.",
+    frBeatAutoOn: "Start Dockio at logon",
+    frBeatAutoDone: "Set to start at logon; it will run in the tray without stealing focus",
     cpTargetYield: "{{runs}} runs / {{size}} in the last 90 days",
     cpTargetYieldNone: "nothing reclaimed in the last 90 days",
     clColTime: "Time",

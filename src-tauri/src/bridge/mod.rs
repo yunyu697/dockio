@@ -1311,6 +1311,15 @@ pub fn cleanup_target_threshold_apply(
     }))
 }
 
+/// 后台心跳：调度线程还活着吗、上次动是什么时候。
+///
+/// 体检表里每一行「一直没跑」都在假定后台是在跑的。这个命令就是那个前提本身，
+/// 单独给，让界面能把它摆在所有行之上——前提不成立时，下面的逐行结论全都没意义。
+#[tauri::command]
+pub fn cleanup_scheduler_health(app: AppHandle) -> crate::core::heartbeat::Health {
+    crate::core::heartbeat::health(&app)
+}
+
 /// 回执说「这一下没生效」，用户选择不再等：把这个目标下的规则全停用，
 /// 并撤掉守候。只看停用、不撤守候的话，那行会继续挂着「N 天没动手」的旧回执，
 /// 而配置已经被关掉——界面在报一件已经不存在的事。

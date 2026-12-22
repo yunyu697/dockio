@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { FolderSearch, Loader2 } from "lucide-react";
+import { Activity, FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   cleanupFolderCheckup,
@@ -7,6 +7,7 @@ import {
   cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
   cleanupRuleSetEnabled,
+  cleanupSchedulerHealth,
   cleanupTargetActionSet,
   cleanupTargetCheckup,
   cleanupTargetEnable,
@@ -16,11 +17,14 @@ import {
   cleanupTargetThresholdRelax,
   cleanupTempFiles,
   formatBytes,
+  getAutostart,
+  setAutostart,
   type CleanupFolderCheckup as CheckupRow,
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
   type FolderVerdict,
   type ReceiptOutcome,
+  type SchedulerHealth,
   type TargetVerdict,
 } from "@/bridge/tauri";import { useAppStore } from "@/stores/app.store";
 
@@ -80,6 +84,16 @@ const SOURCE_LABEL: Record<string, string> = {
 /** 处置档位：目录清理本来就有年龄线，能真正命中的常见值是 7 / 14 / 30 天。 */
 const TUNE_DAYS = [7, 14, 30] as const;
 
+/** 心跳状态的颜色：在跑=绿，刚起来=中性（还没证据，别吓人），停了=红。 */
+const BEAT_COLOR: Record<SchedulerHealth["state"], string> = {
+  running: "text-success",
+  starting: "text-tertiary",
+  stopped: "text-danger",
+  unknown: "text-tertiary",
+};
+
+const nowSecs = () => Math.floor(Date.now() / 1000);
+
 /** 这处目录被计划盯着。后端按目录键算好 `plan_paths`，短名/长名混写也不会看漏。 */
 function inPlans(row: CheckupRow): boolean {
   if (row.plan_paths) return row.plan_paths.length > 0;
@@ -134,17 +148,23 @@ export function CleanupFolderCheckup({
   /** 试跑结果：点年龄线先看能收到什么，确认之后才真改。 */
   const [preview, setPreview] = useState<FolderPreview | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  /** 后台心跳：下面每一行结论都建立在「后台在跑」这个前提上。 */
+  const [beat, setBeat] = useState<SchedulerHealth | null>(null);
+  /** Dockio 自己的登录项到底有没有登记（读的是真实注册状态，不是偏好）。 */
+  const [logon, setLogon] = useState<boolean | null>(null);
 
   const load = useCallback(async () => {
     try {
       // 目录与固定目标一起取：一张表回答「我配的清理到底哪些在干活」，
       // 只列目录的话回收站/临时文件这些配了白配的目标就看不见。
-      const [folderRows, targetRows] = await Promise.all([
+      const [folderRows, targetRows, health] = await Promise.all([
         cleanupFolderCheckup(days),
         cleanupTargetCheckup(days),
+        cleanupSchedulerHealth(),
       ]);
       setRows(folderRows);
       setTargets(targetRows);
+      setBeat(health);
       setFailure(null);
     } catch (err) {
       setFailure(String(err));
@@ -152,6 +172,49 @@ export function CleanupFolderCheckup({
       setTargets([]);
     }
   }, [days]);
+
+  // 登录项只在停摆时才需要：在跑的机器上问一次也是白问，不问。
+  useEffect(() => {
+    if (beat?.state !== "stopped" || logon !== null) return;
+    let alive = true;
+    getAutostart()
+      .then((state) => {
+        if (alive) setLogon(state.enabled);
+      })
+      .catch(() => {
+        if (alive) setLogon(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [beat?.state, logon]);
+
+  /** 停摆的正解通常不是「去看设置」，而是「别让它在登录时不启动」。 */  const enableLogon = useCallback(async () => {
+    setBusy(true);
+    setFailure(null);
+    setNote(null);
+    try {
+      await setAutostart(true);
+      setLogon(true);
+      setNote(t("tools.frBeatAutoDone"));
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [t]);
+
+  /** 秒数说成人话：秒 / 分钟 / 小时 / 天四档就够，别在状态行里堆小数。 */
+  const span = useCallback(
+    (secs: number) => {
+      const s = Math.max(0, Math.round(secs));
+      if (s < 60) return t("tools.frSpanSec", { count: s });
+      if (s < 5400) return t("tools.frSpanMin", { count: Math.round(s / 60) });
+      if (s < 172_800) return t("tools.frSpanHour", { count: Math.round(s / 3600) });
+      return t("tools.frSpanDay", { count: Math.round(s / 86_400) });
+    },
+    [t],
+  );
 
   useEffect(() => {
     void load();
@@ -478,6 +541,45 @@ export function CleanupFolderCheckup({
 
       {failure && (
         <div className="whitespace-pre-wrap break-all text-body text-danger">{failure}</div>
+      )}
+
+      {/* 前提先摆出来：下面每一行的「没跑过」都假定后台在跑。后台停着的时候，
+          逐行结论全都是废的，所以先把这一条讲清楚，再谈配置。 */}
+      {beat && (
+        <div className="mb-2 rounded-md border border-border bg-inset px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Activity className={`h-3.5 w-3.5 shrink-0 ${BEAT_COLOR[beat.state]}`} />
+            <span className={`text-footnote ${BEAT_COLOR[beat.state]}`}>
+              {beat.state === "running" &&
+                t("tools.frBeatRunning", {
+                  lapse: span(beat.interval_secs),
+                  ago: span(Math.max(0, nowSecs() - beat.last_pass)),
+                })}
+              {beat.state === "starting" &&
+                t("tools.frBeatStarting", { lapse: span(beat.interval_secs) })}
+              {beat.state === "stopped" &&
+                t("tools.frBeatStopped", { down: span(beat.down_secs) })}
+              {beat.state === "unknown" && t("tools.frBeatUnknown")}
+            </span>
+            {beat.passes > 0 && (
+              <span className="ml-auto font-mono text-caption text-tertiary">
+                {t("tools.frBeatPasses", { count: beat.passes })}
+              </span>
+            )}
+          </div>
+          {beat.state === "stopped" && logon === false && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span className="text-caption text-tertiary">{t("tools.frBeatAutoHint")}</span>
+              <button
+                className="btn btn-secondary btn-sm ml-auto"
+                disabled={busy}
+                onClick={() => void enableLogon()}
+              >
+                {t("tools.frBeatAutoOn")}
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {rows === null ? (

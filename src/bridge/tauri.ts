@@ -2057,6 +2057,29 @@ export function cleanupTargetThresholdApply(
 }
 
 /**
+ * 后台心跳：调度线程还活着吗。
+ *
+ * `running` 在跑 · `starting` 刚起动还没跑完第一轮 · `stopped` 后台早停了 ·
+ * `unknown` 从来没留下过心跳（刚装，或还没升级到有这一块的版本）。
+ */
+export interface SchedulerHealth {
+  state: "running" | "starting" | "stopped" | "unknown";
+  /** 本次进程里调度线程起来的时刻。 */
+  started: number;
+  /** 最近一次跑完采集的时刻（跨进程保留 = 上次后台活动）。 */
+  last_pass: number;
+  /** 累计跑完多少轮。 */
+  passes: number;
+  interval_secs: number;
+  /** 停摆多少秒；在跑时为 0。 */
+  down_secs: number;
+}
+
+export function cleanupSchedulerHealth(): Promise<SchedulerHealth> {
+  return invoke<SchedulerHealth>("cleanup_scheduler_health");
+}
+
+/**
  * 回执「这一下没生效」的出口：停用这个目标下所有规则并撤掉守候。
  * 只停用不撤守候，那行会继续挂着旧回执，而配置已经关掉了。
  */
