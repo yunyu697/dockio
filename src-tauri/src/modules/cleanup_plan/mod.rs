@@ -1215,7 +1215,7 @@ fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutco
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| target.path.clone());
     if let Err(err) = target_guard(&target.path) {
-        return outcome("folder", 0, false, format!("{note_prefix}：{err}"));
+        return outcome(&folder_log_key(&target.path), 0, false, format!("{note_prefix}：{err}"));
     }
     let dir = std::path::PathBuf::from(&target.path);
     let days = target.days();
@@ -1235,7 +1235,7 @@ fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutco
             String::new()
         };
         return outcome(
-            "folder",
+            &folder_log_key(&target.path),
             walk.bytes as i64,
             true,
             format!(
@@ -1285,7 +1285,16 @@ fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutco
     if walk.truncated {
         note.push_str(&format!("；超过 {TARGET_MAX_FILES} 个，余下的下一轮再走"));
     }
-    outcome("folder", freed as i64, failed == 0, note)
+    outcome(&folder_log_key(&target.path), freed as i64, failed == 0, note)
+}
+
+/// 目录目标在流水里的键：`folder:<路径>`。
+///
+/// 只写 `folder` 会让台账里所有目录糊成一行——用户没法回答「这个目录清过几次」，
+/// 也没法在台账里按目录筛。路径原样保留（不归一化），台账要能读；
+/// 比较时用 `config::folder_key`。
+pub fn folder_log_key(path: &str) -> String {
+    format!("folder:{}", path.trim())
 }
 
 fn human_bytes(bytes: i64) -> String {

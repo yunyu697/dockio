@@ -13,7 +13,13 @@ import {
   type CleanupLogSummary,
 } from "@/bridge/tauri";
 
-const ACTION_KEYS = ["temp_files", "recycle_bin", "thumbnail_cache", "wsl_compact"] as const;
+const ACTION_KEYS = [
+  "temp_files",
+  "recycle_bin",
+  "thumbnail_cache",
+  "wsl_compact",
+  "folder",
+] as const;
 const WINDOWS = [7, 30, 90] as const;
 
 type SourceFilter = "all" | "plan" | "manual";
@@ -86,6 +92,12 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
 
   const actionLabel = useCallback(
     (key: string) => {
+      // 目录目标的键带路径：`folder:D:\Apps`。只显示类名的话一行行全都一样，
+      // 看不出清的是哪个目录，所以这里把路径带出来。
+      const prefix = "folder:";
+      if (key.startsWith(prefix)) {
+        return t("tools.clAction_folderOf", { path: key.slice(prefix.length) });
+      }
       const known = t(`tools.clAction_${key}`, { defaultValue: "" });
       return known || key;
     },
@@ -249,7 +261,10 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
                       {row.source === "plan" ? t("tools.clSource_plan") : t("tools.clSource_manual")}
                     </span>
                   </span>
-                  <span className="w-24 shrink-0 truncate text-primary">
+                  <span
+                    className="w-40 shrink-0 truncate text-primary"
+                    title={actionLabel(row.key)}
+                  >
                     {actionLabel(row.key)}
                   </span>
                   <span className="w-24 shrink-0 text-right font-mono text-primary">

@@ -21,10 +21,12 @@ import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import {
   AUTO_EXEC_RULE_TARGETS,
+  cleanupFolderHistory,
   cleanupPlanList,
   folderKey,
   folderUsage,
   formatBytes,
+  type CleanupFolderHistory,
   type CleanupPlan,
   type FolderUsage,
   type RuleConfig,
@@ -94,6 +96,15 @@ function folderText(rule: RuleConfig, daysUnit: string): string {
   return `${rule.path} · ${rule.older_days ?? 30}${daysUnit}`;
 }
 
+/** 成效里的时间戳：只到分钟，卡片上不需要秒。 */
+function histStamp(unix: number): string {
+  const d = new Date(unix * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(
+    d.getHours(),
+  )}:${pad(d.getMinutes())}`;
+}
+
 const DEFAULT_DRAFT: RuleDraft = {
   target: "recycle_bin",
   thresholdValue: "1",
@@ -121,13 +132,23 @@ export function Rules() {
   /** 目录规则的当场读数：填阈值之前先看一眼这个目录到底多大。 */
   const [probe, setProbe] = useState<FolderUsage | null>(null);
   const [probing, setProbing] = useState(false);
+  /** 每个目录近 90 天的清理成效，键是归一后的目录键。 */
+  const [histories, setHistories] = useState<Record<string, CleanupFolderHistory>>({});
 
   const measurePath = async (path: string) => {
     const trimmed = path.trim();
     if (!trimmed) return;
     setProbing(true);
     try {
-      setProbe(await folderUsage(trimmed, true));
+      // 面积和历史是两件事，但出口应该只有一个「量一下」。
+      const [usage, history] = await Promise.all([
+        folderUsage(trimmed, true),
+        cleanupFolderHistory(trimmed, 90).catch(() => null),
+      ]);
+      setProbe(usage);
+      if (history) {
+        setHistories((prev) => ({ ...prev, [folderKey(trimmed)]: history }));
+      }
     } catch (e) {
       setError(String(e));
     } finally {
@@ -186,6 +207,52 @@ export function Rules() {
   /** 哪条清理计划已经把这个目录当目标了。 */
   const planOf = (key: string) =>
     plans.find((p) => p.targets?.some((tg) => folderKey(tg.path) === key));
+
+  // 规则卡片上直接给「这个目录清过几次、回收多少」，不然配完规则就断了线索。
+  const folderPaths = rules
+    .filter((r) => r.target === "folder" && !!r.path)
+    .map((r) => r.path as string)
+    .join("\u0000");
+  useEffect(() => {
+    if (!folderPaths) return;
+    let alive = true;
+    const paths = folderPaths.split("\u0000");
+    void Promise.all(
+      paths.map((path) =>
+        cleanupFolderHistory(path, 90)
+          .then((h) => [folderKey(path), h] as const)
+          .catch(() => null),
+      ),
+    ).then((pairs) => {
+      if (!alive) return;
+      const next: Record<string, CleanupFolderHistory> = {};
+      for (const pair of pairs) {
+        if (pair) next[pair[0]] = pair[1];
+      }
+      setHistories((prev) => ({ ...prev, ...next }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [folderPaths]);
+
+  const historyOf = (path: string): CleanupFolderHistory | null =>
+    path.trim() ? (histories[folderKey(path)] ?? null) : null;
+
+  /** 一行成效：清过几次 / 回收多少 / 最近一次。没清过就直说没清过。 */
+  const historyLine = (path: string): string | null => {
+    const h = historyOf(path);
+    if (!h) return null;
+    if (h.runs === 0) return t("rules.folderHistoryNone", { days: h.days });
+    const head = t("rules.folderHistory", {
+      days: h.days,
+      runs: h.runs,
+      size: formatBytes(h.bytes),
+    });
+    return h.last_at > 0
+      ? `${head} · ${t("rules.folderHistoryLast", { at: histStamp(h.last_at) })}`
+      : head;
+  };
 
   // Normalise rules persisted by older builds: a target without a background
   // action must not stay on "auto execute", otherwise it fires and does nothing.
@@ -446,6 +513,9 @@ export function Rules() {
               <span className="text-tertiary">{t("rules.folderHint")}</span>
             )}
           </div>
+          {historyLine(d.path) && (
+            <p className="w-full text-caption text-tertiary">{historyLine(d.path)}</p>
+          )}
           <p className="w-full text-caption text-tertiary">
             {d.action === "auto_execute" ? t("rules.folderAutoNote") : t("rules.folderNotifyNote")}
           </p>
@@ -557,6 +627,14 @@ export function Rules() {
                         title={rule.path}
                       >
                         {folderText(rule, t("rules.folderAgeUnit"))}
+                      </div>
+                    )}
+                    {rule.target === "folder" && rule.path && historyLine(rule.path) && (
+                      <div
+                        className="truncate text-caption text-tertiary"
+                        title={historyLine(rule.path) ?? undefined}
+                      >
+                        {historyLine(rule.path)}
                       </div>
                     )}
                   </div>

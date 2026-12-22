@@ -1861,6 +1861,24 @@ export function cleanupLogSummary(days = 30): Promise<CleanupLogSummary> {
   return invoke<CleanupLogSummary>("cleanup_log_summary", { days });
 }
 
+/** 一个目录这一段时间被清了几次、回收多少、最后一次是什么时候。 */
+export interface CleanupFolderHistory {
+  path: string;
+  days: number;
+  runs: number;
+  files: number;
+  bytes: number;
+  /** 最后一次真删成功的时刻（unix 秒）；0 表示这段时间没清过。 */
+  last_at: number;
+}
+
+export function cleanupFolderHistory(
+  path: string,
+  days = 90,
+): Promise<CleanupFolderHistory> {
+  return invoke<CleanupFolderHistory>("cleanup_log_folder_history", { path, days });
+}
+
 /** 导出 CSV，返回写入路径；用户取消返回 null。 */
 export function cleanupLogExport(days = 30): Promise<string | null> {
   return invoke<string | null>("cleanup_log_export", { days });

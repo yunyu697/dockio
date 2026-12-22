@@ -141,6 +141,9 @@ export const enUS: Messages = {
       "“{{path}}” is already watched by another folder rule; one folder, one rule",
     folderInPlan:
       "Cleanup plan “{{name}}” already targets this folder: the plan stages a batch on schedule and the rule stages one on a hit; while a batch is waiting, the rule won't stage another.",
+    folderHistory: "{{runs}} cleanups in the last {{days}} days, {{size}} reclaimed",
+    folderHistoryLast: "last one {{at}}",
+    folderHistoryNone: "Nothing cleaned here in the last {{days}} days",
     folderAutoNote:
       "On a hit it stages a batch by the age line and waits for your confirmation (10 min by default); an unconfirmed batch is dropped.",
     folderNotifyNote:
@@ -541,6 +544,8 @@ export const enUS: Messages = {
     clAction_recycle_bin: "Recycle bin",
     clAction_thumbnail_cache: "Thumbnail cache",
     clAction_wsl_compact: "WSL compact",
+    clAction_folder: "Folder cleanup",
+    clAction_folderOf: "Folder · {{path}}",
     clColTime: "Time",
     clColSource: "Source",
     clColAction: "Action",

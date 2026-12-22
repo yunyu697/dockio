@@ -38,6 +38,11 @@ export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
   }, [load, refreshKey]);
 
   const actionLabel = (key: string) => {
+    // 目录目标的键带路径（`folder:D:\Apps`），建议里点名时也要认得出目录。
+    const prefix = "folder:";
+    if (key.startsWith(prefix)) {
+      return t("tools.clAction_folderOf", { path: key.slice(prefix.length) });
+    }
     const known = t(`tools.clAction_${key}`, { defaultValue: "" });
     return known || key;
   };

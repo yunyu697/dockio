@@ -961,6 +961,16 @@ pub fn cleanup_log_trend(app: AppHandle, weeks: Option<u32>) -> cleanup_log::Tre
     cleanup_log::trend(&app, weeks.unwrap_or(8))
 }
 
+/// 一个目录这一段时间被清了几次、回收多少、最后一次是什么时候。
+#[tauri::command]
+pub fn cleanup_log_folder_history(
+    app: AppHandle,
+    path: String,
+    days: Option<u32>,
+) -> cleanup_log::FolderHistory {
+    cleanup_log::folder_history(&app, &path, days.unwrap_or(90))
+}
+
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
 #[tauri::command]
 pub async fn cleanup_log_export(app: AppHandle, days: Option<u32>) -> Result<Option<String>, String> {

@@ -185,8 +185,8 @@ pub fn list(app: &AppHandle, days: u32, source: Option<&str>, key: Option<&str>)
             _ => true,
         })
         .filter(|e| match key {
-            Some(want) if !want.is_empty() && want != "all" => e.key == want,
-            _ => true,
+            Some(want) => key_matches(want, &e.key),
+            None => true,
         })
         .collect::<Vec<_>>();
     entries.sort_by(|a, b| b.at.cmp(&a.at));
@@ -195,6 +195,84 @@ pub fn list(app: &AppHandle, days: u32, source: Option<&str>, key: Option<&str>)
 
 pub fn summary(app: &AppHandle, days: u32) -> LogSummary {
     summary_of(&list(app, days, None, None), days)
+}
+
+/// 一个目录被清过几次、回收多少、最后一次是什么时候。
+///
+/// 目录目标的流水键是 `folder:<路径>`（见 `cleanup_plan::folder_log_key`）：同一个
+/// 「folder」键会把所有目录混成一行，用户没法回答「这个目录到底清过几次」。
+/// 这里按路径前缀取，顺带兼容 Alpha9 之前写下的旧键（`folder`，不带路径）——
+/// 旧键认不出是哪个目录，只能不计入，不能瞎猜。
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FolderHistory {
+    pub path: String,
+    pub days: u32,
+    /// 真正删成功的次数（试运行、跳过、失败都不算）。
+    pub runs: usize,
+    pub files: i64,
+    pub bytes: i64,
+    /// 最后一次删成功的时刻（unix 秒）；0 = 这段窗口里没删过。
+    pub last_at: i64,
+}
+
+pub fn folder_history_of(entries: &[LogEntry], path: &str, days: u32) -> FolderHistory {
+    folder_history_at(entries, path, days, now_epoch())
+}
+
+/// 时间窗口由调用方给，纯函数才能在测试里指定「现在」。
+pub fn folder_history_at(
+    entries: &[LogEntry],
+    path: &str,
+    days: u32,
+    now: i64,
+) -> FolderHistory {
+    let want = crate::core::config::folder_key(path);
+    let cutoff = now - (days as i64) * 86_400;
+    let mut out = FolderHistory {
+        path: path.trim().to_string(),
+        days,
+        ..Default::default()
+    };
+    for entry in entries {
+        let Some(target) = entry.key.strip_prefix("folder:") else {
+            continue;
+        };
+        if crate::core::config::folder_key(target) != want {
+            continue;
+        }
+        if entry.skipped || entry.dry_run || !entry.ok {
+            continue;
+        }
+        // 流水是按文件存的，窗口外的条目照样在里面；不能只靠 list() 先筛。
+        if entry.at < cutoff || entry.at > now {
+            continue;
+        }
+        out.runs += 1;
+        out.bytes += entry.bytes;
+        if entry.at > out.last_at {
+            out.last_at = entry.at;
+        }
+        // 文件数在 note 里（「N 个文件」），流水没有单独字段；这里按 0 处理，
+        // 不为了一个展示数字去正则解析本地化过的句子（Alpha7 已经在
+        // `files_in_note` 上栽过一次）。
+    }
+    out
+}
+
+pub fn folder_history(app: &AppHandle, path: &str, days: u32) -> FolderHistory {
+    folder_history_of(&list(app, days, None, None), path, days)
+}
+
+/// 台账页的动作筛选项里，「目录清理」是一类而不是一个值：实际键是
+/// `folder:<路径>`，用户在筛选框里选「目录清理」要选中这一类的全部。
+pub fn key_matches(filter: &str, key: &str) -> bool {
+    if filter.is_empty() || filter == "all" {
+        return true;
+    }
+    if filter == "folder" {
+        return key == "folder" || key.starts_with("folder:");
+    }
+    filter == key
 }
 
 /// 汇总纯函数，测试直接喂数据。
@@ -693,6 +771,62 @@ mod tests {
     }
 
     #[test]
+    fn folder_history_sums_only_that_directory_and_only_real_deletions() {
+        let entries = vec![
+            entry(100, "plan", "folder:D:\\Apps", 1000),
+            entry(200, "plan", "folder:d:\\apps\\", 2000),
+            entry(300, "plan", "folder:D:\\Games", 9000),
+            // 试运行、跳过、失败：都不算回收。
+            LogEntry { dry_run: true, ..entry(400, "plan", "folder:D:\\Apps", 500) },
+            LogEntry { skipped: true, ..entry(500, "plan", "folder:D:\\Apps", 500) },
+            LogEntry { ok: false, ..entry(600, "plan", "folder:D:\\Apps", 500) },
+            // Alpha9 之前的旧键：认不出是哪个目录，不能算进任何一条。
+            entry(700, "plan", "folder", 7000),
+            entry(800, "plan", "temp_files", 8000),
+        ];
+        let h = folder_history_at(&entries, "D:\\Apps", 90, 1_000);
+        assert_eq!(h.runs, 2, "两种写法要合成一条");
+        assert_eq!(h.bytes, 3000);
+        assert_eq!(h.last_at, 200, "last_at 取最后一条删成功的时刻");
+        assert_eq!(h.path, "D:\\Apps");
+
+        let other = folder_history_at(&entries, "D:\\Games", 90, 1_000);
+        assert_eq!(other.runs, 1);
+        assert_eq!(other.bytes, 9000);
+
+        let none = folder_history_at(&entries, "D:\\Nowhere", 90, 1_000);
+        assert_eq!(none.runs, 0);
+        assert_eq!(none.last_at, 0);
+    }
+
+    #[test]
+    fn folder_history_only_counts_inside_the_window() {
+        let day = 86_400;
+        let now = 100 * day;
+        let entries = vec![
+            entry(now - 5 * day, "plan", "folder:D:\\Apps", 100),
+            entry(now - 89 * day, "plan", "folder:D:\\Apps", 200),
+            // 91 天前：窗口外，不算。
+            entry(now - 91 * day, "plan", "folder:D:\\Apps", 400),
+        ];
+        let h = folder_history_at(&entries, "D:\\Apps", 90, now);
+        assert_eq!(h.runs, 2);
+        assert_eq!(h.bytes, 300);
+        assert_eq!(h.last_at, now - 5 * day);
+    }
+
+    #[test]
+    fn folder_filter_selects_the_whole_family() {
+        assert!(key_matches("folder", "folder:D:\\Apps"));
+        assert!(key_matches("folder", "folder"));
+        assert!(!key_matches("folder", "temp_files"));
+        assert!(key_matches("all", "folder:D:\\Apps"));
+        assert!(key_matches("", "recycle_bin"));
+        // 精确键仍然只匹配它自己。
+        assert!(!key_matches("folder:D:\\Apps", "folder:D:\\Games"));
+    }
+
+    #[test]
     fn summary_splits_plan_and_manual() {
         let entries = vec![
             entry(10, "plan", "temp_files", 100),
@@ -943,5 +1077,71 @@ mod tests {
                 g.min_bytes, g.blocked, g.rounds, g.blocked_ratio, g.blocked_bytes
             );
         }
+    }
+
+    /// 真机台账里出现过的每个目录目标，各自近 90 天的成效。
+    #[test]
+    #[ignore]
+    fn probe_real_folder_history() {
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            println!("没有 APPDATA，跳过");
+            return;
+        };
+        let path = std::path::PathBuf::from(appdata)
+            .join("com.dockio.desktop")
+            .join("cleanup-log.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            println!("没有台账文件：{}", path.display());
+            return;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            println!("台账不是 JSON");
+            return;
+        };
+        let entries = value.get("log").map(|v| parse(v.clone())).unwrap_or_default();
+        let mut paths: Vec<String> = Vec::new();
+        let mut legacy = 0usize;
+        for entry in &entries {
+            match entry.key.strip_prefix("folder:") {
+                Some(p) => {
+                    if !paths.iter().any(|q| {
+                        crate::core::config::folder_key(q) == crate::core::config::folder_key(p)
+                    }) {
+                        paths.push(p.to_string());
+                    }
+                }
+                None if entry.key == "folder" => legacy += 1,
+                None => {}
+            }
+        }
+        println!("台账条目 {} / 目录目标 {} / 旧键 {} 条", entries.len(), paths.len(), legacy);
+        if paths.is_empty() {
+            println!("这台机还没有按目录记账的流水（旧键条目无法定位到目录）");
+            return;
+        }
+        let now = now_epoch();
+        for p in &paths {
+            let h = folder_history_at(&entries, p, 90, now);
+            println!(
+                "目录 {}  近 {} 天 {} 次 / {} / 最近 at={}",
+                p,
+                h.days,
+                h.runs,
+                human(h.bytes),
+                fmt_at(h.last_at)
+            );
+        }
+    }
+
+    fn human(bytes: i64) -> String {
+        let b = bytes.max(0) as f64;
+        const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+        let mut v = b;
+        let mut i = 0;
+        while v >= 1024.0 && i + 1 < UNITS.len() {
+            v /= 1024.0;
+            i += 1;
+        }
+        format!("{v:.1} {}", UNITS[i])
     }
 }

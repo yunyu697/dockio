@@ -206,6 +206,7 @@ fn main() {
             bridge::cleanup_log_list,
             bridge::cleanup_log_summary,
             bridge::cleanup_log_trend,
+            bridge::cleanup_log_folder_history,
             bridge::cleanup_log_export,
             modules::disk_usage::disk_usage_drives,
             modules::disk_usage::disk_usage_scan,

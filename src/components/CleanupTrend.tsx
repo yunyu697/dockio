@@ -84,6 +84,11 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
   );
 
   const actionLabel = (key: string) => {
+    // 目录目标的键带路径（`folder:D:\Apps`），趋势表里也要能认清是哪个目录。
+    const prefix = "folder:";
+    if (key.startsWith(prefix)) {
+      return t("tools.clAction_folderOf", { path: key.slice(prefix.length) });
+    }
     const known = t(`tools.clAction_${key}`, { defaultValue: "" });
     return known || key;
   };
@@ -183,7 +188,7 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
         ) : (
           <>
             <div className="flex items-center gap-3 border-b border-border px-2 pb-1.5 text-caption text-tertiary">
-              <span className="w-24 shrink-0">{t("tools.clColAction")}</span>
+              <span className="w-40 shrink-0">{t("tools.clColAction")}</span>
               <span className="w-10 shrink-0 text-right">{t("tools.trColRuns")}</span>
               <span className="w-40 shrink-0">{t("tools.trColHit")}</span>
               <span className="w-20 shrink-0 text-right">{t("tools.trColAvg")}</span>
@@ -196,7 +201,12 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
                 key={action.key}
                 className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
               >
-                <span className="w-24 shrink-0 truncate text-primary">{actionLabel(action.key)}</span>
+                <span
+                  className="w-40 shrink-0 truncate text-primary"
+                  title={actionLabel(action.key)}
+                >
+                  {actionLabel(action.key)}
+                </span>
                 <span className="w-10 shrink-0 text-right font-mono text-secondary">{action.runs}</span>
                 <span className="flex w-40 shrink-0 items-center gap-2">
                   <span
