@@ -239,6 +239,14 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
 
 /// Start a new copy of this executable through the UAC prompt.
 fn launch_elevated() -> Result<bool, String> {
+    launch_elevated_with(&[])
+}
+
+/// Same, but carries command-line arguments into the elevated copy.
+///
+/// 提权后的进程是另一条启动路径，唯一能带过去的就是命令行：要让它知道
+/// 「起来之后替谁补清」，只能把计划 id 拼进参数里。
+fn launch_elevated_with(args: &[String]) -> Result<bool, String> {
     use windows::core::HSTRING;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -250,13 +258,25 @@ fn launch_elevated() -> Result<bool, String> {
         .parent()
         .map(|p| HSTRING::from(p.as_os_str()))
         .unwrap_or_default();
+    let params = HSTRING::from(
+        args.iter()
+            .map(|a| {
+                if a.contains(' ') {
+                    format!("\"{a}\"")
+                } else {
+                    a.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
 
     let result = unsafe {
         ShellExecuteW(
             None,
             windows::core::PCWSTR::from_raw(verb.as_ptr()),
             windows::core::PCWSTR::from_raw(file.as_ptr()),
-            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR::from_raw(params.as_ptr()),
             windows::core::PCWSTR::from_raw(directory.as_ptr()),
             SW_SHOWNORMAL,
         )
@@ -272,6 +292,28 @@ fn launch_elevated() -> Result<bool, String> {
 #[tauri::command]
 pub async fn relaunch_elevated(app: AppHandle) -> Result<ElevationResult, String> {
     let elevated = run_blocking(launch_elevated).await?;
+    if elevated {
+        app.exit(0);
+    }
+    Ok(ElevationResult { elevated })
+}
+
+/// 以管理员身份补清一条计划里「缺管理员」的那部分。
+///
+/// 不装服务、不留常驻任务：用户点一次，UAC 一次，提权后的进程带着计划 id 起来，
+/// 只清安全档里刚才被跳过的那几项，清完界面照常可用。谨慎项一律不碰——它们必须
+/// 有人看着确认，不能因为「这次有管理员」就顺手删掉。
+#[tauri::command]
+pub async fn cleanup_plan_topup_admin(app: AppHandle, id: String) -> Result<ElevationResult, String> {
+    if is_elevated() {
+        // 已经是管理员：不用再开一个进程，就地补清。
+        let handle = app.clone();
+        let planned = id.clone();
+        run_blocking(move || crate::modules::cleanup_plan::topup_admin(&handle, &planned)).await?;
+        return Ok(ElevationResult { elevated: true });
+    }
+    let elevated =
+        run_blocking(move || launch_elevated_with(&[format!("--topup-plan={id}")])).await?;
     if elevated {
         app.exit(0);
     }

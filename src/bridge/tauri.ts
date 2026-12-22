@@ -473,6 +473,16 @@ export function relaunchElevated(): Promise<ElevationResult> {
   return invoke<ElevationResult>("relaunch_elevated");
 }
 
+/**
+ * 以管理员身份补清一条计划里「缺管理员」的那部分。
+ *
+ * 未提权时这会走一次 UAC，提权后的进程带着计划 id 起来自己补完；已提权则就地补。
+ * 谨慎项一律不碰——它们必须有人看着确认，不会因为这次有管理员就被顺手删掉。
+ */
+export function cleanupPlanTopupAdmin(id: string): Promise<ElevationResult> {
+  return invoke<ElevationResult>("cleanup_plan_topup_admin", { id });
+}
+
 /** Whether the OS currently has Dockio registered to run at logon. */
 export interface AutostartState {
   enabled: boolean;

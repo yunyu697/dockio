@@ -19,6 +19,7 @@ import {
   cleanupPlanList,
   cleanupPlanRun,
   cleanupPlanRunPreview,
+  cleanupPlanTopupAdmin,
   cleanupPlanSave,
   cleanupPlanSetEnabled,
   folderKey,
@@ -26,7 +27,7 @@ import {
   isElevated,
   isRuleBatch,
   largeFilesOpenDir,
-  relaunchElevated,
+
   type CleanupActions,
   type CleanupFolderHistory,
   type CleanupPendingBatch,
@@ -375,6 +376,30 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             }),
       );
       setExpanded(plan.id);
+      await load();
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /**
+   * 以管理员补清「缺管理员」那部分。
+   *
+   * 未提权时这一步会弹一次 UAC：提权后的新进程带着计划 id 起来自己补完，当前
+   * 这份进程随后退出；用户关掉 UAC 就什么都不发生，界面照旧。
+   */
+  const topupAdmin = async (plan: CleanupPlan) => {
+    setBusy(`topup:${plan.id}`);
+    setFailure(null);
+    try {
+      const result = await cleanupPlanTopupAdmin(plan.id);
+      if (!result.elevated) {
+        setFailure(t("tools.cpLeftoverDenied"));
+        return;
+      }
+      setMessage(t("tools.cpLeftoverStarted", { name: plan.name }));
       await load();
     } catch (err) {
       setFailure(String(err));
@@ -1001,9 +1026,9 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                           <div className="flex shrink-0 items-center gap-2">
                             {left.admin.length > 0 && !elevated && (
                               <button
-                                className="btn btn-ghost btn-sm"
-                                onClick={() => void relaunchElevated()}
-                                disabled={busy !== null}
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => void topupAdmin(plan)}
+                                disabled={busy !== null || !plan.enabled}
                               >
                                 {t("tools.cpLeftoverElevate")}
                               </button>

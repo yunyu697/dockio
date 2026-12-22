@@ -460,8 +460,10 @@ export const zhCN = {
       "到点自动跑的那一轮只清安全档，谨慎项留着不动；宽范围只在你自己点「立即执行」时生效（那一步会先把要删的项列出来）。",
     cpLeftoverTip:
       "上一轮还有 {{total}} 项没清到：{{admin}} 项要有管理员权限、{{held}} 项是谨慎档没敢自动动。",
-    cpLeftoverElevate: "以管理员重开",
+    cpLeftoverElevate: "以管理员补清",
     cpLeftoverRun: "补清这一轮",
+    cpLeftoverStarted: "已交给管理员那一份去补清「{{name}}」，补完这行提示会自己消失。",
+    cpLeftoverDenied: "你取消了管理员授权，那几项还留着。",
     cpActWsl: "WSL 虚盘压缩",
     cpActFolder: "指定目录",
     cpTargets: "目录目标",

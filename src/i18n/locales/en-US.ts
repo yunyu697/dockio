@@ -471,8 +471,11 @@ export const enUS: Messages = {
       "The scheduled run only clears the safe tier and leaves careful items alone. The wide scope applies only when you press “Run now” yourself — that step lists what will be deleted first.",
     cpLeftoverTip:
       "Last run left {{total}} items behind: {{admin}} need administrator rights, {{held}} are careful-tier items it did not touch on its own.",
-    cpLeftoverElevate: "Restart as admin",
+    cpLeftoverElevate: "Finish as admin",
     cpLeftoverRun: "Finish this run",
+    cpLeftoverStarted:
+      "Handed “{{name}}” to the elevated copy; this line goes away once it is done.",
+    cpLeftoverDenied: "You dismissed the admin prompt — those items are still waiting.",
     cpActWsl: "Compact WSL disks",
     cpActFolder: "Named folders",
     cpTargets: "Folder targets",

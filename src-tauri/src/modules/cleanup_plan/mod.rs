@@ -1903,6 +1903,98 @@ fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
         .show();
 }
 
+/// 从命令行里认出「替哪条计划补清」。
+///
+/// 提权后的进程和普通启动是同一个可执行文件，唯一能带过来的就是参数；认错前缀
+/// 就等于给错计划补一刀，所以只认完整的 `--topup-plan=<id>`，且 id 不能为空。
+pub fn topup_plan_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String> {
+    args.into_iter().find_map(|arg| {
+        arg.strip_prefix("--topup-plan=")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    })
+}
+
+/// 把补清的结果并回上一轮：只换系统占用那一条，别的动作不重跑。
+///
+/// 补清不是「再跑一轮计划」：临时文件、回收站上一轮已经清过了，重跑一遍会让
+/// 里面「这一轮删了多少」变成两轮之和，成效就重复计了。所以这里保留旧结果，
+/// 只把 system_junk 换成新的，并重算总量。
+fn merge_topup(
+    prev: Option<CleanupRun>,
+    fresh: ActionOutcome,
+    left: JunkLeftover,
+    withheld: Vec<String>,
+    at: i64,
+) -> CleanupRun {
+    let mut run = prev.unwrap_or(CleanupRun {
+        at,
+        dry_run: false,
+        freed_bytes: 0,
+        outcomes: Vec::new(),
+        gated: false,
+        reason: String::new(),
+        leftover: JunkLeftover::default(),
+    });
+    run.outcomes.retain(|o| o.key != "system_junk");
+    run.outcomes.push(fresh);
+    run.leftover.skipped_admin = left.skipped_admin;
+    run.leftover.withheld = withheld;
+    run.dry_run = false;
+    run.gated = false;
+    run.at = at;
+    run.freed_bytes = run.outcomes.iter().map(|o| o.bytes).sum();
+    run
+}
+
+/// 提权之后补清「缺管理员」那一类，别的都不动。
+///
+/// 这条通道是给「上一轮因为没权限整项跳过」准备的：用户点了「以管理员补清」，
+/// 新进程带着计划 id 起来，只把安全档里刚才跳过的那几项清掉。谨慎档一律不碰——
+/// 那些项必须有人看着、逐条确认，不能因为「这次有管理员」就顺手一起删掉。
+///
+/// 结果并回上一轮：临时文件、回收站那些上次已经清过的动作不重跑，只替换
+/// system_junk 这一条，计划和历史里看到的是「补齐之后的那一轮」。
+pub fn topup_admin(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
+    let mut file = load_file(app);
+    let idx = file
+        .plans
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or_else(|| format!("没有这个计划：{id}"))?;
+    let plan = file.plans[idx].clone();
+    if !plan.actions.system_junk {
+        return Err("这条计划没勾系统占用，没有需要补清的项".into());
+    }
+    if !crate::bridge::is_elevated() {
+        return Err("这次启动没有管理员权限，补清没有意义".into());
+    }
+    let configured = plan.junk_grant();
+    let grant = configured.safe_only();
+    let held = JunkLeftover {
+        skipped_admin: Vec::new(),
+        withheld: configured
+            .cautious_ids()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+    };
+    let (fresh, left) = run_system_junk(false, true, &grant, &held);
+    let run = merge_topup(plan.last_run.clone(), fresh, left, held.withheld, now_ms() / 1000);
+
+    file.plans[idx].last_run = Some(run.clone());
+    file.history.push(run.clone());
+    if file.history.len() > HISTORY_CAP {
+        let drop = file.history.len() - HISTORY_CAP;
+        file.history.drain(0..drop);
+    }
+    save_file(app, &file)?;
+    crate::modules::cleanup_log::record_run(app, "topup", &plan.id, &plan.name, &run);
+    notify_plan(app, &plan, &run);
+    Ok(run)
+}
+
 /// 手动执行一条计划（试运行也走这里）。试运行不受门槛影响：它本来就是量尺。
 pub fn run_now(
     app: &AppHandle,
@@ -2231,6 +2323,82 @@ mod tests {
         let (safe, held_safe) = plan_junk_job(&p, true);
         assert_eq!(safe.scope, crate::modules::system_junk::SCOPE_SAFE);
         assert!(held_safe.is_empty());
+    }
+
+    /// 提权进程只认完整的 `--topup-plan=<id>`：认错就等于给别的计划补一刀。
+    #[test]
+    fn topup_arg_only_takes_its_own_prefix() {
+        let a = |v: Vec<&str>| topup_plan_arg(v.into_iter().map(str::to_string));
+        assert_eq!(a(vec!["--topup-plan=p1"]), Some("p1".to_string()));
+        assert_eq!(
+            a(vec!["--autostart", "--topup-plan=p2"]),
+            Some("p2".to_string()),
+            "别的开关混在一起也要认出来"
+        );
+        assert_eq!(a(vec!["--topup-plan="]), None, "空 id 不许当成有效参数");
+        assert_eq!(a(vec!["--topup-plan=  "]), None);
+        assert_eq!(a(vec!["--topup-plan"]), None, "缺等号的是另一个参数");
+        assert_eq!(a(vec!["--autostart"]), None);
+        assert_eq!(a(Vec::new()), None);
+    }
+
+    /// 补清只换系统占用那一条：上一轮清过的临时文件不能被算第二遍，
+    /// 谨慎项也不能因为「这次有管理员」就从「按下的」名单里消失。
+    #[test]
+    fn topup_replaces_only_the_junk_outcome() {
+        let prev = run_at(
+            1_700_000_000,
+            false,
+            false,
+            vec![
+                outcome("temp_files", 20_000_000, true, "删除 1200 个"),
+                outcome("system_junk", 0, true, "整条跳过"),
+            ],
+        );
+        let merged = merge_topup(
+            Some(prev),
+            outcome("system_junk", 13_000_000, true, "删除 1 项"),
+            JunkLeftover {
+                skipped_admin: Vec::new(),
+                withheld: Vec::new(),
+            },
+            vec!["cbs_logs".into(), "windows_old".into()],
+            1_800_000_000,
+        );
+        assert_eq!(
+            merged.outcomes.len(),
+            2,
+            "系统占用那条是被替换，不是追加：同一轮里不能有两条 system_junk"
+        );
+        assert_eq!(
+            merged.outcomes.iter().filter(|o| o.key == "system_junk").count(),
+            1
+        );
+        assert_eq!(merged.outcomes[0].key, "temp_files", "别的动作不能被重跑或丢掉");
+        assert_eq!(merged.outcomes[0].bytes, 20_000_000);
+        assert_eq!(
+            merged.freed_bytes,
+            33_000_000,
+            "总量要按合并后的清单重算，不是两轮相加"
+        );
+        assert!(merged.leftover.skipped_admin.is_empty(), "提权补完之后不该还剩缺管理员");
+        assert_eq!(
+            merged.leftover.withheld,
+            vec!["cbs_logs".to_string(), "windows_old".to_string()],
+            "谨慎项仍然被按着，要留在名单里"
+        );
+        assert_eq!(merged.at, 1_800_000_000);
+
+        // 没有上一轮（计划刚建就被补清）：也要能成一条完整记录。
+        let lone = merge_topup(
+            None,
+            outcome("system_junk", 10, true, "删除 1 项"),
+            JunkLeftover::default(),
+            Vec::new(),
+            1_800_000_000,
+        );
+        assert_eq!(lone.freed_bytes, 10);
+        assert_eq!(lone.outcomes.len(), 1);
     }
 
     /// 老执行记录里没有 `leftover` 字段：读回来必须当成「都清到了」，

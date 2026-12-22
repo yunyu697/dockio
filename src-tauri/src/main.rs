@@ -65,6 +65,8 @@ fn main() {
     // The autostart plugin launches us with `--autostart`; in that case the app
     // boots into the tray instead of stealing focus at login.
     let launched_at_login = std::env::args().any(|arg| arg == "--autostart");
+    // 「以管理员补清」会把计划 id 带进提权后的这一份进程：它起来后自己把那几项补掉。
+    let topup_plan = modules::cleanup_plan::topup_plan_arg(std::env::args().skip(1));
 
     install_panic_hook();
 
@@ -102,6 +104,22 @@ fn main() {
             // 回收站的慢卷（真机 E: 一项就要三分钟）先发出去，用户点开仪表盘时
             // 读数已经落在盘上；不阻塞启动，也不占前台。
             modules::recycle_bin::warm_up();
+
+            // 提权进来替计划补清：等窗口先立住，再动那几项。
+            if let Some(id) = topup_plan.clone() {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    match modules::cleanup_plan::topup_admin(&handle, &id) {
+                        Ok(run) => eprintln!(
+                            "dockio: 补清计划 {id} 完成，回收 {} 字节，还剩 {} 项",
+                            run.freed_bytes,
+                            run.leftover.total()
+                        ),
+                        Err(err) => eprintln!("dockio: 补清计划 {id} 没做成：{err}"),
+                    }
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -126,6 +144,7 @@ fn main() {
             bridge::get_install_scope,
             bridge::is_elevated,
             bridge::relaunch_elevated,
+            bridge::cleanup_plan_topup_admin,
             bridge::get_autostart,
             bridge::set_autostart,
             bridge::get_metric_history,
