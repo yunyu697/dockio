@@ -1054,6 +1054,9 @@ export interface LargeFilesDirNode {
   /** Bytes sitting directly in this folder rather than in a kept child. */
   direct_bytes: number;
   direct_files: number;
+  /** How much of `bytes` is above the threshold — what can be acted on here. */
+  hit_bytes: number;
+  hit_count: number;
   children: LargeFilesDirNode[];
 }
 
@@ -1149,6 +1152,11 @@ export function largeFilesPurge(paths: string[]): Promise<PurgeReport> {
 /** Open Explorer with the file selected. */
 export function largeFilesReveal(path: string): Promise<void> {
   return invoke<void>("large_files_reveal", { path });
+}
+
+/** Open a folder in Explorer — the exit the folder tree needs. */
+export function largeFilesOpenDir(path: string): Promise<void> {
+  return invoke<void>("large_files_open_dir", { path });
 }
 
 export function onLargeFilesProgress(

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, Copy, FileSearch, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, FileSearch, FolderOpen, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
 import {
   formatBytes,
   largeFilesCancel,
+  largeFilesOpenDir,
   largeFilesPurge,
   largeFilesReveal,
   largeFilesRoots,
@@ -226,6 +227,28 @@ export function LargeFilesView() {
     }
   }, []);
 
+  const openFolder = useCallback(async (path: string) => {
+    try {
+      await largeFilesOpenDir(path);
+    } catch (err) {
+      setError(String(err));
+    }
+  }, []);
+
+  // 「这个目录里的命中项」一次勾上：树上有多少可删的，就在树上直接拿。
+  // 顺手把列表收窄到这个目录，勾选立刻可见——不留看不见的选中项。
+  const selectHitsUnder = useCallback(
+    (folderPath: string) => {
+      const prefix = (folderPath.endsWith("\\") ? folderPath : folderPath + "\\").toLowerCase();
+      const paths = (result?.entries ?? [])
+        .filter((row) => !removed.has(row.path) && row.path.toLowerCase().startsWith(prefix))
+        .map((row) => row.path);
+      setTreeFocus(folderPath);
+      setSelected(new Set(paths));
+    },
+    [removed, result],
+  );
+
   const purgeSelected = useCallback(async () => {
     // 只删「此刻看得见并被勾上」的那些：切了目录过滤后，藏起来的勾选不能跟着一起删。
     const targets = selectedRows.map((row) => row.path);
@@ -421,7 +444,7 @@ export function LargeFilesView() {
                   return (
                     <div
                       key={node.path}
-                      className={`row-hover flex items-center gap-2 rounded-md py-1 pr-1.5 ${
+                      className={`group row-hover flex items-center gap-2 rounded-md py-1 pr-1.5 ${
                         focused ? "bg-surface-raised" : ""
                       }`}
                       style={{ paddingLeft: 4 + depth * 14 }}
@@ -472,8 +495,43 @@ export function LargeFilesView() {
                           opacity: focused ? 1 : 0.45,
                         }}
                       />
-                      <span className="ml-auto shrink-0 font-mono text-caption text-tertiary">
-                        {formatBytes(node.bytes)} · {node.files}
+                      <span className="ml-auto flex shrink-0 items-center gap-2">
+                        {node.hit_count > 0 && (
+                          <button
+                            type="button"
+                            className="badge text-warning"
+                            title={t("tools.lfTreeHitHint")}
+                            onClick={() => selectHitsUnder(node.path)}
+                          >
+                            {t("tools.lfTreeHit", {
+                              count: node.hit_count,
+                              bytes: formatBytes(node.hit_bytes),
+                            })}
+                          </button>
+                        )}
+                        <span className="font-mono text-caption text-tertiary">
+                          {formatBytes(node.bytes)} · {node.files}
+                        </span>
+                        <span className="flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover:opacity-100">
+                          <button
+                            type="button"
+                            className="btn-ghost flex h-5 w-5 items-center justify-center rounded-sm"
+                            title={t("tools.lfTreeOpen")}
+                            aria-label={t("tools.lfTreeOpen")}
+                            onClick={() => void openFolder(node.path)}
+                          >
+                            <FolderOpen className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost flex h-5 w-5 items-center justify-center rounded-sm"
+                            title={t("tools.lfCopy")}
+                            aria-label={t("tools.lfCopy")}
+                            onClick={() => void copyPath(node.path)}
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        </span>
                       </span>
                     </div>
                   );
