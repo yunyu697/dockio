@@ -29,6 +29,15 @@ const STARTUP_DELAY_SECS: u64 = 5;
 const PLAN_SLICE_SECS: u64 = 20;
 /// Event emitted to the frontend when a rule crosses its threshold.
 pub const RULE_FIRED_EVENT: &str = "dockio://rule-fired";
+/// 同一条规则两次触发之间的最小间隔。
+///
+/// 原本只有「Idle → Triggered 的边沿」这一道闸：指标掉回阈值以下才重新武装。
+/// 对目录规则来说这条边沿永远不会回来——`D:\Apps` 清掉一批够老的文件之后
+/// 依然在上限之上，于是它「响一次，之后就永不响」，规则变成一次性开关。
+/// 反过来若改成每轮都判，则每 5 分钟备一批/发一条通知。两条都错，所以要一个
+/// 平静期：同一条规则至少隔 24 小时才重新武装，用户撤销过的批次也在这一档里
+/// 沉一沉，不会三分钟后又弹回来。
+const REARM_SECS: i64 = 24 * 3600;
 
 /// Size-based metrics the rules watch. `-1` means that metric failed to collect.
 #[derive(Debug, Default, Clone, Copy)]
@@ -215,6 +224,51 @@ fn short_dir(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+/// 一条规则上次真的触发过的时间。存在内存里就够：它只用来压住「同一件事
+/// 一天之内反复来」，进程重启后最多多发一次，不值得为它落盘。
+#[derive(Debug, Clone, Copy)]
+struct FireState {
+    at_ms: i64,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 平静期（秒）。`DOCKIO_REARM_SECS` 可以在真机上把它调小，便于观察「到点
+/// 重新武装」这一跳；填 0 = 每一轮都可以再触发（诊断用，别常开）。
+fn rearm_secs() -> i64 {
+    std::env::var("DOCKIO_REARM_SECS")
+        .ok()
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v >= 0)
+        .unwrap_or(REARM_SECS)
+}
+
+/// 这一刻能不能触发：没触发过 → 可以；触发过 → 必须过了平静期。
+///
+/// 单拎出来是为了能只测这一跳，不必起 app、不必造目录。
+fn may_fire(now: i64, last: Option<&FireState>, rearm_ms: i64) -> bool {
+    match last {
+        None => true,
+        Some(state) => now.saturating_sub(state.at_ms) >= rearm_ms,
+    }
+}
+
+/// 这个目录是不是已经有一批在等确认了（规则自己的批次或某条计划的批次）。
+///
+/// 目录规则和清理计划可以盯同一个目录：计划到点备了批，规则巡检又备一批，
+/// 用户会在待确认条里看到两遍同一件事，删的却是同一批文件。
+fn folder_waiting(app: &AppHandle, path: &str) -> bool {
+    let key = crate::core::config::folder_key(path);
+    crate::modules::cleanup_plan::pending_list(app)
+        .iter()
+        .any(|b| b.targets.iter().any(|t| crate::core::config::folder_key(&t.path) == key))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +325,29 @@ mod tests {
             folder_metric(&folder_rule(Some("C:\\definitely-not-here-dockio"), 1)),
             -1
         );
+    }
+
+    #[test]
+    fn a_rule_fires_again_only_after_the_quiet_period() {
+        let day = REARM_SECS * 1000;
+        let fired_at = FireState { at_ms: 1_000_000 };
+        // 从没触发过：第一次越线立刻响。
+        assert!(may_fire(fired_at.at_ms, None, day));
+        // 刚响过：平静期里不再响。
+        assert!(!may_fire(fired_at.at_ms + 300_000, Some(&fired_at), day));
+        assert!(!may_fire(fired_at.at_ms + day - 1, Some(&fired_at), day));
+        // 满 24 小时：重新武装，指标还高着也要再说一次。
+        assert!(may_fire(fired_at.at_ms + day, Some(&fired_at), day));
+        // 诊断用 0 秒平静期：每轮都允许。
+        assert!(may_fire(fired_at.at_ms, Some(&fired_at), 0));
+    }
+
+    #[test]
+    fn folder_keys_treat_windows_spellings_as_one_directory() {
+        let key = crate::core::config::folder_key;
+        assert_eq!(key("D:\\Apps"), key("d:\\apps\\"));
+        assert_eq!(key("D:\\Apps\\"), key("  D:\\Apps  "));
+        assert_ne!(key("D:\\Apps"), key("D:\\Apps2"));
     }
 }
 
@@ -331,7 +408,7 @@ pub fn spawn_scheduler(app: AppHandle) {
                 .unwrap_or(POLL_INTERVAL_SECS);
             trace_step("thread-up", Duration::from_millis(0));
             std::thread::sleep(Duration::from_secs(STARTUP_DELAY_SECS));
-            let mut last_triggered: HashMap<String, bool> = HashMap::new();
+            let mut fired: HashMap<String, FireState> = HashMap::new();
             trace_tid("scheduler");
 
             loop {
@@ -375,14 +452,27 @@ pub fn spawn_scheduler(app: AppHandle) {
                     }
 
                     let triggered = evaluate_size_rule(rule, metric) == RuleVerdict::Triggered;
-                    let was = last_triggered.get(&rule.id).copied().unwrap_or(false);
-
-                    // Fire only on the Idle -> Triggered edge, not on every poll
-                    // while the metric stays above threshold.
-                    if triggered && !was {
-                        handle_fire(&app, rule, metric);
+                    if !triggered {
+                        // 掉回阈值以下就清掉状态：下一次越线要能立刻响，不能被
+                        // 上一次的平静期压住。
+                        fired.remove(&rule.id);
+                        continue;
                     }
-                    last_triggered.insert(rule.id.clone(), triggered);
+
+                    let rearm_ms = rearm_secs() * 1000;
+                    if !may_fire(now_ms(), fired.get(&rule.id), rearm_ms) {
+                        continue;
+                    }
+                    // 目录规则：已经在等确认的那批还没结掉，就别再备一份。
+                    if rule.target == "folder" {
+                        if let Some(path) = rule.path.as_deref() {
+                            if folder_waiting(&app, path) {
+                                continue;
+                            }
+                        }
+                    }
+                    handle_fire(&app, rule, metric);
+                    fired.insert(rule.id.clone(), FireState { at_ms: now_ms() });
                 }
 
                 trace_step("pass-total", pass.elapsed());

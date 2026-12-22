@@ -1731,6 +1731,16 @@ export interface CleanupPendingBatch {
   bytes: number;
 }
 
+/** 目录比较键：与后端的 `folder_key` 同一口径（大小写、斜杠、尾分隔符）。 */
+export function folderKey(path: string): string {
+  return path.trim().replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
+}
+
+/** 这条批次是不是规则命中备出来的（plan_id 形如 `rule:<id>`）。 */
+export function isRuleBatch(batch: CleanupPendingBatch): boolean {
+  return batch.plan_id.startsWith("rule:");
+}
+
 /** 等确认的批次，按建立时间正序。 */
 export function cleanupPlanPending(): Promise<CleanupPendingBatch[]> {
   return invoke<CleanupPendingBatch[]>("cleanup_plan_pending");

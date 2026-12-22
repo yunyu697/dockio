@@ -1054,6 +1054,26 @@ pub fn stage_folder(
 ) -> Result<PendingBatch, String> {
     target_guard(path)?;
     let days = older_days.clamp(1, 3650);
+    let wanted = path.trim().to_string();
+    // 同一来源还在等的批次直接沿用——**在走目录之前**判断。反过来的写法（先
+    // stage_targets 再看有没有在等）会让每次规则巡检都把整个目录重走一遍：
+    // 真机 `D:\Apps` 一次 2.4 秒、8.7 万文件，每 5 分钟白跑一次。
+    {
+        let file = load_file(app);
+        let current = now_ms() / 1000;
+        if let Some(existing) = file
+            .pending
+            .iter()
+            .find(|b| {
+                b.plan_id == plan_id
+                    && b.due_at > current
+                    && b.targets.iter().any(|t| t.path == wanted)
+            })
+            .cloned()
+        {
+            return Ok(existing);
+        }
+    }
     let plan = CleanupPlan {
         id: plan_id.to_string(),
         name: label.to_string(),

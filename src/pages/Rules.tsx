@@ -21,8 +21,11 @@ import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import {
   AUTO_EXEC_RULE_TARGETS,
+  cleanupPlanList,
+  folderKey,
   folderUsage,
   formatBytes,
+  type CleanupPlan,
   type FolderUsage,
   type RuleConfig,
 } from "@/bridge/tauri";
@@ -153,6 +156,37 @@ export function Rules() {
 
   const rules = settings?.rules ?? [];
 
+  // 计划页那边也在清目录。规则表单要能说一句「这个目录已经有计划在管了」，
+  // 否则用户会在两处各配一遍。
+  const [plans, setPlans] = useState<CleanupPlan[]>([]);
+  useEffect(() => {
+    let alive = true;
+    cleanupPlanList()
+      .then((list) => {
+        if (alive) setPlans(list);
+      })
+      .catch(() => {
+        // 读不到计划列表不影响规则页本身的读写，只是少一条提示。
+      });
+    return () => {
+      alive = false;
+    };
+  }, [loaded]);
+
+  /** 哪条规则已经盯着这个目录了（排除自己）。 */
+  const duplicateOf = (key: string, selfId?: string) =>
+    rules.find(
+      (r) =>
+        r.id !== selfId &&
+        r.target === "folder" &&
+        !!r.path &&
+        folderKey(r.path) === key,
+    );
+
+  /** 哪条清理计划已经把这个目录当目标了。 */
+  const planOf = (key: string) =>
+    plans.find((p) => p.targets?.some((tg) => folderKey(tg.path) === key));
+
   // Normalise rules persisted by older builds: a target without a background
   // action must not stay on "auto execute", otherwise it fires and does nothing.
   useEffect(() => {
@@ -208,6 +242,10 @@ export function Rules() {
       setError(t("rules.folderNeedsPath"));
       return;
     }
+    if (draft.target === "folder" && duplicateOf(folderKey(draft.path), ruleId)) {
+      setError(t("rules.folderDuplicate", { path: draft.path.trim() }));
+      return;
+    }
     setError(null);
     void persistRules(
       rules.map((r) =>
@@ -243,6 +281,10 @@ export function Rules() {
       setError(t("rules.folderNeedsPath"));
       return;
     }
+    if (createDraft.target === "folder" && duplicateOf(folderKey(createDraft.path))) {
+      setError(t("rules.folderDuplicate", { path: createDraft.path.trim() }));
+      return;
+    }
     setError(null);
     const rule: RuleConfig = {
       id: `rule-${Date.now()}`,
@@ -266,8 +308,12 @@ export function Rules() {
     setD: (d: RuleDraft) => void,
     onSave: () => void,
     onCancel: () => void,
+    selfId?: string,
   ) => {
     const autoAllowed = canAutoExecute(d.target);
+    const key = d.target === "folder" && d.path.trim() ? folderKey(d.path) : "";
+    const twin = key ? duplicateOf(key, selfId) : undefined;
+    const planHit = key ? planOf(key) : undefined;
     return (
     <div className="flex flex-wrap items-center gap-3">
       <label className="flex items-center gap-2 text-footnote text-secondary">
@@ -403,6 +449,16 @@ export function Rules() {
           <p className="w-full text-caption text-tertiary">
             {d.action === "auto_execute" ? t("rules.folderAutoNote") : t("rules.folderNotifyNote")}
           </p>
+          {twin && (
+            <p className="w-full text-caption text-danger">
+              {t("rules.folderDuplicate", { path: d.path.trim() })}
+            </p>
+          )}
+          {planHit && (
+            <p className="w-full text-caption text-warning">
+              {t("rules.folderInPlan", { name: planHit.name })}
+            </p>
+          )}
         </div>
       )}
       {!autoAllowed && (
@@ -487,7 +543,7 @@ export function Rules() {
           return (
             <div key={rule.id} className="card space-y-3">
               {isEditing ? (
-                renderForm(draft, setDraft, () => saveEdit(rule.id), () => setEditingId(null))
+                renderForm(draft, setDraft, () => saveEdit(rule.id), () => setEditingId(null), rule.id)
               ) : (
                 <div className="flex items-center gap-4">
                   <div className="tile tile-blue tile-sm">

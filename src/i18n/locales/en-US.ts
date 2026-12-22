@@ -137,6 +137,10 @@ export const enUS: Messages = {
     folderHint: "Set the folder, hit Measure to see its real size, then pick a threshold",
     folderMeasureFailed: "Can't measure that folder: {{reason}}",
     folderNeedsPath: "A folder rule needs a folder path",
+    folderDuplicate:
+      "“{{path}}” is already watched by another folder rule; one folder, one rule",
+    folderInPlan:
+      "Cleanup plan “{{name}}” already targets this folder: the plan stages a batch on schedule and the rule stages one on a hit; while a batch is waiting, the rule won't stage another.",
     folderAutoNote:
       "On a hit it stages a batch by the age line and waits for your confirmation (10 min by default); an unconfirmed batch is dropped.",
     folderNotifyNote:
@@ -460,6 +464,7 @@ export const enUS: Messages = {
       "With folder targets, a real run first stages a batch on this page and waits this long so you can undo it. 0 = delete right away. Fixed actions don't wait.",
     cpReviewBadge: "Hold {minutes} min",
     cpPendingTitle: "{count} folder cleanups waiting for you",
+    cpPendingFromRule: "From a rule",
     cpPendingFiles: "{files} files · {size}",
     cpPendingLeft: "{time} left",
     cpPendingExpired: "Window over — runs on the next check",

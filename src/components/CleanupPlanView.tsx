@@ -17,6 +17,7 @@ import {
   cleanupPlanSave,
   cleanupPlanSetEnabled,
   formatBytes,
+  isRuleBatch,
   largeFilesOpenDir,
   type CleanupActions,
   type CleanupPendingBatch,
@@ -403,6 +404,9 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             return (
               <div key={batch.id} className="rounded-lg border border-border px-3 py-2">
                 <div className="flex flex-wrap items-center gap-2">
+                  {isRuleBatch(batch) && (
+                    <span className="badge">{t("tools.cpPendingFromRule")}</span>
+                  )}
                   <span className="min-w-0 flex-1 truncate text-body text-primary">
                     {batch.plan_name}
                   </span>

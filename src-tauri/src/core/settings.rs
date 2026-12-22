@@ -106,6 +106,10 @@ fn write_settings(app: &AppHandle, settings: &AppSettings) -> Result<(), String>
 
 /// Write settings to the store and flush to disk.
 pub fn save_settings(app: &AppHandle, mut settings: AppSettings) -> Result<(), String> {
+    // 规则表在这里过一道守卫：两条目录规则盯同一个目录会被拒（同一个目录
+    // 备两批 = 用户看两遍同一件事，删的却是同一批文件）。前端也拦，但 JSON
+    // 能直接改，守卫不能只活在界面上。
+    crate::core::config::validate_rules(&settings.rules)?;
     // Any persisted settings write counts as an explicit elevation choice, so
     // the install-scope default no longer overrides it on later launches.
     settings.elevation_chosen = true;

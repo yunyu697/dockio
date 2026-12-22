@@ -104,3 +104,83 @@ pub struct RuleConfig {
     #[serde(default)]
     pub older_days: Option<u32>,
 }
+
+/// 目录规则的去重键：大小写不敏感、去掉尾部反斜杠/斜杠。
+///
+/// Windows 上 `D:\Apps`、`d:\apps\`、`D:\Apps\\` 是同一个目录；不归一化就会出现
+/// 两条规则盯着同一个目录、各自备一批，用户看到两遍同一件事。
+pub fn folder_key(path: &str) -> String {
+    // 正斜杠也要归一：用户在框里手打 `D:/Apps` 是常事，Rust 的 `Path` 认它，
+    // 但字符串比较不认。
+    path.trim()
+        .trim_end_matches(['\\', '/'])
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+/// 规则表的写入前校验。目前只管一件事：**两条目录规则不许盯同一个目录**。
+///
+/// 放在后端而不是只放前端：规则也能被 JSON 直接改，守卫不能只活在界面上。
+pub fn validate_rules(rules: &[RuleConfig]) -> Result<(), String> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for rule in rules.iter().filter(|r| r.target == "folder") {
+        let Some(path) = rule.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        let key = folder_key(path);
+        if let Some((_, other)) = seen.iter().find(|(k, _)| *k == key) {
+            return Err(format!(
+                "「{path}」已经被另一条目录规则（{other}）监控了，同一个目录只留一条"
+            ));
+        }
+        seen.push((key, rule.id.clone()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder_rule(id: &str, path: &str) -> RuleConfig {
+        RuleConfig {
+            id: id.into(),
+            enabled: true,
+            target: "folder".into(),
+            threshold_bytes: Some(1024),
+            schedule: None,
+            action: "notify_only".into(),
+            path: Some(path.into()),
+            older_days: Some(30),
+        }
+    }
+
+    #[test]
+    fn two_folder_rules_may_not_watch_the_same_directory() {
+        let ok = vec![
+            folder_rule("a", "D:\\Apps"),
+            folder_rule("b", "D:\\Games"),
+        ];
+        assert!(validate_rules(&ok).is_ok(), "两个不同目录可以并存");
+
+        // 同一个目录的不同写法也算重复：大小写、尾斜杠、前后空格。
+        for twin in ["d:\\apps", "D:\\Apps\\", "  D:\\Apps  "] {
+            let bad = vec![folder_rule("a", "D:\\Apps"), folder_rule("b", twin)];
+            let err = validate_rules(&bad).expect_err("同目录必须被拒");
+            assert!(err.contains("D:\\Apps") || err.contains(twin.trim()), "错误里要点出是哪个目录：{err}");
+        }
+
+        // 没有 path 的目录规则（还没填完）不参与去重，不该因此拦住整张表。
+        let mut draft = folder_rule("a", "D:\\Apps");
+        draft.path = Some("   ".into());
+        assert!(validate_rules(&[draft]).is_ok());
+    }
+
+    #[test]
+    fn folder_keys_are_case_and_separator_insensitive() {
+        assert_eq!(folder_key("D:\\Apps"), folder_key("d:/apps/"));
+        assert_ne!(folder_key("D:\\Apps"), folder_key("D:\\Apps-old"));
+        // 盘符根去掉尾部分隔符后只剩 `d:`，两条根路径仍然相等（不会互相放过）。
+        assert_eq!(folder_key("D:\\"), folder_key("d:"));
+    }
+}
