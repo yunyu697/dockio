@@ -47,8 +47,8 @@ export function CleanupLogView({
   onBack: () => void;
   /** 体检发现问题时的出口：跳到清理计划页去改计划。 */
   onGoPlans?: () => void;
-  /** 规则侧的出口：带着目录跳到规则页定位那条规则。 */
-  onGoRule?: (path: string) => void;
+  /** 规则侧的出口：带着规则 id 跳到规则页定位那条规则。 */
+  onGoRule?: (ruleId: string) => void;
 }) {
   const { t } = useTranslation();
   const [days, setDays] = useState<number>(30);

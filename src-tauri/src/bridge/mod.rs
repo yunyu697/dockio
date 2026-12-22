@@ -1014,9 +1014,9 @@ fn push_seed(seeds: &mut Vec<(String, Vec<String>)>, path: &str, source: &str) {
     if trimmed.is_empty() {
         return;
     }
-    let key = crate::core::config::folder_key(trimmed);
+    let key = crate::core::config::resolve_folder(trimmed);
     for seed in seeds.iter_mut() {
-        if crate::core::config::folder_key(&seed.0) == key {
+        if crate::core::config::resolve_folder(&seed.0) == key {
             if !seed.1.iter().any(|s| s == source) {
                 seed.1.push(source.to_string());
             }
@@ -1034,21 +1034,44 @@ pub fn cleanup_log_folder_checkup(
 ) -> Vec<cleanup_log::FolderCheckup> {
     let days = days.unwrap_or(90);
     let mut seeds: Vec<(String, Vec<String>)> = Vec::new();
+    // 顺手把「哪条规则、哪份计划的哪个目标指向这处目录」记下来，体检行直接带回去。
+    // 界面就不必自己拿字符串比路径——8.3 短名与长名混着写也能对上（DT-1433）。
+    let mut rule_keys: Vec<(String, String)> = Vec::new();
+    let mut plan_keys: Vec<(String, String)> = Vec::new();
     for rule in settings::load_settings(&app).rules {
         if rule.target == "folder" {
             if let Some(path) = rule.path.as_deref() {
                 // 「配了但一直没跑」最常见的原因就是这一处被停用，来源里直接带上，
                 // 免得用户点开每个计划去对状态。
                 push_seed(&mut seeds, path, if rule.enabled { "rule" } else { "rule-off" });
+                rule_keys.push((crate::core::config::resolve_folder(path), rule.id.clone()));
             }
         }
     }
     for plan in cleanup_plan::list(&app) {
         for target in &plan.targets {
             push_seed(&mut seeds, &target.path, if plan.enabled { "plan" } else { "plan-off" });
+            plan_keys.push((
+                crate::core::config::resolve_folder(&target.path),
+                target.path.trim().to_string(),
+            ));
         }
     }
-    cleanup_log::folder_checkup(&app, &seeds, days)
+    let mut rows = cleanup_log::folder_checkup(&app, &seeds, days);
+    for row in rows.iter_mut() {
+        let key = crate::core::config::resolve_folder(&row.path);
+        row.rule_ids = rule_keys
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, id)| id.clone())
+            .collect();
+        row.plan_paths = plan_keys
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, path)| path.clone())
+            .collect();
+    }
+    rows
 }
 
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。

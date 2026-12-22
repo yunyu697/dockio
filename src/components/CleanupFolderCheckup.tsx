@@ -6,7 +6,6 @@ import {
   cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
   cleanupRuleSetEnabled,
-  folderKey,
   formatBytes,
   type CleanupFolderCheckup as CheckupRow,
   type FolderPreview,
@@ -40,13 +39,15 @@ const SOURCE_LABEL: Record<string, string> = {
 /** 处置档位：目录清理本来就有年龄线，能真正命中的常见值是 7 / 14 / 30 天。 */
 const TUNE_DAYS = [7, 14, 30] as const;
 
-/** 这处目录被计划盯着。 */
+/** 这处目录被计划盯着。后端按目录键算好 `plan_paths`，短名/长名混写也不会看漏。 */
 function inPlans(row: CheckupRow): boolean {
+  if (row.plan_paths) return row.plan_paths.length > 0;
   return row.sources.some((source) => source === "plan" || source === "plan-off");
 }
 
 /** 这处目录被规则盯着（不论规则开着还是关着）。 */
 function inRules(row: CheckupRow): boolean {
+  if (row.rule_ids) return row.rule_ids.length > 0;
   return row.sources.some((source) => source === "rule" || source === "rule-off");
 }
 
@@ -70,8 +71,8 @@ export function CleanupFolderCheckup({
   onDrill: (path: string) => void;
   /** 有问题时的出口：去清理计划页改计划。 */
   onGoPlans?: () => void;
-  /** 规则侧的出口：带着目录跳到规则页，那边定位到具体那条规则。 */
-  onGoRule?: (path: string) => void;
+  /** 规则侧的出口：带着规则 id 跳到规则页，那边定位到具体那条规则。 */
+  onGoRule?: (ruleId: string) => void;
 }) {
   const { t } = useTranslation();
   const settings = useAppStore((s) => s.settings);
@@ -102,11 +103,11 @@ export function CleanupFolderCheckup({
 
   /** 这处目录对应的目录规则；没有就返回 null（可能刚被删掉）。 */
   const ruleOf = useCallback(
-    (path: string) => {
-      const key = folderKey(path);
+    (row: CheckupRow) => {
+      const ids = row.rule_ids ?? [];
       return (
         (settings?.rules ?? []).find(
-          (rule) => rule.target === "folder" && !!rule.path && folderKey(rule.path) === key,
+          (rule) => rule.target === "folder" && ids.includes(rule.id),
         ) ?? null
       );
     },
@@ -215,7 +216,7 @@ export function CleanupFolderCheckup({
           {rows.map((row) => {
             const hasPlan = inPlans(row);
             const hasRule = inRules(row);
-            const rule = hasRule ? ruleOf(row.path) : null;
+            const rule = hasRule ? ruleOf(row) : null;
             return (
               <Fragment key={row.path}>
                 <div
@@ -318,11 +319,11 @@ export function CleanupFolderCheckup({
                         <span className="w-8 shrink-0 text-caption text-tertiary">
                           {t("tools.frSourceRule")}
                         </span>
-                        {onGoRule && (
+                        {onGoRule && rule && (
                           <button
                             className="btn btn-secondary btn-sm"
                             disabled={busy}
-                            onClick={() => onGoRule(row.path)}
+                            onClick={() => onGoRule(rule.id)}
                           >
                             {t("tools.frGoRule")}
                           </button>

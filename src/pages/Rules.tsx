@@ -202,17 +202,23 @@ export function Rules() {
    */
   const [params, setParams] = useSearchParams();
   const focusFolder = params.get("folder");
+  /** 体检/台账带过来的规则 id：比按目录比字符串更准，短名长名混写也不会找错。 */
+  const focusRule = params.get("rule");
   const [focusId, setFocusId] = useState<string | null>(null);
   /** 带过来的目录在这页找不到规则时的说明（规则可能刚被删掉）。 */
   const [focusMiss, setFocusMiss] = useState<string | null>(null);
   useEffect(() => {
-    if (!focusFolder) return;
+    if (!focusFolder && !focusRule) return;
     // 设置还没水合时 rules 是空的，等它到位再定位。
     if (!loaded) return;
-    const key = folderKey(focusFolder);
-    const hit = rules.find(
-      (r) => r.target === "folder" && !!r.path && folderKey(r.path) === key,
-    );
+    const hit = focusRule
+      ? rules.find((r) => r.id === focusRule)
+      : (() => {
+          const key = folderKey(focusFolder as string);
+          return rules.find(
+            (r) => r.target === "folder" && !!r.path && folderKey(r.path) === key,
+          );
+        })();
     if (hit) {
       setFocusId(hit.id);
       // 卡片要等这一帧渲染完才有节点。
@@ -222,14 +228,15 @@ export function Rules() {
           ?.scrollIntoView({ block: "center", behavior: "smooth" });
       });
     } else {
-      setFocusMiss(focusFolder);
+      setFocusMiss(focusFolder ?? `#${focusRule}`);
     }
     const next = new URLSearchParams(params);
+    next.delete("rule");
     next.delete("folder");
     setParams(next, { replace: true });
     const timer = window.setTimeout(() => setFocusId(null), 4000);
     return () => window.clearTimeout(timer);
-  }, [focusFolder, loaded, rules, params, setParams]);
+  }, [focusFolder, focusRule, loaded, rules, params, setParams]);
 
   /** 哪条规则已经盯着这个目录了（排除自己）。 */
   const duplicateOf = (key: string, selfId?: string) =>

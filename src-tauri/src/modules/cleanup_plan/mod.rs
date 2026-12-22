@@ -879,20 +879,21 @@ pub fn tune(
 // 这份计划既没有动作也没有目标，那它只剩空跑，顺手停用。
 
 /// 把一个目录在所有计划里的年龄线改成 `older_days`；`None` 表示摘掉这处目标。
-/// 返回改动条数。目录按 `folder_key` 归一，`D:\Apps` 与 `d:/apps/` 算同一处。
+/// 返回改动条数。目录按 `resolve_folder` 归一（长名 + 大小写 + 斜杠），
+/// `D:\Apps` 与 `d:/apps/` 算同一处，8.3 短名与长名也算同一处。
 pub fn tune_folder_targets(
     plans: &mut [CleanupPlan],
     path: &str,
     older_days: Option<u32>,
 ) -> usize {
-    let want = crate::core::config::folder_key(path);
+    let want = crate::core::config::resolve_folder(path);
     let mut touched = 0usize;
     for plan in plans.iter_mut() {
         match older_days {
             Some(days) => {
                 let days = days.max(1);
                 for target in plan.targets.iter_mut() {
-                    if crate::core::config::folder_key(&target.path) == want
+                    if crate::core::config::resolve_folder(&target.path) == want
                         && target.older_days != days
                     {
                         target.older_days = days;
@@ -903,7 +904,7 @@ pub fn tune_folder_targets(
             None => {
                 let before = plan.targets.len();
                 plan.targets
-                    .retain(|t| crate::core::config::folder_key(&t.path) != want);
+                    .retain(|t| crate::core::config::resolve_folder(&t.path) != want);
                 touched += before - plan.targets.len();
                 if plan.targets.is_empty() && !plan.actions.any() {
                     plan.enabled = false;
@@ -1414,7 +1415,7 @@ fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutco
 ///
 /// 只写 `folder` 会让台账里所有目录糊成一行——用户没法回答「这个目录清过几次」，
 /// 也没法在台账里按目录筛。路径原样保留（不归一化），台账要能读；
-/// 比较时用 `config::folder_key`。
+/// 比较时用 `config::resolve_folder`（会展开 8.3 短名）。
 pub fn folder_log_key(path: &str) -> String {
     format!("folder:{}", path.trim())
 }

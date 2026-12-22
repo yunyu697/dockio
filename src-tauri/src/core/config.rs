@@ -118,6 +118,37 @@ pub fn folder_key(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// 去掉 `canonicalize` 在 Windows 上加的 `\\?\` 前缀（UNC 要还原成 `\\server\share`）。
+fn strip_verbatim(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+/// 目录键：先展开成系统长名，再走 `folder_key`。
+///
+/// `folder_key` 只认字符串层面的差异（大小写、斜杠、尾斜杠）。Windows 的 8.3 短名
+/// （`C:\Users\TYLERZ~1\...`）与长名指的是同一个目录，字符串归一永远看不出来：从资源
+/// 管理器地址栏或环境变量里复制出来的路径经常是短名形态，于是同一个目录会被当成两处
+/// ——重复配置守卫放行、体检出两行、成效各算一份（见 DT-1433）。
+///
+/// 路径不存在或读不到时回落字符串归一：一个暂时离线的盘不该让配置失配，也不该让
+/// 守卫因为读不到就放行两条同样的配置（回落之后仍然按字符串判重）。
+pub fn resolve_folder(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match std::fs::canonicalize(trimmed) {
+        Ok(resolved) => folder_key(&strip_verbatim(&resolved.to_string_lossy())),
+        Err(_) => folder_key(trimmed),
+    }
+}
+
 /// 规则表的写入前校验。目前只管一件事：**两条目录规则不许盯同一个目录**。
 ///
 /// 放在后端而不是只放前端：规则也能被 JSON 直接改，守卫不能只活在界面上。
@@ -127,7 +158,7 @@ pub fn validate_rules(rules: &[RuleConfig]) -> Result<(), String> {
         let Some(path) = rule.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
             continue;
         };
-        let key = folder_key(path);
+        let key = resolve_folder(path);
         if let Some((_, other)) = seen.iter().find(|(k, _)| *k == key) {
             return Err(format!(
                 "「{path}」已经被另一条目录规则（{other}）监控了，同一个目录只留一条"
@@ -153,6 +184,83 @@ mod tests {
             path: Some(path.into()),
             older_days: Some(30),
         }
+    }
+
+    #[test]
+    fn short_and_long_paths_resolve_to_one_key() {
+        let dir = std::env::temp_dir().join("dockio-resolve-key");
+        std::fs::create_dir_all(&dir).expect("建目录");
+        // 注意：`temp_dir()` 在开了 8.3 的机器上返回的就是短名形态
+        // （本机是 `C:\Users\TYLERZ~1\...`），所以基准要取 canonicalize 的结果。
+        let raw = dir.to_string_lossy().to_string();
+        let canonical = std::fs::canonicalize(&dir)
+            .expect("canonicalize")
+            .to_string_lossy()
+            .to_string();
+        let canonical = strip_verbatim(&canonical);
+
+        assert_eq!(
+            resolve_folder(&raw),
+            folder_key(&canonical),
+            "短名要展开成长名（raw={raw}）"
+        );
+        assert_eq!(
+            resolve_folder(&format!("{raw}\\")),
+            folder_key(&canonical),
+            "尾斜杠不影响"
+        );
+        assert_eq!(
+            resolve_folder(&canonical),
+            folder_key(&canonical),
+            "长名自洽"
+        );
+
+        // 不存在的路径回落字符串归一：不 panic、不返回空、仍能被守卫比较。
+        let missing = dir.join("nope-not-there");
+        let missing = missing.to_string_lossy().to_string();
+        assert_eq!(resolve_folder(&missing), folder_key(&missing));
+        assert_eq!(resolve_folder("   "), "", "空路径只回空串");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 真机取 8.3 短名，验证短名与长名归到同一个键（DT-1433 的实证）。
+    /// `cargo test --offline probe_real_short_name -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn probe_real_short_name() {
+        let dir = std::env::temp_dir().join("dockio-shortname-probe");
+        std::fs::create_dir_all(&dir).expect("建目录");
+        let long = dir.to_string_lossy().to_string();
+        // cmd 的 `for %I ... %~sI` 在这台机的输出会多一层前缀，改用 Shell 的短名 API：
+        // `Scripting.FileSystemObject.GetFolder(...).ShortPath` 返回纯 8.3 名。
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "(New-Object -ComObject Scripting.FileSystemObject).GetFolder('{long}').ShortPath"
+                ),
+            ])
+            .output()
+            .expect("调用 powershell 取短名");
+        let short = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        println!("长名：{long}");
+        println!("短名：{short}");
+        println!("长名键（新）：{}", resolve_folder(&long));
+        println!("短名键（新）：{}", resolve_folder(&short));
+        println!(
+            "长名键（旧）：{} / 短名键（旧）：{}",
+            folder_key(&long),
+            folder_key(&short)
+        );
+        assert!(!short.is_empty(), "没拿到短名");
+        assert_eq!(
+            resolve_folder(&long),
+            resolve_folder(&short),
+            "短名与长名必须是同一个键"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

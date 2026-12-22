@@ -263,10 +263,14 @@ fn may_fire(now: i64, last: Option<&FireState>, rearm_ms: i64) -> bool {
 /// 目录规则和清理计划可以盯同一个目录：计划到点备了批，规则巡检又备一批，
 /// 用户会在待确认条里看到两遍同一件事，删的却是同一批文件。
 fn folder_waiting(app: &AppHandle, path: &str) -> bool {
-    let key = crate::core::config::folder_key(path);
+    let key = crate::core::config::resolve_folder(path);
     crate::modules::cleanup_plan::pending_list(app)
         .iter()
-        .any(|b| b.targets.iter().any(|t| crate::core::config::folder_key(&t.path) == key))
+        .any(|b| {
+            b.targets
+                .iter()
+                .any(|t| crate::core::config::resolve_folder(&t.path) == key)
+        })
 }
 
 #[cfg(test)]

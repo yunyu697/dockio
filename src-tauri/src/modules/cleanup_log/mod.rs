@@ -226,7 +226,7 @@ pub fn folder_history_at(
     days: u32,
     now: i64,
 ) -> FolderHistory {
-    let want = crate::core::config::folder_key(path);
+    let want = crate::core::config::resolve_folder(path);
     let cutoff = now - (days as i64) * 86_400;
     let mut out = FolderHistory {
         path: path.trim().to_string(),
@@ -237,7 +237,7 @@ pub fn folder_history_at(
         let Some(target) = entry.key.strip_prefix("folder:") else {
             continue;
         };
-        if crate::core::config::folder_key(target) != want {
+        if crate::core::config::resolve_folder(target) != want {
             continue;
         }
         if entry.skipped || entry.dry_run || !entry.ok {
@@ -280,8 +280,11 @@ pub fn folder_rollup_at(entries: &[LogEntry], days: u32, now: i64) -> Vec<Folder
         if entry.at < cutoff || entry.at > now {
             continue;
         }
-        let key = crate::core::config::folder_key(target);
-        if !paths.iter().any(|p| crate::core::config::folder_key(p) == key) {
+        let key = crate::core::config::resolve_folder(target);
+        if !paths
+            .iter()
+            .any(|p| crate::core::config::resolve_folder(p) == key)
+        {
             paths.push(target.to_string());
         }
     }
@@ -326,6 +329,13 @@ pub struct FolderCheckup {
     pub last_at: i64,
     /// `ok` / `thin` / `silent` / `unused`。
     pub verdict: String,
+    /// 命中这处目录的规则 id。由 bridge 按目录键回填——界面不用自己比字符串，
+    /// 8.3 短名与长名混着写也能对上（DT-1433）。
+    #[serde(default)]
+    pub rule_ids: Vec<String>,
+    /// 命中这处目录的计划目标路径（原样，界面要能显示）。
+    #[serde(default)]
+    pub plan_paths: Vec<String>,
 }
 
 pub fn verdict_of(runs: usize, bytes: i64, attempts: usize) -> &'static str {
@@ -359,12 +369,12 @@ pub fn folder_checkup_at(
                 sources: sources.clone(),
                 ..Default::default()
             };
-            let want = crate::core::config::folder_key(path);
+            let want = crate::core::config::resolve_folder(path);
             for entry in entries {
                 let Some(target) = entry.key.strip_prefix("folder:") else {
                     continue;
                 };
-                if crate::core::config::folder_key(target) != want {
+                if crate::core::config::resolve_folder(target) != want {
                     continue;
                 }
                 if entry.at < cutoff || entry.at > now {
@@ -1358,7 +1368,7 @@ mod tests {
             match entry.key.strip_prefix("folder:") {
                 Some(p) => {
                     if !paths.iter().any(|q| {
-                        crate::core::config::folder_key(q) == crate::core::config::folder_key(p)
+                        crate::core::config::resolve_folder(q) == crate::core::config::resolve_folder(p)
                     }) {
                         paths.push(p.to_string());
                     }
@@ -1394,9 +1404,9 @@ mod tests {
     #[ignore]
     fn probe_real_folder_checkup() {
         fn push(seeds: &mut Vec<(String, Vec<String>)>, path: &str, source: &str) {
-            let key = crate::core::config::folder_key(path);
+            let key = crate::core::config::resolve_folder(path);
             for seed in seeds.iter_mut() {
-                if crate::core::config::folder_key(&seed.0) == key {
+                if crate::core::config::resolve_folder(&seed.0) == key {
                     if !seed.1.iter().any(|s| s == source) {
                         seed.1.push(source.to_string());
                     }

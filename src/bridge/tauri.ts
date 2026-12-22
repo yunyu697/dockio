@@ -1901,6 +1901,10 @@ export interface CleanupFolderCheckup {
   dry: number;
   last_at: number;
   verdict: FolderVerdict;
+  /** 命中这处目录的规则 id（后端按目录键算好，界面不用自己比字符串）。 */
+  rule_ids?: string[];
+  /** 命中这处目录的计划目标路径（原样）。 */
+  plan_paths?: string[];
 }
 
 /** 目录体检：规则与计划里配过的目录各一行，有问题的排在前面。 */
