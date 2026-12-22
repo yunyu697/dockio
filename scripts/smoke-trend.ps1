@@ -65,11 +65,34 @@ $json = $fixture | ConvertTo-Json -Depth 6
 [IO.File]::WriteAllText($ledger, $json, [Text.UTF8Encoding]::new($false))
 Write-Output "投喂：$($entries.Count) 条（六周计划 + 试运行 + 失败 + 两条手动）"
 
+# 计划也投一条，好让「按台账调整」的探针有对象。dry_run 固定 true：
+# 万一期间有人启动应用，这条计划也只会测算、不会删东西。
+$planFile = Join-Path $dataDir "cleanup-plans.json"
+$planBackup = Join-Path $env:TEMP "dockio-cleanup-plans.before-trend-smoke.json"
+$hadPlan = Test-Path $planFile
+if ($hadPlan) { Copy-Item -LiteralPath $planFile -Destination $planBackup -Force }
+$planFixture = [ordered]@{
+    plans = [ordered]@{
+        plans = @(
+            [ordered]@{
+                id = "p1"; name = "夜间清理"; days = @(); time = "03:30"
+                actions = [ordered]@{ temp_files = $true; recycle_bin = $true; thumbnail_cache = $true; wsl_compact = $false }
+                enabled = $true; last_run = $null; last_key = 0; min_bytes = 0; notify = $false; dry_run = $true
+            }
+        )
+        history = @()
+    }
+}
+[IO.File]::WriteAllText($planFile, ($planFixture | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+
 Push-Location (Join-Path $repo "src-tauri")
-$env:CARGO_TARGET_DIR = "D:\cargo-target\dockio"
+$env:CARGO_TARGET_DIR = if ($env:DOCKIO_TARGET_DIR) { $env:DOCKIO_TARGET_DIR } else { "E:\cargo-target\dockio" }
 try {
     & cargo test --offline probe_real_trend -- --ignored --nocapture 2>&1 |
         Where-Object { $_ -match '^(周|动作|门槛|条目)' }
+    Write-Output "--- 按台账调整 ---"
+    & cargo test --offline probe_real_advice -- --ignored --nocapture 2>&1 |
+        Where-Object { $_ -match '^(计划|  )' }
 } finally {
     Pop-Location
 }
@@ -82,4 +105,12 @@ if ($had) {
 } else {
     if (Test-Path $ledger) { [IO.File]::Delete($ledger) }
     Write-Output "原本没有台账，已清掉投喂的现场"
+}
+if ($hadPlan) {
+    Copy-Item -LiteralPath $planBackup -Destination $planFile -Force
+    [IO.File]::Delete($planBackup)
+    Write-Output "已还原原计划文件"
+} else {
+    if (Test-Path $planFile) { [IO.File]::Delete($planFile) }
+    Write-Output "原本没有计划文件，已清掉投喂的现场"
 }

@@ -39,7 +39,7 @@ $plan = [ordered]@{
 [IO.File]::WriteAllText($planPath, ($plan | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
 if (Test-Path $logPath) { [IO.File]::Delete($logPath) }
 
-$exe = "D:\cargo-target\dockio\release\dockio.exe"
+$exe = if ($env:DOCKIO_TARGET_DIR) { Join-Path $env:DOCKIO_TARGET_DIR "release\dockio.exe" } else { "E:\cargo-target\dockio\release\dockio.exe" }
 $p = Start-Process -FilePath $exe -ArgumentList "--autostart" -PassThru -WindowStyle Hidden
 Start-Sleep -Seconds 45
 Get-Process -Id $p.Id -ErrorAction SilentlyContinue | Stop-Process -Force

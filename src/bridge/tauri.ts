@@ -1702,3 +1702,53 @@ export interface CleanupTrend {
 export function cleanupLogTrend(weeks = 8): Promise<CleanupTrend> {
   return invoke<CleanupTrend>("cleanup_log_trend", { weeks });
 }
+
+/** 计划里某个动作在台账里的表现。 */
+export interface CleanupAdvisedAction {
+  key: string;
+  runs: number;
+  hits: number;
+  bytes: number;
+  idle_streak: number;
+  /** 跑过 3 次以上、一次没删到：建议从计划里去掉。 */
+  drop: boolean;
+}
+
+/** 一个候选门槛：设成它，窗口内会挡掉几轮。 */
+export interface CleanupThresholdOption {
+  min_bytes: number;
+  blocks: number;
+  rounds: number;
+}
+
+/** 一条计划的调整建议，全部来自台账实测。 */
+export interface CleanupPlanAdvice {
+  plan_id: string;
+  plan_name: string;
+  enabled: boolean;
+  dry_run: boolean;
+  min_bytes: number;
+  rounds: number;
+  median_bytes: number;
+  options: CleanupThresholdOption[];
+  actions: CleanupAdvisedAction[];
+  /** 跑过 3 轮以上、轮轮 0 回收。 */
+  silent: boolean;
+}
+
+export function cleanupPlanAdvice(weeks = 8): Promise<CleanupPlanAdvice[]> {
+  return invoke<CleanupPlanAdvice[]>("cleanup_plan_advice", { weeks });
+}
+
+/** 按建议写回计划：去掉若干动作、设一个新门槛。 */
+export function cleanupPlanTune(
+  id: string,
+  dropActions: string[],
+  minBytes?: number,
+): Promise<CleanupPlan> {
+  return invoke<CleanupPlan>("cleanup_plan_tune", {
+    id,
+    dropActions,
+    minBytes: minBytes ?? null,
+  });
+}

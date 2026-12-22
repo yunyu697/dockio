@@ -14,6 +14,8 @@ use tauri::AppHandle;
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
+use crate::modules::cleanup_log::{self, LogEntry};
+
 const STORE_PATH: &str = "cleanup-plans.json";
 const STORE_KEY: &str = "plans";
 const HISTORY_CAP: usize = 120;
@@ -530,6 +532,235 @@ pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<CleanupPl
         .find(|p| p.id == id)
         .ok_or_else(|| format!("没有这个计划：{id}"))?;
     plan.enabled = enabled;
+    let updated = plan.clone();
+    save_file(app, &file)?;
+    Ok(updated)
+}
+
+// ------------------------------------------------------------------ 按台账调整
+//
+// 趋势页只能指出「这个动作一直在空跑」，用户还得自己跑到计划页去关它。这一段把
+// 结论变成一次点击：空转动作一键去掉，门槛按实测分位数一键设。
+//
+// 规矩：这里只出「建议」，写回必须由用户在界面上点。数值全部来自台账实测，
+// 不拍脑袋给默认值。
+
+/// 计划里某个动作在台账里的表现。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct AdvisedAction {
+    pub key: String,
+    /// 真实执行次数（试运行与门槛跳过都不算）。
+    pub runs: usize,
+    /// 真的删到东西的次数。
+    pub hits: usize,
+    pub bytes: i64,
+    pub idle_streak: usize,
+    /// 执行过 3 次以上、命中不到一半：多数轮次没有东西可清，留着只是占位。
+    /// 与趋势页「命中率 < 50%」的口径一致，两处不许各说各话。
+    pub drop: bool,
+}
+
+/// 一个候选门槛：设成它，窗口内会挡掉几轮。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct ThresholdOption {
+    pub min_bytes: i64,
+    pub blocks: usize,
+    pub rounds: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct PlanAdvice {
+    pub plan_id: String,
+    pub plan_name: String,
+    pub enabled: bool,
+    pub dry_run: bool,
+    /// 当前门槛。
+    pub min_bytes: i64,
+    pub rounds: usize,
+    pub median_bytes: i64,
+    pub options: Vec<ThresholdOption>,
+    pub actions: Vec<AdvisedAction>,
+    /// 跑过 3 轮以上、轮轮 0 回收。
+    pub silent: bool,
+}
+
+/// 门槛只按 256 MB 的档走：给用户一个 1.37 GB 这种数没有意义。
+const THRESHOLD_STEP: i64 = 256 * 1024 * 1024;
+
+/// 最近秩分位数（输入需已升序）。
+fn quantile(sorted: &[i64], pct: u32) -> i64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let rank = (pct as usize * sorted.len()).div_ceil(100).saturating_sub(1);
+    sorted[rank.min(sorted.len() - 1)]
+}
+
+/// 门槛候选：把实测轮次的下四分位 / 中位 / 上四分位各往下取到 256 MB 档。
+/// 往下取而不是四舍五入——门槛比实测量松一点才挡得住「本来就不值得跑」的轮次。
+fn threshold_options(rounds: &[i64]) -> Vec<ThresholdOption> {
+    if rounds.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = rounds.to_vec();
+    sorted.sort_unstable();
+    let mut picks: Vec<i64> = Vec::new();
+    for pct in [25u32, 50, 75] {
+        let value = (quantile(&sorted, pct) / THRESHOLD_STEP) * THRESHOLD_STEP;
+        if value > 0 && !picks.contains(&value) {
+            picks.push(value);
+        }
+    }
+    picks.sort_unstable();
+    picks
+        .into_iter()
+        .map(|min_bytes| ThresholdOption {
+            min_bytes,
+            blocks: rounds.iter().filter(|bytes| **bytes < min_bytes).count(),
+            rounds: rounds.len(),
+        })
+        .collect()
+}
+
+fn advised_actions(entries: &[LogEntry]) -> Vec<AdvisedAction> {
+    use std::collections::BTreeMap;
+
+    let mut groups: BTreeMap<&str, Vec<&LogEntry>> = BTreeMap::new();
+    for entry in entries {
+        groups.entry(entry.key.as_str()).or_default().push(entry);
+    }
+    groups
+        .into_iter()
+        .map(|(key, mut rows)| {
+            rows.sort_by(|a, b| b.at.cmp(&a.at));
+            let mut action = AdvisedAction {
+                key: key.to_string(),
+                ..Default::default()
+            };
+            for row in &rows {
+                if row.skipped || row.dry_run || !row.ok {
+                    continue;
+                }
+                action.runs += 1;
+                action.bytes += row.bytes;
+                if row.bytes > 0 {
+                    action.hits += 1;
+                }
+            }
+            for row in &rows {
+                if row.dry_run {
+                    continue;
+                }
+                if row.ok && !row.skipped && row.bytes > 0 {
+                    break;
+                }
+                action.idle_streak += 1;
+            }
+            // 执行过 3 次以上、一半以上轮次什么都没删到：与趋势页的口径一致。
+            action.drop = action.runs >= 3 && action.hits * 2 < action.runs;
+            action
+        })
+        .collect()
+}
+
+/// 单条计划的建议。`entries` 是台账里属于它的流水（可以混着别的计划，这里自己筛）。
+pub fn advice_for(plan: &CleanupPlan, entries: &[LogEntry]) -> PlanAdvice {
+    use std::collections::BTreeMap;
+
+    let plan_entries: Vec<LogEntry> = entries
+        .iter()
+        .filter(|e| e.source == "plan" && e.plan_id == plan.id)
+        .cloned()
+        .collect();
+
+    // 一轮 = 同一 at 的一次执行，各动作的回收先加起来。
+    let mut rounds: BTreeMap<i64, i64> = BTreeMap::new();
+    for entry in &plan_entries {
+        if entry.dry_run || entry.skipped || !entry.ok {
+            continue;
+        }
+        *rounds.entry(entry.at).or_insert(0) += entry.bytes;
+    }
+    let round_bytes: Vec<i64> = rounds.into_values().collect();
+    let mut sorted = round_bytes.clone();
+    sorted.sort_unstable();
+
+    let mut advice = PlanAdvice {
+        plan_id: plan.id.clone(),
+        plan_name: plan.name.clone(),
+        enabled: plan.enabled,
+        dry_run: plan.dry_run,
+        min_bytes: plan.min_bytes,
+        rounds: round_bytes.len(),
+        median_bytes: quantile(&sorted, 50),
+        options: threshold_options(&round_bytes),
+        actions: advised_actions(&plan_entries),
+        silent: false,
+    };
+    advice.silent = advice.rounds >= 3 && sorted.last().copied().unwrap_or(0) == 0;
+    advice
+}
+
+/// 台账页读的调整建议：每条计划一份，窗口与趋势页一致。
+pub fn advice(app: &AppHandle, weeks: u32) -> Vec<PlanAdvice> {
+    let weeks = weeks.clamp(4, 52);
+    let entries = cleanup_log::list(app, (weeks * 7 + 7).min(365), Some("plan"), None);
+    list(app)
+        .into_iter()
+        .map(|plan| advice_for(&plan, &entries))
+        .collect()
+}
+
+/// 按建议改一条计划。先校验再动手：参数不合法时一个字段都不许改。
+fn apply_tune(
+    plan: &mut CleanupPlan,
+    drop_actions: &[String],
+    min_bytes: Option<i64>,
+) -> Result<(), String> {
+    const KNOWN: [&str; 4] = ["temp_files", "recycle_bin", "thumbnail_cache", "wsl_compact"];
+    for key in drop_actions {
+        if !KNOWN.contains(&key.as_str()) {
+            return Err(format!("不认识的动作：{key}"));
+        }
+    }
+    if let Some(value) = min_bytes {
+        if value < 0 {
+            return Err("门槛不能是负数".into());
+        }
+    }
+    for key in drop_actions {
+        match key.as_str() {
+            "temp_files" => plan.actions.temp_files = false,
+            "recycle_bin" => plan.actions.recycle_bin = false,
+            "thumbnail_cache" => plan.actions.thumbnail_cache = false,
+            _ => plan.actions.wsl_compact = false,
+        }
+    }
+    if let Some(value) = min_bytes {
+        plan.min_bytes = value;
+    }
+    if !plan.actions.any() {
+        plan.enabled = false;
+    }
+    Ok(())
+}
+
+/// 按建议写回计划：去掉若干动作、设一个新门槛。
+///
+/// 动作被去空时顺手把计划停用——留一条什么都不做的计划，只会在下次触发时白跑一趟。
+pub fn tune(
+    app: &AppHandle,
+    id: &str,
+    drop_actions: &[String],
+    min_bytes: Option<i64>,
+) -> Result<CleanupPlan, String> {
+    let mut file = load_file(app);
+    let plan = file
+        .plans
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("没有这个计划：{id}"))?;
+    apply_tune(plan, drop_actions, min_bytes)?;
     let updated = plan.clone();
     save_file(app, &file)?;
     Ok(updated)
@@ -1345,5 +1576,194 @@ mod tests {
         // 同一份历史，窗口越小条数不会变多。
         let s30 = aggregate(&file.history, 30, now);
         assert!(s30.runs + s30.dry_runs + s30.gated >= s.runs + s.dry_runs + s.gated);
+    }
+
+    // ------------------------------------------------ 按台账调整
+
+    fn log_row(at: i64, key: &str, bytes: i64) -> LogEntry {
+        LogEntry {
+            at,
+            source: "plan".into(),
+            plan_id: "p1".into(),
+            key: key.into(),
+            bytes,
+            ok: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn quantile_uses_nearest_rank() {
+        let sorted = [10, 20, 30, 40];
+        assert_eq!(quantile(&sorted, 25), 10);
+        assert_eq!(quantile(&sorted, 50), 20);
+        assert_eq!(quantile(&sorted, 75), 30);
+        assert_eq!(quantile(&[], 50), 0, "空样本不编一个数出来");
+    }
+
+    #[test]
+    fn threshold_options_round_down_and_dedupe() {
+        let mib = 1024 * 1024;
+        let rounds = [300 * mib, 700 * mib, 2048 * mib, 8192 * mib];
+        let options = threshold_options(&rounds);
+        assert_eq!(options.len(), 3, "{options:?}");
+        assert_eq!(options[0].min_bytes, 256 * mib, "300MB 往下取到 256MB 档");
+        assert_eq!(options[0].blocks, 0);
+        assert_eq!(options[2].min_bytes, 2048 * mib);
+        assert_eq!(options[2].blocks, 2);
+        assert!(options.iter().all(|o| o.rounds == 4));
+    }
+
+    #[test]
+    fn an_action_that_never_freed_anything_is_suggested_for_drop() {
+        let entries = vec![
+            log_row(100, "temp_files", 0),
+            log_row(200, "temp_files", 0),
+            log_row(300, "temp_files", 0),
+            log_row(100, "recycle_bin", 500),
+            LogEntry { skipped: true, ..log_row(400, "thumbnail_cache", 0) },
+        ];
+        let actions = advised_actions(&entries);
+        let temp = actions.iter().find(|a| a.key == "temp_files").unwrap();
+        assert!(temp.drop, "三次执行一次没删到，就该建议去掉");
+        assert_eq!(temp.idle_streak, 3);
+        assert!(!actions.iter().find(|a| a.key == "recycle_bin").unwrap().drop);
+        assert_eq!(
+            actions.iter().find(|a| a.key == "thumbnail_cache").unwrap().runs,
+            0,
+            "门槛跳过不算执行"
+        );
+    }
+
+    #[test]
+    fn drop_needs_three_real_runs() {
+        let entries = vec![log_row(100, "temp_files", 0), log_row(200, "temp_files", 0)];
+        assert!(!advised_actions(&entries)[0].drop, "只跑过两次不下结论");
+    }
+
+    #[test]
+    fn drop_follows_the_same_half_line_as_the_trend_card() {
+        // 1/3 与 2/6 都是「多数轮次没东西可清」；2/3 不算。
+        let weak = vec![
+            log_row(100, "thumbnail_cache", 0),
+            log_row(200, "thumbnail_cache", 0),
+            log_row(300, "thumbnail_cache", 5),
+        ];
+        assert!(advised_actions(&weak)[0].drop);
+        let six: Vec<LogEntry> = (0..6)
+            .map(|i| log_row(100 + i, "thumbnail_cache", if i < 2 { 5 } else { 0 }))
+            .collect();
+        assert!(advised_actions(&six)[0].drop, "2/6 命中率 33%");
+        let half = vec![
+            log_row(100, "temp_files", 0),
+            log_row(200, "temp_files", 7),
+            log_row(300, "temp_files", 0),
+            log_row(400, "temp_files", 7),
+        ];
+        assert!(!advised_actions(&half)[0].drop, "正好一半不动它");
+    }
+
+    #[test]
+    fn advice_sums_a_round_across_actions_and_flags_silence() {
+        let plan = plan("03:30", vec!["mon"], true);
+        let entries = vec![
+            log_row(100, "temp_files", 0),
+            log_row(100, "recycle_bin", 0),
+            log_row(200, "temp_files", 0),
+            log_row(200, "recycle_bin", 0),
+            log_row(300, "temp_files", 0),
+            log_row(300, "recycle_bin", 0),
+            LogEntry { plan_id: "p9".into(), ..log_row(400, "temp_files", 9) },
+        ];
+        let advice = advice_for(&plan, &entries);
+        assert_eq!(advice.rounds, 3, "同一 at 的动作合成一轮");
+        assert_eq!(advice.median_bytes, 0);
+        assert!(advice.silent, "三轮全 0 回收");
+        assert!(advice.options.is_empty(), "全 0 的轮次给不出门槛建议");
+        assert_eq!(advice.plan_id, "p1");
+    }
+
+    #[test]
+    fn apply_tune_drops_actions_and_disables_an_emptied_plan() {
+        let mut plan = plan("03:30", vec!["mon"], true);
+        let gib = 1024 * 1024 * 1024;
+        assert!(apply_tune(&mut plan, &["temp_files".into()], Some(gib)).is_ok());
+        assert!(!plan.actions.temp_files);
+        assert_eq!(plan.min_bytes, gib);
+        assert!(!plan.enabled, "动作被去空，计划顺手停用");
+    }
+
+    #[test]
+    fn apply_tune_validates_before_touching_anything() {
+        let mut plan = plan("03:30", vec!["mon"], true);
+        let before = plan.min_bytes;
+        assert!(apply_tune(&mut plan, &["temp_files".into(), "清空硬盘".into()], Some(-1)).is_err());
+        assert!(plan.actions.temp_files, "报错不许已经改掉一半");
+        assert_eq!(plan.min_bytes, before);
+        assert!(apply_tune(&mut plan, &[], Some(-1)).is_err(), "负门槛要拒");
+    }
+
+    /// 真机探针：读本机计划与台账，打印每条计划的调整建议。只读，不改任何文件。
+    #[test]
+    #[ignore]
+    fn probe_real_advice() {
+        let Ok(appdata) = std::env::var("APPDATA") else {
+            println!("没有 APPDATA，跳过");
+            return;
+        };
+        let dir = std::path::PathBuf::from(appdata).join("com.dockio.desktop");
+        let Ok(raw) = std::fs::read_to_string(dir.join("cleanup-plans.json")) else {
+            println!("没有计划文件：{}", dir.display());
+            return;
+        };
+        let Ok(top) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            println!("计划文件不是 JSON");
+            return;
+        };
+        let Some(inner) = top.get("plans") else {
+            println!("没有 plans 键");
+            return;
+        };
+        let Ok(file) = serde_json::from_value::<PlanFile>(inner.clone()) else {
+            println!("计划解析失败");
+            return;
+        };
+
+        let entries: Vec<LogEntry> = std::fs::read_to_string(dir.join("cleanup-log.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("log").cloned())
+            .and_then(|value| value.as_array().cloned())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| serde_json::from_value::<LogEntry>(item.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        println!("计划 {} 条 / 台账 {} 条", file.plans.len(), entries.len());
+        for plan in &file.plans {
+            let advice = advice_for(plan, &entries);
+            println!(
+                "计划 {}  门槛 {}  轮次 {}  中位 {}  静默 {}  候选 {:?}",
+                advice.plan_name,
+                advice.min_bytes,
+                advice.rounds,
+                advice.median_bytes,
+                advice.silent,
+                advice
+                    .options
+                    .iter()
+                    .map(|o| (o.min_bytes, o.blocks, o.rounds))
+                    .collect::<Vec<_>>()
+            );
+            for action in &advice.actions {
+                println!(
+                    "  {}  执行 {}  命中 {}  回收 {}  空转 {}  建议去掉 {}",
+                    action.key, action.runs, action.hits, action.bytes, action.idle_streak, action.drop
+                );
+            }
+        }
     }
 }

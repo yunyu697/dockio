@@ -197,6 +197,8 @@ fn main() {
             bridge::cleanup_plan_set_enabled,
             bridge::cleanup_plan_run,
             bridge::cleanup_plan_stats,
+            bridge::cleanup_plan_advice,
+            bridge::cleanup_plan_tune,
             bridge::cleanup_log_list,
             bridge::cleanup_log_summary,
             bridge::cleanup_log_trend,

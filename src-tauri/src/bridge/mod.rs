@@ -857,6 +857,23 @@ pub fn cleanup_plan_stats(app: AppHandle, days: Option<u32>) -> cleanup_plan::Cl
     cleanup_plan::stats(&app, days.unwrap_or(7))
 }
 
+/// 按台账给出的调整建议：空转动作、门槛候选。只读，不动计划。
+#[tauri::command]
+pub fn cleanup_plan_advice(app: AppHandle, weeks: Option<u32>) -> Vec<cleanup_plan::PlanAdvice> {
+    cleanup_plan::advice(&app, weeks.unwrap_or(8))
+}
+
+/// 按建议写回计划。只有用户在界面上点了才会走到这里。
+#[tauri::command]
+pub fn cleanup_plan_tune(
+    app: AppHandle,
+    id: String,
+    drop_actions: Vec<String>,
+    min_bytes: Option<i64>,
+) -> Result<cleanup_plan::CleanupPlan, String> {
+    cleanup_plan::tune(&app, &id, &drop_actions, min_bytes)
+}
+
 /// 新建或更新一条计划。
 #[tauri::command]
 pub fn cleanup_plan_save(

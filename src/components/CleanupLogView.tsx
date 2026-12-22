@@ -3,6 +3,7 @@ import { ArrowLeft, Download, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { CleanupTrend } from "@/components/CleanupTrend";
+import { CleanupAdvice } from "@/components/CleanupAdvice";
 import {
   cleanupLogExport,
   cleanupLogList,
@@ -166,6 +167,7 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
       )}
 
       <CleanupTrend refreshKey={tick} />
+      <CleanupAdvice refreshKey={tick} />
 
       <div className="card">
         <div className="mb-3 flex flex-wrap items-center gap-3">
