@@ -1627,12 +1627,25 @@ export interface CleanupActions {
 }
 
 export interface CleanupActionOutcome {
-  key: "temp_files" | "recycle_bin" | "thumbnail_cache" | "wsl_compact" | string;
+  key:
+    | "temp_files"
+    | "recycle_bin"
+    | "thumbnail_cache"
+    | "wsl_compact"
+    | "folder"
+    | string;
   bytes: number;
   ok: boolean;
   note: string;
   /** 有意没做（低于门槛、或有发行版在跑），不是失败。 */
   skipped?: boolean;
+}
+
+/** 计划里被点名的目录：只清其中「N 天以上没动过」的文件，目录本身保留。 */
+export interface CleanupPlanTarget {
+  path: string;
+  /** 年龄门槛（天）；0 按 1 天算。 */
+  older_days: number;
 }
 
 export interface CleanupRun {
@@ -1665,6 +1678,8 @@ export interface CleanupPlan {
    * 也不能因为一份手工改过的配置就把临时目录清空。
    */
   dry_run: boolean;
+  /** 用户点名的目录；空数组 = 只跑四个固定动作。带目录目标的计划不参与回收量门槛。 */
+  targets?: CleanupPlanTarget[];
 }
 
 export function cleanupPlanList(): Promise<CleanupPlan[]> {

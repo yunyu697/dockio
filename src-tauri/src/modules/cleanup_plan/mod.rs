@@ -48,6 +48,33 @@ impl CleanupActions {
     }
 }
 
+/// 一个被点名的目录：按年龄清空它里面的文件。
+///
+/// 这是计划里唯一「目标由用户指定」的动作，也是唯一可能一次动掉成千上万个
+/// 文件的地方，所以三个默认值全部往「不动」那一侧倒：年龄默认 30 天、
+/// 计划整体默认试运行、系统目录与盘符根在写入和执行两处都拒。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanTarget {
+    pub path: String,
+    /// 只清这么多天没动过的文件；0 视为「不限年龄」，但会被夹到 1 天以上。
+    #[serde(default = "month")]
+    pub older_days: u32,
+}
+
+fn month() -> u32 {
+    30
+}
+
+impl PlanTarget {
+    fn days(&self) -> u32 {
+        self.older_days.max(1)
+    }
+}
+
+/// 一次目录清理能走多远。用户点的是一个可能几十万文件的目录，计划在半夜跑，
+/// 卡死不如留一句「这一轮只走了一部分，下一轮接着来」。
+const TARGET_MAX_FILES: u64 = 200_000;
+
 /// One action's result inside a run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionOutcome {
@@ -109,10 +136,21 @@ pub struct CleanupPlan {
     /// 缺失时只能往「不动」那一侧倒。
     #[serde(default = "yes")]
     pub dry_run: bool,
+    /// 用户点名的目录。空数组 = 只跑上面那四个固定动作。
+    #[serde(default)]
+    pub targets: Vec<PlanTarget>,
 }
 
 fn yes() -> bool {
     true
+}
+
+impl CleanupPlan {
+    /// 这条计划有没有活可干。四个固定动作全关、也没点目录时不该被排进日历——
+    /// 否则它会每分钟「到期」一次，历史里灌满空跑。
+    pub fn has_work(&self) -> bool {
+        self.actions.any() || !self.targets.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -192,7 +230,7 @@ pub const CATCHUP_MINUTES: i64 = 180;
 /// 两种情况算到期：正点那一分钟；或者今天该跑的时刻已经过去、当天还没跑过、
 /// 且仍在 `CATCHUP_MINUTES` 宽限之内（启动晚、采集慢、机器才唤醒都归这一类）。
 pub fn is_due(plan: &CleanupPlan, now: &LocalTime) -> bool {
-    if !plan.enabled || !plan.actions.any() {
+    if !plan.enabled || !plan.has_work() {
         return false;
     }
     let Some((hour, minute)) = parse_hhmm(&plan.time) else {
@@ -416,7 +454,7 @@ pub fn aggregate(runs: &[CleanupRun], days: u32, now: i64) -> CleanupStats {
 /// 跨月跨年都不用构造日历。纯函数。
 pub fn next_occurrence(plans: &[CleanupPlan], now: &LocalTime) -> Option<NextRun> {
     let mut best: Option<NextRun> = None;
-    for plan in plans.iter().filter(|p| p.enabled && p.actions.any()) {
+    for plan in plans.iter().filter(|p| p.enabled && p.has_work()) {
         let Some((hour, minute)) = parse_hhmm(&plan.time) else {
             continue;
         };
@@ -459,7 +497,7 @@ pub fn stats(app: &AppHandle, days: u32) -> CleanupStats {
     stats.plans_enabled = file
         .plans
         .iter()
-        .filter(|p| p.enabled && p.actions.any())
+        .filter(|p| p.enabled && p.has_work())
         .count();
     stats.next_run = next_occurrence(&file.plans, &now);
     stats
@@ -473,9 +511,33 @@ pub fn upsert(app: &AppHandle, mut plan: CleanupPlan) -> Result<CleanupPlan, Str
     if parse_hhmm(&plan.time).is_none() {
         return Err(format!("时间「{}」不是 HH:MM", plan.time));
     }
-    if !plan.actions.any() {
+    if !plan.actions.any() && plan.targets.is_empty() {
         return Err("至少选一个清理动作".into());
     }
+    if plan.targets.len() > 8 {
+        return Err("一条计划最多 8 个目录目标".into());
+    }
+    for target in &plan.targets {
+        target_guard(&target.path)?;
+        if target.older_days > 3650 {
+            return Err("年龄上限 3650 天".into());
+        }
+    }
+    // 同一个目录贴两次，真跑时会被删两遍（第二遍全是「不存在」），先去重。
+    plan.targets = {
+        let mut seen: Vec<String> = Vec::new();
+        let mut kept: Vec<PlanTarget> = Vec::new();
+        for mut target in plan.targets.drain(..) {
+            target.path = target.path.trim().to_string();
+            let key = target.path.to_lowercase();
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            kept.push(target);
+        }
+        kept
+    };
     for day in &plan.days {
         if !matches!(
             day.to_ascii_lowercase().as_str(),
@@ -933,6 +995,179 @@ fn run_wsl_compact(dry: bool) -> ActionOutcome {
     outcome("wsl_compact", freed, failed.is_empty(), note)
 }
 
+/// 校验一个目录目标。写入计划、执行计划两处都调它——用户能改 JSON，
+/// 守卫不能只活在前端或只在写入那一刻。
+pub fn target_guard(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("目录路径为空".into());
+    }
+    let dir = std::path::Path::new(trimmed);
+    if !dir.is_absolute() {
+        return Err("目录必须是绝对路径".into());
+    }
+    if crate::modules::large_files::is_volume_root(dir) {
+        return Err("不能把整个盘符设为清理目标".into());
+    }
+    if let Some(name) = crate::modules::large_files::protected_dir_name(dir) {
+        return Err(format!("{name} 是系统目录，不能设为清理目标"));
+    }
+    match std::fs::metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err("这不是一个文件夹".into()),
+        Err(_) => Err("文件夹已经不存在了".into()),
+    }
+}
+
+struct TargetWalk {
+    files: u64,
+    bytes: u64,
+    truncated: bool,
+}
+
+/// 走一遍目录，收「够老」的文件。符号链接不跟随、只收文件；返回的路径按
+/// 发现顺序，删除阶段仍会逐个复查。
+fn collect_old_files(
+    dir: &std::path::Path,
+    cutoff_ms: i64,
+    out: &mut Vec<(std::path::PathBuf, u64)>,
+    walk: &mut TargetWalk,
+) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for item in read.flatten() {
+        if walk.truncated {
+            return;
+        }
+        let path = item.path();
+        let Ok(kind) = item.file_type() else {
+            continue;
+        };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            collect_old_files(&path, cutoff_ms, out, walk);
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+        let Ok(meta) = item.metadata() else {
+            continue;
+        };
+        walk.files += 1;
+        if walk.files > TARGET_MAX_FILES {
+            walk.truncated = true;
+            return;
+        }
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        if modified > cutoff_ms {
+            continue;
+        }
+        walk.bytes = walk.bytes.saturating_add(meta.len());
+        out.push((path, meta.len()));
+    }
+}
+
+/// 清空一个目录里「够老」的文件。目录本身不删：它的存在就是用户的意图，
+/// 删掉目录下次执行会报「文件夹已经不存在了」。
+fn run_target(target: &PlanTarget, dry: bool) -> ActionOutcome {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    run_target_at(target, dry, now_ms)
+}
+
+/// `now_ms` 由外部传进来，测试才能把「现在」挪到文件后面去，不必去改文件
+/// 时间戳（本机没有 filetime 依赖，改 mtime 要走 Win32）。
+fn run_target_at(target: &PlanTarget, dry: bool, now_ms: i64) -> ActionOutcome {
+    let note_prefix = std::path::Path::new(&target.path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| target.path.clone());
+    if let Err(err) = target_guard(&target.path) {
+        return outcome("folder", 0, false, format!("{note_prefix}：{err}"));
+    }
+    let dir = std::path::PathBuf::from(&target.path);
+    let days = target.days();
+    let cutoff = now_ms - days as i64 * 24 * 60 * 60 * 1000;
+
+    let mut files: Vec<(std::path::PathBuf, u64)> = Vec::new();
+    let mut walk = TargetWalk {
+        files: 0,
+        bytes: 0,
+        truncated: false,
+    };
+    collect_old_files(&dir, cutoff, &mut files, &mut walk);
+
+    if dry {
+        let tail = if walk.truncated {
+            format!("，超过 {TARGET_MAX_FILES} 个先只算到这里")
+        } else {
+            String::new()
+        };
+        return outcome(
+            "folder",
+            walk.bytes as i64,
+            true,
+            format!(
+                "{note_prefix}：{} 个文件可删（{days} 天以上没动过，试运行未删{tail}）",
+                files.len()
+            ),
+        );
+    }
+
+    let mut removed = 0u64;
+    let mut freed = 0u64;
+    let mut failed = 0u64;
+    let mut first_error = String::new();
+    for (path, size) in &files {
+        // 删除前再查一次：目标目录本身可能被替换，文件可能是刚建的链接。
+        if let Some(name) = crate::modules::large_files::protected_dir_name(path) {
+            failed += 1;
+            if first_error.is_empty() {
+                first_error = format!("{name} 是系统目录");
+            }
+            continue;
+        }
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {}
+            _ => {
+                failed += 1;
+                continue;
+            }
+        }
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                removed += 1;
+                freed = freed.saturating_add(*size);
+            }
+            Err(err) => {
+                failed += 1;
+                if first_error.is_empty() {
+                    first_error = err.to_string();
+                }
+            }
+        }
+    }
+    let mut note = format!("{note_prefix}：删除 {removed} 个 / {}", human_bytes(freed as i64));
+    if failed > 0 {
+        note.push_str(&format!("；{failed} 个没删掉（{first_error}）"));
+    }
+    if walk.truncated {
+        note.push_str(&format!("；超过 {TARGET_MAX_FILES} 个，余下的下一轮再走"));
+    }
+    outcome("folder", freed as i64, failed == 0, note)
+}
+
 fn human_bytes(bytes: i64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
@@ -984,6 +1219,10 @@ fn gate_blocks(min_bytes: i64, estimated: i64, unknown: usize) -> bool {
 }
 
 fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
+    execute_with(actions, &[], dry_run)
+}
+
+fn execute_with(actions: &CleanupActions, targets: &[PlanTarget], dry_run: bool) -> CleanupRun {
     let mut outcomes = Vec::new();
     if actions.temp_files {
         outcomes.push(run_temp(dry_run));
@@ -996,6 +1235,11 @@ fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
     }
     if actions.wsl_compact {
         outcomes.push(run_wsl_compact(dry_run));
+    }
+    // 目录目标放在最后：固定动作都是有界的，用户点的目录可能是最慢的那一个，
+    // 把它排在后面，前面的结果不会因为后面卡住而丢掉。
+    for target in targets {
+        outcomes.push(run_target(target, dry_run));
     }
     let freed_bytes = outcomes.iter().map(|o| o.bytes).sum();
     CleanupRun {
@@ -1012,8 +1256,11 @@ fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
 }
 
 /// 真跑一条计划：先按门槛判断，必要时整轮跳过。
+///
+/// 带目录目标的计划不参与门槛：门槛靠缓存快照估算，目录的量只能走一遍才知道，
+/// 为了「判断要不要跑」先去扫一遍用户点的大目录，等于把最贵的一步提前做了。
 fn run_plan(plan: &CleanupPlan) -> CleanupRun {
-    if plan.actions.measurable() && plan.min_bytes > 0 {
+    if plan.actions.measurable() && plan.min_bytes > 0 && plan.targets.is_empty() {
         let (estimated, unknown) = gauge_cached(&plan.actions);
         if gate_blocks(plan.min_bytes, estimated, unknown) {
             let reason = format!(
@@ -1028,12 +1275,15 @@ fn run_plan(plan: &CleanupPlan) -> CleanupRun {
                 .into_iter()
                 .map(|key| skipped_outcome(key, reason.clone()))
                 .collect();
+            for _ in &plan.targets {
+                run.outcomes.push(skipped_outcome("folder", reason.clone()));
+            }
             run.gated = true;
             run.reason = reason;
             return run;
         }
     }
-    execute(&plan.actions, plan.dry_run)
+    execute_with(&plan.actions, &plan.targets, plan.dry_run)
 }
 
 impl CleanupActions {
@@ -1089,7 +1339,7 @@ pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, S
         .find(|p| p.id == id)
         .ok_or_else(|| format!("没有这个计划：{id}"))?;
     let run = if dry_run {
-        execute(&plan.actions, true)
+        execute_with(&plan.actions, &plan.targets, true)
     } else {
         run_plan(plan)
     };
@@ -1202,6 +1452,7 @@ mod tests {
             min_bytes: 0,
             notify: false,
             dry_run: false,
+            targets: Vec::new(),
         }
     }
 
@@ -1497,9 +1748,170 @@ mod tests {
         assert_eq!(human_bytes(47_007_788_686), "43.8 GiB");
     }
 
-    /// 真机只跑试运行：四个动作各走一遍真实盘点，一个文件都不删、不动 WSL。
-    /// `cargo test --offline cleanup_plan::tests::real_machine -- --ignored --nocapture`
+    // ------------------------------------------------------- 目录目标（Alpha5）
+
+    fn sandbox(tag: &str) -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("dockio-cp-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("建测试目录");
+        dir
+    }
+
+    fn write_file(dir: &std::path::Path, name: &str, bytes: usize) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, vec![b'x'; bytes]).expect("写测试文件");
+        path
+    }
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    /// 年龄门槛：刚建的文件在「30 天前」这条线之后，一个都不该算。
     #[test]
+    fn target_counts_only_files_past_the_age_line() {
+        let dir = sandbox("age");
+        write_file(&dir, "a.bin", 1000);
+        write_file(&dir, "b.bin", 2000);
+        let target = PlanTarget {
+            path: dir.to_string_lossy().to_string(),
+            older_days: 30,
+        };
+
+        // 现在这个时刻：刚写的文件只有 0 天，全部在门槛之内。
+        let fresh = run_target_at(&target, true, now_ms());
+        assert!(fresh.ok, "{}", fresh.note);
+        assert_eq!(fresh.bytes, 0, "刚写的文件不该被算成可删：{}", fresh.note);
+        assert!(fresh.note.contains("0 个文件可删"), "{}", fresh.note);
+
+        // 把「现在」往后挪 31 天，同一批文件就都够老了。
+        let later = run_target_at(&target, true, now_ms() + 31 * 86_400_000);
+        assert_eq!(later.bytes, 3000, "{}", later.note);
+        assert!(later.note.contains("2 个文件可删"), "{}", later.note);
+        assert!(later.note.contains("试运行"), "试运行要写在结果里");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 真删：够老的文件走，太新的留下，目录本身不许被删掉——它的存在就是
+    /// 用户的意图，删了下一轮会报「文件夹已经不存在了」。
+    #[test]
+    fn target_deletes_old_files_and_keeps_the_folder() {
+        let dir = sandbox("del");
+        write_file(&dir, "old1.bin", 400);
+        write_file(&dir, "old2.bin", 600);
+        let nested = dir.join("sub");
+        std::fs::create_dir_all(&nested).expect("建子目录");
+        write_file(&nested, "deep.bin", 500);
+
+        let target = PlanTarget {
+            path: dir.to_string_lossy().to_string(),
+            older_days: 1,
+        };
+        let run = run_target_at(&target, false, now_ms() + 40 * 86_400_000);
+        assert!(run.ok, "{}", run.note);
+        assert_eq!(run.bytes, 1500, "{}", run.note);
+        assert!(run.note.contains("删除 3 个"), "{}", run.note);
+
+        assert!(dir.exists(), "目录本身必须留着");
+        assert!(!dir.join("old1.bin").exists());
+        assert!(!nested.join("deep.bin").exists());
+        assert!(nested.exists(), "子目录也留着，只清文件");
+
+        // 同一时刻再跑一遍：已经没有够老的文件，结果必须说 0 而不是报错。
+        let again = run_target_at(&target, false, now_ms() + 40 * 86_400_000);
+        assert!(again.ok, "{}", again.note);
+        assert_eq!(again.bytes, 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 守卫：盘符根、系统目录、相对路径、不存在的路径全部拒绝。
+    #[test]
+    fn target_guard_refuses_what_it_must() {
+        assert!(target_guard("").is_err());
+        assert!(target_guard("Documents\\tmp").is_err(), "相对路径要拒");
+        assert!(target_guard("C:\\").is_err(), "盘符根要拒");
+        assert!(target_guard("C:\\Windows").is_err(), "系统目录要拒");
+        assert!(
+            target_guard("C:\\Users\\Public\\AppData\\ProgramData\\x").is_err(),
+            "路径中任一层系统目录都要拒"
+        );
+        assert!(
+            target_guard("C:\\definitely-not-here-dockio\\sub").is_err(),
+            "不存在的目录要拒"
+        );
+        let dir = sandbox("guard");
+        assert!(target_guard(&dir.to_string_lossy()).is_ok());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 只有目录目标、四个固定动作全关的计划也必须能被排进日历。
+    #[test]
+    fn plan_fires_on_targets_alone() {
+        let mut p = plan("03:30", vec!["mon"], true);
+        p.actions = CleanupActions::default();
+        assert!(!p.has_work());
+        assert!(!is_due(&p, &at(1, 3, 30)));
+
+        let dir = sandbox("fire");
+        p.targets.push(PlanTarget {
+            path: dir.to_string_lossy().to_string(),
+            older_days: 7,
+        });
+        assert!(p.has_work());
+        assert!(is_due(&p, &at(1, 3, 30)), "有目录目标就该到期");
+        assert!(next_occurrence(&[p.clone()], &at(1, 3, 31)).is_some());
+
+        // 缺 targets 字段的老配置读出来是空表，不能顺带变成「随时到期」。
+        let old: CleanupPlan = serde_json::from_value(serde_json::json!({
+            "id": "p9",
+            "name": "老",
+            "time": "03:30",
+            "actions": { "temp_files": false }
+        }))
+        .expect("老配置要能读");
+        assert!(old.targets.is_empty());
+        assert!(!old.has_work());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 真机只读探针：对一个真实目录跑目录目标（默认只量不删）。
+    /// `DOCKIO_TARGET_DIR=D:\Apps DOCKIO_TARGET_DAYS=30 cargo test --offline
+    ///  probe_real_target -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn probe_real_target() {
+        let dir = std::env::var("DOCKIO_TARGET_DIR").expect("DOCKIO_TARGET_DIR");
+        let days: u32 = std::env::var("DOCKIO_TARGET_DAYS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(30);
+        let target = PlanTarget {
+            path: dir,
+            older_days: days,
+        };
+        let started = std::time::Instant::now();
+        let run = run_target(&target, true);
+        println!(
+            "dir={} days={} ok={} bytes={} ms={}",
+            target.path,
+            days,
+            run.ok,
+            run.bytes,
+            started.elapsed().as_millis()
+        );
+        println!("note={}", run.note);
+    }
+
+    /// 真机只跑试运行：四个动作各走一遍真实盘点，一个文件都不删、不动 WSL。
+    /// `cargo test --offline cleanup_plan::tests::real_machine -- --ignored --nocapture`    #[test]
     #[ignore]
     fn real_machine_dry_run() {
         let actions = CleanupActions {

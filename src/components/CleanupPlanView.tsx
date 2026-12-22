@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlarmClock, ArrowLeft, Loader2, RefreshCw } from "lucide-react";
+import { AlarmClock, ArrowLeft, FolderOpen, Loader2, RefreshCw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
@@ -14,8 +14,10 @@ import {
   cleanupPlanSave,
   cleanupPlanSetEnabled,
   formatBytes,
+  largeFilesOpenDir,
   type CleanupActions,
   type CleanupPlan,
+  type CleanupPlanTarget,
   type CleanupRun,
 } from "@/bridge/tauri";
 
@@ -42,6 +44,8 @@ interface Draft {
   notify: boolean;
   /** 到点只测算、不删除。新计划默认开，关掉才是真删。 */
   dryRun: boolean;
+  /** 点名的目录：只清其中 N 天以上没动过的文件。 */
+  targets: CleanupPlanTarget[];
 }
 
 function emptyDraft(): Draft {
@@ -54,6 +58,7 @@ function emptyDraft(): Draft {
     minMb: "0",
     notify: true,
     dryRun: true,
+    targets: [],
   };
 }
 
@@ -69,6 +74,7 @@ function draftOf(plan: CleanupPlan): Draft {
     minMb: plan.min_bytes > 0 ? String(Math.round(plan.min_bytes / (1024 * 1024))) : "0",
     notify: plan.notify,
     dryRun: plan.dry_run,
+    targets: (plan.targets ?? []).map((target) => ({ ...target })),
   };
 }
 
@@ -97,6 +103,8 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const [failure, setFailure] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [stats, setStats] = useState<CleanupStats | null>(null);
+  /** 手工粘贴的目录路径；大文件页的树是另一条入口，两条都通到同一份 targets。 */
+  const [targetInput, setTargetInput] = useState("");
 
   const load = useCallback(async () => {
     setFailure(null);
@@ -134,7 +142,9 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             ? t("tools.cpActThumb")
             : key === "wsl_compact"
               ? t("tools.cpActWsl")
-              : key,
+              : key === "folder"
+                ? t("tools.cpActFolder")
+                : key,
     [t],
   );
 
@@ -150,14 +160,26 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
     [dayLabel, t],
   );
 
+  const addTarget = () => {
+    const path = targetInput.trim();
+    if (!path || !draft) return;
+    if (draft.targets.some((item) => item.path.toLowerCase() === path.toLowerCase())) {
+      setFailure(t("tools.cpTargetDup"));
+      return;
+    }
+    setDraft({ ...draft, targets: [...draft.targets, { path, older_days: 30 }] });
+    setTargetInput("");
+    setFailure(null);
+  };
+
   const save = async () => {
-    if (!draft) return;
-    const actions = draft.actions;
+    if (!draft) return;    const actions = draft.actions;
     if (
       !actions.temp_files &&
       !actions.recycle_bin &&
       !actions.thumbnail_cache &&
-      !actions.wsl_compact
+      !actions.wsl_compact &&
+      draft.targets.length === 0
     ) {
       setFailure(t("tools.cpNeedAction"));
       return;
@@ -182,6 +204,10 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
         min_bytes: Math.round(minMb * 1024 * 1024),
         notify: draft.notify,
         dry_run: draft.dryRun,
+        targets: draft.targets.map((target) => ({
+          path: target.path,
+          older_days: target.older_days,
+        })),
       });
       setMessage(t("tools.cpSaved", { name: saved.name, time: scheduleLabel(saved) }));
       setDraft(null);
@@ -413,6 +439,83 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             </div>
           </div>
 
+          <div className="mb-3 flex flex-col gap-1">
+            <span className="text-footnote text-secondary">{t("tools.cpTargets")}</span>
+            <div className="flex flex-col gap-1.5">
+              {draft.targets.map((target, index) => (
+                <div
+                  key={target.path}
+                  className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2 py-1.5"
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-footnote text-primary">
+                    {target.path}
+                  </span>
+                  <input
+                    className="input w-20"
+                    inputMode="numeric"
+                    value={target.older_days}
+                    aria-label={t("tools.cpTargetAge")}
+                    onChange={(e) => {
+                      const days = Number(e.target.value.replace(/[^\d]/g, ""));
+                      setDraft({
+                        ...draft,
+                        targets: draft.targets.map((item, i) =>
+                          i === index
+                            ? { ...item, older_days: Number.isFinite(days) ? days : 0 }
+                            : item,
+                        ),
+                      });
+                    }}
+                  />
+                  <span className="text-caption text-tertiary">{t("tools.cpTargetDays")}</span>
+                  <button
+                    type="button"
+                    className="btn-ghost flex h-5 w-5 items-center justify-center rounded-sm"
+                    title={t("tools.lfTreeOpen")}
+                    aria-label={t("tools.lfTreeOpen")}
+                    onClick={() => void largeFilesOpenDir(target.path).catch(() => {})}
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost flex h-5 w-5 items-center justify-center rounded-sm"
+                    title={t("tools.cpTargetRemove")}
+                    aria-label={t("tools.cpTargetRemove")}
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        targets: draft.targets.filter((_, i) => i !== index),
+                      })
+                    }
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              <input
+                className="input min-w-0 flex-1 font-mono"
+                placeholder={t("tools.cpTargetPlaceholder")}
+                value={targetInput}
+                onChange={(e) => setTargetInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") addTarget();
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={addTarget}
+                disabled={targetInput.trim().length === 0 || draft.targets.length >= 8}
+              >
+                {t("tools.cpTargetAdd")}
+              </button>
+            </div>
+            <span className="text-caption text-tertiary">{t("tools.cpTargetHint")}</span>
+          </div>
+
           <div className="mb-3 flex flex-wrap items-end gap-3">
             <label className="flex flex-col gap-1">
               <span className="text-footnote text-secondary">{t("tools.cpMinBytes")}</span>
@@ -487,6 +590,16 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                       <div className="truncate text-footnote text-secondary">
                         {scheduleLabel(plan)}
                       </div>
+                      {(plan.targets?.length ?? 0) > 0 && (
+                        <div className="truncate font-mono text-caption text-tertiary">
+                          {(plan.targets ?? [])
+                            .map(
+                              (target) =>
+                                `${target.path} · ${target.older_days}${t("tools.cpTargetDaysShort")}`,
+                            )
+                            .join("  ·  ")}
+                        </div>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1">
                       {ACTION_KEYS.filter((k) => plan.actions[k]).map((k) => (
@@ -494,6 +607,11 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                           {actionLabel(k)}
                         </span>
                       ))}
+                      {(plan.targets?.length ?? 0) > 0 && (
+                        <span className="badge">
+                          {t("tools.cpTargetBadge", { count: plan.targets?.length ?? 0 })}
+                        </span>
+                      )}
                       {plan.min_bytes > 0 && (
                         <span className="badge">
                           {t("tools.cpMinBadge", { size: formatBytes(plan.min_bytes) })}

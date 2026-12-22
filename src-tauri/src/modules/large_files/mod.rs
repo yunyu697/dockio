@@ -235,6 +235,30 @@ fn skip_dir(name: &str) -> bool {
     SKIP_NAMES.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
+/// Shared with the cleanup plans: a folder the product must never walk into or
+/// delete from, however the caller got there. Returns the offending name so the
+/// caller can say which layer stopped it.
+pub(crate) fn protected_dir_name(path: &Path) -> Option<String> {
+    let mut walked = PathBuf::new();
+    for component in path.components() {
+        walked.push(component);
+        let name = walked
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !name.is_empty() && skip_dir(&name) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// True for a bare drive root such as `D:\` — a plan must never be pointed at a
+/// whole volume, there is nothing to protect it from itself.
+pub(crate) fn is_volume_root(path: &Path) -> bool {
+    path.parent().is_none()
+}
+
 // --------------------------------------------------------------------- purge
 //
 // Scan tells you what is big; this is the part that lets you do something about

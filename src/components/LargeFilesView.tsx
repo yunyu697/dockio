@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, Copy, FileSearch, FolderOpen, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
+import { CalendarPlus, ChevronDown, ChevronRight, Copy, FileSearch, FolderOpen, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
 import {
+  cleanupPlanList,
+  cleanupPlanSave,
   formatBytes,
   largeFilesCancel,
   largeFilesOpenDir,
@@ -13,12 +15,14 @@ import {
   onLargeFilesDone,
   onLargeFilesProgress,
   writeClipboardText,
+  type CleanupPlan,
   type LargeFilesDirNode,
   type LargeFilesProgress,
   type LargeFilesResult,
   type LargeFilesRoot,
   type PurgeReport,
 } from "@/bridge/tauri";
+import { PlanTargetDialog, type PlanTargetChoice } from "./PlanTargetDialog";
 import { TypedConfirmDialog } from "./TypedConfirmDialog";
 
 /**
@@ -66,9 +70,15 @@ export function LargeFilesView() {
   const [purging, setPurging] = useState(false);
   const [purgeReport, setPurgeReport] = useState<PurgeReport | null>(null);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
-  // 卷内构成树：默认展开前两层，深处折叠；点目录即把下面的命中表收窄到该目录。
+  // 卷内构成：默认展开前两层，深处折叠；点目录即把下面的命中表收窄到该目录。
   const [toggled, setToggled] = useState<Map<string, boolean>>(new Map());
   const [treeFocus, setTreeFocus] = useState<string | null>(null);
+  // 「把这个目录放进清理计划」：从树上点进来，所以路径不用手打。
+  const [planTarget, setPlanTarget] = useState<{ path: string; label: string } | null>(null);
+  const [planTargetPlans, setPlanTargetPlans] = useState<CleanupPlan[]>([]);
+  const [planTargetBusy, setPlanTargetBusy] = useState(false);
+  const [planTargetError, setPlanTargetError] = useState<string | null>(null);
+  const [planTargetDone, setPlanTargetDone] = useState<string | null>(null);
 
   // 可扫的根：个人目录默认勾上，盘符留给用户自己加——整盘扫一遍是要花时间的。
   useEffect(() => {
@@ -247,6 +257,64 @@ export function LargeFilesView() {
       setSelected(new Set(paths));
     },
     [removed, result],
+  );
+
+  // 打开「加进清理计划」对话框：计划清单要现读，用户手里的那几条可能刚改过。
+  const openPlanTarget = useCallback(async (path: string, label: string) => {
+    setPlanTarget({ path, label });
+    setPlanTargetError(null);
+    setPlanTargetDone(null);
+    try {
+      setPlanTargetPlans(await cleanupPlanList());
+    } catch (err) {
+      setPlanTargetPlans([]);
+      setPlanTargetError(String(err));
+    }
+  }, []);
+
+  const savePlanTarget = useCallback(
+    async (choice: PlanTargetChoice) => {
+      if (!planTarget) return;
+      setPlanTargetBusy(true);
+      setPlanTargetError(null);
+      try {
+        const existing = choice.planId
+          ? planTargetPlans.find((plan) => plan.id === choice.planId)
+          : undefined;
+        const target = { path: planTarget.path, older_days: choice.olderDays };
+        const base: CleanupPlan = existing
+          ? { ...existing, targets: [...(existing.targets ?? []), target] }
+          : {
+              id: "",
+              name: t("tools.lfPlanName", { folder: planTarget.label }),
+              time: "03:30",
+              days: [],
+              actions: {
+                temp_files: false,
+                recycle_bin: false,
+                thumbnail_cache: false,
+                wsl_compact: false,
+              },
+              enabled: true,
+              last_run: null,
+              last_key: 0,
+              min_bytes: 0,
+              notify: true,
+              // 新计划默认试运行：这一条会动用户点名的目录，第一次先只量不删。
+              dry_run: true,
+              targets: [target],
+            };
+        // 并进已有计划时，路径可能已经在这条计划里：后端会去重，这里先挡住重复的提示。
+        const saved = await cleanupPlanSave(base);
+        setPlanTargetDone(t("tools.lfPlanSaved", { name: saved.name, days: choice.olderDays }));
+        setPlanTarget(null);
+      } catch (err) {
+        setPlanTargetError(String(err));
+      } finally {
+        setPlanTargetBusy(false);
+      }
+    },
+    [planTarget, planTargetPlans, t],
   );
 
   const purgeSelected = useCallback(async () => {
@@ -525,6 +593,15 @@ export function LargeFilesView() {
                           <button
                             type="button"
                             className="btn-ghost flex h-5 w-5 items-center justify-center rounded-sm"
+                            title={t("tools.lfPlanTarget")}
+                            aria-label={t("tools.lfPlanTarget")}
+                            onClick={() => void openPlanTarget(node.path, node.label)}
+                          >
+                            <CalendarPlus className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost flex h-5 w-5 items-center justify-center rounded-sm"
                             title={t("tools.lfCopy")}
                             aria-label={t("tools.lfCopy")}
                             onClick={() => void copyPath(node.path)}
@@ -652,6 +729,20 @@ export function LargeFilesView() {
         </>
       )}
 
+      {planTargetDone && (
+        <div className="mt-3 flex items-center justify-between gap-2 rounded-md border border-border bg-inset px-3 py-2 text-footnote">
+          <span className="text-success">{planTargetDone}</span>
+          <button
+            type="button"
+            className="btn-ghost flex h-5 w-5 items-center justify-center rounded-sm"
+            aria-label={t("common.cancel")}
+            onClick={() => setPlanTargetDone(null)}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
       {purgeReport && (
         <div className="mt-3 rounded-md border border-border bg-inset px-3 py-2 text-footnote">
           <span className="text-success">
@@ -720,6 +811,27 @@ export function LargeFilesView() {
           busy={purging}
           onConfirm={() => void purgeSelected()}
           onCancel={() => setConfirmOpen(false)}
+        />
+      )}
+
+      {planTarget && (
+        <PlanTargetDialog
+          folderLabel={planTarget.label}
+          folderPath={planTarget.path}
+          plans={planTargetPlans}
+          busy={planTargetBusy}
+          title={t("tools.lfPlanTargetTitle")}
+          description={t("tools.lfPlanTargetDesc")}
+          ageLabel={t("tools.lfPlanAge")}
+          ageUnit={t("tools.lfPlanAgeUnit")}
+          intoLabel={t("tools.lfPlanInto")}
+          newPlanLabel={t("tools.lfPlanNew")}
+          confirmLabel={t("tools.lfPlanConfirm")}
+          busyLabel={t("tools.lfPurging")}
+          cancelLabel={t("common.cancel")}
+          error={planTargetError}
+          onSubmit={(choice) => void savePlanTarget(choice)}
+          onCancel={() => setPlanTarget(null)}
         />
       )}
     </div>
