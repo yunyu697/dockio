@@ -2416,7 +2416,7 @@ mod tests {
         println!(
             "提权={}，若真跑会动的是安全档：{:?}",
             crate::bridge::is_elevated(),
-            crate::modules::system_junk::auto_ids()
+            crate::modules::system_junk::auto_ids_in(crate::modules::system_junk::SCOPE_SAFE)
         );
     }
 

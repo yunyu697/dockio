@@ -383,24 +383,49 @@ pub fn invalidate() {
     }
 }
 
-/// 自动清理只碰这一档：`safe` 且可删。
+/// 规则的清理范围，缺省是只清安全档。
 ///
-/// 谨慎档（CBS 日志、Windows.old、预读取、转储）不进去。半夜替用户删掉回滚能力
-/// 或者让下次开机变慢，不叫「清理」；那些必须他在界面上亲手点。
-pub fn auto_ids() -> Vec<&'static str> {
+/// `safe_careful` 把谨慎档（CBS / DISM 日志、系统临时目录、崩溃转储、旧系统、
+/// 预取）也交给后台。**这是用户显式选的**，界面上一旦选中就要用危险色说清后果；
+/// 只报项（休眠 / 交换 / 页面文件）任何范围都不进去。
+pub const SCOPE_SAFE: &str = "safe";
+pub const SCOPE_SAFE_CAREFUL: &str = "safe_careful";
+
+/// 把持久化里的字符串收敛成两个合法值。不认识的一律当安全档——
+/// 宁可少清，不可因为一个拼错的字段半夜去删系统目录。
+pub fn parse_scope(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim) {
+        Some(SCOPE_SAFE_CAREFUL) => SCOPE_SAFE_CAREFUL,
+        _ => SCOPE_SAFE,
+    }
+}
+
+/// 某个范围会碰的 id：`safe` 只有安全档；`safe_careful` 加上谨慎档。
+///
+/// 谨慎档（CBS 日志、Windows.old、预读取、转储）默认不进去：半夜替用户删掉回滚
+/// 能力或者让下次开机变慢，不叫「清理」；那些必须他在界面上亲手点，或者显式把
+/// 规则的范围改成 `safe_careful`。
+pub fn auto_ids_in(scope: &str) -> Vec<&'static str> {
+    let careful = parse_scope(Some(scope)) == SCOPE_SAFE_CAREFUL;
     specs()
         .iter()
-        .filter(|spec| spec.risk == RISK_SAFE && spec.deletable)
+        .filter(|spec| {
+            spec.deletable
+                && (spec.risk == RISK_SAFE || (careful && spec.risk == RISK_CAREFUL))
+        })
         .map(|spec| spec.id)
         .collect()
 }
 
-/// 自动档的估算：`(可回收字节, 拿不准的项数)`。
+// 说明：计划动作与体检「现在清一次」不走清单，直接 `clean_auto_in(elevated, SCOPE_SAFE)`，
+// 所以这里不再留 `auto_ids()` 这种只给测试用的安全档包装（留着就是 dead_code）。
+
+/// 某个范围的估算：`(可回收字节, 拿不准的项数)`。
 ///
 /// 拿不准指「这一项需要管理员而当前没提权」——它读出来是 0，但 0 不是「没有」，
 /// 是「看不见」。门槛拿到拿不准的项就不做决定，否则会把「不知道」当成「不值得跑」。
-pub fn auto_estimate(scan: &JunkScan) -> (u64, usize) {
-    let ids = auto_ids();
+pub fn auto_estimate_in(scan: &JunkScan, scope: &str) -> (u64, usize) {
+    let ids = auto_ids_in(scope);
     let mut bytes = 0u64;
     let mut unknown = 0usize;
     for row in &scan.rows {
@@ -416,6 +441,10 @@ pub fn auto_estimate(scan: &JunkScan) -> (u64, usize) {
     (bytes, unknown)
 }
 
+pub fn auto_estimate(scan: &JunkScan) -> (u64, usize) {
+    auto_estimate_in(scan, SCOPE_SAFE)
+}
+
 /// 一次自动清理的结果，给计划 / 台账直接用。
 #[derive(Debug, Clone, Serialize)]
 pub struct SafeClean {
@@ -429,7 +458,12 @@ pub struct SafeClean {
 }
 
 pub fn clean_auto(elevated: bool) -> SafeClean {
-    let ids: Vec<String> = auto_ids().iter().map(|id| id.to_string()).collect();
+    clean_auto_in(elevated, SCOPE_SAFE)
+}
+
+/// 按范围清一次：`safe` 只清安全档，`safe_careful` 连谨慎档一起。
+pub fn clean_auto_in(elevated: bool, scope: &str) -> SafeClean {
+    let ids: Vec<String> = auto_ids_in(scope).iter().map(|id| id.to_string()).collect();
     let report = match delete(&ids, elevated) {
         Ok(report) => report,
         // 清单自己给的 id，理论上不会走到这里；真走到了也要留一句，不能假装清过。
@@ -704,7 +738,7 @@ mod tests {
     #[test]
     fn auto_tier_is_only_safe_and_deletable() {
         let all = specs();
-        for id in auto_ids() {
+        for id in auto_ids_in(SCOPE_SAFE) {
             let spec = all.iter().find(|s| s.id == id).expect("自动档列了不存在的 id");
             assert_eq!(spec.risk, RISK_SAFE, "{} 不是安全档却进了自动清理", id);
             assert!(spec.deletable, "{} 不可删却进了自动清理", id);
@@ -712,9 +746,71 @@ mod tests {
         // 谨慎档与只报档一个都不许混进来。
         for spec in &all {
             if spec.risk != RISK_SAFE || !spec.deletable {
-                assert!(!auto_ids().contains(&spec.id), "{} 混进了自动档", spec.id);
+                assert!(!auto_ids_in(SCOPE_SAFE).contains(&spec.id), "{} 混进了自动档", spec.id);
             }
         }
+    }
+
+    /// 范围只有两个合法值；拼错、空串、半截名字一律当安全档——宁可少清，
+    /// 不能因为一个字段写错就半夜去删系统目录。
+    #[test]
+    fn scope_falls_back_to_safe_on_anything_unexpected() {
+        assert_eq!(parse_scope(None), SCOPE_SAFE);
+        assert_eq!(parse_scope(Some("")), SCOPE_SAFE);
+        assert_eq!(parse_scope(Some("  ")), SCOPE_SAFE);
+        assert_eq!(parse_scope(Some("careful")), SCOPE_SAFE);
+        assert_eq!(parse_scope(Some("safe")), SCOPE_SAFE);
+        assert_eq!(parse_scope(Some("safe_careful")), SCOPE_SAFE_CAREFUL);
+        assert_eq!(parse_scope(Some(" safe_careful ")), SCOPE_SAFE_CAREFUL);
+    }
+
+    /// 宽范围 = 安全档 + 谨慎档，只报档（休眠 / 交换 / 页面文件）任何范围都不进来。
+    #[test]
+    fn careful_scope_adds_careful_items_but_never_report_ones() {
+        let all = specs();
+        let safe = auto_ids_in(SCOPE_SAFE);
+        let wide = auto_ids_in(SCOPE_SAFE_CAREFUL);
+        assert!(wide.len() > safe.len(), "safe_careful 必须比 safe 多出谨慎档");
+        for id in &safe {
+            assert!(wide.contains(id), "{id} 在安全档里却不在宽范围里");
+        }
+        for id in &wide {
+            let spec = all
+                .iter()
+                .find(|s| s.id == *id)
+                .unwrap_or_else(|| panic!("{id} 不在清单里"));
+            assert!(spec.deletable, "{id} 不可删却在自动范围里");
+            assert_ne!(spec.risk, RISK_REPORT, "{id} 是只报项，任何范围都不许自动删");
+        }
+        // 谨慎档里可删的必须全在宽范围里，不许漏项。
+        for spec in &all {
+            if spec.risk == RISK_CAREFUL && spec.deletable {
+                assert!(wide.contains(&spec.id), "{} 该进宽范围却没进", spec.id);
+            }
+        }
+    }
+
+    /// 估算要按范围算：宽范围的字节数必须含谨慎档，安全档则不含。
+    #[test]
+    fn estimate_follows_the_scope() {
+        let all = specs();
+        let rows_val: Vec<JunkRow> = all
+            .iter()
+            .map(|spec| row(spec.id, 1024, spec.needs_admin, None))
+            .collect();
+        let snapshot = JunkScan {
+            rows: rows_val,
+            cleanable: 0,
+            report_only: 0,
+            elevated: false,
+        };
+        let (safe_bytes, _) = auto_estimate_in(&snapshot, SCOPE_SAFE);
+        let (wide_bytes, _) = auto_estimate_in(&snapshot, SCOPE_SAFE_CAREFUL);
+        let safe_n = auto_ids_in(SCOPE_SAFE).len() as u64;
+        let wide_n = auto_ids_in(SCOPE_SAFE_CAREFUL).len() as u64;
+        assert_eq!(safe_bytes, safe_n * 1024);
+        assert_eq!(wide_bytes, wide_n * 1024);
+        assert!(wide_bytes > safe_bytes);
     }
 
     fn row(id: &str, bytes: u64, needs_admin: bool, error: Option<&str>) -> JunkRow {
@@ -739,7 +835,7 @@ mod tests {
     fn estimate_treats_unreadable_admin_items_as_unknown() {
         let all = specs();
         let mut rows_val: Vec<JunkRow> = Vec::new();
-        for id in auto_ids() {
+        for id in auto_ids_in(SCOPE_SAFE) {
             let spec = all.iter().find(|s| s.id == id).unwrap();
             rows_val.push(row(id, 0, spec.needs_admin, None));
         }

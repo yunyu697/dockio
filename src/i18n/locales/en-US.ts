@@ -126,8 +126,13 @@ export const enUS: Messages = {
     ruleTemp: "Scheduled Temp Cleanup",
     ruleFolder: "Folder Size Limit",
     ruleJunk: "System Junk Limit",
+    junkScope: "Scope",
+    junkScopeSafe: "Safe tier only",
+    junkScopeCareful: "Safe + careful tier",
     junkAutoNote:
-      "On a hit it only clears the safe tier (Windows error reports, Delivery Optimization cache, Windows Update cache). The careful tier always stays manual on the System Junk page, and admin-only items are skipped without elevation.",
+      "On a hit it clears only the scope selected above; admin-only items are skipped without elevation and the event and ledger say how many.",
+    junkCarefulNote:
+      "The careful tier covers CBS / DISM logs, the system temp folder, crash dumps, Windows.old and prefetch: deletion is permanent, and you lose the rollback image and next-boot warm-up. Hibernate / swap / pagefile are never touched by any scope.",
     junkNotifyNote: "On a hit it only notifies; nothing is deleted.",
     ruleDisk: "Disk Water-level Alert",
     folderPath: "Folder",

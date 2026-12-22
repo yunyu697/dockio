@@ -36,6 +36,7 @@ mod tests {
             action: "auto_execute".into(),
             path: None,
             older_days: None,
+            junk_scope: None,
         }
     }
 

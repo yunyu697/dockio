@@ -290,7 +290,7 @@ export function setServiceState(
 export interface RuleConfig {
   id: string;
   enabled: boolean;
-  /** recycle_bin | search_index | thumbnail_cache | temp_files | folder */
+  /** recycle_bin | search_index | thumbnail_cache | temp_files | folder | system_junk */
   target: string;
   threshold_bytes: number | null;
   schedule: string | null;
@@ -303,6 +303,11 @@ export interface RuleConfig {
   path?: string | null;
   /** 目录规则的年龄线（天），只收这么久没动过的文件。 */
   older_days?: number | null;
+  /**
+   * `target === "system_junk"` 时的清理范围：`safe`（默认，只清安全档）或
+   * `safe_careful`（连谨慎档一起清）。阈值的读数按同一个范围算，两处不能各算一套。
+   */
+  junk_scope?: string | null;
 }
 
 /** 一个目录现在占多大；`error` 非空表示没量成，不是 0 字节。 */

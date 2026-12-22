@@ -1199,6 +1199,12 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 if let Some(t) = rule.threshold_bytes {
                     seed.threshold = Some(seed.threshold.map_or(t, |cur| cur.min(t)));
                 }
+                // 同一目标下可能有一条「安全档」和一条「安全档+谨慎档」：读数取宽的，
+                // 与 `target_used` 一个口径。
+                let used = target_used(app, &rule.target);
+                if used > seed.used {
+                    seed.used = used;
+                }
             }
             None => seeds.push(cleanup_log::TargetSeed {
                 target: rule.target.clone(),
@@ -1210,13 +1216,33 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 has_threshold: rule.threshold_bytes.is_some(),
                 // 占用在这里现场量：体检表本身不扫盘，量不到就是 -1（不知道），
                 // 不能当成 0 去判「门槛越不过」。
-                used: crate::core::scheduler::current_metric(&rule.target),
+                used: target_used(app, &rule.target),
                 threshold: rule.threshold_bytes,
                 rule_ids: vec![rule.id.clone()],
             }),
         }
     }
     cleanup_log::target_checkup(app, &seeds, days)
+}
+
+/// 目标此刻的占用。`-1` = 量不到。
+///
+/// 系统占用要按规则自己的范围量（安全档 / 安全档+谨慎档），这里取该目标所有规则里
+/// **最宽的那个读数**：谈「门槛够不够得着」时用最宽的尺子，才不会把一条本来能清
+/// 350 MB 的规则判成「永远越不过」。
+fn target_used(app: &AppHandle, target: &str) -> i64 {
+    if target != "system_junk" {
+        return crate::core::scheduler::current_metric(target);
+    }
+    let mut best = -1i64;
+    for rule in settings::load_settings(app)
+        .rules
+        .iter()
+        .filter(|r| r.target == "system_junk")
+    {
+        best = best.max(crate::core::scheduler::junk_metric(rule));
+    }
+    best
 }
 
 /// 体检行「启用」：把这个目标下所有停用的规则一次打开。返回真的变了的条数。
@@ -1269,7 +1295,7 @@ pub fn cleanup_target_threshold_relax(
     app: AppHandle,
     target: String,
 ) -> Result<Option<ThresholdRelaxResult>, String> {
-    let used = crate::core::scheduler::current_metric(&target);
+    let used = target_used(&app, &target);
     if used < 0 {
         return Err("这次量不到它现在的占用，等一轮巡检后再试".into());
     }
@@ -1305,7 +1331,7 @@ pub fn cleanup_target_threshold_apply(
     app: AppHandle,
     target: String,
 ) -> Result<Option<ThresholdRelaxResult>, String> {
-    let used = crate::core::scheduler::current_metric(&target);
+    let used = target_used(&app, &target);
     if used < 0 {
         return Err("这次量不到它现在的占用，等一轮巡检后再试".into());
     }
@@ -1442,8 +1468,10 @@ pub async fn cleanup_target_run_now(
                 ),
             })
         }
-        // 系统占用：只清安全档，谨慎档留给「系统占用」页手动挑。没提权时
-        // 需要管理员的那几项会被跳过，这里如实回报，不假装清过。
+        // 系统占用：这一下**只清安全档**——体检行是按目标给的按钮，不是按规则，
+        // 它不该替某条「安全档+谨慎档」规则去删 Windows.old。谨慎档永远留
+        // 「系统占用」页手动挑，或者由那条规则按自己的范围动手。
+        // 没提权时需要管理员的那几项会被跳过，这里如实回报，不假装清过。
         "system_junk" => {
             let done = system_junk::clean_auto(is_elevated());
             system_junk::invalidate();
@@ -1457,13 +1485,17 @@ pub async fn cleanup_target_run_now(
             }
             let note = if skipped > 0 {
                 format!(
-                    "删 {} 项 / {} 个条目，需管理员跳过 {} 项",
+                    "仅安全档：删 {} 项 / {} 个条目，需管理员跳过 {} 项",
                     done.touched.len(),
                     done.removed,
                     skipped
                 )
             } else {
-                format!("删 {} 项 / {} 个条目", done.touched.len(), done.removed)
+                format!(
+                    "仅安全档：删 {} 项 / {} 个条目",
+                    done.touched.len(),
+                    done.removed
+                )
             };
             cleanup_log::record_one(&app, "system_junk", done.freed as i64, true, &note);
             Ok(RunNowResult {

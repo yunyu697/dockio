@@ -124,8 +124,13 @@ export const zhCN = {
     ruleTemp: "定时临时文件清理",
     ruleFolder: "目录体积超限",
     ruleJunk: "系统占用超限",
+    junkScope: "清理范围",
+    junkScopeSafe: "仅安全档",
+    junkScopeCareful: "安全档 + 谨慎档",
     junkAutoNote:
-      "命中阈值后只清「安全档」（Windows 错误报告缓存、传递优化缓存、Windows 更新缓存），谨慎档永远留你在「系统占用」页自己挑；未提权时需要管理员的项会跳过。",
+      "命中阈值后只清上面选的范围；未提权时需要管理员的项会跳过，事件与台账里会写明跳过了几项。",
+    junkCarefulNote:
+      "谨慎档包含 CBS / DISM 日志、系统临时目录、崩溃转储、Windows.old 与预读取：删了找不回来，旧系统回滚与下次开机预热也会没了。休眠 / 交换 / 页面文件任何范围都不动。",
     junkNotifyNote: "命中阈值只发通知，不动任何文件。",
     ruleDisk: "磁盘水位告警",
     folderPath: "目录",

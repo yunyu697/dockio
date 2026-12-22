@@ -52,6 +52,7 @@ impl Default for AppSettings {
                     action: "notify_only".into(),
                     path: None,
                     older_days: None,
+                    junk_scope: None,
                 },
                 RuleConfig {
                     id: "rule-index".into(),
@@ -62,6 +63,7 @@ impl Default for AppSettings {
                     action: "notify_only".into(),
                     path: None,
                     older_days: None,
+                    junk_scope: None,
                 },
                 RuleConfig {
                     id: "rule-thumb".into(),
@@ -72,6 +74,7 @@ impl Default for AppSettings {
                     action: "notify_only".into(),
                     path: None,
                     older_days: None,
+                    junk_scope: None,
                 },
             ],
         }
@@ -105,6 +108,11 @@ pub struct RuleConfig {
     /// `target == "folder"` 时的年龄线（天）：备批只收这么久没动过的文件。
     #[serde(default)]
     pub older_days: Option<u32>,
+    /// `target == "system_junk"` 时的清理范围：`safe`（缺省，只清安全档）或
+    /// `safe_careful`（连谨慎档一起）。**阈值的读数按同一个范围算**，否则界面
+    /// 报 13 MB、后台能清 350 MB，两边说的不是一件事。
+    #[serde(default)]
+    pub junk_scope: Option<String>,
 }
 
 /// 目录规则的去重键：大小写不敏感、去掉尾部反斜杠/斜杠。
@@ -208,6 +216,7 @@ mod tests {
             action: "notify_only".into(),
             path: Some(path.into()),
             older_days: Some(30),
+            junk_scope: None,
         }
     }
 

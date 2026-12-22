@@ -68,6 +68,8 @@ interface RuleDraft {
   /** 目录规则的路径与年龄线。 */
   path: string;
   olderDays: string;
+  /** 系统占用规则的清理范围：safe（默认）/ safe_careful。 */
+  junkScope: string;
 }
 
 function bytesToDraft(bytes: number | null): { value: string; unit: SizeUnit } {
@@ -114,6 +116,7 @@ const DEFAULT_DRAFT: RuleDraft = {
   action: "notify_only",
   path: "",
   olderDays: "30",
+  junkScope: "safe",
 };
 
 export function Rules() {
@@ -329,20 +332,31 @@ export function Rules() {
       action: rule.action,
       path: rule.path ?? "",
       olderDays: String(rule.older_days ?? 30),
+      junkScope: rule.junk_scope ?? "safe",
     });
     setEditingId(rule.id);
     setCreating(false);
     setProbe(null);
   };
 
-  /** 目录规则的两个额外字段。非目录规则一律清空，不留脏数据。 */
-  const targetFields = (d: RuleDraft) =>
-    d.target === "folder"
-      ? {
-          path: d.path.trim(),
-          older_days: Math.max(1, Math.min(3650, Math.round(Number(d.olderDays) || 30))),
-        }
-      : { path: null, older_days: null };
+  /**
+   * 目标专属字段：目录的路径/年龄线、系统占用的清理范围。
+   * 不是这个目标就一律清空，不留脏数据——留着会在下次改目标时变成幽灵配置。
+   */
+  const targetFields = (d: RuleDraft): Partial<RuleConfig> => {
+    const folder =
+      d.target === "folder"
+        ? {
+            path: d.path.trim(),
+            older_days: Math.max(1, Math.min(3650, Math.round(Number(d.olderDays) || 30))),
+          }
+        : { path: null, older_days: null };
+    const junk =
+      d.target === "system_junk"
+        ? { junk_scope: d.junkScope === "safe_careful" ? "safe_careful" : "safe" }
+        : { junk_scope: null };
+    return { ...folder, ...junk };
+  };
 
   const saveEdit = (ruleId: string) => {
     const bytes = draftToBytes(draft.thresholdValue, draft.unit);
@@ -587,9 +601,33 @@ export function Rules() {
         </p>
       )}
       {d.target === "system_junk" && (
-        <p className="w-full text-caption text-tertiary">
-          {d.action === "auto_execute" ? t("rules.junkAutoNote") : t("rules.junkNotifyNote")}
-        </p>
+        <div className="flex w-full flex-wrap items-end gap-3 rounded-[--radius-sm] border border-border px-3 py-2">
+          <label className="flex items-center gap-2 text-footnote text-secondary">
+            {t("rules.junkScope")}
+            <select
+              className="input"
+              value={d.junkScope}
+              onChange={(e) => setD({ ...d, junkScope: e.target.value })}
+              disabled={busy}
+            >
+              <option value="safe">{t("rules.junkScopeSafe")}</option>
+              <option value="safe_careful">{t("rules.junkScopeCareful")}</option>
+            </select>
+          </label>
+          {/* 范围和尖刀必须同一把：阈值的读数按同一个范围算，界面要说出来，
+              否则用户会以为「安全档 13 MB 没过门槛」等于「这一轮什么都没清」。 */}
+          <p
+            className={`w-full text-caption ${
+              d.junkScope === "safe_careful" ? "text-warning" : "text-tertiary"
+            }`}
+          >
+            {d.action !== "auto_execute"
+              ? t("rules.junkNotifyNote")
+              : d.junkScope === "safe_careful"
+                ? t("rules.junkCarefulNote")
+                : t("rules.junkAutoNote")}
+          </p>
+        </div>
       )}
     </div>
     );
@@ -705,6 +743,19 @@ export function Rules() {
                         title={historyLine(rule.path) ?? undefined}
                       >
                         {historyLine(rule.path)}
+                      </div>
+                    )}
+                    {/* 范围要跟规则一起显示：只写「自动执行」，用户会以为它连
+                        Windows.old 都敢半夜删。 */}
+                    {rule.target === "system_junk" && (
+                      <div
+                        className={`truncate text-caption ${
+                          rule.junk_scope === "safe_careful" ? "text-warning" : "text-tertiary"
+                        }`}
+                      >
+                        {rule.junk_scope === "safe_careful"
+                          ? t("rules.junkScopeCareful")
+                          : t("rules.junkScopeSafe")}
                       </div>
                     )}
                   </div>
