@@ -898,6 +898,27 @@ pub async fn cleanup_plan_run(
 ) -> Result<cleanup_plan::CleanupRun, String> {
     run_blocking(move || cleanup_plan::run_now(&app, &id, dry_run)).await
 }
+
+/// 等确认的目录清理批次。窗口到了没处理，调度线程会自己执行。
+#[tauri::command]
+pub fn cleanup_plan_pending(app: AppHandle) -> Vec<cleanup_plan::PendingBatch> {
+    cleanup_plan::pending_list(&app)
+}
+
+/// 撤销一批：一个文件都不会删。
+#[tauri::command]
+pub fn cleanup_plan_pending_cancel(app: AppHandle, id: String) -> Result<(), String> {
+    cleanup_plan::pending_cancel(&app, &id)
+}
+
+/// 立即执行一批，不必等窗口走完。
+#[tauri::command]
+pub async fn cleanup_plan_pending_run(
+    app: AppHandle,
+    id: String,
+) -> Result<cleanup_plan::CleanupRun, String> {
+    run_blocking(move || cleanup_plan::pending_run(&app, &id)).await
+}
 // ---------------------------------------------------------------- 清理台账
 
 /// 台账流水。`days` 默认 30；`source`/`key` 传 `None` 或 `all` 表示不筛。

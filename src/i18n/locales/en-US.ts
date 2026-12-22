@@ -437,6 +437,22 @@ export const enUS: Messages = {
     cpTargetDup: "That folder is already in this plan",
     cpTargetHint:
       "Only files old enough are deleted; the folder stays. You can also add one from the tree on the large-files page (\"Make it a cleanup target\"). Plans with folder targets skip the reclaimed-bytes gate.",
+    cpReview: "Hold window",
+    cpReviewUnit: "min",
+    cpReviewHint:
+      "With folder targets, a real run first stages a batch on this page and waits this long so you can undo it. 0 = delete right away. Fixed actions don't wait.",
+    cpReviewBadge: "Hold {minutes} min",
+    cpPendingTitle: "{count} folder cleanups waiting for you",
+    cpPendingFiles: "{files} files · {size}",
+    cpPendingLeft: "{time} left",
+    cpPendingExpired: "Window over — runs on the next check",
+    cpPendingCancel: "Undo",
+    cpPendingRun: "Run now",
+    cpPendingCancelled: "Undid “{name}” — nothing was deleted",
+    cpPendingDone: "Ran “{name}”: freed {size}",
+    cpPendingHint:
+      "This round is already measured. Undo deletes nothing; when the window runs out it executes by itself. Files written during the window are not part of this round.",
+    cpStaged: "“{name}” staged a batch for its folders — see the bar above",
     cpStatsFreed: "Reclaimed in 30 days",
     cpStatsRuns: "Real runs",
     cpStatsGated: "{count} gated runs",

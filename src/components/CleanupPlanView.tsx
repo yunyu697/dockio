@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlarmClock, ArrowLeft, FolderOpen, Loader2, RefreshCw, X } from "lucide-react";
+import { AlarmClock, ArrowLeft, FolderOpen, Loader2, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
@@ -7,6 +7,9 @@ import { Switch } from "@/components/Switch";
 import {
   cleanupPlanDelete,
   cleanupPlanHistory,
+  cleanupPlanPending,
+  cleanupPlanPendingCancel,
+  cleanupPlanPendingRun,
   cleanupPlanStats,
   type CleanupStats,
   cleanupPlanList,
@@ -16,6 +19,7 @@ import {
   formatBytes,
   largeFilesOpenDir,
   type CleanupActions,
+  type CleanupPendingBatch,
   type CleanupPlan,
   type CleanupPlanTarget,
   type CleanupRun,
@@ -46,6 +50,8 @@ interface Draft {
   dryRun: boolean;
   /** 点名的目录：只清其中 N 天以上没动过的文件。 */
   targets: CleanupPlanTarget[];
+  /** 复核窗口（分钟）：带目录目标的计划到点先备批、留这么久可撤销；0 = 直接执行。 */
+  reviewMin: string;
 }
 
 function emptyDraft(): Draft {
@@ -59,6 +65,7 @@ function emptyDraft(): Draft {
     notify: true,
     dryRun: true,
     targets: [],
+    reviewMin: "10",
   };
 }
 
@@ -75,6 +82,7 @@ function draftOf(plan: CleanupPlan): Draft {
     notify: plan.notify,
     dryRun: plan.dry_run,
     targets: (plan.targets ?? []).map((target) => ({ ...target })),
+    reviewMin: String(plan.review_minutes ?? 10),
   };
 }
 
@@ -105,18 +113,24 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const [stats, setStats] = useState<CleanupStats | null>(null);
   /** 手工粘贴的目录路径；大文件页的树是另一条入口，两条都通到同一份 targets。 */
   const [targetInput, setTargetInput] = useState("");
+  /** 备好、等确认的目录清理。窗口一过，后端会自己执行。 */
+  const [pending, setPending] = useState<CleanupPendingBatch[]>([]);
+  /** 每秒走一次的钟，只用来刷倒计时文字。 */
+  const [clock, setClock] = useState(() => Date.now());
 
   const load = useCallback(async () => {
     setFailure(null);
     try {
-      const [list, runs, aggregate] = await Promise.all([
+      const [list, runs, aggregate, waiting] = await Promise.all([
         cleanupPlanList(),
         cleanupPlanHistory(),
         cleanupPlanStats(30),
+        cleanupPlanPending(),
       ]);
       setPlans(list);
       setHistory(runs);
       setStats(aggregate);
+      setPending(waiting);
     } catch (err) {
       setFailure(String(err));
       setPlans([]);
@@ -126,6 +140,13 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 倒计时只在有批次时才有意义；没有就停掉，别让页面每秒白跑一次渲染。
+  useEffect(() => {
+    if (pending.length === 0) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [pending.length]);
 
   const dayLabel = useCallback(
     (day: DayKey) => t(`tools.cpDay${day[0].toUpperCase()}${day.slice(1)}`),
@@ -208,6 +229,10 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
           path: target.path,
           older_days: target.older_days,
         })),
+        review_minutes: Math.max(
+          0,
+          Math.min(1440, Math.round(Number(draft.reviewMin.trim() || "0")) || 0),
+        ),
       });
       setMessage(t("tools.cpSaved", { name: saved.name, time: scheduleLabel(saved) }));
       setDraft(null);
@@ -249,11 +274,15 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
     setFailure(null);
     try {
       const result = await cleanupPlanRun(plan.id, dryRun);
+      // 手动「立即执行」也要过复核窗口：目录目标那部分会变成一批待确认。
+      const staged = !dryRun && result.outcomes.some((o) => o.note.startsWith("等待确认："));
       setMessage(
-        t(dryRun ? "tools.cpDryDone" : "tools.cpRunDone", {
-          name: plan.name,
-          size: formatBytes(result.freed_bytes),
-        }),
+        staged
+          ? t("tools.cpStaged", { name: plan.name })
+          : t(dryRun ? "tools.cpDryDone" : "tools.cpRunDone", {
+              name: plan.name,
+              size: formatBytes(result.freed_bytes),
+            }),
       );
       setExpanded(plan.id);
       await load();
@@ -262,6 +291,47 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
     } finally {
       setBusy(null);
     }
+  };
+
+  const cancelPending = async (batch: CleanupPendingBatch) => {
+    setBusy(`pcancel:${batch.id}`);
+    setFailure(null);
+    try {
+      await cleanupPlanPendingCancel(batch.id);
+      setMessage(t("tools.cpPendingCancelled", { name: batch.plan_name }));
+      await load();
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runPendingNow = async (batch: CleanupPendingBatch) => {
+    setBusy(`prun:${batch.id}`);
+    setFailure(null);
+    try {
+      const result = await cleanupPlanPendingRun(batch.id);
+      setMessage(
+        t("tools.cpPendingDone", {
+          name: batch.plan_name,
+          size: formatBytes(result.freed_bytes),
+        }),
+      );
+      await load();
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 倒计时：`due_at` 是 unix 秒，窗口过了就交给下一轮巡检。 */
+  const remaining = (batch: CleanupPendingBatch) => {
+    const left = Math.max(0, batch.due_at * 1000 - clock);
+    const minutes = Math.floor(left / 60_000);
+    const seconds = Math.floor((left % 60_000) / 1000);
+    return `${minutes}:${String(seconds).padStart(2, "0")}`;
   };
 
   const outcomeLine = (run: CleanupRun) => (
@@ -317,6 +387,66 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
       {message && (
         <div className="card mb-3 whitespace-pre-wrap break-all border-success/40 text-body text-primary">
           {message}
+        </div>
+      )}
+
+      {/* 到点之前的最后一道门：这一轮要删什么先摊在这里，留窗口可撤销 */}
+      {pending.length > 0 && (
+        <div className="card mb-3 flex flex-col gap-2 border-warning/40">
+          <div className="flex items-center gap-2 text-body text-primary">
+            <ShieldCheck className="h-4 w-4 text-warning" />
+            <span>{t("tools.cpPendingTitle", { count: pending.length })}</span>
+          </div>
+          {pending.map((batch) => {
+            const left = batch.due_at * 1000 - clock;
+            const expired = left <= 0;
+            return (
+              <div key={batch.id} className="rounded-lg border border-border px-3 py-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate text-body text-primary">
+                    {batch.plan_name}
+                  </span>
+                  <span className="badge">{t("tools.cpPendingFiles", {
+                    files: batch.files,
+                    size: formatBytes(batch.bytes),
+                  })}</span>
+                  <span className={`font-mono text-footnote ${expired ? "text-warning" : "text-secondary"}`}>
+                    {expired
+                      ? t("tools.cpPendingExpired")
+                      : t("tools.cpPendingLeft", { time: remaining(batch) })}
+                  </span>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => void cancelPending(batch)}
+                    disabled={busy !== null}
+                  >
+                    {busy === `pcancel:${batch.id}` && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {t("tools.cpPendingCancel")}
+                  </button>
+                  <ConfirmButton
+                    label={t("tools.cpPendingRun")}
+                    confirmLabel={t("tools.cpRunNowConfirm")}
+                    cancelLabel={t("common.cancel")}
+                    className="btn btn-secondary"
+                    onConfirm={() => void runPendingNow(batch)}
+                    disabled={busy !== null}
+                  />
+                </div>
+                <div className="mt-1 flex flex-col gap-0.5">
+                  {batch.targets.map((target) => (
+                    <span
+                      key={target.path}
+                      className="truncate font-mono text-caption text-tertiary"
+                    >
+                      {target.path} · {target.older_days}
+                      {t("tools.cpTargetDaysShort")}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+          <span className="text-caption text-tertiary">{t("tools.cpPendingHint")}</span>
         </div>
       )}
 
@@ -548,6 +678,26 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
             <span className="mb-2 text-footnote text-tertiary">{t("tools.cpMinHint")}</span>
           </div>
 
+          {!draft.dryRun && draft.targets.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-end gap-3 rounded-[--radius-sm] border border-border px-3 py-2">
+              <label className="flex flex-col gap-1">
+                <span className="text-footnote text-secondary">{t("tools.cpReview")}</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    className="input w-24"
+                    inputMode="numeric"
+                    value={draft.reviewMin}
+                    onChange={(e) => setDraft({ ...draft, reviewMin: e.target.value })}
+                  />
+                  <span className="text-footnote text-tertiary">{t("tools.cpReviewUnit")}</span>
+                </div>
+              </label>
+              <span className="mb-2 min-w-0 flex-1 text-caption text-tertiary">
+                {t("tools.cpReviewHint")}
+              </span>
+            </div>
+          )}
+
           {!draft.dryRun && (
             <div className="mb-3 rounded-[--radius-sm] border border-warning/40 px-3 py-2 text-footnote text-primary">
               {t("tools.cpPlanRealWarn")}
@@ -612,6 +762,13 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                           {t("tools.cpTargetBadge", { count: plan.targets?.length ?? 0 })}
                         </span>
                       )}
+                      {!plan.dry_run &&
+                        (plan.targets?.length ?? 0) > 0 &&
+                        (plan.review_minutes ?? 0) > 0 && (
+                          <span className="badge">
+                            {t("tools.cpReviewBadge", { minutes: plan.review_minutes })}
+                          </span>
+                        )}
                       {plan.min_bytes > 0 && (
                         <span className="badge">
                           {t("tools.cpMinBadge", { size: formatBytes(plan.min_bytes) })}

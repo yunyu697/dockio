@@ -139,6 +139,41 @@ pub struct CleanupPlan {
     /// 用户点名的目录。空数组 = 只跑上面那四个固定动作。
     #[serde(default)]
     pub targets: Vec<PlanTarget>,
+    /// 真跑前的复核窗口（分钟）。带目录目标的计划到点时**不直接删**，先把这一轮
+    /// 要删什么摊在界面上，留这么久可以撤销；超时自动执行。0 = 关掉复核，到点就删。
+    ///
+    /// 缺字段时兜底 10 分钟：新增的能力必须默认「先给人看一眼」，不然老配置升级
+    /// 上来就是直接删。
+    #[serde(default = "ten")]
+    pub review_minutes: u32,
+}
+
+fn ten() -> u32 {
+    10
+}
+
+/// 一条「等着被确认」的目录清理。
+///
+/// 固定动作（临时文件、回收站…）照旧到点就做；只有目录目标会进这里。理由是
+/// 前者有明确的系统边界，后者是用户随手点的一个文件夹，一次全清过去没有第二次
+/// 机会。批次里冻结了年龄切点：确认时间晚于计划时刻，但「够不够老」仍按建立
+/// 批次那一刻算——建立之后才写进来的文件，永远不在这一轮里。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingBatch {
+    pub id: String,
+    pub plan_id: String,
+    pub plan_name: String,
+    /// 建立批次的时间（unix 秒）。
+    pub at: i64,
+    /// 到这个时刻还没人处理就自动执行（unix 秒）。
+    pub due_at: i64,
+    /// 建立批次的那一刻（unix ms）。年龄切点 = 这一刻 − 每个目标自己的天数，
+    /// 所以确认得再晚，阈值也不会往前滑。
+    pub staged_ms: i64,
+    pub targets: Vec<PlanTarget>,
+    /// 建立时的读数：这一轮会删多少个、多少字节。
+    pub files: u64,
+    pub bytes: u64,
 }
 
 fn yes() -> bool {
@@ -159,6 +194,9 @@ struct PlanFile {
     plans: Vec<CleanupPlan>,
     #[serde(default)]
     history: Vec<CleanupRun>,
+    /// 等确认的目录清理；超时由调度线程执行。
+    #[serde(default)]
+    pending: Vec<PendingBatch>,
 }
 
 // ------------------------------------------------------------------ 时间
@@ -516,6 +554,10 @@ pub fn upsert(app: &AppHandle, mut plan: CleanupPlan) -> Result<CleanupPlan, Str
     }
     if plan.targets.len() > 8 {
         return Err("一条计划最多 8 个目录目标".into());
+    }
+    // 复核窗口上限一天：再长就等于「计划从不执行」，改成关掉复核更诚实。
+    if plan.review_minutes > 1440 {
+        return Err("复核窗口最多 1440 分钟".into());
     }
     for target in &plan.targets {
         target_guard(&target.path)?;
@@ -1091,6 +1133,13 @@ fn run_target(target: &PlanTarget, dry: bool) -> ActionOutcome {
 /// `now_ms` 由外部传进来，测试才能把「现在」挪到文件后面去，不必去改文件
 /// 时间戳（本机没有 filetime 依赖，改 mtime 要走 Win32）。
 fn run_target_at(target: &PlanTarget, dry: bool, now_ms: i64) -> ActionOutcome {
+    let cutoff = now_ms - target.days() as i64 * 24 * 60 * 60 * 1000;
+    run_target_cutoff(target, dry, cutoff)
+}
+
+/// 按**给定**的年龄切点清一遍。复核批次要的就是这一条：确认发生在计划时刻之后，
+/// 但「够不够老」必须按建立批次那一刻算，否则等十分钟过去，阈值就往前滑了十分钟。
+fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutcome {
     let note_prefix = std::path::Path::new(&target.path)
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -1100,7 +1149,6 @@ fn run_target_at(target: &PlanTarget, dry: bool, now_ms: i64) -> ActionOutcome {
     }
     let dir = std::path::PathBuf::from(&target.path);
     let days = target.days();
-    let cutoff = now_ms - days as i64 * 24 * 60 * 60 * 1000;
 
     let mut files: Vec<(std::path::PathBuf, u64)> = Vec::new();
     let mut walk = TargetWalk {
@@ -1261,7 +1309,7 @@ fn execute_with(actions: &CleanupActions, targets: &[PlanTarget], dry_run: bool)
 ///
 /// 带目录目标的计划不参与门槛：门槛靠缓存快照估算，目录的量只能走一遍才知道，
 /// 为了「判断要不要跑」先去扫一遍用户点的大目录，等于把最贵的一步提前做了。
-fn run_plan(plan: &CleanupPlan) -> CleanupRun {
+fn gate_run(plan: &CleanupPlan) -> Option<CleanupRun> {
     if plan.actions.measurable() && plan.min_bytes > 0 && plan.targets.is_empty() {
         let (estimated, unknown) = gauge_cached(&plan.actions);
         if gate_blocks(plan.min_bytes, estimated, unknown) {
@@ -1282,11 +1330,98 @@ fn run_plan(plan: &CleanupPlan) -> CleanupRun {
             }
             run.gated = true;
             run.reason = reason;
-            return run;
+            return Some(run);
         }
     }
-    execute_with(&plan.actions, &plan.targets, plan.dry_run)
+    None
 }
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 真跑一条计划，并在需要时把目录目标压成「待确认批次」。
+///
+/// 固定动作照旧立刻做；目录目标如果开了复核窗口，就只测算、进 pending，
+/// 由用户在窗口内撤销或立刻执行，超时由调度线程替用户按下确认。
+fn run_plan_full(plan: &CleanupPlan, now_ms: i64) -> (CleanupRun, Option<PendingBatch>) {
+    if let Some(mut run) = gate_run(plan) {
+        run.at = now_ms / 1000;
+        return (run, None);
+    }
+    let review = plan.review_minutes as i64 * 60;
+    if plan.dry_run || plan.targets.is_empty() || review <= 0 {
+        // 试运行、没有目录目标、或用户明确关掉复核：走原来那条一次做完的路。
+        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run);
+        run.at = now_ms / 1000;
+        return (run, None);
+    }
+    let (batch, mut run) = stage_targets(plan, now_ms, review);
+    run.at = now_ms / 1000;
+    (run, Some(batch))
+}
+
+/// 建立批次：把「会删多少」量出来，切点冻结在这一刻。
+fn stage_targets(plan: &CleanupPlan, now_ms: i64, review_secs: i64) -> (PendingBatch, CleanupRun) {
+    // 固定动作照常执行（它们有自己的系统边界，且早已被反复验证）。
+    let mut run = execute_with(&plan.actions, &[], plan.dry_run);
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    for target in &plan.targets {
+        let cutoff = now_ms - target.days() as i64 * 24 * 60 * 60 * 1000;
+        let outcome = run_target_cutoff(target, true, cutoff);
+        bytes = bytes.saturating_add(outcome.bytes.max(0) as u64);
+        files = files.saturating_add(files_in_note(&outcome.note));
+        run.outcomes.push(skipped_outcome(
+            "folder",
+            format!("等待确认：{}", outcome.note),
+        ));
+    }
+    run.freed_bytes = run.outcomes.iter().map(|o| o.bytes).sum();
+    let batch = PendingBatch {
+        id: format!("batch-{}", now_ms),
+        plan_id: plan.id.clone(),
+        plan_name: plan.name.clone(),
+        at: now_ms / 1000,
+        due_at: now_ms / 1000 + review_secs,
+        staged_ms: now_ms,
+        targets: plan
+            .targets
+            .iter()
+            .map(|target| PlanTarget {
+                path: target.path.clone(),
+                older_days: target.days(),
+            })
+            .collect(),
+        files,
+        bytes,
+    };
+    (batch, run)
+}
+
+/// 从试运行的结果句里把「N 个文件」读回来。句子在本模块里生成，格式固定；
+/// 读不到就当 0——批次的读数只是给用户看个量级，不让它成为新的失败点。
+/// 用「个文件」定位而不是按冒号切：目录名里可能自带全角冒号。
+fn files_in_note(note: &str) -> u64 {
+    let Some(cut) = note.find(" 个文件") else {
+        return 0;
+    };
+    // 从「个文件」往前取那串连续数字。目录名里带全角冒号、带空格都不影响：
+    // 我们只认紧贴着「个文件」的那段。
+    let mut digits: Vec<char> = Vec::new();
+    for ch in note[..cut].chars().rev() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else {
+            break;
+        }
+    }
+    digits.into_iter().rev().collect::<String>().parse().unwrap_or(0)
+}
+
 
 impl CleanupActions {
     /// 选了哪些动作，按执行顺序。给「整轮跳过」时逐条留痕用。
@@ -1313,7 +1448,27 @@ fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
         return;
     }
     use tauri_plugin_notification::NotificationExt;
-    let body = if run.gated {
+    let staged = run
+        .outcomes
+        .iter()
+        .find(|o| o.note.starts_with("等待确认："))
+        .map(|o| o.note.clone());
+    let body = if let Some(note) = staged {
+        // 备好一批、还没删：通知要让人知道现在按撤销还来得及。
+        let count = note
+            .trim_start_matches("等待确认：")
+            .split(" 个文件")
+            .next()
+            .and_then(|head| head.rsplit(' ').next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(0);
+        format!(
+            "{}：{} 个以上文件待确认，{} 分钟内可撤销",
+            plan.name,
+            count,
+            plan.review_minutes
+        )
+    } else if run.gated {
         format!("{}：{}", plan.name, run.reason)
     } else {
         let skipped = run.outcomes.iter().filter(|o| o.skipped).count();
@@ -1335,22 +1490,29 @@ fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
 /// 手动执行一条计划（试运行也走这里）。试运行不受门槛影响：它本来就是量尺。
 pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, String> {
     let mut file = load_file(app);
-    let plan = file
+    let idx = file
         .plans
-        .iter_mut()
-        .find(|p| p.id == id)
+        .iter()
+        .position(|p| p.id == id)
         .ok_or_else(|| format!("没有这个计划：{id}"))?;
-    let run = if dry_run {
-        execute_with(&plan.actions, &plan.targets, true)
+    let source = file.plans[idx].clone();
+    let (run, batch) = if dry_run {
+        (execute_with(&source.actions, &source.targets, true), None)
     } else {
-        run_plan(plan)
+        run_plan_full(&source, now_ms())
     };
-    let now = now_local();
-    plan.last_run = Some(run.clone());
-    if !dry_run {
-        plan.last_key = minute_key(&now);
+    if let Some(batch) = batch {
+        file.pending.push(batch);
     }
-    let notified = plan.clone();
+    let now = now_local();
+    {
+        let plan = &mut file.plans[idx];
+        plan.last_run = Some(run.clone());
+        if !dry_run {
+            plan.last_key = minute_key(&now);
+        }
+    }
+    let notified = file.plans[idx].clone();
     file.history.push(run.clone());
     if file.history.len() > HISTORY_CAP {
         let drop = file.history.len() - HISTORY_CAP;
@@ -1363,21 +1525,51 @@ pub fn run_now(app: &AppHandle, id: &str, dry_run: bool) -> Result<CleanupRun, S
     Ok(run)
 }
 
-/// 调度线程每轮调一次：到点、且这一分钟没跑过的计划就地执行。
+/// 调度线程每轮调一次：先处理到点的待确认批次，再让到点的计划就地执行。
 /// 返回本轮真跑了几条（含被门槛跳过、记了历史的），供日志使用。
 pub fn tick(app: &AppHandle) -> usize {
     let now = now_local();
     let mut file = load_file(app);
     let mut ran = 0usize;
     let mut notices: Vec<(CleanupPlan, CleanupRun)> = Vec::new();
-    for plan in file.plans.iter_mut() {
-        if !is_due(plan, &now) {
+
+    // 复核窗口是按秒算的，先按秒把超时的那几批结掉，再按分钟判计划到点。
+    let ms = now_ms();
+    let mut expired: Vec<PendingBatch> = Vec::new();
+    file.pending.retain(|batch| {
+        if batch.due_at * 1000 <= ms {
+            expired.push(batch.clone());
+            false
+        } else {
+            true
+        }
+    });
+    for batch in expired {
+        let run = execute_batch(&batch);
+        let plan = file.plans.iter_mut().find(|p| p.id == batch.plan_id);
+        if let Some(plan) = plan {
+            plan.last_run = Some(run.clone());
+            notices.push((plan.clone(), run.clone()));
+        }
+        file.history.push(run);
+        ran += 1;
+    }
+
+    for i in 0..file.plans.len() {
+        if !is_due(&file.plans[i], &now) {
             continue;
         }
-        let run = run_plan(plan);
-        plan.last_run = Some(run.clone());
-        plan.last_key = minute_key(&now);
-        notices.push((plan.clone(), run.clone()));
+        let source = file.plans[i].clone();
+        let (run, batch) = run_plan_full(&source, ms);
+        if let Some(batch) = batch {
+            file.pending.push(batch);
+        }
+        {
+            let plan = &mut file.plans[i];
+            plan.last_run = Some(run.clone());
+            plan.last_key = minute_key(&now);
+        }
+        notices.push((file.plans[i].clone(), run.clone()));
         file.history.push(run);
         ran += 1;
     }
@@ -1393,6 +1585,110 @@ pub fn tick(app: &AppHandle) -> usize {
         }
     }
     ran
+}
+
+/// 按批次里冻结的时间点清一遍目录。批次已经进过用户视线，这里不再问。
+fn execute_batch(batch: &PendingBatch) -> CleanupRun {
+    let mut outcomes = Vec::new();
+    for target in &batch.targets {
+        let cutoff = batch.staged_ms - target.days() as i64 * 24 * 60 * 60 * 1000;
+        outcomes.push(run_target_cutoff(target, false, cutoff));
+    }
+    let freed_bytes = outcomes.iter().map(|o| o.bytes).sum();
+    CleanupRun {
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+        dry_run: false,
+        freed_bytes,
+        outcomes,
+        gated: false,
+        reason: String::new(),
+    }
+}
+
+/// 等确认的批次，按建立时间正序。
+pub fn pending_list(app: &AppHandle) -> Vec<PendingBatch> {
+    load_file(app).pending
+}
+
+/// 撤销：把这一批丢掉，并留一条「已撤销」的历史痕迹。
+pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
+    let mut file = load_file(app);
+    let idx = file
+        .pending
+        .iter()
+        .position(|b| b.id == id)
+        .ok_or_else(|| format!("没有这个批次：{id}"))?;
+    let batch = file.pending.remove(idx);
+    let run = CleanupRun {
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0),
+        dry_run: true,
+        freed_bytes: 0,
+        outcomes: batch
+            .targets
+            .iter()
+            .map(|t| {
+                skipped_outcome(
+                    "folder",
+                    format!("{}：已在复核窗口内撤销，一个文件都没删", short_name(&t.path)),
+                )
+            })
+            .collect(),
+        gated: false,
+        reason: String::new(),
+    };
+    if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
+        plan.last_run = Some(run.clone());
+    }
+    file.history.push(run.clone());
+    if file.history.len() > HISTORY_CAP {
+        let drop = file.history.len() - HISTORY_CAP;
+        file.history.drain(0..drop);
+    }
+    save_file(app, &file)?;
+    crate::modules::cleanup_log::record_run(app, "cancelled", &batch.plan_id, &batch.plan_name, &run);
+    Ok(())
+}
+
+/// 立即执行：不用等窗口走完。
+pub fn pending_run(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
+    let mut file = load_file(app);
+    let idx = file
+        .pending
+        .iter()
+        .position(|b| b.id == id)
+        .ok_or_else(|| format!("没有这个批次：{id}"))?;
+    let batch = file.pending.remove(idx);
+    let run = execute_batch(&batch);
+    let notified = if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
+        plan.last_run = Some(run.clone());
+        Some(plan.clone())
+    } else {
+        None
+    };
+    file.history.push(run.clone());
+    if file.history.len() > HISTORY_CAP {
+        let drop = file.history.len() - HISTORY_CAP;
+        file.history.drain(0..drop);
+    }
+    save_file(app, &file)?;
+    crate::modules::cleanup_log::record_run(app, "plan", &batch.plan_id, &batch.plan_name, &run);
+    if let Some(plan) = &notified {
+        notify_plan(app, plan, &run);
+    }
+    Ok(run)
+}
+
+fn short_name(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
 }
 
 
@@ -1455,6 +1751,7 @@ mod tests {
             notify: false,
             dry_run: false,
             targets: Vec::new(),
+            review_minutes: 10,
         }
     }
 
@@ -1885,6 +2182,96 @@ mod tests {
     }
 
     /// 真机只读探针：对一个真实目录跑目录目标（默认只量不删）。
+    // --------------------------------------------- 复核窗口与待确认批次（Alpha7）
+
+    /// 真跑带目录目标的计划：不许直接删，只能备一批出来；固定动作另算。
+    #[test]
+    fn real_run_with_targets_only_stages_a_batch() {
+        let dir = sandbox("stage");
+        write_file(&dir, "a.bin", 1200);
+        write_file(&dir, "b.bin", 800);
+
+        let mut p = plan("03:30", vec!["mon"], true);
+        p.actions = CleanupActions::default();
+        p.dry_run = false;
+        p.review_minutes = 10;
+        p.targets.push(PlanTarget {
+            path: dir.to_string_lossy().to_string(),
+            older_days: 1,
+        });
+
+        // 把「现在」放到文件后面两天，这一批确实有东西可删。
+        let staged_at = now_ms() + 2 * 86_400_000;
+        let (run, batch) = run_plan_full(&p, staged_at);
+        let batch = batch.expect("带目录目标的真跑必须压成批次");
+        assert!(batch.files >= 2, "{} 个文件", batch.files);
+        assert_eq!(batch.bytes, 2000, "批次读数要等于试运行读数");
+        assert_eq!(batch.due_at, staged_at / 1000 + 600, "10 分钟窗口");
+        assert_eq!(batch.staged_ms, staged_at, "切点冻结在建立那一刻");
+        assert!(
+            run.outcomes.iter().any(|o| o.note.starts_with("等待确认：")),
+            "结果里要写明还在等确认：{:?}",
+            run.outcomes.iter().map(|o| &o.note).collect::<Vec<_>>()
+        );
+        // 建立批次本身不许删东西。
+        assert!(dir.join("a.bin").exists(), "备批阶段不许动文件");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 复核窗口设成 0：到点就做，不备批。
+    #[test]
+    fn zero_window_runs_without_staging() {
+        let dir = sandbox("nowin");
+        write_file(&dir, "a.bin", 100);
+        let mut p = plan("03:30", vec!["mon"], true);
+        p.actions = CleanupActions::default();
+        p.dry_run = false;
+        p.review_minutes = 0;
+        p.targets.push(PlanTarget {
+            path: dir.to_string_lossy().to_string(),
+            older_days: 1,
+        });
+        let (_, batch) = run_plan_full(&p, now_ms() + 2 * 86_400_000);
+        assert!(batch.is_none(), "关掉复核就不该有批次");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 冻结切点：确认得再晚，也不许把「建立之后才写进来」的东西算进去。
+    /// 这里直接给切点，绕过系统时钟——本机没有 filetime 依赖，改不了 mtime。
+    #[test]
+    fn frozen_cutoff_ignores_files_newer_than_the_batch() {
+        let dir = sandbox("frozen");
+        write_file(&dir, "a.bin", 500);
+        let target = PlanTarget {
+            path: dir.to_string_lossy().to_string(),
+            older_days: 1,
+        };
+
+        // 切点比文件还早 1 天：这批文件「不够老」，一个都不许删。
+        let too_new = run_target_cutoff(&target, false, now_ms() - 86_400_000);
+        assert!(too_new.ok, "{}", too_new.note);
+        assert_eq!(too_new.bytes, 0);
+        assert!(dir.join("a.bin").exists(), "切点之外的文件必须留着");
+
+        // 切点放到文件之后：这一次才删掉。
+        let old_enough = run_target_cutoff(&target, false, now_ms() + 1000);
+        assert_eq!(old_enough.bytes, 500, "{}", old_enough.note);
+        assert!(!dir.join("a.bin").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 从试运行句子读文件数：目录名里带全角冒号也不许读错。
+    #[test]
+    fn files_in_note_survives_a_colon_in_the_folder_name() {
+        assert_eq!(files_in_note("Apps：71868 个文件可删（30 天以上没动过）"), 71868);
+        assert_eq!(
+            files_in_note("我的：备份：12 个文件可删（7 天以上没动过，试运行未删）"),
+            12
+        );
+        assert_eq!(files_in_note("没有数字的句子"), 0);
+        assert_eq!(files_in_note(""), 0);
+    }
+
     /// `DOCKIO_TARGET_DIR=D:\Apps DOCKIO_TARGET_DAYS=30 cargo test --offline
     ///  probe_real_target -- --ignored --nocapture`
     #[test]
@@ -1913,7 +2300,8 @@ mod tests {
     }
 
     /// 真机只跑试运行：四个动作各走一遍真实盘点，一个文件都不删、不动 WSL。
-    /// `cargo test --offline cleanup_plan::tests::real_machine -- --ignored --nocapture`    #[test]
+    /// `cargo test --offline cleanup_plan::tests::real_machine -- --ignored --nocapture`
+    #[test]
     #[ignore]
     fn real_machine_dry_run() {
         let actions = CleanupActions {

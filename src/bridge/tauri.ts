@@ -1680,6 +1680,42 @@ export interface CleanupPlan {
   dry_run: boolean;
   /** 用户点名的目录；空数组 = 只跑四个固定动作。带目录目标的计划不参与回收量门槛。 */
   targets?: CleanupPlanTarget[];
+  /**
+   * 真跑前的复核窗口（分钟）。带目录目标的计划到点时不直接删，先摊开「要删什么」，
+   * 留这么久可以撤销；超时自动执行。0 = 关掉复核，到点就删。缺字段按 10 分钟。
+   */
+  review_minutes?: number;
+}
+
+/** 一条备好、等着被确认的目录清理。 */
+export interface CleanupPendingBatch {
+  id: string;
+  plan_id: string;
+  plan_name: string;
+  /** 建立时刻（unix 秒）。 */
+  at: number;
+  /** 到这个时刻还没处理就自动执行（unix 秒）。 */
+  due_at: number;
+  /** 建立时的那一瞬（unix ms）；年龄切点由它算，确认得再晚阈值也不滑。 */
+  staged_ms: number;
+  targets: CleanupPlanTarget[];
+  files: number;
+  bytes: number;
+}
+
+/** 等确认的批次，按建立时间正序。 */
+export function cleanupPlanPending(): Promise<CleanupPendingBatch[]> {
+  return invoke<CleanupPendingBatch[]>("cleanup_plan_pending");
+}
+
+/** 撤销一批：一个文件都不会删。 */
+export function cleanupPlanPendingCancel(id: string): Promise<void> {
+  return invoke<void>("cleanup_plan_pending_cancel", { id });
+}
+
+/** 立即执行一批，不必等窗口走完。 */
+export function cleanupPlanPendingRun(id: string): Promise<CleanupRun> {
+  return invoke<CleanupRun>("cleanup_plan_pending_run", { id });
 }
 
 export function cleanupPlanList(): Promise<CleanupPlan[]> {
