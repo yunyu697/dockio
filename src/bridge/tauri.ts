@@ -1879,6 +1879,11 @@ export function cleanupFolderHistory(
   return invoke<CleanupFolderHistory>("cleanup_log_folder_history", { path, days });
 }
 
+/** 台账里清过的每个目录各一行，回收多的在前。 */
+export function cleanupFolderRollup(days = 90): Promise<CleanupFolderHistory[]> {
+  return invoke<CleanupFolderHistory[]>("cleanup_log_folder_rollup", { days });
+}
+
 /** 导出 CSV，返回写入路径；用户取消返回 null。 */
 export function cleanupLogExport(days = 30): Promise<string | null> {
   return invoke<string | null>("cleanup_log_export", { days });

@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { Switch } from "@/components/Switch";
 import {
+  cleanupFolderRollup,
   cleanupPlanDelete,
   cleanupPlanHistory,
   cleanupPlanPending,
@@ -16,10 +17,12 @@ import {
   cleanupPlanRun,
   cleanupPlanSave,
   cleanupPlanSetEnabled,
+  folderKey,
   formatBytes,
   isRuleBatch,
   largeFilesOpenDir,
   type CleanupActions,
+  type CleanupFolderHistory,
   type CleanupPendingBatch,
   type CleanupPlan,
   type CleanupPlanTarget,
@@ -118,20 +121,26 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const [pending, setPending] = useState<CleanupPendingBatch[]>([]);
   /** 每秒走一次的钟，只用来刷倒计时文字。 */
   const [clock, setClock] = useState(() => Date.now());
+  /** 目录目标近 90 天的成效：配了计划却一直没回收到东西，要能一眼看见。 */
+  const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
 
   const load = useCallback(async () => {
     setFailure(null);
     try {
-      const [list, runs, aggregate, waiting] = await Promise.all([
+      const [list, runs, aggregate, waiting, folders] = await Promise.all([
         cleanupPlanList(),
         cleanupPlanHistory(),
         cleanupPlanStats(30),
         cleanupPlanPending(),
+        cleanupFolderRollup(90).catch(() => [] as CleanupFolderHistory[]),
       ]);
       setPlans(list);
       setHistory(runs);
       setStats(aggregate);
       setPending(waiting);
+      const byPath: Record<string, CleanupFolderHistory> = {};
+      for (const row of folders) byPath[folderKey(row.path)] = row;
+      setRollup(byPath);
     } catch (err) {
       setFailure(String(err));
       setPlans([]);
@@ -747,10 +756,16 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                       {(plan.targets?.length ?? 0) > 0 && (
                         <div className="truncate font-mono text-caption text-tertiary">
                           {(plan.targets ?? [])
-                            .map(
-                              (target) =>
-                                `${target.path} · ${target.older_days}${t("tools.cpTargetDaysShort")}`,
-                            )
+                            .map((target) => {
+                              const h = rollup[folderKey(target.path)];
+                              const head = `${target.path} · ${target.older_days}${t("tools.cpTargetDaysShort")}`;
+                              return h
+                                ? `${head}｜${t("tools.cpTargetYield", {
+                                    runs: h.runs,
+                                    size: formatBytes(h.bytes),
+                                  })}`
+                                : `${head}｜${t("tools.cpTargetYieldNone")}`;
+                            })
                             .join("  ·  ")}
                         </div>
                       )}

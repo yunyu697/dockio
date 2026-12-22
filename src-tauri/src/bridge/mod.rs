@@ -971,6 +971,15 @@ pub fn cleanup_log_folder_history(
     cleanup_log::folder_history(&app, &path, days.unwrap_or(90))
 }
 
+/// 台账里清过的每个目录各一行，回收多的在前。台账页「按目录看」用。
+#[tauri::command]
+pub fn cleanup_log_folder_rollup(
+    app: AppHandle,
+    days: Option<u32>,
+) -> Vec<cleanup_log::FolderHistory> {
+    cleanup_log::folder_rollup(&app, days.unwrap_or(90))
+}
+
 /// 导出 CSV：选路径用原生保存对话框，写入在阻塞线程里跑。
 #[tauri::command]
 pub async fn cleanup_log_export(app: AppHandle, days: Option<u32>) -> Result<Option<String>, String> {

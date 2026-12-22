@@ -263,6 +263,47 @@ pub fn folder_history(app: &AppHandle, path: &str, days: u32) -> FolderHistory {
     folder_history_of(&list(app, days, None, None), path, days)
 }
 
+/// 台账里清过的每个目录各一行成效，回收多的排前面。
+///
+/// 只看 `folder:<路径>` 的条目；Alpha9 之前那些没有路径的旧条目聚不出目录，
+/// 宁可不出现在表里，也不编一个「未知目录」把它们糊在一起。
+pub fn folder_rollup_at(entries: &[LogEntry], days: u32, now: i64) -> Vec<FolderHistory> {
+    let cutoff = now - (days as i64) * 86_400;
+    let mut paths: Vec<String> = Vec::new();
+    for entry in entries {
+        let Some(target) = entry.key.strip_prefix("folder:") else {
+            continue;
+        };
+        if entry.skipped || entry.dry_run || !entry.ok {
+            continue;
+        }
+        if entry.at < cutoff || entry.at > now {
+            continue;
+        }
+        let key = crate::core::config::folder_key(target);
+        if !paths.iter().any(|p| crate::core::config::folder_key(p) == key) {
+            paths.push(target.to_string());
+        }
+    }
+    let mut rows: Vec<FolderHistory> = paths
+        .iter()
+        .map(|path| folder_history_at(entries, path, days, now))
+        .filter(|h| h.runs > 0)
+        .collect();
+    // 回收多的在前；一样多就按最近一次倒序，再一样按路径，保证顺序稳定。
+    rows.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then(b.last_at.cmp(&a.last_at))
+            .then(a.path.cmp(&b.path))
+    });
+    rows
+}
+
+pub fn folder_rollup(app: &AppHandle, days: u32) -> Vec<FolderHistory> {
+    folder_rollup_at(&list(app, days, None, None), days, now_epoch())
+}
+
 /// 台账页的动作筛选项里，「目录清理」是一类而不是一个值：实际键是
 /// `folder:<路径>`，用户在筛选框里选「目录清理」要选中这一类的全部。
 pub fn key_matches(filter: &str, key: &str) -> bool {
@@ -768,6 +809,43 @@ mod tests {
         assert_eq!(s.failed, 1);
         assert_eq!(s.manual_bytes, 500);
         assert_eq!(s.plan_bytes, 0);
+    }
+
+    #[test]
+    fn folder_rollup_lists_each_directory_once_and_skips_the_legacy_key() {
+        let day = 86_400;
+        let now = 200 * day;
+        let entries = vec![
+            entry(now - day, "plan", "folder:D:\\Apps", 1000),
+            entry(now - 2 * day, "manual", "folder:d:/apps", 500),
+            entry(now - 3 * day, "plan", "folder:D:\\Games", 9000),
+            // 旧键与其它动作不进目录表。
+            entry(now - 4 * day, "plan", "folder", 7000),
+            entry(now - 4 * day, "plan", "temp_files", 8000),
+            // 只有失败的目录不该出现在表里。
+            LogEntry { ok: false, ..entry(now - 5 * day, "plan", "folder:E:\\Broken", 100) },
+        ];
+        let rows = folder_rollup_at(&entries, 90, now);
+        assert_eq!(rows.len(), 2, "同一目录的三种写法合成一行，旧键与失败目录不出现");
+        assert_eq!(rows[0].path, "D:\\Games", "回收多的排在前面");
+        assert_eq!(rows[0].runs, 1);
+        assert_eq!(rows[1].path, "D:\\Apps");
+        assert_eq!(rows[1].runs, 2);
+        assert_eq!(rows[1].bytes, 1500);
+        assert_eq!(rows[1].last_at, now - day);
+    }
+
+    #[test]
+    fn folder_rollup_drops_rows_whose_deletions_are_all_outside_the_window() {
+        let day = 86_400;
+        let now = 200 * day;
+        let entries = vec![
+            entry(now - 120 * day, "plan", "folder:D:\\Old", 500),
+            entry(now - 10 * day, "plan", "folder:D:\\New", 100),
+        ];
+        let rows = folder_rollup_at(&entries, 90, now);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "D:\\New");
     }
 
     #[test]

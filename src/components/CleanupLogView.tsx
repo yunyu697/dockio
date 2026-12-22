@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { CleanupTrend } from "@/components/CleanupTrend";
 import { CleanupAdvice } from "@/components/CleanupAdvice";
+import { CleanupFolderRollup } from "@/components/CleanupFolderRollup";
 import {
   cleanupLogExport,
   cleanupLogList,
@@ -179,6 +180,11 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
       )}
 
       <CleanupTrend refreshKey={tick} />
+      <CleanupFolderRollup
+        days={days}
+        refreshKey={tick}
+        onDrill={(path) => setAction(`folder:${path}`)}
+      />
       <CleanupAdvice refreshKey={tick} />
 
       <div className="card">
@@ -221,8 +227,18 @@ export function CleanupLogView({ onBack }: { onBack: () => void }) {
                   {actionLabel(key)}
                 </option>
               ))}
+              {/* 从「按目录看」点进来的单个目录：下拉里得有一项接得住这个值，
+                  否则 select 会显示空选项，看起来像筛选失效。 */}
+              {action !== "all" && !ACTION_KEYS.some((key) => key === action) && (
+                <option value={action}>{actionLabel(action)}</option>
+              )}
             </select>
           </label>
+          {action !== "all" && !ACTION_KEYS.some((key) => key === action) && (
+            <button className="btn-ghost btn-sm" onClick={() => setAction("all")} disabled={busy}>
+              {t("tools.frDrillClear")}
+            </button>
+          )}
         </div>
 
         {entries === null ? (
