@@ -124,7 +124,24 @@ export const enUS: Messages = {
     ruleIndex: "Auto-rebuild Search Index",
     ruleThumb: "Thumbnail Cache Cleanup",
     ruleTemp: "Scheduled Temp Cleanup",
+    ruleFolder: "Folder Size Limit",
     ruleDisk: "Disk Water-level Alert",
+    folderPath: "Folder",
+    folderPathPlaceholder: "D:\\Apps",
+    folderAge: "Older than",
+    folderAgeUnit: "days untouched",
+    folderMeasure: "Measure",
+    folderNow: "{{size}} now · {{files}} files",
+    folderPartial: " (a floor, the walk hit its budget)",
+    folderDenied: " ({{n}} subfolders unreadable)",
+    folderHint: "Set the folder, hit Measure to see its real size, then pick a threshold",
+    folderMeasureFailed: "Can't measure that folder: {{reason}}",
+    folderNeedsPath: "A folder rule needs a folder path",
+    folderAutoNote:
+      "On a hit it stages a batch by the age line and waits for your confirmation (10 min by default); an unconfirmed batch is dropped.",
+    folderNotifyNote:
+      "On a hit it only notifies. To actually clean a folder, add it as a target in Cleanup Plans.",
+    folderAutoBadge: "Auto-stage",
     autoUnsupported:
       "This target only supports threshold alerts; it has no background action",
     autoBinWarning:

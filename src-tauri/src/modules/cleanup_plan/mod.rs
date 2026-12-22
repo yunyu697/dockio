@@ -1039,6 +1039,56 @@ fn run_wsl_compact(dry: bool) -> ActionOutcome {
     outcome("wsl_compact", freed, failed.is_empty(), note)
 }
 
+/// 规则引擎触发时用的入口：把一次「目录超阈值」备成待确认批次。
+///
+/// 和清理计划走完全相同的一套：量一遍、冻切点、进 pending、等窗口。
+/// 差别只有来源——不是某条计划到点，而是某条规则命中了阈值。`plan_id`
+/// 用 `rule:<id>` 的形式，历史与台账都能追到是哪条规则。
+pub fn stage_folder(
+    app: &AppHandle,
+    path: &str,
+    older_days: u32,
+    plan_id: &str,
+    label: &str,
+    review_minutes: u32,
+) -> Result<PendingBatch, String> {
+    target_guard(path)?;
+    let days = older_days.clamp(1, 3650);
+    let plan = CleanupPlan {
+        id: plan_id.to_string(),
+        name: label.to_string(),
+        days: Vec::new(),
+        time: "00:00".into(),
+        actions: CleanupActions::default(),
+        enabled: true,
+        last_run: None,
+        last_key: 0,
+        min_bytes: 0,
+        notify: true,
+        dry_run: false,
+        targets: vec![PlanTarget {
+            path: path.trim().to_string(),
+            older_days: days,
+        }],
+        review_minutes,
+    };
+    let ms = now_ms();
+    let (batch, _) = stage_targets(&plan, ms, review_minutes as i64 * 60);
+    let mut file = load_file(app);
+    // 同一来源重复触发不要堆成两批：窗口里已经在等的，直接沿用。
+    if let Some(existing) = file
+        .pending
+        .iter()
+        .find(|b| b.plan_id == plan_id && b.targets.iter().any(|t| t.path == path.trim()))
+        .cloned()
+    {
+        return Ok(existing);
+    }
+    file.pending.push(batch.clone());
+    save_file(app, &file)?;
+    Ok(batch)
+}
+
 /// 校验一个目录目标。写入计划、执行计划两处都调它——用户能改 JSON，
 /// 守卫不能只活在前端或只在写入那一刻。
 pub fn target_guard(path: &str) -> Result<(), String> {

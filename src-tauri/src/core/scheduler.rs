@@ -63,6 +63,30 @@ fn metric_for(metrics: &Metrics, target: &str) -> i64 {
     }
 }
 
+/// 目录规则的读数：现场量一遍（带 30 分钟缓存）。拿不到就是 `-1`，
+/// 让上层按「这次不知道」跳过，而不是当成 0 字节去比对阈值。
+fn folder_metric(rule: &RuleConfig) -> i64 {
+    let Some(path) = rule
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
+        return -1;
+    };
+    if crate::modules::cleanup_plan::target_guard(path).is_err() {
+        return -1;
+    }
+    let usage = crate::modules::folder_usage::measure_cached(
+        path,
+        Duration::from_secs(crate::modules::folder_usage::CACHE_TTL_SECS),
+    );
+    if !usage.ok() {
+        return -1;
+    }
+    usage.bytes.min(i64::MAX as u64) as i64
+}
+
 /// 每一步的耗时写一行到 `logs\sched.log`。真机上出现「隐藏启动后常驻烧两核、
 /// 日志一个字没有」的情况，没有分步计时就只能靠猜。`DOCKIO_DISABLE_SCHEDULER=1`
 /// 可以在定位时整段关掉后台采集（发布版也能用）。
@@ -119,7 +143,7 @@ fn collect_metrics() -> Metrics {
 /// Run the background action for an auto-execute rule. Returns
 /// (did_run, human-readable detail). Index rebuild is intentionally not run
 /// here: it is a heavy full-crawl and stays notify-only.
-fn execute_action(rule: &RuleConfig) -> (bool, String) {
+fn execute_action(app: &AppHandle, rule: &RuleConfig) -> (bool, String) {
     match rule.target.as_str() {
         "recycle_bin" => match recycle_bin::empty() {
             Ok(before) => (
@@ -146,20 +170,122 @@ fn execute_action(rule: &RuleConfig) -> (bool, String) {
         // Temp deletion is still a manual/notify-only action in this build; the
         // rule can surface a threshold alert but does not wipe temp on its own.
         "temp_files" => (false, "temp file cleanup is notify-only in this build".to_string()),
+        // 目录规则命中后**不删**：按年龄线备一批，交给清理计划页的复核窗口。
+        // 规则只是触发器，「删什么」仍然由那一套闸门决定。
+        "folder" => {
+            let Some(path) = rule
+                .path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+            else {
+                return (false, "rule has no folder path".to_string());
+            };
+            let days = rule.older_days.unwrap_or(30).clamp(1, 3650);
+            let label = format!("规则：{}", short_dir(path));
+            match crate::modules::cleanup_plan::stage_folder(
+                app,
+                path,
+                days,
+                &format!("rule:{}", rule.id),
+                &label,
+                10,
+            ) {
+                Ok(batch) => (
+                    true,
+                    format!(
+                        "staged {} files / {} bytes from {} ({}+ days), confirm within 10 min",
+                        batch.files,
+                        batch.bytes,
+                        short_dir(path),
+                        days
+                    ),
+                ),
+                Err(e) => (false, e),
+            }
+        }
         other => (false, format!("no background action for target {other}")),
+    }
+}
+
+fn short_dir(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder_rule(path: Option<&str>, threshold: i64) -> RuleConfig {
+        RuleConfig {
+            id: "rule-dir".into(),
+            enabled: true,
+            target: "folder".into(),
+            threshold_bytes: Some(threshold),
+            schedule: None,
+            action: "notify_only".into(),
+            path: path.map(str::to_string),
+            older_days: Some(30),
+        }
+    }
+
+    fn sandbox(tag: &str) -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("dockio-rule-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).expect("建测试目录");
+        dir
+    }
+
+    #[test]
+    fn folder_rule_reads_the_real_size() {
+        let dir = sandbox("size");
+        std::fs::write(dir.join("a.bin"), vec![b'x'; 2048]).expect("写文件");
+        let path = dir.to_string_lossy().to_string();
+        crate::modules::folder_usage::forget(&path);
+        let rule = folder_rule(Some(&path), 1024);
+        assert_eq!(folder_metric(&rule), 2048);
+        assert_eq!(
+            evaluate_size_rule(&rule, folder_metric(&rule)),
+            RuleVerdict::Triggered
+        );
+        crate::modules::folder_usage::forget(&path);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn folder_rule_without_a_usable_path_is_skipped_not_zero() {
+        // 没有路径：跳过（-1），不能当 0 字节去比阈值。
+        assert_eq!(folder_metric(&folder_rule(None, 1)), -1);
+        assert_eq!(folder_metric(&folder_rule(Some("   "), 1)), -1);
+        // 盘符根与系统目录被守卫挡掉，同样跳过。
+        assert_eq!(folder_metric(&folder_rule(Some("C:\\"), 1)), -1);
+        assert_eq!(folder_metric(&folder_rule(Some("C:\\Windows"), 1)), -1);
+        // 不存在的目录也是跳过，不是 0。
+        assert_eq!(
+            folder_metric(&folder_rule(Some("C:\\definitely-not-here-dockio"), 1)),
+            -1
+        );
     }
 }
 
 /// Targets that have a real background action. Everything else is
 /// threshold-alert only, and a persisted `auto_execute` rule must not pretend
 /// to have run.
+///
+/// `folder` 也算：它的动作是「按年龄线备一批待确认」，不是当场删。
 fn supports_auto(target: &str) -> bool {
-    matches!(target, "recycle_bin" | "thumbnail_cache")
+    matches!(target, "recycle_bin" | "thumbnail_cache" | "folder")
 }
 
 fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {
     let (executed, message) = if rule.action == "auto_execute" && supports_auto(&rule.target) {
-        execute_action(rule)
+        execute_action(app, rule)
     } else if rule.action == "auto_execute" {
         (
             false,
@@ -238,7 +364,12 @@ pub fn spawn_scheduler(app: AppHandle) {
                     if !rule.enabled {
                         continue;
                     }
-                    let metric = metric_for(&collected, &rule.target);
+                    // 目录规则没有常驻读数：要么现场量（带缓存），要么这条规则无效。
+                    let metric = if rule.target == "folder" {
+                        folder_metric(rule)
+                    } else {
+                        metric_for(&collected, &rule.target)
+                    };
                     if metric < 0 {
                         continue;
                     }

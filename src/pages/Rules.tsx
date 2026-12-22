@@ -4,6 +4,7 @@ import {
   Database,
   ImageIcon,
   FolderX,
+  FolderSearch,
   HardDrive,
   Plus,
   Pencil,
@@ -11,6 +12,8 @@ import {
   ListChecks,
   Bell,
   Zap,
+  Loader2,
+  RefreshCw,
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -18,7 +21,9 @@ import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import {
   AUTO_EXEC_RULE_TARGETS,
+  folderUsage,
   formatBytes,
+  type FolderUsage,
   type RuleConfig,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
@@ -28,6 +33,7 @@ const TARGET_META: Record<string, { icon: LucideIcon; labelKey: string }> = {
   search_index: { icon: Database, labelKey: "rules.ruleIndex" },
   thumbnail_cache: { icon: ImageIcon, labelKey: "rules.ruleThumb" },
   temp_files: { icon: FolderX, labelKey: "rules.ruleTemp" },
+  folder: { icon: FolderSearch, labelKey: "rules.ruleFolder" },
 };
 
 const TARGET_KEYS = Object.keys(TARGET_META);
@@ -52,6 +58,9 @@ interface RuleDraft {
   thresholdValue: string;
   unit: SizeUnit;
   action: string;
+  /** 目录规则的路径与年龄线。 */
+  path: string;
+  olderDays: string;
 }
 
 function bytesToDraft(bytes: number | null): { value: string; unit: SizeUnit } {
@@ -76,11 +85,19 @@ function thresholdText(rule: RuleConfig): string {
   return "—";
 }
 
+/** 目录规则的副标题：路径 · N 天以上没动过。 */
+function folderText(rule: RuleConfig, daysUnit: string): string {
+  if (rule.target !== "folder" || !rule.path) return "";
+  return `${rule.path} · ${rule.older_days ?? 30}${daysUnit}`;
+}
+
 const DEFAULT_DRAFT: RuleDraft = {
   target: "recycle_bin",
   thresholdValue: "1",
   unit: "GB",
   action: "notify_only",
+  path: "",
+  olderDays: "30",
 };
 
 export function Rules() {
@@ -98,6 +115,22 @@ export function Rules() {
   const [creating, setCreating] = useState(false);
   const [createDraft, setCreateDraft] = useState<RuleDraft>(DEFAULT_DRAFT);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  /** 目录规则的当场读数：填阈值之前先看一眼这个目录到底多大。 */
+  const [probe, setProbe] = useState<FolderUsage | null>(null);
+  const [probing, setProbing] = useState(false);
+
+  const measurePath = async (path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return;
+    setProbing(true);
+    try {
+      setProbe(await folderUsage(trimmed, true));
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setProbing(false);
+    }
+  };
 
   useEffect(() => {
     if (!loaded) void hydrate();
@@ -148,10 +181,22 @@ export function Rules() {
       thresholdValue: value,
       unit,
       action: rule.action,
+      path: rule.path ?? "",
+      olderDays: String(rule.older_days ?? 30),
     });
     setEditingId(rule.id);
     setCreating(false);
+    setProbe(null);
   };
+
+  /** 目录规则的两个额外字段。非目录规则一律清空，不留脏数据。 */
+  const targetFields = (d: RuleDraft) =>
+    d.target === "folder"
+      ? {
+          path: d.path.trim(),
+          older_days: Math.max(1, Math.min(3650, Math.round(Number(d.olderDays) || 30))),
+        }
+      : { path: null, older_days: null };
 
   const saveEdit = (ruleId: string) => {
     const bytes = draftToBytes(draft.thresholdValue, draft.unit);
@@ -159,6 +204,11 @@ export function Rules() {
       setError(t("rules.invalidThreshold"));
       return;
     }
+    if (draft.target === "folder" && draft.path.trim().length === 0) {
+      setError(t("rules.folderNeedsPath"));
+      return;
+    }
+    setError(null);
     void persistRules(
       rules.map((r) =>
         r.id === ruleId
@@ -168,6 +218,7 @@ export function Rules() {
               threshold_bytes: bytes,
               schedule: null,
               action: draft.action,
+              ...targetFields(draft),
             }
           : r,
       ),
@@ -179,6 +230,7 @@ export function Rules() {
     setCreateDraft(DEFAULT_DRAFT);
     setCreating(true);
     setEditingId(null);
+    setProbe(null);
   };
 
   const saveCreate = () => {
@@ -187,6 +239,11 @@ export function Rules() {
       setError(t("rules.invalidThreshold"));
       return;
     }
+    if (createDraft.target === "folder" && createDraft.path.trim().length === 0) {
+      setError(t("rules.folderNeedsPath"));
+      return;
+    }
+    setError(null);
     const rule: RuleConfig = {
       id: `rule-${Date.now()}`,
       enabled: true,
@@ -194,6 +251,7 @@ export function Rules() {
       threshold_bytes: bytes,
       schedule: null,
       action: createDraft.action,
+      ...targetFields(createDraft),
     };
     void persistRules([...rules, rule]);
     setCreating(false);
@@ -278,6 +336,75 @@ export function Rules() {
           {t("rules.cancel")}
         </button>
       </div>
+      {d.target === "folder" && (
+        <div className="flex w-full flex-wrap items-end gap-3 rounded-[--radius-sm] border border-border px-3 py-2">
+          <label className="flex min-w-[18rem] flex-1 flex-col gap-1">
+            <span className="text-footnote text-secondary">{t("rules.folderPath")}</span>
+            <input
+              className="input font-mono"
+              placeholder={t("rules.folderPathPlaceholder")}
+              value={d.path}
+              onChange={(e) => setD({ ...d, path: e.target.value })}
+              disabled={busy}
+            />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-footnote text-secondary">{t("rules.folderAge")}</span>
+            <div className="flex items-center gap-2">
+              <input
+                className="input w-20"
+                inputMode="numeric"
+                value={d.olderDays}
+                onChange={(e) => setD({ ...d, olderDays: e.target.value })}
+                disabled={busy}
+              />
+              <span className="text-footnote text-tertiary">{t("rules.folderAgeUnit")}</span>
+            </div>
+          </label>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void measurePath(d.path)}
+            disabled={busy || probing || d.path.trim().length === 0}
+          >
+            {probing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            {t("rules.folderMeasure")}
+          </button>
+          <div className="flex w-full flex-wrap items-center gap-2 text-footnote">
+            {probe && probe.path.toLowerCase() === d.path.trim().toLowerCase() ? (
+              probe.error ? (
+                <span className="text-warning">
+                  {t("rules.folderMeasureFailed", { reason: probe.error })}
+                </span>
+              ) : (
+                <span className="text-secondary">
+                  {t("rules.folderNow", {
+                    size: formatBytes(probe.bytes),
+                    files: probe.files,
+                  })}
+                  {probe.denied > 0 && (
+                    <span className="ml-1 text-tertiary">
+                      {t("rules.folderDenied", { n: probe.denied })}
+                    </span>
+                  )}
+                  {probe.truncated && (
+                    <span className="ml-1 text-tertiary">{t("rules.folderPartial")}</span>
+                  )}
+                </span>
+              )
+            ) : (
+              <span className="text-tertiary">{t("rules.folderHint")}</span>
+            )}
+          </div>
+          <p className="w-full text-caption text-tertiary">
+            {d.action === "auto_execute" ? t("rules.folderAutoNote") : t("rules.folderNotifyNote")}
+          </p>
+        </div>
+      )}
       {!autoAllowed && (
         <p className="w-full text-caption text-tertiary">
           {t("rules.autoUnsupported")}
@@ -368,13 +495,23 @@ export function Rules() {
                   </div>
                   <div className="w-56">
                     <div className="text-subhead text-primary">{t(meta.labelKey)}</div>
+                    {rule.target === "folder" && rule.path && (
+                      <div
+                        className="truncate text-caption text-tertiary"
+                        title={rule.path}
+                      >
+                        {folderText(rule, t("rules.folderAgeUnit"))}
+                      </div>
+                    )}
                   </div>
                   <div className="flex-1 text-footnote text-secondary">{thresholdText(rule)}</div>
                   <span className="badge">
                     {t(
                       rule.action === "notify_only" || !canAutoExecute(rule.target)
                         ? "rules.notifyOnly"
-                        : "rules.autoExecute",
+                        : rule.target === "folder"
+                          ? "rules.folderAutoBadge"
+                          : "rules.autoExecute",
                     )}
                   </span>
                   <button

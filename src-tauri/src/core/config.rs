@@ -50,6 +50,8 @@ impl Default for AppSettings {
                     threshold_bytes: Some(2 * GB),
                     schedule: None,
                     action: "notify_only".into(),
+                    path: None,
+                    older_days: None,
                 },
                 RuleConfig {
                     id: "rule-index".into(),
@@ -58,6 +60,8 @@ impl Default for AppSettings {
                     threshold_bytes: Some(5 * GB),
                     schedule: None,
                     action: "notify_only".into(),
+                    path: None,
+                    older_days: None,
                 },
                 RuleConfig {
                     id: "rule-thumb".into(),
@@ -66,6 +70,8 @@ impl Default for AppSettings {
                     threshold_bytes: Some(300 * MB),
                     schedule: None,
                     action: "notify_only".into(),
+                    path: None,
+                    older_days: None,
                 },
             ],
         }
@@ -76,9 +82,12 @@ impl Default for AppSettings {
 pub struct RuleConfig {
     pub id: String,
     pub enabled: bool,
-    /// recycle_bin | search_index | thumbnail_cache | temp_files
+    /// recycle_bin | search_index | thumbnail_cache | temp_files | folder
     /// Only recycle_bin and thumbnail_cache have a background action; the rest
     /// are threshold alerts and are forced to `notify_only` by the UI.
+    ///
+    /// `folder` 是个例外：它的「自动执行」不是当场删，而是备一批待确认
+    /// （和清理计划的复核窗口同一套机制），所以它进 `supports_auto`。
     pub target: String,
     /// Threshold in bytes, when the metric is size-based.
     pub threshold_bytes: Option<i64>,
@@ -87,4 +96,11 @@ pub struct RuleConfig {
     pub schedule: Option<String>,
     /// auto_execute | notify_only
     pub action: String,
+    /// `target == "folder"` 时要量的那个目录。缺字段时规则无效（跳过），
+    /// 不当成「整块盘」。
+    #[serde(default)]
+    pub path: Option<String>,
+    /// `target == "folder"` 时的年龄线（天）：备批只收这么久没动过的文件。
+    #[serde(default)]
+    pub older_days: Option<u32>,
 }

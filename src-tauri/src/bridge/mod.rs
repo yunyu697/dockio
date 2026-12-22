@@ -899,6 +899,24 @@ pub async fn cleanup_plan_run(
     run_blocking(move || cleanup_plan::run_now(&app, &id, dry_run)).await
 }
 
+/// 量一个目录现在占多大。规则页填阈值时先看一眼实际占用。
+/// `refresh` = true 会先清缓存，得到当场读数（走一遍目录，可能几秒）。
+#[tauri::command]
+pub async fn folder_usage(path: String, refresh: Option<bool>) -> crate::modules::folder_usage::FolderUsage {
+    let probe = path.clone();
+    run_blocking(move || -> Result<crate::modules::folder_usage::FolderUsage, String> {
+        if refresh.unwrap_or(false) {
+            crate::modules::folder_usage::forget(&probe);
+        }
+        Ok(crate::modules::folder_usage::measure_cached(
+            &probe,
+            std::time::Duration::from_secs(crate::modules::folder_usage::CACHE_TTL_SECS),
+        ))
+    })
+    .await
+    .unwrap_or_else(|err| crate::modules::folder_usage::FolderUsage::failed(&path, err))
+}
+
 /// 等确认的目录清理批次。窗口到了没处理，调度线程会自己执行。
 #[tauri::command]
 pub fn cleanup_plan_pending(app: AppHandle) -> Vec<cleanup_plan::PendingBatch> {

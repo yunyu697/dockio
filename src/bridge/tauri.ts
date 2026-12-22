@@ -290,12 +290,36 @@ export function setServiceState(
 export interface RuleConfig {
   id: string;
   enabled: boolean;
-  /** recycle_bin | search_index | thumbnail_cache | temp_files | disk */
+  /** recycle_bin | search_index | thumbnail_cache | temp_files | folder */
   target: string;
   threshold_bytes: number | null;
   schedule: string | null;
   /** auto_execute | notify_only */
   action: string;
+  /**
+   * `target === "folder"` 时要量的目录。规则引擎只拿它当触发器：命中后按
+   * `older_days` 备一批待确认，删什么由清理计划那套闸门决定。
+   */
+  path?: string | null;
+  /** 目录规则的年龄线（天），只收这么久没动过的文件。 */
+  older_days?: number | null;
+}
+
+/** 一个目录现在占多大；`error` 非空表示没量成，不是 0 字节。 */
+export interface FolderUsage {
+  path: string;
+  bytes: number;
+  files: number;
+  /** 撞到时间/文件数预算，读数只是下限。 */
+  truncated: boolean;
+  /** 读不了的子目录数：读数仍可用，只是有缺口。 */
+  denied: number;
+  error: string | null;
+}
+
+/** `refresh` 为真会跳过 30 分钟缓存，当场走一遍目录。 */
+export function folderUsage(path: string, refresh = false): Promise<FolderUsage> {
+  return invoke<FolderUsage>("folder_usage", { path, refresh });
 }
 
 /** One manageable set of firewall rules: a named group or a per-program bucket. */
@@ -1437,7 +1461,11 @@ export const RULE_TARGET_KEYS: Record<string, string> = {
  * Targets the scheduler can act on in the background. Kept in sync with
  * `core::scheduler::execute_action`; anything else is notify-only.
  */
-export const AUTO_EXEC_RULE_TARGETS = ["recycle_bin", "thumbnail_cache"] as const;
+/**
+ * Rules whose `auto_execute` really does something in the background.
+ * `folder` 也在内：它的动作是按年龄线备一批待确认，不是当场删。
+ */
+export const AUTO_EXEC_RULE_TARGETS = ["recycle_bin", "thumbnail_cache", "folder"] as const;
 
 /** Subscribe to rule-fired events. Returns the unlisten function. */
 export function onRuleFired(

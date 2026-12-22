@@ -34,6 +34,8 @@ mod tests {
             threshold_bytes: Some(threshold),
             schedule: None,
             action: "auto_execute".into(),
+            path: None,
+            older_days: None,
         }
     }
 

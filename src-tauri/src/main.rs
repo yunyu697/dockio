@@ -202,6 +202,7 @@ fn main() {
             bridge::cleanup_plan_pending,
             bridge::cleanup_plan_pending_cancel,
             bridge::cleanup_plan_pending_run,
+            bridge::folder_usage,
             bridge::cleanup_log_list,
             bridge::cleanup_log_summary,
             bridge::cleanup_log_trend,
