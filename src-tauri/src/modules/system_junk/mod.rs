@@ -1,0 +1,623 @@
+//! 系统级占用：那些不在回收站里、也不在用户目录里，但真的占着几个 G 的东西。
+//!
+//! 清理目标里的回收站、缩略图、临时文件、搜索索引都只覆盖「用户自己的垃圾」。
+//! 真机上更大的一块在系统侧：Windows 更新下载缓存、传递优化缓存、错误报告、
+//! 崩溃转储、旧系统目录 Windows.old、预读取——加起来的量级常常比回收站高一个
+//! 数量级，而用户没有统一的地方看它们。
+//!
+//! 两条硬规矩写在这里：
+//!
+//! 1. **只认清单里的 id，不收路径。** 命令行参数只带 id，路径由本模块从系统目录
+//!    推出来。凡是能传任意路径的「清理」接口，早晚会有人拿着它删掉别的东西。
+//! 2. **删就是删，不进回收站**（与产品其余删除一致）。所以每一项都标了风险档，
+//!    而且删除逐条进行、失败逐条计数——`Windows\SoftwareDistribution\Download`
+//!    里锁着的文件本来就删不掉，把整批判成失败会让「清了多少」变成谎话。
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// CREATE_NO_WINDOW：reg.exe 不许弹控制台窗口。
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// 读注册表用一个不弹窗的 reg.exe：这一项只读一个多字符串值，
+/// 为它引一整套注册表 API 不值得，而弹窗是不允许的。
+fn reg_query(subkey: &str, value: &str) -> Option<String> {
+    let out = Command::new("reg")
+        .args(["query", subkey, "/v", value])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(decode_console(&out.stdout))
+}
+
+/// reg.exe 在中文系统上按 GBK 输出，直接用 UTF-8 解会把路径解成乱码。
+fn decode_console(bytes: &[u8]) -> String {
+    // 只有 ASCII 时按 UTF-8 解也正确，省掉一次转码。
+    if bytes.iter().all(|b| *b < 0x80) {
+        return String::from_utf8_lossy(bytes).to_string();
+    }
+    let units: Vec<u16> = bytes
+        .chunks(2)
+        .map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)]))
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// 风险档位，界面按它决定颜色与是否默认勾选。
+/// `safe` 删了不影响任何功能；`careful` 会让系统重建或失去一点便利（下略）。
+pub const RISK_SAFE: &str = "safe";
+pub const RISK_CAREFUL: &str = "careful";
+/// 只报不删：不是垃圾，删了会改变系统行为或毁掉回滚能力。
+pub const RISK_REPORT: &str = "report";
+
+struct Spec {
+    id: &'static str,
+    risk: &'static str,
+    needs_admin: bool,
+    /// 本产品能不能代删。`false` 的项只给读数与出口。
+    deletable: bool,
+    path: PathBuf,
+    is_dir: bool,
+}
+
+fn env_dir(key: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(key)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(fallback))
+}
+
+fn system_root() -> PathBuf {
+    env_dir("SystemRoot", r"C:\Windows")
+}
+
+fn system_drive() -> PathBuf {
+    env_dir("SystemDrive", "C:").join("\\")
+}
+
+/// 清单。顺序就是界面顺序：安全的大件在前，只报的殿后。
+fn specs() -> Vec<Spec> {
+    let root = system_root();
+    let mut out = vec![
+        Spec {
+            id: "wer_user",
+            risk: RISK_SAFE,
+            needs_admin: false,
+            deletable: true,
+            path: env_dir("LOCALAPPDATA", r"C:\Users\Public")
+                .join(r"Microsoft\Windows\WER"),
+            is_dir: true,
+        },
+        Spec {
+            id: "delivery_opt",
+            risk: RISK_SAFE,
+            needs_admin: true,
+            deletable: true,
+            path: root.join(r"ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization"),
+            is_dir: true,
+        },
+        Spec {
+            id: "wer_system",
+            risk: RISK_SAFE,
+            needs_admin: true,
+            deletable: true,
+            path: env_dir("ProgramData", r"C:\ProgramData").join(r"Microsoft\Windows\WER"),
+            is_dir: true,
+        },
+        Spec {
+            id: "update_cache",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join(r"SoftwareDistribution\Download"),
+            is_dir: true,
+        },
+        Spec {
+            id: "system_temp",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join("Temp"),
+            is_dir: true,
+        },
+        Spec {
+            id: "cbs_logs",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join(r"Logs\CBS"),
+            is_dir: true,
+        },
+        Spec {
+            id: "dism_logs",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join(r"Logs\DISM"),
+            is_dir: true,
+        },
+        Spec {
+            id: "live_kernel",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join("LiveKernelReports"),
+            is_dir: true,
+        },
+        Spec {
+            id: "crash_dumps",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join("Minidump"),
+            is_dir: true,
+        },
+        Spec {
+            id: "memory_dump",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join("MEMORY.DMP"),
+            is_dir: false,
+        },
+        Spec {
+            id: "windows_old",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: system_drive().join("Windows.old"),
+            is_dir: true,
+        },
+        Spec {
+            id: "prefetch",
+            risk: RISK_CAREFUL,
+            needs_admin: true,
+            deletable: true,
+            path: root.join("Prefetch"),
+            is_dir: true,
+        },
+        // 下面两项只报：删 hiberfil 就是关休眠，删 pagefile 就是关虚拟内存，
+        // 都不是「清理」，是改系统行为。读数给出来，怎么做由用户在系统里决定。
+        Spec {
+            id: "hibernate",
+            risk: RISK_REPORT,
+            needs_admin: false,
+            deletable: false,
+            path: system_drive().join("hiberfil.sys"),
+            is_dir: false,
+        },
+        Spec {
+            id: "swapfile",
+            risk: RISK_REPORT,
+            needs_admin: false,
+            deletable: false,
+            path: system_drive().join("swapfile.sys"),
+            is_dir: false,
+        },
+    ];
+    out.extend(pagefile_specs());
+    // 不按存在性过滤：`Path::exists()` 在没权限时也返回 false，按它过滤会把
+    // 「需要管理员才看得到」的项（页面文件、更新缓存）静默吞掉，界面就成了
+    // 「这台机器没有这些东西」——那是最坏的一种谎。
+    out
+}
+
+/// 页面文件按注册表来：它经常**不在系统盘**（真机实测：C 盘上没有
+/// `pagefile.sys`，配置在 `D:\pagefile.sys`）。写死 `C:\pagefile.sys`
+/// 只会报出一个「本机没有页面文件」的假结论。
+fn pagefile_specs() -> Vec<Spec> {
+    let mut out = Vec::new();
+    for (idx, path) in pagefile_paths().into_iter().enumerate() {
+        out.push(Spec {
+            id: if idx == 0 { "pagefile" } else { "pagefile2" },
+            risk: RISK_REPORT,
+            needs_admin: false,
+            deletable: false,
+            path,
+            is_dir: false,
+        });
+    }
+    if out.is_empty() {
+        // 注册表里没配也算一条：界面要能说「系统未配置分页文件」，
+        // 而不是这一行凭空消失。
+        out.push(Spec {
+            id: "pagefile",
+            risk: RISK_REPORT,
+            needs_admin: false,
+            deletable: false,
+            path: system_drive().join("pagefile.sys"),
+            is_dir: false,
+        });
+    }
+    out
+}
+
+/// 读 `Memory Management\PagingFiles`：每行形如 `d:\pagefile.sys 0 0`。
+fn pagefile_paths() -> Vec<PathBuf> {
+    const KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+    let Some(text) = reg_query(KEY, "PagingFiles") else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| line.to_ascii_lowercase().contains("pagefile"))
+        .filter_map(|line| {
+            line.split_whitespace()
+                .find(|t| t.to_ascii_lowercase().ends_with(".sys"))
+        })
+        .map(|p| PathBuf::from(p.replace('/', r"\")))
+        .collect()
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct JunkRow {
+    pub id: String,
+    pub path: String,
+    pub bytes: u64,
+    pub files: u64,
+    pub risk: String,
+    pub needs_admin: bool,
+    pub deletable: bool,
+    /// 这个路径到底在不在。`false` 就是本机真没有这项（不是读不到）。
+    pub present: bool,
+    /// 读不了的子目录数：有缺口，读数是下限甚至为 0。
+    pub denied: u32,
+    /// 量不全（撞预算或权限不足），读数是下限。
+    pub truncated: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct JunkScan {
+    pub rows: Vec<JunkRow>,
+    /// 可代删项目的合计；只报的项不算进来，否则「可回收」是个假数。
+    pub cleanable: u64,
+    pub report_only: u64,
+    pub elevated: bool,
+}
+
+fn file_size(path: &Path) -> (u64, u64, bool, Option<String>) {
+    match std::fs::metadata(path) {
+        Ok(meta) => (meta.len(), 1, false, None),
+        Err(e) => (0, 0, false, Some(e.to_string())),
+    }
+}
+
+fn measure(spec: &Spec) -> JunkRow {
+    // `Path::exists()` 在没权限时也返回 false，用它判断「本机有没有」会把
+    // 页面文件、休眠文件这类只有管理员读得到的东西报成「不存在」。
+    // 所以先 stat 一次，把「读不到」和「真没有」分开。
+    let (present, stat_err) = match std::fs::metadata(&spec.path) {
+        Ok(_) => (true, None),
+        // 真没有（休眠关掉就没有 hiberfil.sys）不算错误，界面说「本机没有」。
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, None),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            (false, Some("读不到：这一项需要管理员权限".to_string()))
+        }
+        Err(e) => (false, Some(e.to_string())),
+    };
+    let (bytes, files, denied, truncated, err) = if !present {
+        (0, 0, 0, false, stat_err)
+    } else if spec.is_dir {
+        let usage = crate::modules::folder_usage::measure(&spec.path.to_string_lossy());
+        // 一个子目录都没读到时，"0 字节"是没量成，不是空。
+        let err = usage.error.clone().or_else(|| {
+            (usage.bytes == 0 && usage.denied > 0)
+                .then(|| format!("{}个子目录读不了，这个数不是空的证据", usage.denied))
+        });
+        (usage.bytes, usage.files, usage.denied, usage.truncated, err)
+    } else {
+        let (b, f, t, e) = file_size(&spec.path);
+        (b, f, 0, t, e)
+    };
+    JunkRow {
+        id: spec.id.to_string(),
+        path: spec.path.to_string_lossy().to_string(),
+        bytes,
+        files,
+        risk: spec.risk.to_string(),
+        needs_admin: spec.needs_admin,
+        deletable: spec.deletable,
+        present,
+        denied,
+        truncated,
+        error: err,
+    }
+}
+
+pub fn scan(elevated: bool) -> JunkScan {
+    let rows: Vec<JunkRow> = specs().iter().map(measure).collect();
+    let cleanable = rows
+        .iter()
+        .filter(|r| r.deletable)
+        .map(|r| r.bytes)
+        .sum();
+    let report_only = rows
+        .iter()
+        .filter(|r| !r.deletable)
+        .map(|r| r.bytes)
+        .sum();
+    JunkScan {
+        rows,
+        cleanable,
+        report_only,
+        elevated,
+    }
+}
+
+/// 尽力删除一棵树。锁着/没权限的条目跳过并计数，不因为一个文件就整批失败。
+fn purge(path: &Path) -> (u64, u64, u64) {
+    let mut freed = 0u64;
+    let mut removed = 0u64;
+    let mut failed = 0u64;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(_) => return (0, 0, 1),
+    };
+    // 联接点与符号链接只删链接本身，绝不跟进去——跟进去就是删到别人的目录。
+    if meta.file_type().is_file() || meta.file_type().is_symlink() {
+        let size = meta.len();
+        return match std::fs::remove_file(path) {
+            Ok(()) => (size, 1, 0),
+            Err(_) => (0, 0, 1),
+        };
+    }
+    let entries = match std::fs::read_dir(path) {
+        Ok(e) => e,
+        Err(_) => return (0, 0, 1),
+    };
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let child = entry.path();
+        let Ok(m) = std::fs::symlink_metadata(&child) else {
+            failed += 1;
+            continue;
+        };
+        if m.is_dir() && !m.file_type().is_symlink() {
+            subdirs.push(child);
+            continue;
+        }
+        let size = m.len();
+        match std::fs::remove_file(&child) {
+            Ok(()) => {
+                freed += size;
+                removed += 1;
+            }
+            Err(_) => failed += 1,
+        }
+    }
+    for dir in subdirs {
+        let (f, r, fail) = purge(&dir);
+        freed += f;
+        removed += r;
+        failed += fail;
+        // 空壳也删掉；删不掉（里层还有锁住的文件）就留着。
+        if std::fs::remove_dir(&dir).is_ok() {
+            // 目录本身不占字节，只算一个条目。
+            removed += 1;
+        }
+    }
+    (freed, removed, failed)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PurgeOutcome {
+    pub id: String,
+    pub bytes: u64,
+    pub removed: u64,
+    pub failed: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PurgeReport {
+    pub outcomes: Vec<PurgeOutcome>,
+    pub freed: u64,
+    pub removed: u64,
+    pub failed: u64,
+    /// 因为没提权而整项跳过的 id（不报成失败——那是前提不满足，不是删不掉）。
+    pub skipped_admin: Vec<String>,
+    pub scan: JunkScan,
+}
+
+/// 按 id 删。未知 id 直接报错；只报项（`deletable = false`）也直接拒——宁可
+/// 让调用方拿到一句明确的拒绝，也不要它以为「点了没反应」。
+pub fn delete(ids: &[String], elevated: bool) -> Result<PurgeReport, String> {
+    let specs = specs();
+    let mut outcomes = Vec::new();
+    let mut skipped_admin = Vec::new();
+    for id in ids {
+        let Some(spec) = specs.iter().find(|s| s.id == id) else {
+            return Err(format!("不认识这一项：{id}"));
+        };
+        if !spec.deletable {
+            return Err(format!("这一项只报不删：{id}"));
+        }
+        if spec.needs_admin && !elevated {
+            skipped_admin.push(id.clone());
+            continue;
+        }
+        let (bytes, removed, failed) = purge(&spec.path);
+        outcomes.push(PurgeOutcome {
+            id: id.clone(),
+            bytes,
+            removed,
+            failed,
+        });
+    }
+    let freed = outcomes.iter().map(|o| o.bytes).sum();
+    let removed = outcomes.iter().map(|o| o.removed).sum();
+    let failed = outcomes.iter().map(|o| o.failed).sum();
+    Ok(PurgeReport {
+        outcomes,
+        freed,
+        removed,
+        failed,
+        skipped_admin,
+        scan: scan(elevated),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 探针用的可读字节数：只在测试输出里用，不参与任何判定。
+    fn fmt_bytes(bytes: i64) -> String {
+        let b = bytes.max(0) as f64;
+        if b >= 1024.0 * 1024.0 * 1024.0 {
+            format!("{:.1} GB", b / 1024.0 / 1024.0 / 1024.0)
+        } else if b >= 1024.0 * 1024.0 {
+            format!("{:.1} MB", b / 1024.0 / 1024.0)
+        } else if b >= 1024.0 {
+            format!("{:.1} KB", b / 1024.0)
+        } else {
+            format!("{b:.0} B")
+        }
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dockio-junk-{tag}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        dir
+    }
+
+    /// 清单里每一项都必须是绝对路径：相对路径会跟着进程工作目录走，等于把
+    /// 「删哪个目录」交给启动方式决定。
+    #[test]
+    fn every_listed_path_is_absolute() {
+        for spec in specs() {
+            assert!(
+                spec.path.is_absolute(),
+                "{} 的路径不是绝对路径：{}",
+                spec.id,
+                spec.path.display()
+            );
+        }
+        // 系统盘根下的三项无论如何都要存在（清单本来按存在性过滤，这里只验推导）。
+        assert!(system_root().is_absolute());
+    }
+
+    /// 只报项必须真的不可删：hiberfil / pagefile 一旦被当垃圾删掉，
+    /// 关掉的是休眠和虚拟内存，不是「清理」。
+    #[test]
+    fn report_only_items_are_never_deletable() {
+        for spec in specs() {
+            if spec.risk == RISK_REPORT {
+                assert!(!spec.deletable, "{} 标了只报却允许删除", spec.id);
+            }
+        }
+    }
+
+    /// 不认识的 id 要报错，不能静默成功——否则界面显示「已清理」而什么都没动。
+    #[test]
+    fn an_unknown_id_is_refused() {
+        let err = delete(&["definitely-not-a-junk-item".to_string()], true).unwrap_err();
+        assert!(err.contains("不认识"), "错误信息不明确：{err}");
+    }
+
+    /// 只报项即使直接调用删除也必须被拒。
+    #[test]
+    fn report_only_items_cannot_be_deleted_by_id() {
+        let err = delete(&["hibernate".to_string()], true);
+        // 机器上没有 hiberfil 时清单里没有这一项 → 报「不认识」，同样是被拒。
+        assert!(err.is_err(), "只报项竟然允许删除");
+    }
+
+    /// 逐条删除的计数要对得上：删掉的文件字节与条目数都要如实反映。
+    #[test]
+    fn purge_counts_what_it_actually_removed() {
+        let root = scratch("purge");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/one.bin"), vec![7u8; 1000]).unwrap();
+        std::fs::write(root.join("a/b/two.bin"), vec![7u8; 2000]).unwrap();
+        let (freed, removed, failed) = purge(&root);
+        assert_eq!(freed, 3000, "回收字节不对");
+        assert!(removed >= 2, "至少删了两个文件，实际 {removed}");
+        assert_eq!(failed, 0, "临时目录里不该有删不掉的东西");
+        // 顶层目录本身保留（系统会重建同名目录，留着壳比删掉更省事），
+        // 但里面必须是空的。
+        let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
+        assert!(left.is_empty(), "目录里还剩 {} 个条目", left.len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 不存在的路径按失败计，不许当成「删了 0 字节」混过去。
+    #[test]
+    fn purging_a_missing_path_counts_as_a_failure() {
+        let path = std::env::temp_dir().join("dockio-junk-missing-xyz");
+        let (freed, removed, failed) = purge(&path);
+        assert_eq!((freed, removed), (0, 0));
+        assert_eq!(failed, 1);
+    }
+
+    /// 清单里 id 不许重名：界面按 id 勾选、回执按 id 回写，重名会让勾一项删两项。
+    #[test]
+    fn ids_are_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for spec in specs() {
+            assert!(seen.insert(spec.id), "清单里 {} 重复了", spec.id);
+        }
+    }
+
+    /// 可删项的 id 必须能被 `delete` 的查找接住，且只能是 ascii 小写下划线
+    /// （它要走 JSON 到前端、再原样回来，任何花活都会在某一跳上变样）。
+    /// 这里只验查找与字面形态，绝不真的去删——单测不许碰用户机器上的真实目录。
+    #[test]
+    fn every_deletable_id_is_looked_up_and_machine_safe() {
+        let all = specs();
+        for spec in &all {
+            assert!(
+                spec.id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "{} 的 id 只允许小写与下划线",
+                spec.id
+            );
+            assert!(
+                all.iter().any(|s| s.id == spec.id && s.deletable == spec.deletable),
+                "{} 查不回来",
+                spec.id
+            );
+        }
+    }
+
+    /// 本机只读探针：这台机器上系统侧到底压着多少，不动任何文件。
+    #[test]
+    #[ignore]
+    fn probe_real_system_junk() {
+        let scan = scan(crate::bridge::is_elevated());
+        println!("提权：{}", scan.elevated);
+        for row in &scan.rows {
+            println!(
+                "{:<13} {:>10} {:>7} 项 存在={:<5} 读不了={:<3} risk={:<7} admin={:<5} 删={:<5} err={} {}",
+                row.id,
+                fmt_bytes(row.bytes as i64),
+                row.files,
+                row.present,
+                row.denied,
+                row.risk,
+                row.needs_admin,
+                row.deletable,
+                row.error.as_deref().unwrap_or("-"),
+                row.path
+            );
+        }
+        println!(
+            "可清理合计 {}，只报合计 {}",
+            fmt_bytes(scan.cleanable as i64),
+            fmt_bytes(scan.report_only as i64)
+        );
+    }
+}

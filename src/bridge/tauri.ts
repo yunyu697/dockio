@@ -2062,8 +2062,61 @@ export function cleanupTargetThresholdApply(
  * `running` 在跑 · `starting` 刚起动还没跑完第一轮 · `stopped` 后台早停了 ·
  * `unknown` 从来没留下过心跳（刚装，或还没升级到有这一块的版本）。
  */
-export interface SchedulerHealth {
-  state: "running" | "starting" | "stopped" | "unknown";
+/** 系统侧的一项占地。`report` 档只报不删（休眠文件、页面文件）。 */
+export interface JunkRow {
+  id: string;
+  path: string;
+  bytes: number;
+  files: number;
+  /** `safe` 删了不影响功能 · `careful` 系统会重建或失去一点便利 · `report` 只报。 */
+  risk: "safe" | "careful" | "report";
+  needs_admin: boolean;
+  deletable: boolean;
+  /** 路径到底在不在。`false` + `error` 为空 = 本机真没有。 */
+  present: boolean;
+  /** 读不了的子目录数：有缺口，读数是下限。 */
+  denied: number;
+  truncated: boolean;
+  error: string | null;
+}
+
+export interface JunkScan {
+  rows: JunkRow[];
+  /** 可代删项目的合计；只报的不算进来。 */
+  cleanable: number;
+  report_only: number;
+  elevated: boolean;
+}
+
+export interface JunkPurgeOutcome {
+  id: string;
+  bytes: number;
+  removed: number;
+  failed: number;
+}
+
+/** 系统占用的清理回执。与 `PurgeReport`（大文件）同名不同事，所以叫 Junk*。 */
+export interface JunkPurgeReport {
+  outcomes: JunkPurgeOutcome[];
+  freed: number;
+  removed: number;
+  failed: number;
+  /** 没提权而整项跳过的 id：前提不满足，不是删不掉。 */
+  skipped_admin: string[];
+  scan: JunkScan;
+}
+
+/** 只读扫描系统侧占用。 */
+export function systemJunkScan(): Promise<JunkScan> {
+  return invoke<JunkScan>("system_junk_scan");
+}
+
+/** 按 id 清理。**不可逆**，不进回收站；只收 id，不收路径。 */
+export function systemJunkDelete(ids: string[]): Promise<JunkPurgeReport> {
+  return invoke<JunkPurgeReport>("system_junk_delete", { ids });
+}
+
+export interface SchedulerHealth {  state: "running" | "starting" | "stopped" | "unknown";
   /** 本次进程里调度线程起来的时刻。 */
   started: number;
   /** 最近一次跑完采集的时刻（跨进程保留 = 上次后台活动）。 */

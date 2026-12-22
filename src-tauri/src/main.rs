@@ -221,6 +221,8 @@ fn main() {
             bridge::cleanup_target_rules_off,
             bridge::cleanup_target_run_now,
             bridge::cleanup_scheduler_health,
+            bridge::system_junk_scan,
+            bridge::system_junk_delete,
             bridge::cleanup_log_export,
             modules::disk_usage::disk_usage_drives,
             modules::disk_usage::disk_usage_scan,

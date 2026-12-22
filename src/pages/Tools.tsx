@@ -29,6 +29,7 @@ import { UninstallView } from "@/components/UninstallView";
 import { WslView } from "@/components/WslView";
 import { CleanupPlanView } from "@/components/CleanupPlanView";
 import { CleanupLogView } from "@/components/CleanupLogView";
+import { SystemJunkView } from "@/components/SystemJunkView";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import { VirtualRows } from "@/components/VirtualRows";
@@ -5320,6 +5321,21 @@ export function Tools() {
 
   if (view === "cleanupPlan") {
     return <CleanupPlanView onBack={() => setView("grid")} />;
+  }
+
+  if (view === "systemJunk") {
+    return (
+      <div>
+        <PageHeader title={t("tools.systemJunk")} subtitle={t("tools.sysJunkSubtitle")} />
+        <div className="mb-3 flex items-center justify-between">
+          <button className="btn btn-ghost" onClick={() => setView("grid")}>
+            <ArrowLeft className="h-4 w-4" />
+            {t("common.back")}
+          </button>
+        </div>
+        <SystemJunkView />
+      </div>
+    );
   }
 
   if (view === "cleanupLog") {

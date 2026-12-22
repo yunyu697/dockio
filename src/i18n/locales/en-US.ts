@@ -675,6 +675,73 @@ export const enUS: Messages = {
     frBeatAutoHint: "It is not registered as a logon item, so it will not come back after a reboot.",
     frBeatAutoOn: "Start Dockio at logon",
     frBeatAutoDone: "Set to start at logon; it will run in the tray without stealing focus",
+    systemJunk: "System storage",
+    sysJunkSubtitle:
+      "The big items on the system side: update cache, delivery optimization, error reports, crash dumps, old Windows folder",
+    sysJunkUnknown: "Unnamed item",
+    sysJunkRescan: "Rescan",
+    sysJunkTotal: "{{size}} can be reclaimed here",
+    sysJunkNotElevated:
+      "Not elevated: items that need admin show their size but cannot be deleted",
+    sysJunkNeedsAdmin: "Admin",
+    sysJunkRisk_safe: "Safe",
+    sysJunkRisk_careful: "Careful",
+    sysJunkRisk_report: "Reported only",
+    sysJunkFiles: "{{count}} files",
+    sysJunkTruncated: "partial reading",
+    sysJunkAbsent: "Not present on this machine",
+    sysJunkPicked: "{{count}} selected · {{size}}",
+    sysJunkPickedAdmin: "{{count}} of them will be skipped without admin",
+    sysJunkPurge: "Clean selected",
+    sysJunkPurgeHint:
+      "Deletion is permanent and does not use the Recycle Bin; locked or forbidden entries are skipped and counted",
+    sysJunkDone: "{{size}} reclaimed, {{count}} entries removed",
+    sysJunkDonePartial:
+      "{{size}} reclaimed; {{count}} entries could not be removed (in use or not permitted), counted honestly",
+    sysJunkSkippedAdmin: "{{count}} items need admin: skipped entirely this time, nothing was touched",
+    sysJunkReceipt: "What actually happened",
+    sysJunkReceiptFiles: "{{count}} entries",
+    sysJunkReceiptFailed: "{{count}} failed",
+    sysJunkWerUser: "Error reports (this user)",
+    sysJunkWerSystem: "Error reports (all users)",
+    sysJunkWerHint:
+      "Dumps and reports Windows collects on failure. Removing them breaks nothing; new ones appear next time something crashes.",
+    sysJunkDelivery: "Delivery Optimization cache",
+    sysJunkDeliveryHint:
+      "Peer-to-peer cache used to distribute updates. Removing it only means the next update downloads a bit more.",
+    sysJunkUpdateCache: "Windows Update download cache",
+    sysJunkUpdateHint:
+      "Already-downloaded update packages. Removing them does not uninstall anything; in-flight downloads start over.",
+    sysJunkSystemTemp: "System temp folder",
+    sysJunkSystemTempHint:
+      "Scratch files written by services and installers. Locked ones are skipped; whatever is needed gets recreated.",
+    sysJunkCbsLogs: "Component servicing logs (CBS)",
+    sysJunkCbsLogsHint:
+      "Logs from installing and repairing system components. Only useful when troubleshooting; a single CBS.log is often hundreds of MB.",
+    sysJunkDismLogs: "Image servicing logs (DISM)",
+    sysJunkDismLogsHint: "Logs written while DISM repairs an image — again, only useful when troubleshooting.",
+    sysJunkLiveKernel: "Kernel dumps (LiveKernelReports)",
+    sysJunkLiveKernelHint:
+      "Kernel snapshots captured when a driver misbehaves, usually the graphics driver. A large backlog means a driver is repeatedly failing.",    sysJunkDumps: "Crash minidumps",
+    sysJunkDumpsHint:
+      "Minidumps left by blue screens. Keep them if someone is still analysing a crash; otherwise remove.",
+    sysJunkMemoryDump: "Memory dump",
+    sysJunkMemoryDumpHint: "A full memory image from one blue screen — often several GB in a single file.",
+    sysJunkWinOld: "Previous Windows (Windows.old)",
+    sysJunkWinOldHint:
+      "The system you upgraded from. Removing it means you can no longer roll back.",
+    sysJunkPrefetch: "Prefetch data",
+    sysJunkPrefetchHint:
+      "Cache used to speed up launches; Windows rebuilds it. The first few launches after removal are slower.",
+    sysJunkHibernate: "Hibernation file",
+    sysJunkHibernateHint:
+      "Memory image used by hibernate and fast startup. Removing it turns hibernation off — that is a system setting, not a cleanup; do it in power options.",
+    sysJunkSwapfile: "System swap file",
+    sysJunkSwapfileHint: "Spare swap file for modern apps, managed by Windows. Best left alone.",
+    sysJunkPagefile: "Page file",
+    sysJunkPagefileHint:
+      "Backing store for virtual memory. Removing it disables virtual memory and can cripple the machine — shown only, never touched.",
+    sysJunkPagefile2: "Page file (second)",
     cpTargetYield: "{{runs}} runs / {{size}} in the last 90 days",
     cpTargetYieldNone: "nothing reclaimed in the last 90 days",
     clColTime: "Time",

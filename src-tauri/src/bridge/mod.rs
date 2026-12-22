@@ -6,6 +6,7 @@ use crate::core::settings;
 use crate::modules::recycle_bin::{self, RecycleBinInfo};
 use crate::modules::program_residue::{self, ResidueErase, ResidueScan};
 use crate::modules::cleanup_plan;
+use crate::modules::system_junk;
 use crate::modules::cleanup_log;
 use crate::modules::firewall;
 use crate::modules::service::{self, ServiceInfo};
@@ -1311,8 +1312,25 @@ pub fn cleanup_target_threshold_apply(
     }))
 }
 
-/// 后台心跳：调度线程还活着吗、上次动是什么时候。
+/// 系统级占用：扫一遍系统侧的垃圾目录（更新缓存、传递优化、错误报告、
+/// 崩溃转储、Windows.old、预读取）与两个只报的大件（休眠文件、页面文件）。
+/// 只读，不改任何东西。
+#[tauri::command]
+pub fn system_junk_scan() -> system_junk::JunkScan {
+    system_junk::scan(is_elevated())
+}
+
+/// 按 id 清理选中的系统垃圾。**不可逆**：不进回收站。
 ///
+/// 只收 id、不收路径，路径由后端从系统目录推出——能传任意路径的清理接口
+/// 早晚会被拿去删别的东西。没提权时需管理员的项整项跳过并如实回报，
+/// 不报成失败（那是前提不满足，不是删不掉）。
+#[tauri::command]
+pub fn system_junk_delete(ids: Vec<String>) -> Result<system_junk::PurgeReport, String> {
+    system_junk::delete(&ids, is_elevated())
+}
+
+/// 后台心跳：调度线程还活着吗、上次动是什么时候。///
 /// 体检表里每一行「一直没跑」都在假定后台是在跑的。这个命令就是那个前提本身，
 /// 单独给，让界面能把它摆在所有行之上——前提不成立时，下面的逐行结论全都没意义。
 #[tauri::command]

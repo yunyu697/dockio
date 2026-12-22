@@ -35,6 +35,7 @@ pub mod scheduled_tasks;
 pub mod startup;
 pub mod system;
 pub mod system_info;
+pub mod system_junk;
 pub mod temp_files;
 pub mod thumbnail_cache;
 pub mod tray_toggles;
