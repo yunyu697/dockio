@@ -217,6 +217,7 @@ fn main() {
             bridge::cleanup_target_enable,
             bridge::cleanup_target_action_set,
             bridge::cleanup_target_threshold_relax,
+            bridge::cleanup_target_threshold_apply,
             bridge::cleanup_target_rules_off,
             bridge::cleanup_target_run_now,
             bridge::cleanup_log_export,

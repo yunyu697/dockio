@@ -1174,6 +1174,11 @@ pub fn cleanup_target_checkup(
                 seed.auto_exec = seed.auto_exec || auto_exec;
                 // 一条规则带门槛，这个目标就谈得上「门槛比占用高」。
                 seed.has_threshold = seed.has_threshold || rule.threshold_bytes.is_some();
+                // 多条规则各配一个门槛：谈「够不够得着」时按最低的那条算——
+                // 最低那条能响，这个目标至少会动一次手。
+                if let Some(t) = rule.threshold_bytes {
+                    seed.threshold = Some(seed.threshold.map_or(t, |cur| cur.min(t)));
+                }
             }
             None => seeds.push(cleanup_log::TargetSeed {
                 target: rule.target.clone(),
@@ -1183,6 +1188,10 @@ pub fn cleanup_target_checkup(
                 supports_auto,
                 can_run_now: cleanup_log::can_run_now(&rule.target),
                 has_threshold: rule.threshold_bytes.is_some(),
+                // 占用在这里现场量：体检表本身不扫盘，量不到就是 -1（不知道），
+                // 不能当成 0 去判「门槛越不过」。
+                used: crate::core::scheduler::current_metric(&rule.target),
+                threshold: rule.threshold_bytes,
                 rule_ids: vec![rule.id.clone()],
             }),
         }
@@ -1253,6 +1262,41 @@ pub fn cleanup_target_threshold_relax(
     // `None` 是结论，不是失败：占用本来就是 0，或门槛早就在占用之下——
     // 这两种情况降门槛也没用，问题不在这儿，界面要说这句话而不是给个假成功。
     let Some(to) = cleanup_log::relaxed_threshold(used, current) else {
+        return Ok(None);
+    };
+    let changed = settings::set_target_threshold(&app, &target, to)?;
+    if changed > 0 {
+        cleanup_log::mark_watch(&app, &target, "threshold")?;
+    }
+    Ok(Some(ThresholdRelaxResult {
+        rules: changed,
+        used,
+        from: current.unwrap_or(0),
+        to,
+    }))
+}
+
+/// 采纳「建议门槛」：按这台机器的实际水位把门槛定下来（占用 + 20%）。
+///
+/// 和 `relax` 的区别：relax 是「已经失败过，强行让它下一次一定响」；这里是
+/// 「从来没响过，先把线画在这台机器够得着的地方」。同一条规则只用得上其中一个。
+#[tauri::command]
+pub fn cleanup_target_threshold_apply(
+    app: AppHandle,
+    target: String,
+) -> Result<Option<ThresholdRelaxResult>, String> {
+    let used = crate::core::scheduler::current_metric(&target);
+    if used < 0 {
+        return Err("这次量不到它现在的占用，等一轮巡检后再试".into());
+    }
+    let rules = settings::load_settings(&app).rules;
+    let current = rules
+        .iter()
+        .filter(|r| r.target == target)
+        .filter_map(|r| r.threshold_bytes)
+        .min();
+    // `None` 是结论：这点量本来就不值得清，或者门槛早就在占用之下。
+    let Some(to) = cleanup_log::suggested_threshold(used, current) else {
         return Ok(None);
     };
     let changed = settings::set_target_threshold(&app, &target, to)?;

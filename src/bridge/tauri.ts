@@ -1949,7 +1949,7 @@ export function cleanupFolderCheckup(days = 90): Promise<CleanupFolderCheckup[]>
 /** 处置回执：等待 / 已生效 / 跑过没删到 / 到期没动手。 */
 export type ReceiptOutcome = "" | "waiting" | "fired_ok" | "fired_fail" | "expired";
 
-export type TargetVerdict = FolderVerdict | "notify_only";
+export type TargetVerdict = FolderVerdict | "notify_only" | "unreachable";
 
 /** 回收站 / 缩略图缓存 / 临时文件 / 搜索索引各一行；只出有规则盯着的那几个。 */
 export interface CleanupTargetCheckup {
@@ -1994,11 +1994,17 @@ export interface CleanupTargetCheckup {
    * `run_now` 现在跑一次 / `lower_threshold` 把门槛压到占用之下 / `off` 关掉这条配置。
    */
   receipt_actions?: ReceiptAction[];
+  /** 这个目标此刻的占用；-1 = 量不到。「窗口内累计回收」是另一回事。 */
+  used_bytes?: number;
+  /** 该目标现有门槛（多条取最小）。 */
+  threshold?: number;
+  /** 按本机实际水位算出的建议门槛（0 = 没有建议）。 */
+  suggested_bytes?: number;
 }
 
 export type ReceiptAction = "run_now" | "lower_threshold" | "off";
 
-export type TargetAction = "enable" | "auto" | "run_now" | "go_log";
+export type TargetAction = "enable" | "auto" | "run_now" | "go_log" | "suggest" | "off";
 
 export function cleanupTargetCheckup(days = 90): Promise<CleanupTargetCheckup[]> {
   return invoke<CleanupTargetCheckup[]>("cleanup_target_checkup", { days });
@@ -2038,6 +2044,16 @@ export function cleanupTargetThresholdRelax(
   target: string,
 ): Promise<ThresholdRelaxResult | null> {
   return invoke<ThresholdRelaxResult | null>("cleanup_target_threshold_relax", { target });
+}
+
+/**
+ * 采纳「建议门槛」：按这台机器当前水位（占用 + 20%）把门槛定下来。
+ * 返回 null 是结论——这点量本来就不值得清，或门槛早就在占用之下。
+ */
+export function cleanupTargetThresholdApply(
+  target: string,
+): Promise<ThresholdRelaxResult | null> {
+  return invoke<ThresholdRelaxResult | null>("cleanup_target_threshold_apply", { target });
 }
 
 /**

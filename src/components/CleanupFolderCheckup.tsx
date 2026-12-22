@@ -12,6 +12,7 @@ import {
   cleanupTargetEnable,
   cleanupTargetRulesOff,
   cleanupTargetRunNow,
+  cleanupTargetThresholdApply,
   cleanupTargetThresholdRelax,
   cleanupTempFiles,
   formatBytes,
@@ -21,8 +22,7 @@ import {
   type FolderVerdict,
   type ReceiptOutcome,
   type TargetVerdict,
-} from "@/bridge/tauri";
-import { useAppStore } from "@/stores/app.store";
+} from "@/bridge/tauri";import { useAppStore } from "@/stores/app.store";
 
 function stampDate(unix: number): string {
   if (unix <= 0) return "—";
@@ -47,6 +47,8 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   pending: "text-accent",
   // 只提醒不是故障，是配置方式——中性色，别用红色吓人。
   notify_only: "text-secondary",
+  // 门槛永远越不过：这条规则确实不会响，红色是准确的。
+  unreachable: "text-danger",
 };
 
 /**
@@ -368,9 +370,40 @@ export function CleanupFolderCheckup({
     [load, refreshSettings, t],
   );
 
-  /** 回执行「关掉这条」：判定已经给出结论，停用规则并撤守候，这行不再报。 */
-  const offReceipt = useCallback(
+  /**
+   * 「用建议门槛」：按这台机器的实际水位把门槛定下来（占用 + 20%）。
+   *
+   * 这是「配了却永远不响」的正解——默认门槛是按理想机器拍的，回收站常年 1.5 GB
+   * 的机器永远越不过 2 GB。数字由后端算，界面只负责显示与派发。
+   */
+  const applySuggest = useCallback(
     async (target: string) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const res = await cleanupTargetThresholdApply(target);
+        await Promise.all([load(), refreshSettings()]);
+        setNote(
+          res
+            ? t("tools.frSuggestDone", {
+                from: formatBytes(res.from),
+                to: formatBytes(res.to),
+                count: res.rules,
+              })
+            : t("tools.frSuggestNone"),
+        );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
+  );
+
+  /** 回执行「关掉这条」：判定已经给出结论，停用规则并撤守候，这行不再报。 */
+  const turnOffTarget = useCallback(    async (target: string) => {
       setBusy(true);
       setFailure(null);
       setNote(null);
@@ -803,7 +836,7 @@ export function CleanupFolderCheckup({
                           <button
                             className="btn-ghost btn-sm text-danger"
                             disabled={busy}
-                            onClick={() => void offReceipt(row.target)}
+                            onClick={() => void turnOffTarget(row.target)}
                           >
                             {t("tools.frReceiptOff")}
                           </button>
@@ -825,6 +858,8 @@ export function CleanupFolderCheckup({
                         size: formatBytes(row.bytes),
                         avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
                         attempts: row.attempts,
+                        used: formatBytes(row.used_bytes ?? 0),
+                        now: formatBytes(row.threshold ?? 0),
                       })}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -856,6 +891,30 @@ export function CleanupFolderCheckup({
                           {t("tools.frTargetRun")}
                         </button>
                       )}
+                      {actions.includes("suggest") && (row.suggested_bytes ?? 0) > 0 && (
+                        <button
+                          className="btn btn-accent btn-sm"
+                          disabled={busy}
+                          onClick={() => void applySuggest(row.target)}
+                          title={t("tools.frSuggestHint", {
+                            used: formatBytes(row.used_bytes ?? 0),
+                            now: formatBytes(row.threshold ?? 0),
+                          })}
+                        >
+                          {t("tools.frSuggest", {
+                            size: formatBytes(row.suggested_bytes ?? 0),
+                          })}
+                        </button>
+                      )}
+                      {actions.includes("off") && (
+                        <button
+                          className="btn-ghost btn-sm text-danger"
+                          disabled={busy}
+                          onClick={() => void turnOffTarget(row.target)}
+                        >
+                          {t("tools.frTargetOff")}
+                        </button>
+                      )}
                       {actions.includes("go_log") && onDrillTarget && (
                         <button
                           className="btn btn-secondary btn-sm"
@@ -873,6 +932,28 @@ export function CleanupFolderCheckup({
                         </button>
                       )}
                     </div>
+                    {/* 门槛够不着是一条**事实**，和「配没配、开没开」正交：默认门槛按理想机器拍的，
+                        这条线一旦越不过，前面的按钮点得再对也不会响。所以它自己带一条建议线。
+                        verdict 已经是 unreachable 时上面按钮组里已经有了，别重复。 */}
+                    {!actions.includes("suggest") && (row.suggested_bytes ?? 0) > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-1.5">
+                        <span className="min-w-0 flex-1 text-caption text-tertiary">
+                          {t("tools.frSuggestHint", {
+                            used: formatBytes(row.used_bytes ?? 0),
+                            now: formatBytes(row.threshold ?? 0),
+                          })}
+                        </span>
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          disabled={busy}
+                          onClick={() => void applySuggest(row.target)}
+                        >
+                          {t("tools.frSuggest", {
+                            size: formatBytes(row.suggested_bytes ?? 0),
+                          })}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </Fragment>

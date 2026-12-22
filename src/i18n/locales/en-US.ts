@@ -609,6 +609,9 @@ export const enUS: Messages = {
     frVerdict_unused: "Never ran",
     frVerdict_notify_only: "Alerts only",
     frVerdict_pending: "Waiting to fire",
+    frVerdict_unreachable: "Threshold out of reach",
+    frHint_unreachable:
+      "Usage is {{used}} and the threshold is {{now}} — that line can never be crossed, so this rule will never fire. The default threshold assumes a different machine; set one that matches this one.",
     frHint_ok: "Reclaimed {{size}} in the last {{days}} days, {{avg}} per run.",
     frHint_thin:
       "Only {{avg}} per run — the age cutoff may be too loose, or there simply isn't much to remove.",
@@ -650,6 +653,14 @@ export const enUS: Messages = {
     frTargetAutoDone: "{{count}} rule(s) switched to auto-run",
     frTargetAlready: "Already in that state, nothing changed",
     frTargetRunDone: "Removed {{count}} file(s), {{size}} reclaimed",
+    frSuggest: "Set to {{size}} for this machine",
+    frSuggestHint:
+      "Usage {{used}}, threshold {{now}}. The suggestion is usage + 20%, rounded to a readable step.",
+    frSuggestDone:
+      "Threshold {{from}} → {{to}}, {{count}} rule(s) updated — it fires the next time usage passes {{to}}",
+    frSuggestNone:
+      "Either this amount is not worth cleaning, or the threshold was already below usage — no lower number is invented for you",
+    frTargetOff: "Turn this off",
     cpTargetYield: "{{runs}} runs / {{size}} in the last 90 days",
     cpTargetYieldNone: "nothing reclaimed in the last 90 days",
     clColTime: "Time",

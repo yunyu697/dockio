@@ -438,6 +438,46 @@ pub fn relaxed_threshold(used: i64, current: Option<i64>) -> Option<i64> {
     Some(target)
 }
 
+/// 门槛建议值的刻度：向上取整到一眼能读的数（1 GB 以上按 100 MB，10 MB 以上按
+/// 10 MB，其余按 1 MB）。给出 `1,876,890,112` 这种数字，用户没法判断合不合理。
+fn nice_bytes(bytes: i64) -> i64 {
+    const MB: i64 = 1024 * 1024;
+    let step = if bytes >= 1024 * MB {
+        100 * MB
+    } else if bytes >= 10 * MB {
+        10 * MB
+    } else {
+        MB
+    };
+    ((bytes + step - 1) / step) * step
+}
+
+/// 这台机器该配多少门槛：当前占用 + 20% 余量，向上取整到可读刻度。
+///
+/// 默认门槛（回收站 2 GB / 搜索索引 5 GB / 缩略图 300 MB）是按「理想机器」拍的。
+/// 真机上回收站常年 1.5 GB 的话，2 GB 这道线**这辈子越不过**，规则于是永远不响，
+/// 界面还报「配了没跑」让人去查调度——查半天也不是调度的事。建议值就是把这台
+/// 机器的实际水位算出来：占多少，加两成，就是它该响的那条线。
+///
+/// 返回 `None` 的三种情况都不该给建议：现在占用是 0（没东西可清）、门槛本来就在
+/// 占用之下（这条规则不是不会响）、算出来的建议不低于现门槛（改了也等于没改）。
+/// 建议门槛的绝对下限。占用只有几 MB 时，把门槛压到 8 MB 只会让它天天响——
+/// 那不是「修好了」，是把一条没用的规则变成一条烦人的规则。这种量本来就不值得清，
+/// 该给的结论文案是「这点量不值得清，关掉这条」，而不是一个更低的数字。
+pub const MIN_SUGGEST_BYTES: i64 = 100 * 1024 * 1024;
+
+pub fn suggested_threshold(used: i64, current: Option<i64>) -> Option<i64> {
+    let current = current?;
+    if used < MIN_SUGGEST_BYTES || current <= used {
+        return None;
+    }
+    let target = nice_bytes(used + used / 5);
+    if target >= current {
+        return None;
+    }
+    Some(target)
+}
+
 /// 回执之后还能做什么。回执只说「成没成」，不说「接下来怎么办」——
 /// 用户看到「跑过但没删到」却无处可点，只能自己去规则页猜一个门槛数字。
 ///
@@ -731,6 +771,15 @@ pub struct TargetCheckup {
     /// 降到当前占用之下）/ `off`（关掉这条配置）。由后端判断，界面只负责派发。
     #[serde(default)]
     pub receipt_actions: Vec<String>,
+    /// 这个目标**此刻**的占用；`-1` = 量不到。与「窗口内累计回收」是两回事。
+    #[serde(default)]
+    pub used_bytes: i64,
+    /// 该目标现有门槛（多条取最小）；`None` = 没配门槛。
+    #[serde(default)]
+    pub threshold: Option<i64>,
+    /// 按本机实际水位算出的建议门槛（0 = 没有建议可给）。
+    #[serde(default)]
+    pub suggested_bytes: i64,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -745,6 +794,10 @@ pub struct TargetSeed {
     /// 这个目标的规则带不带尺寸门槛。带门槛才谈得上「门槛比占用高」，
     /// 没门槛的目标（目录规则靠年龄线）不给「降门槛」这个按钮。
     pub has_threshold: bool,
+    /// 这个目标此刻的占用（`-1` = 量不到）。由 bridge 现场量，体检表不自己扫盘。
+    pub used: i64,
+    /// 该目标现有门槛（多条取最小）；`None` = 没配门槛。
+    pub threshold: Option<i64>,
     pub rule_ids: Vec<String>,
 }
 
@@ -763,6 +816,8 @@ pub fn can_run_now(target: &str) -> bool {
 ///    天生没有后台动作的（临时文件 / 搜索索引）给「现在清一次」**，搜索索引连
 ///    手动清都没有，就不给按钮，只留一句说明。
 /// 3. **跑过但没删到 / 删得太少 → 给「看流水」**，别在体检表上瞎猜原因。
+/// 4. **门槛比占用还高（永远越不过）→ 给「用建议门槛」**，这是唯一能真解决的一类：
+///    数字是算出来的，不是让用户自己猜。
 ///
 /// 返回空数组也是结论：配置没问题，没有什么可点的。
 pub fn target_actions(
@@ -770,6 +825,7 @@ pub fn target_actions(
     enabled: usize,
     supports_auto: bool,
     can_run_now: bool,
+    has_suggest: bool,
 ) -> Vec<&'static str> {
     if enabled == 0 {
         return vec!["enable"];
@@ -782,6 +838,15 @@ pub fn target_actions(
                 vec!["run_now"]
             } else {
                 Vec::new()
+            }
+        }
+        // 门槛越不过：有建议值就给建议，没有（这点量本来就不值得清）就只给关掉——
+        // 决不能让一行结论空着手，那正是上一版修掉的老毛病。
+        "unreachable" => {
+            if has_suggest {
+                vec!["suggest", "off"]
+            } else {
+                vec!["off"]
             }
         }
         "silent" | "thin" => vec!["go_log"],
@@ -802,13 +867,21 @@ pub fn verdict_of_target(
     runs: usize,
     bytes: i64,
     attempts: usize,
+    used: i64,
+    threshold: Option<i64>,
 ) -> &'static str {
+    // 门槛比当前占用还高：启用了也永远等不到越线。这条必须比「一直没跑」先说出来，
+    // 否则用户按「一直没跑」的提示去查调度、查开机自启，查的全是错的方向。
+    let unreachable = used > 0 && matches!(threshold, Some(t) if t > used);
     if attempts == 0 {
         if enabled == 0 {
             return "unused";
         }
         if !auto_exec {
             return "notify_only";
+        }
+        if unreachable {
+            return "unreachable";
         }
         return "unused";
     }
@@ -885,8 +958,14 @@ pub fn target_checkup_at(
                 row.runs,
                 row.bytes,
                 row.attempts,
+                seed.used,
+                seed.threshold,
             )
             .to_string();
+            // 建议门槛：按这台机器的实际水位算，不是让用户自己猜一个数。
+            row.used_bytes = seed.used;
+            row.threshold = seed.threshold;
+            row.suggested_bytes = suggested_threshold(seed.used, seed.threshold).unwrap_or(0);
             row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
             row.since = since;
             row.outcome = outcome_of(since, first, now).to_string();
@@ -909,6 +988,7 @@ pub fn target_checkup_at(
                 row.enabled,
                 row.supports_auto,
                 row.can_run_now,
+                row.suggested_bytes > 0,
             )
             .into_iter()
             .map(str::to_string)
@@ -1496,6 +1576,8 @@ mod tests {
                 supports_auto: true,
                 can_run_now: true,
                 has_threshold: true,
+                used: 0,
+                threshold: None,
                 rule_ids: vec!["r1".into()],
             },
             TargetSeed {
@@ -1506,6 +1588,8 @@ mod tests {
                 supports_auto: true,
                 can_run_now: true,
                 has_threshold: true,
+                used: 0,
+                threshold: None,
                 rule_ids: vec![],
             },
         ];
@@ -1536,6 +1620,8 @@ mod tests {
             supports_auto: false,
             can_run_now: true,
             has_threshold: true,
+            used: 0,
+            threshold: None,
             rule_ids: vec!["r2".into()],
         }];
         let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000, &WatchMap::new());
@@ -1551,6 +1637,8 @@ mod tests {
             supports_auto: true,
             can_run_now: true,
             has_threshold: true,
+            used: 0,
+            threshold: None,
             rule_ids: vec!["r3".into()],
         }];
         assert_eq!(
@@ -1563,32 +1651,105 @@ mod tests {
             vec!["enable".to_string()]
         );
         // 会动手、也启用着，却没有记录，同样算「配了没跑」。
-        assert_eq!(verdict_of_target(1, true, 0, 0, 0), "unused");
+        assert_eq!(verdict_of_target(1, true, 0, 0, 0, 0, None), "unused");
         // 有记录之后按真实成效判，不再一律 notify_only。
-        assert_eq!(verdict_of_target(1, false, 0, 0, 3), "silent");
+        assert_eq!(verdict_of_target(1, false, 0, 0, 3, 0, None), "silent");
+    }
+
+    /// 「这台机器该配多少门槛」：占用加两成、取整到可读刻度，且只在原门槛够不着时给。
+    #[test]
+    fn the_suggested_threshold_is_this_machines_water_line() {
+        let mb = 1024 * 1024;
+        let gb = 1024 * mb;
+        // 默认回收站门槛 2 GB，本机常年 1.5 GB：建议 1.9 GB（1.5×1.2=1.8，按 100 MB 取整）。
+        assert_eq!(
+            suggested_threshold(gb * 3 / 2, Some(2 * gb)),
+            Some(1_992_294_400)
+        );
+        // 门槛本来就在占用之下：这条规则不是不会响，不给建议。
+        assert_eq!(suggested_threshold(gb * 3 / 2, Some(gb)), None);
+        // 占用小到不值得清：降门槛只会让它天天响，给「关掉」而不是给数字。
+        assert_eq!(suggested_threshold(6 * mb, Some(300 * mb)), None);
+        // 算出来不低于现门槛：改了等于没改。
+        assert_eq!(suggested_threshold(101 * mb, Some(103 * mb)), None);
+        // 没配门槛：无从谈起。
+        assert_eq!(suggested_threshold(gb, None), None);
+        // 量不到占用（-1）：不能当 0 也不能当有。
+        assert_eq!(suggested_threshold(-1, Some(2 * gb)), None);
+    }
+
+    /// 门槛越不过必须单独成一档：报「一直没跑」会把人支去查调度，查半天也不是那儿的事。
+    #[test]
+    fn an_unreachable_threshold_is_its_own_verdict() {
+        let gb = 1024 * 1024 * 1024;
+        let used = gb * 3 / 2;
+        // 启用着、会自动跑、从没跑过、门槛 2 GB > 占用 1.5 GB。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 0, used, Some(2 * gb)),
+            "unreachable"
+        );
+        // 门槛低到够得着：就是普通的「配了没跑」。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 0, used, Some(gb)),
+            "unused"
+        );
+        // 停用优先：先启用，别拿门槛说事。
+        assert_eq!(
+            verdict_of_target(0, true, 0, 0, 0, used, Some(2 * gb)),
+            "unused"
+        );
+        // 只提醒优先：它压根不会自己动手，门槛是下一层问题。
+        assert_eq!(
+            verdict_of_target(1, false, 0, 0, 0, used, Some(2 * gb)),
+            "notify_only"
+        );
+        // 有记录就走成效判分，不回头怀疑门槛。
+        assert_eq!(
+            verdict_of_target(1, true, 3, 10 * gb, 3, used, Some(2 * gb)),
+            "ok"
+        );
+        // 量不到占用（-1）就不做这个判断。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 0, -1, Some(2 * gb)),
+            "unused"
+        );
+    }
+
+    /// 门槛越不过的行必须给出出口：有建议给建议，没建议给关掉，不能空手。
+    #[test]
+    fn an_unreachable_row_always_has_an_exit() {
+        assert_eq!(
+            target_actions("unreachable", 1, true, true, true),
+            vec!["suggest", "off"]
+        );
+        assert_eq!(
+            target_actions("unreachable", 1, true, true, false),
+            vec!["off"]
+        );
+        assert_eq!(target_actions("fired_ok", 1, true, true, false), Vec::<&str>::new());
     }
 
     #[test]
     fn target_actions_only_offer_the_one_that_actually_fixes_it() {
         // 启用着、支持自动、只提醒：改自动就是那件事。
-        assert_eq!(target_actions("notify_only", 1, true, true), vec!["auto"]);
+        assert_eq!(target_actions("notify_only", 1, true, true, false), vec!["auto"]);
         // 停用着：只给启用。这时候「改自动」是假修复——规则关着，改完照样不跑。
-        assert_eq!(target_actions("notify_only", 0, true, true), vec!["enable"]);
-        assert_eq!(target_actions("unused", 0, false, true), vec!["enable"]);
+        assert_eq!(target_actions("notify_only", 0, true, true, false), vec!["enable"]);
+        assert_eq!(target_actions("unused", 0, false, true, false), vec!["enable"]);
         // 天生没有后台动作、但有手动命令（临时文件）：给「现在清一次」。
         assert_eq!(
-            target_actions("notify_only", 1, false, true),
+            target_actions("notify_only", 1, false, true, false),
             vec!["run_now"]
         );
         // 连手动都没有（搜索索引）：不给按钮，别放空按钮骗点击。
-        assert!(target_actions("notify_only", 1, false, false).is_empty());
+        assert!(target_actions("notify_only", 1, false, false, false).is_empty());
         // 跑过没删到 / 删得太少：去看流水，别在体检表上猜原因。
-        assert_eq!(target_actions("silent", 1, true, false), vec!["go_log"]);
-        assert_eq!(target_actions("thin", 1, true, false), vec!["go_log"]);
+        assert_eq!(target_actions("silent", 1, true, false, false), vec!["go_log"]);
+        assert_eq!(target_actions("thin", 1, true, false, false), vec!["go_log"]);
         // 一切正常：没有什么可点的。
-        assert!(target_actions("ok", 1, true, true).is_empty());
+        assert!(target_actions("ok", 1, true, true, false).is_empty());
         // 刚处置完、还在守候：不给按钮——这时候能做的只有等。
-        assert!(target_actions("pending", 1, true, true).is_empty());
+        assert!(target_actions("pending", 1, true, true, false).is_empty());
     }
 
     #[test]
@@ -1603,6 +1764,8 @@ mod tests {
             supports_auto: true,
             can_run_now: true,
             has_threshold: true,
+            used: 0,
+            threshold: None,
             rule_ids: vec!["r1".into()],
         }];
         // 启用后还没等到第一次动手：不能立刻判回「配了没跑」，否则用户以为按钮没生效。
@@ -1646,6 +1809,8 @@ mod tests {
             supports_auto: true,
             can_run_now: true,
             has_threshold: true,
+            used: 0,
+            threshold: None,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -1703,6 +1868,8 @@ mod tests {
             supports_auto: true,
             can_run_now: true,
             has_threshold: true,
+            used: 0,
+            threshold: None,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -1788,6 +1955,8 @@ mod tests {
             supports_auto: true,
             can_run_now: true,
             has_threshold: true,
+            used: 0,
+            threshold: None,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -2472,6 +2641,9 @@ mod tests {
                                 seed.enabled += 1;
                             }
                             seed.auto_exec = seed.auto_exec || can;
+                            if let Some(t) = rule.get("threshold_bytes").and_then(|t| t.as_i64()) {
+                                seed.threshold = Some(seed.threshold.map_or(t, |cur| cur.min(t)));
+                            }
                             seed.rule_ids.push(id);
                         }
                         None => seeds.push(TargetSeed {
@@ -2481,7 +2653,9 @@ mod tests {
                             auto_exec: can,
                             supports_auto: crate::core::scheduler::supports_auto(target),
                             can_run_now: can_run_now(target),
-                            has_threshold: true,
+                            has_threshold: rule.get("threshold_bytes").and_then(|t| t.as_i64()).is_some(),
+                            used: crate::core::scheduler::current_metric(target),
+                            threshold: rule.get("threshold_bytes").and_then(|t| t.as_i64()),
                             rule_ids: vec![id],
                         }),
                     }
@@ -2509,7 +2683,7 @@ mod tests {
         let rows = target_checkup_at(&entries, &seeds, 90, now_epoch(), &watches);
         for row in &rows {
             println!(
-                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {} | 守候 {} | 回执 {}",
+                "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {} | 守候 {} | 回执 {} | 占用 {} | 门槛 {:?} | 建议 {}",
                 row.target,
                 row.rules,
                 row.enabled,
@@ -2543,6 +2717,17 @@ mod tests {
                     )
                 } else {
                     row.outcome.clone()
+                },
+                if row.used_bytes < 0 {
+                    "—".to_string()
+                } else {
+                    human(row.used_bytes)
+                },
+                row.threshold.map(human),
+                if row.suggested_bytes > 0 {
+                    human(row.suggested_bytes)
+                } else {
+                    "无".to_string()
                 }
             );
         }
