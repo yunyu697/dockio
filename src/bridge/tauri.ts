@@ -1114,6 +1114,28 @@ export function largeFilesCancel(): Promise<void> {
   return invoke<void>("large_files_cancel");
 }
 
+/** One file that survived the purge, with the reason. */
+export interface PurgeFailure {
+  path: string;
+  reason: string;
+}
+
+export interface PurgeReport {
+  deleted: number;
+  freed_bytes: number;
+  failed: PurgeFailure[];
+}
+
+/** Irreversible: files go away, nothing goes to the recycle bin. */
+export function largeFilesPurge(paths: string[]): Promise<PurgeReport> {
+  return invoke<PurgeReport>("large_files_purge", { paths });
+}
+
+/** Open Explorer with the file selected. */
+export function largeFilesReveal(path: string): Promise<void> {
+  return invoke<void>("large_files_reveal", { path });
+}
+
 export function onLargeFilesProgress(
   handler: (event: LargeFilesProgress) => void,
 ): Promise<UnlistenFn> {

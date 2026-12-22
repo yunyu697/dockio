@@ -212,6 +212,8 @@ fn main() {
             modules::large_files::large_files_scan,
             modules::large_files::large_files_status,
             modules::large_files::large_files_cancel,
+            modules::large_files::large_files_purge,
+            modules::large_files::large_files_reveal,
             core::updater::app_build_info,
             core::updater::update_check,
             core::updater::update_install,

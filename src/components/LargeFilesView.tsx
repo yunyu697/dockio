@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, FileSearch, Loader2, Square, X } from "lucide-react";
+import { Copy, FileSearch, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
 import {
   formatBytes,
   largeFilesCancel,
+  largeFilesPurge,
+  largeFilesReveal,
   largeFilesRoots,
   largeFilesScan,
   largeFilesStatus,
@@ -13,7 +15,9 @@ import {
   type LargeFilesProgress,
   type LargeFilesResult,
   type LargeFilesRoot,
+  type PurgeReport,
 } from "@/bridge/tauri";
+import { TypedConfirmDialog } from "./TypedConfirmDialog";
 
 /**
  * 大文件扫描 v2。
@@ -54,6 +58,12 @@ export function LargeFilesView() {
   const [error, setError] = useState<string | null>(null);
   const [sort, setSort] = useState<SortKey>("size");
   const [copied, setCopied] = useState<string | null>(null);
+  // 选中即「要动手」：列表里只勾，不勾不动，删除只在确认后发生。
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const [purgeReport, setPurgeReport] = useState<PurgeReport | null>(null);
+  const [removed, setRemoved] = useState<Set<string>>(new Set());
 
   // 可扫的根：个人目录默认勾上，盘符留给用户自己加——整盘扫一遍是要花时间的。
   useEffect(() => {
@@ -128,6 +138,9 @@ export function LargeFilesView() {
     setError(null);
     setResult(null);
     setProgress(null);
+    setSelected(new Set());
+    setPurgeReport(null);
+    setRemoved(new Set());
     setScanning(true);
     try {
       await largeFilesScan(picked, minMb * 1024 * 1024, olderDays);
@@ -164,12 +177,68 @@ export function LargeFilesView() {
   );
 
   const rows = useMemo(() => {
-    const list = result ? [...result.entries] : [];
+    const list = result ? result.entries.filter((row) => !removed.has(row.path)) : [];
     if (sort === "size") list.sort((a, b) => b.size_bytes - a.size_bytes);
     if (sort === "age") list.sort((a, b) => b.age_days - a.age_days);
     if (sort === "name") list.sort((a, b) => a.name.localeCompare(b.name));
     return list;
-  }, [result, sort]);
+  }, [removed, result, sort]);
+
+  const selectedRows = useMemo(
+    () => rows.filter((row) => selected.has(row.path)),
+    [rows, selected],
+  );
+  const selectedBytes = selectedRows.reduce((sum, row) => sum + row.size_bytes, 0);
+  const allSelected = rows.length > 0 && selectedRows.length === rows.length;
+
+  const toggleRow = useCallback((path: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const toggleAll = useCallback(() => {
+    setSelected((prev) => {
+      if (rows.length > 0 && rows.every((row) => prev.has(row.path))) return new Set();
+      return new Set(rows.map((row) => row.path));
+    });
+  }, [rows]);
+
+  const reveal = useCallback(async (path: string) => {
+    try {
+      await largeFilesReveal(path);
+    } catch (err) {
+      setError(String(err));
+    }
+  }, []);
+
+  const purgeSelected = useCallback(async () => {
+    if (selected.size === 0) return;
+    setPurging(true);
+    setError(null);
+    try {
+      const report = await largeFilesPurge([...selected]);
+      setPurgeReport(report);
+      const failedPaths = new Set(report.failed.map((row) => row.path));
+      const gone = [...selected].filter((path) => !failedPaths.has(path));
+      setRemoved((prev) => {
+        const next = new Set(prev);
+        for (const path of gone) next.add(path);
+        return next;
+      });
+      // 失败的那些留在选中态里，让用户看见它们还在列表里。
+      setSelected(failedPaths);
+      setConfirmOpen(false);
+    } catch (err) {
+      const text = String(err);
+      setError(text.includes("nothing_selected") ? t("tools.lfNoSelection") : text);
+    } finally {
+      setPurging(false);
+    }
+  }, [selected, t]);
 
   const topGroups = result ? result.groups.slice(0, 6) : [];
   const groupPeak = topGroups.length > 0 ? topGroups[0].bytes : 0;
@@ -332,6 +401,14 @@ export function LargeFilesView() {
           ) : (
             <div className="flex flex-col">
               <div className="flex items-center gap-3 border-b border-border px-2 pb-1 text-caption text-tertiary">
+                <input
+                  type="checkbox"
+                  className="h-3.5 w-3.5"
+                  checked={allSelected}
+                  aria-label={t("tools.lfSelectAll")}
+                  title={t("tools.lfSelectAll")}
+                  onChange={toggleAll}
+                />
                 <SortHead
                   label={t("tools.lfColName")}
                   active={sort === "name"}
@@ -350,13 +427,20 @@ export function LargeFilesView() {
                   onClick={() => setSort("size")}
                   className="w-24 text-right"
                 />
-                <span className="w-16" />
+                <span className="w-[104px]" />
               </div>
               {rows.map((file) => (
                 <div
                   key={file.path}
                   className="flex items-center gap-3 rounded-md px-2 py-1.5 row-hover"
                 >
+                  <input
+                    type="checkbox"
+                    className="h-3.5 w-3.5"
+                    checked={selected.has(file.path)}
+                    aria-label={file.name}
+                    onChange={() => toggleRow(file.path)}
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-body text-primary">{file.name}</span>
@@ -374,17 +458,28 @@ export function LargeFilesView() {
                   <span className="w-24 text-right font-mono text-footnote text-secondary">
                     {formatBytes(file.size_bytes)}
                   </span>
-                  <button
-                    className="btn btn-ghost w-16 justify-center px-1"
-                    title={t("tools.lfCopy")}
-                    onClick={() => void copyPath(file.path)}
-                  >
-                    {copied === file.path ? (
-                      <span className="text-caption text-success">{t("tools.lfCopied")}</span>
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
+                  <span className="flex w-[104px] items-center justify-end gap-1">
+                    <button
+                      className="btn btn-ghost px-1"
+                      title={t("tools.lfReveal")}
+                      aria-label={t("tools.lfReveal")}
+                      onClick={() => void reveal(file.path)}
+                    >
+                      <FolderSearch className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      className="btn btn-ghost px-1"
+                      title={t("tools.lfCopy")}
+                      aria-label={t("tools.lfCopy")}
+                      onClick={() => void copyPath(file.path)}
+                    >
+                      {copied === file.path ? (
+                        <span className="text-caption text-success">{t("tools.lfCopied")}</span>
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </span>
                 </div>
               ))}
             </div>
@@ -392,7 +487,76 @@ export function LargeFilesView() {
         </>
       )}
 
-      <div className="mt-3 text-footnote text-tertiary">{t("tools.lfHint")}</div>
+      {purgeReport && (
+        <div className="mt-3 rounded-md border border-border bg-inset px-3 py-2 text-footnote">
+          <span className="text-success">
+            {t("tools.lfPurged", {
+              count: purgeReport.deleted,
+              bytes: formatBytes(purgeReport.freed_bytes),
+            })}
+          </span>
+          {purgeReport.failed.length > 0 && (
+            <div className="mt-1 text-warning">
+              {t("tools.lfPurgeFailed", { count: purgeReport.failed.length })}
+              <ul className="mt-1 flex flex-col gap-0.5">
+                {purgeReport.failed.slice(0, 3).map((row) => (
+                  <li key={row.path} className="truncate font-mono text-caption">
+                    {row.reason} · {row.path}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <div className="text-footnote text-tertiary">{t("tools.lfHint")}</div>
+        {selectedRows.length > 0 && (
+          <div className="ml-auto flex items-center gap-2">
+            <span className="text-footnote text-secondary">
+              {t("tools.lfSelected", {
+                count: selectedRows.length,
+                bytes: formatBytes(selectedBytes),
+              })}
+            </span>
+            <button
+              className="btn btn-secondary"
+              onClick={() => setSelected(new Set())}
+              disabled={purging}
+            >
+              {t("tools.lfClearSelection")}
+            </button>
+            <button
+              className="btn btn-danger"
+              onClick={() => setConfirmOpen(true)}
+              disabled={purging}
+            >
+              <Trash2 className="h-4 w-4" />
+              {t("tools.lfPurge")}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {confirmOpen && (
+        <TypedConfirmDialog
+          title={t("tools.lfPurgeTitle")}
+          description={t("tools.lfPurgeBody", {
+            count: selectedRows.length,
+            bytes: formatBytes(selectedBytes),
+          })}
+          phrase={t("tools.lfPurgePhrase")}
+          hint={t("tools.lfPurgeHint")}
+          inputLabel={t("tools.lfPurgePhrase")}
+          confirmLabel={t("tools.lfPurge")}
+          cancelLabel={t("common.cancel")}
+          busyLabel={t("tools.lfPurging")}
+          busy={purging}
+          onConfirm={() => void purgeSelected()}
+          onCancel={() => setConfirmOpen(false)}
+        />
+      )}
     </div>
   );
 }

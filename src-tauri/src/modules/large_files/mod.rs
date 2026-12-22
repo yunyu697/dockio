@@ -211,6 +211,124 @@ fn skip_dir(name: &str) -> bool {
     SKIP_NAMES.iter().any(|s| s.eq_ignore_ascii_case(name))
 }
 
+// --------------------------------------------------------------------- purge
+//
+// Scan tells you what is big; this is the part that lets you do something about
+// it. Deletion here is irreversible on purpose: files go through `remove_file`,
+// nothing goes through the recycle bin, and every path is re-checked against the
+// same guards the scanner uses. A list of 100 hits from a disk-wide scan is
+// exactly the list where one wrong row costs someone their work.
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PurgeFailure {
+    pub path: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PurgeReport {
+    pub deleted: u32,
+    pub freed_bytes: u64,
+    /// Written as sentences the UI can show after a summary line: they are rare
+    /// and each one needs its own reason, so they do not go through i18n keys.
+    pub failed: Vec<PurgeFailure>,
+}
+
+/// One deletion permission check. Fails with a reason meant for the user.
+fn purge_guard(path: &Path) -> Result<u64, String> {
+    let text = path.to_string_lossy().to_string();
+    if text.trim().is_empty() {
+        return Err("路径为空".into());
+    }
+    if !path.is_absolute() {
+        return Err("不是绝对路径".into());
+    }
+    // 盘符根、以及路径中任何一层系统目录都拒绝——扫描时跳过它们，删除时更不能碰。
+    let mut walked = PathBuf::new();
+    for component in path.components() {
+        walked.push(component);
+        let name = walked
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if !name.is_empty() && skip_dir(&name) {
+            return Err(format!("{name} 是系统目录，拒绝删除"));
+        }
+    }
+    if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
+        if SKIP_FILES.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+            return Err(format!("{name} 由系统管理，拒绝删除"));
+        }
+    }
+
+    let meta = fs::symlink_metadata(path).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => "文件已经不存在了".to_string(),
+        _ => format!("读不到这个文件：{err}"),
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err("这是符号链接，拒绝删除".into());
+    }
+    if !meta.is_file() {
+        return Err("只能删除文件，不能删除目录".into());
+    }
+    Ok(meta.len())
+}
+
+/// Delete the given files, one by one. Partial success is normal (a file can be
+/// locked by another program), so the report keeps going and lists what failed.
+pub fn purge(paths: &[String]) -> PurgeReport {
+    let mut report = PurgeReport::default();
+    for raw in paths {
+        let path = Path::new(raw.trim());
+        let size = match purge_guard(path) {
+            Ok(size) => size,
+            Err(reason) => {
+                report.failed.push(PurgeFailure {
+                    path: raw.clone(),
+                    reason,
+                });
+                continue;
+            }
+        };
+        match fs::remove_file(path) {
+            Ok(()) => {
+                report.deleted += 1;
+                report.freed_bytes = report.freed_bytes.saturating_add(size);
+            }
+            Err(err) => report.failed.push(PurgeFailure {
+                path: raw.clone(),
+                reason: format!("删除失败：{err}"),
+            }),
+        }
+    }
+    report
+}
+
+/// Where the file sits, for the shell to select it. Read-only: it opens Explorer
+/// and nothing else.
+pub fn reveal(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("路径为空".into());
+    }
+    let target = Path::new(trimmed);
+    if !target.exists() {
+        return Err("文件已经不存在了".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{trimmed}"))
+            .spawn()
+            .map_err(|err| format!("打不开资源管理器：{err}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("当前系统不支持定位文件".into())
+    }
+}
+
 /// One pass over `roots`. Heavy — callers must run this off the main thread.
 ///
 /// `on_progress` is called at most every `PROGRESS_EVERY` while walking.
@@ -503,6 +621,49 @@ pub fn large_files_roots() -> Vec<RootEntry> {
     roots()
 }
 
+/// Delete the selected hits, for real. Nothing is moved to the recycle bin and
+/// nothing is renamed: after this returns the bytes are either free or the file
+/// is listed under `failed` with the reason it survived.
+#[tauri::command]
+pub fn large_files_purge(app: AppHandle, paths: Vec<String>) -> Result<PurgeReport, String> {
+    if paths.is_empty() {
+        return Err("nothing_selected".into());
+    }
+    if paths.len() > MAX_ENTRIES {
+        // The UI only ever selects from one result page, so this is a bad caller,
+        // not a big clean-up.
+        return Err("too_many".into());
+    }
+    let report = purge(&paths);
+    // Every deletion leaves a line in the cleanup ledger: this is the only place
+    // where files disappear without a plan behind them.
+    if report.deleted > 0 {
+        let note = format!("彻底删除 {} 个文件（未进回收站）", report.deleted);
+        crate::modules::cleanup_log::record_one(
+            &app,
+            "large_files",
+            report.freed_bytes as i64,
+            true,
+            &note,
+        );
+    }
+    if !report.failed.is_empty() {
+        let note = format!(
+            "{} 个文件没删掉：{}",
+            report.failed.len(),
+            report.failed[0].reason
+        );
+        crate::modules::cleanup_log::record_one(&app, "large_files", 0, false, &note);
+    }
+    Ok(report)
+}
+
+/// Open Explorer with the file selected. Read-only.
+#[tauri::command]
+pub fn large_files_reveal(path: String) -> Result<(), String> {
+    reveal(&path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,6 +720,68 @@ mod tests {
         assert!(skip_dir("$RECYCLE.BIN"));
         assert!(skip_dir("Program Files (x86)"));
         assert!(!skip_dir("Users"));
+    }
+
+    // ------------------------------------------------------------- purge guards
+
+    #[test]
+    fn purge_refuses_system_paths_and_directories() {
+        // A drive root is not a file and must never be a delete target.
+        assert!(purge_guard(Path::new("D:\\")).is_err());
+        // Anything inside a skipped system folder is off limits even if it exists.
+        assert!(purge_guard(Path::new("C:\\Windows\\System32\\kernel32.dll")).is_err());
+        assert!(purge_guard(Path::new(
+            "C:\\Program Files\\Some App\\big.bin"
+        ))
+        .is_err());
+        assert!(purge_guard(Path::new("D:\\$RECYCLE.BIN\\S-1-5-21\\x.bin")).is_err());
+        // System-owned files are refused by name.
+        assert!(purge_guard(Path::new("D:\\pagefile.sys")).is_err());
+        // Relative paths never reach the filesystem.
+        assert!(purge_guard(Path::new("some\\relative.bin")).is_err());
+    }
+
+    #[test]
+    fn purge_deletes_files_and_reports_partial_failure() {
+        let root = std::env::temp_dir().join(format!("dockio-lf-purge-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("mkdir");
+        let keep_a = root.join("a.bin");
+        let keep_b = root.join("b.bin");
+        fs::write(&keep_a, vec![b'x'; 4096]).expect("write");
+        fs::write(&keep_b, vec![b'x'; 1024]).expect("write");
+        // A directory is a refusal, not a crash.
+        let dir = root.join("folder");
+        fs::create_dir_all(&dir).expect("mkdir folder");
+
+        let report = purge(&[
+            keep_a.to_string_lossy().to_string(),
+            keep_b.to_string_lossy().to_string(),
+            dir.to_string_lossy().to_string(),
+            root.join("gone.bin").to_string_lossy().to_string(),
+        ]);
+
+        assert_eq!(report.deleted, 2);
+        assert_eq!(report.freed_bytes, 5120);
+        assert_eq!(report.failed.len(), 2);
+        assert!(!keep_a.exists() && !keep_b.exists(), "files are really gone");
+        assert!(dir.exists(), "a directory is never removed by a file purge");
+        assert!(report
+            .failed
+            .iter()
+            .any(|f| f.reason.contains("只能删除文件")));
+        assert!(report
+            .failed
+            .iter()
+            .any(|f| f.reason.contains("已经不存在")));
+
+        // Running it twice: nothing left to delete, everything explains itself.
+        let again = purge(&[keep_a.to_string_lossy().to_string()]);
+        assert_eq!(again.deleted, 0);
+        assert_eq!(again.freed_bytes, 0);
+        assert_eq!(again.failed.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
