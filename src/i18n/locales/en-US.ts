@@ -149,6 +149,7 @@ export const enUS: Messages = {
     folderNotifyNote:
       "On a hit it only notifies. To actually clean a folder, add it as a target in Cleanup Plans.",
     folderAutoBadge: "Auto-stage",
+    focusMiss: "No rule watches {{path}} any more — it may have just been deleted.",
     autoUnsupported:
       "This target only supports threshold alerts; it has no background action",
     autoBinWarning:
@@ -553,8 +554,8 @@ export const enUS: Messages = {
       "{{bad}} folder(s) are configured but reclaim nothing — usually an off plan or rule, or too loose an age cutoff.",
     frGoPlans: "Edit cleanup plans",
     frTune: "Fix",
-    frTuneHint: "Adjust the plans for this folder",
-    frTuneTitle: "Adjust the plans for {{path}}",
+    frTuneHint: "Deal with this folder's plans or rules",
+    frTuneTitle: "Fix {{path}}",
     frTuneDays: "Cutoff {{days}} d",
     frTuneRemove: "Remove from plans",
     frTuneFootnote:
@@ -564,6 +565,11 @@ export const enUS: Messages = {
     frTunedNone: "No plan lists this folder, nothing changed",
     frTuneDry:
       "Note: {{count}} run(s) here were dry runs — a tighter cutoff still won't delete until dry run is off for that plan.",
+    frGoRule: "Open rules",
+    frEnableRule: "Enable this rule",
+    frRuleEnabled: "Rule enabled — its next trigger will stage a batch",
+    frRuleAlready: "This rule was already enabled",
+    frRuleMissing: "No such rule any more — it may have just been deleted",
     frEmpty:
       "No folder is configured for cleaning yet. Point a rule or a cleanup plan at a folder and this table will check whether it actually reclaims anything.",
     frColPath: "Folder",

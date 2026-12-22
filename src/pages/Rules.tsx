@@ -17,6 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useSearchParams } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import {
@@ -193,6 +194,42 @@ export function Rules() {
       alive = false;
     };
   }, [loaded]);
+
+  /**
+   * 体检页「去规则页」会带着 `?folder=<路径>` 过来：滚到那条规则并高亮一下，
+   * 然后把这个参数从地址里摘掉——留在地址栏里一刷新又会跳一次，还会和用户
+   * 手工切换页面打架。
+   */
+  const [params, setParams] = useSearchParams();
+  const focusFolder = params.get("folder");
+  const [focusId, setFocusId] = useState<string | null>(null);
+  /** 带过来的目录在这页找不到规则时的说明（规则可能刚被删掉）。 */
+  const [focusMiss, setFocusMiss] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusFolder) return;
+    // 设置还没水合时 rules 是空的，等它到位再定位。
+    if (!loaded) return;
+    const key = folderKey(focusFolder);
+    const hit = rules.find(
+      (r) => r.target === "folder" && !!r.path && folderKey(r.path) === key,
+    );
+    if (hit) {
+      setFocusId(hit.id);
+      // 卡片要等这一帧渲染完才有节点。
+      window.requestAnimationFrame(() => {
+        document
+          .getElementById(`rule-${hit.id}`)
+          ?.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    } else {
+      setFocusMiss(focusFolder);
+    }
+    const next = new URLSearchParams(params);
+    next.delete("folder");
+    setParams(next, { replace: true });
+    const timer = window.setTimeout(() => setFocusId(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [focusFolder, loaded, rules, params, setParams]);
 
   /** 哪条规则已经盯着这个目录了（排除自己）。 */
   const duplicateOf = (key: string, selfId?: string) =>
@@ -603,6 +640,17 @@ export function Rules() {
           </div>
         )}
 
+        {focusMiss && (
+          <div className="card flex items-center gap-3 px-4 py-2.5">
+            <span className="min-w-0 flex-1 truncate text-footnote text-secondary">
+              {t("rules.focusMiss", { path: focusMiss })}
+            </span>
+            <button className="btn-ghost btn-sm" onClick={() => setFocusMiss(null)}>
+              {t("rules.cancel")}
+            </button>
+          </div>
+        )}
+
         {rules.map((rule) => {
           const meta = TARGET_META[rule.target] ?? {
             icon: HardDrive,
@@ -611,7 +659,16 @@ export function Rules() {
           const Icon = meta.icon;
           const isEditing = editingId === rule.id;
           return (
-            <div key={rule.id} className="card space-y-3">
+            <div
+              key={rule.id}
+              id={`rule-${rule.id}`}
+              className="card space-y-3"
+              style={
+                focusId === rule.id
+                  ? { boxShadow: "0 0 0 2px var(--color-accent-ring, var(--color-accent))" }
+                  : undefined
+              }
+            >
               {isEditing ? (
                 renderForm(draft, setDraft, () => saveEdit(rule.id), () => setEditingId(null), rule.id)
               ) : (

@@ -4,10 +4,13 @@ import { useTranslation } from "react-i18next";
 import {
   cleanupFolderCheckup,
   cleanupPlanFolderTune,
+  cleanupRuleSetEnabled,
+  folderKey,
   formatBytes,
   type CleanupFolderCheckup as CheckupRow,
   type FolderVerdict,
 } from "@/bridge/tauri";
+import { useAppStore } from "@/stores/app.store";
 
 function stampDate(unix: number): string {
   if (unix <= 0) return "—";
@@ -35,9 +38,14 @@ const SOURCE_LABEL: Record<string, string> = {
 /** 处置档位：目录清理本来就有年龄线，能真正命中的常见值是 7 / 14 / 30 天。 */
 const TUNE_DAYS = [7, 14, 30] as const;
 
-/** 只有被计划盯着的目录才给「处置」入口；规则那侧到规则页改。 */
+/** 这处目录被计划盯着。 */
 function inPlans(row: CheckupRow): boolean {
   return row.sources.some((source) => source === "plan" || source === "plan-off");
+}
+
+/** 这处目录被规则盯着（不论规则开着还是关着）。 */
+function inRules(row: CheckupRow): boolean {
+  return row.sources.some((source) => source === "rule" || source === "rule-off");
 }
 
 /**
@@ -53,14 +61,19 @@ export function CleanupFolderCheckup({
   refreshKey,
   onDrill,
   onGoPlans,
+  onGoRule,
 }: {
   days: number;
   refreshKey: number;
   onDrill: (path: string) => void;
   /** 有问题时的出口：去清理计划页改计划。 */
   onGoPlans?: () => void;
+  /** 规则侧的出口：带着目录跳到规则页，那边定位到具体那条规则。 */
+  onGoRule?: (path: string) => void;
 }) {
   const { t } = useTranslation();
+  const settings = useAppStore((s) => s.settings);
+  const refreshSettings = useAppStore((s) => s.refresh);
   const [rows, setRows] = useState<CheckupRow[] | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   // 展开中的处置区（同一时间只开一行，避免多行按钮堆在一起）。
@@ -81,6 +94,19 @@ export function CleanupFolderCheckup({
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
+
+  /** 这处目录对应的目录规则；没有就返回 null（可能刚被删掉）。 */
+  const ruleOf = useCallback(
+    (path: string) => {
+      const key = folderKey(path);
+      return (
+        (settings?.rules ?? []).find(
+          (rule) => rule.target === "folder" && !!rule.path && folderKey(rule.path) === key,
+        ) ?? null
+      );
+    },
+    [settings],
+  );
 
   const tune = useCallback(
     async (path: string, olderDays: number | null) => {
@@ -104,6 +130,25 @@ export function CleanupFolderCheckup({
       }
     },
     [load, t],
+  );
+
+  const enableRule = useCallback(
+    async (id: string) => {
+      setBusy(true);
+      setFailure(null);
+      setNote(null);
+      try {
+        const changed = await cleanupRuleSetEnabled(id, true);
+        // 设置缓存是别的入口写的，这里必须回读，否则开关还显示停用。
+        await Promise.all([load(), refreshSettings()]);
+        setNote(changed ? t("tools.frRuleEnabled") : t("tools.frRuleAlready"));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
   );
 
   const bad = rows?.filter((row) => row.verdict !== "ok").length ?? 0;
@@ -146,99 +191,141 @@ export function CleanupFolderCheckup({
             <span className="w-24 shrink-0 text-right">{t("tools.frColLast")}</span>
             <span className="w-28 shrink-0" />
           </div>
-          {rows.map((row) => (
-            <Fragment key={row.path}>
-            <div
-              className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
-              title={t(`tools.frHint_${row.verdict}`, {
-                days: row.days,
-                size: formatBytes(row.bytes),
-                avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
-                attempts: row.attempts,
-              })}
-            >
-              <span className="min-w-0 flex-1 truncate text-primary">{row.path}</span>
-              <span className="w-20 shrink-0 truncate text-tertiary">
-                {row.sources
-                  .map((source) =>
-                    SOURCE_LABEL[source] ? t(SOURCE_LABEL[source]) : source,
-                  )
-                  .join(" + ")}
-              </span>
-              <span className={`w-20 shrink-0 text-footnote ${VERDICT_COLOR[row.verdict]}`}>
-                {t(`tools.frVerdict_${row.verdict}`)}
-              </span>
-              <span className="w-12 shrink-0 text-right font-mono text-secondary">
-                {row.runs}
-                {row.attempts > row.runs && (
-                  <span className="text-tertiary">/{row.attempts}</span>
-                )}
-              </span>
-              <span className="w-20 shrink-0 text-right font-mono text-primary">
-                {formatBytes(row.bytes)}
-              </span>
-              <span className="w-20 shrink-0 text-right font-mono text-tertiary">
-                {row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "—"}
-              </span>
-              <span className="w-24 shrink-0 text-right font-mono text-secondary">
-                {stampDate(row.last_at)}
-              </span>
-              <span className="flex w-28 shrink-0 items-center justify-end gap-1">
-                <button
-                  className="btn-ghost btn-sm"
-                  onClick={() => onDrill(row.path)}
-                  title={t("tools.frDrillHint")}
+          {rows.map((row) => {
+            const hasPlan = inPlans(row);
+            const hasRule = inRules(row);
+            const rule = hasRule ? ruleOf(row.path) : null;
+            return (
+              <Fragment key={row.path}>
+                <div
+                  className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
+                  title={t(`tools.frHint_${row.verdict}`, {
+                    days: row.days,
+                    size: formatBytes(row.bytes),
+                    avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
+                    attempts: row.attempts,
+                  })}
                 >
-                  {t("tools.frDrill")}
-                </button>
-                {inPlans(row) && (
-                  <button
-                    className={`btn-ghost btn-sm ${openPath === row.path ? "text-accent" : ""}`}
-                    onClick={() => {
-                      setNote(null);
-                      setOpenPath(openPath === row.path ? null : row.path);
-                    }}
-                    title={t("tools.frTuneHint")}
-                  >
-                    {t("tools.frTune")}
-                  </button>
-                )}
-              </span>
-            </div>
-            {openPath === row.path && (
-              <div className="mb-1 ml-2 rounded-md border border-border px-3 py-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-footnote text-secondary">
-                    {t("tools.frTuneTitle", { path: row.path })}
+                  <span className="min-w-0 flex-1 truncate text-primary">{row.path}</span>
+                  <span className="w-20 shrink-0 truncate text-tertiary">
+                    {row.sources
+                      .map((source) =>
+                        SOURCE_LABEL[source] ? t(SOURCE_LABEL[source]) : source,
+                      )
+                      .join(" + ")}
                   </span>
-                  {TUNE_DAYS.map((value) => (
+                  <span className={`w-20 shrink-0 text-footnote ${VERDICT_COLOR[row.verdict]}`}>
+                    {t(`tools.frVerdict_${row.verdict}`)}
+                  </span>
+                  <span className="w-12 shrink-0 text-right font-mono text-secondary">
+                    {row.runs}
+                    {row.attempts > row.runs && (
+                      <span className="text-tertiary">/{row.attempts}</span>
+                    )}
+                  </span>
+                  <span className="w-20 shrink-0 text-right font-mono text-primary">
+                    {formatBytes(row.bytes)}
+                  </span>
+                  <span className="w-20 shrink-0 text-right font-mono text-tertiary">
+                    {row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "—"}
+                  </span>
+                  <span className="w-24 shrink-0 text-right font-mono text-secondary">
+                    {stampDate(row.last_at)}
+                  </span>
+                  <span className="flex w-28 shrink-0 items-center justify-end gap-1">
                     <button
-                      key={value}
-                      className="btn btn-secondary btn-sm"
-                      disabled={busy}
-                      onClick={() => void tune(row.path, value)}
+                      className="btn-ghost btn-sm"
+                      onClick={() => onDrill(row.path)}
+                      title={t("tools.frDrillHint")}
                     >
-                      {t("tools.frTuneDays", { days: value })}
+                      {t("tools.frDrill")}
                     </button>
-                  ))}
-                  <button
-                    className="btn btn-danger btn-sm"
-                    disabled={busy}
-                    onClick={() => void tune(row.path, null)}
-                  >
-                    {t("tools.frTuneRemove")}
-                  </button>
+                    {(hasPlan || hasRule) && (
+                      <button
+                        className={`btn-ghost btn-sm ${openPath === row.path ? "text-accent" : ""}`}
+                        onClick={() => {
+                          setNote(null);
+                          setOpenPath(openPath === row.path ? null : row.path);
+                        }}
+                        title={t("tools.frTuneHint")}
+                      >
+                        {t("tools.frTune")}
+                      </button>
+                    )}
+                  </span>
                 </div>
-                <div className="mt-1 text-caption text-tertiary">{t("tools.frTuneFootnote")}</div>
-                {row.dry > 0 && (
-                  <div className="mt-1 text-caption text-warning">
-                    {t("tools.frTuneDry", { count: row.dry })}
+                {openPath === row.path && (
+                  <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
+                    <div className="text-footnote text-secondary">
+                      {t("tools.frTuneTitle", { path: row.path })}
+                    </div>
+                    {hasPlan && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="w-8 shrink-0 text-caption text-tertiary">
+                          {t("tools.frSourcePlan")}
+                        </span>
+                        {TUNE_DAYS.map((value) => (
+                          <button
+                            key={value}
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy}
+                            onClick={() => void tune(row.path, value)}
+                          >
+                            {t("tools.frTuneDays", { days: value })}
+                          </button>
+                        ))}
+                        <button
+                          className="btn btn-danger btn-sm"
+                          disabled={busy}
+                          onClick={() => void tune(row.path, null)}
+                        >
+                          {t("tools.frTuneRemove")}
+                        </button>
+                      </div>
+                    )}
+                    {hasPlan && (
+                      <div className="text-caption text-tertiary">{t("tools.frTuneFootnote")}</div>
+                    )}
+                    {hasPlan && row.dry > 0 && (
+                      <div className="text-caption text-warning">
+                        {t("tools.frTuneDry", { count: row.dry })}
+                      </div>
+                    )}
+                    {hasRule && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="w-8 shrink-0 text-caption text-tertiary">
+                          {t("tools.frSourceRule")}
+                        </span>
+                        {onGoRule && (
+                          <button
+                            className="btn btn-secondary btn-sm"
+                            disabled={busy}
+                            onClick={() => onGoRule(row.path)}
+                          >
+                            {t("tools.frGoRule")}
+                          </button>
+                        )}
+                        {rule && !rule.enabled && (
+                          <button
+                            className="btn btn-accent btn-sm"
+                            disabled={busy}
+                            onClick={() => void enableRule(rule.id)}
+                          >
+                            {t("tools.frEnableRule")}
+                          </button>
+                        )}
+                        {!rule && (
+                          <span className="text-caption text-tertiary">
+                            {t("tools.frRuleMissing")}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
-            )}
-          </Fragment>
-        ))}
+              </Fragment>
+            );
+          })}
           {note && <div className="mt-2 text-footnote text-success">{note}</div>}
           {bad > 0 && onGoPlans && (
             <div className="mt-2 flex items-center gap-2 border-t border-border px-2 pt-2">

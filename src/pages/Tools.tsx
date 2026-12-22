@@ -5327,6 +5327,7 @@ export function Tools() {
       <CleanupLogView
         onBack={() => setView("grid")}
         onGoPlans={() => setView("cleanupPlan")}
+        onGoRule={(path) => navigate(`/rules?folder=${encodeURIComponent(path)}`)}
       />
     );
   }

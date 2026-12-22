@@ -116,6 +116,33 @@ pub fn save_settings(app: &AppHandle, mut settings: AppSettings) -> Result<(), S
     write_settings(app, &settings)
 }
 
+/// 只改一条规则的开关。返回 `Some(是否真的改了)`，规则不存在时返回 `None`。
+///
+/// 体检页要给「规则·停用」的目录一个就地打开的出口，但开的时候不能顺手改别的：
+/// 其它规则原样、动作与阈值原样、提权选择与主题原样——打开的是用户当初配的那条。
+pub fn apply_rule_enabled(rules: &mut [RuleConfig], id: &str, enabled: bool) -> Option<bool> {
+    let rule = rules.iter_mut().find(|r| r.id == id)?;
+    if rule.enabled == enabled {
+        return Some(false);
+    }
+    rule.enabled = enabled;
+    Some(true)
+}
+
+/// 打开或关闭一条规则并回写。轻量 store 写，刻意不走 `save_settings`：
+/// 改一个开关不等于用户重新选了提权方式，也不该在这里产生任何额外副作用。
+pub fn set_rule_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<bool, String> {
+    let mut settings = load_settings(app);
+    match apply_rule_enabled(&mut settings.rules, id, enabled) {
+        None => Err(format!("没有找到这条规则：{id}")),
+        Some(false) => Ok(false),
+        Some(true) => {
+            write_settings(app, &settings)?;
+            Ok(true)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +190,43 @@ mod tests {
         let mut own = AppSettings::default().rules.clone();
         own[1].enabled = true;
         assert!(!is_legacy_auto_rules(&own));
+    }
+
+    #[test]
+    fn rule_enable_touches_only_the_named_rule() {
+        let mut rules = AppSettings::default().rules.clone();
+        let target = rules[0].id.clone();
+        // 邻居规则逐字段留底：改开关最容易犯的错就是顺手把整表重写。
+        let neighbour = &rules[1];
+        let snapshot = (
+            neighbour.id.clone(),
+            neighbour.enabled,
+            neighbour.target.clone(),
+            neighbour.action.clone(),
+            neighbour.path.clone(),
+            neighbour.threshold_bytes,
+        );
+
+        assert_eq!(apply_rule_enabled(&mut rules, &target, true), Some(true));
+        assert!(rules[0].enabled);
+        let after = &rules[1];
+        assert_eq!(
+            (
+                after.id.clone(),
+                after.enabled,
+                after.target.clone(),
+                after.action.clone(),
+                after.path.clone(),
+                after.threshold_bytes,
+            ),
+            snapshot,
+            "别的规则不能被带动"
+        );
+        // 已经是目标值：不重复写盘。
+        assert_eq!(apply_rule_enabled(&mut rules, &target, true), Some(false));
+        // 找不到就是找不到，不能静默成功。
+        assert_eq!(apply_rule_enabled(&mut rules, "rule-nope", true), None);
+        assert_eq!(rules.len(), AppSettings::default().rules.len());
     }
 
     #[test]

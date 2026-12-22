@@ -1,6 +1,6 @@
 [package]
 name = "dockio"
-version = "1.2.0-Alpha4"
+version = "1.2.0-Alpha5"
 description = "Dockio — Windows system utility suite"
 edition = "2021"
 rust-version = "1.82"

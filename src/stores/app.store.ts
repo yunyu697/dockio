@@ -24,6 +24,13 @@ interface AppState {
   loaded: boolean;
   /** Load persisted settings from the backend store into the local mirror. */
   hydrate: () => Promise<void>;
+  /**
+   * 强制从 store 再读一遍设置，忽略 `loaded`。
+   *
+   * 有的入口会绕过本 store 直接写设置（体检页就地启用一条规则），写完不刷新的话
+   * 界面还拿着旧的规则表说「已停用」，用户会以为按钮没生效。
+   */
+  refresh: () => Promise<void>;
   /** Update one or more preferences locally and persist the merged settings. */
   patchPreference: (patch: PreferencePatch) => Promise<void>;
   /** Replace the rule list and persist the merged settings. */
@@ -67,6 +74,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {
       // Backend store unavailable: keep built-in defaults and mark loaded so
       // the UI does not block on a second fetch.
+      set({ loaded: true });
+    }
+  },
+
+  refresh: async () => {
+    try {
+      const s = await getSettings();
+      set({
+        settings: s,
+        theme: toTheme(s.theme),
+        locale: toLocale(s.locale),
+        elevation: toElevation(s.elevation),
+        autostart: s.autostart,
+        loaded: true,
+      });
+    } catch {
+      // 读不到就保持现状：这是一次补充刷新，不该把界面打回默认值。
       set({ loaded: true });
     }
   },

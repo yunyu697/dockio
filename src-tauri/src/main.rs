@@ -210,6 +210,7 @@ fn main() {
             bridge::cleanup_log_folder_rollup,
             bridge::cleanup_log_folder_checkup,
             bridge::cleanup_plan_folder_tune,
+            bridge::cleanup_rule_set_enabled,
             bridge::cleanup_log_export,
             modules::disk_usage::disk_usage_drives,
             modules::disk_usage::disk_usage_scan,

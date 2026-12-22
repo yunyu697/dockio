@@ -164,6 +164,13 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
     settings::save_settings(&app, settings)
 }
 
+/// 只翻一条规则的开关。返回是否真的变了（已经是目标值时返回 false）。
+/// 体检页里「规则·停用」那一行要能就地打开，但不能因此把整份设置重写一遍。
+#[tauri::command]
+pub fn cleanup_rule_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<bool, String> {
+    settings::set_rule_enabled(&app, &id, enabled)
+}
+
 /// Report whether the app was installed machine-wide (for all users).
 #[tauri::command]
 pub fn get_install_scope() -> InstallScope {

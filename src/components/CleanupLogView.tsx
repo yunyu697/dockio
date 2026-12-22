@@ -42,10 +42,13 @@ function stamp(unix: number): string {
 export function CleanupLogView({
   onBack,
   onGoPlans,
+  onGoRule,
 }: {
   onBack: () => void;
   /** 体检发现问题时的出口：跳到清理计划页去改计划。 */
   onGoPlans?: () => void;
+  /** 规则侧的出口：带着目录跳到规则页定位那条规则。 */
+  onGoRule?: (path: string) => void;
 }) {
   const { t } = useTranslation();
   const [days, setDays] = useState<number>(30);
@@ -192,6 +195,7 @@ export function CleanupLogView({
         refreshKey={tick}
         onDrill={(path) => setAction(`folder:${path}`)}
         onGoPlans={onGoPlans}
+        onGoRule={onGoRule}
       />
       <CleanupAdvice refreshKey={tick} />
 

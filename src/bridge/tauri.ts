@@ -1919,6 +1919,14 @@ export function cleanupPlanFolderTune(
   return invoke<number>("cleanup_plan_folder_tune", { path, olderDays });
 }
 
+/**
+ * 只翻一条规则的开关，别的规则与其它设置原样不动。返回是否真的变了。
+ * 体检里「规则·停用」的目录要能就地打开，不必先跳到规则页再找那条。
+ */
+export function cleanupRuleSetEnabled(id: string, enabled: boolean): Promise<boolean> {
+  return invoke<boolean>("cleanup_rule_set_enabled", { id, enabled });
+}
+
 /** 导出 CSV，返回写入路径；用户取消返回 null。 */
 export function cleanupLogExport(days = 30): Promise<string | null> {
   return invoke<string | null>("cleanup_log_export", { days });
