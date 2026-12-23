@@ -1703,7 +1703,20 @@ fn execute_with(
 /// 无人值守（调度线程到点跑）只清安全档：谨慎项删了找不回来，不能交给半夜。
 /// 手动执行（用户在计划页亲手按下）按配置的完整范围走——那条路上界面会先把
 /// 谨慎项逐条点名，用户点头才动。
-fn plan_junk_job(plan: &CleanupPlan, unattended: bool) -> (crate::modules::system_junk::Grant, JunkLeftover) {
+
+/// 这条计划到点（无人值守）会清的那一份授权：体检行的读数从这里取。
+///
+/// 体检行报的「系统占用占多少」必须与**后台真正会清的那份**同源。过去它只看
+/// 规则：只配了计划、没配规则的用户，会看到「量不到占用」，而计划明明每晚都在跑。
+pub fn unattended_junk_grant(plan: &CleanupPlan) -> crate::modules::system_junk::Grant {
+    plan_junk_job(plan, true).0
+}
+
+/// 这条计划配置的完整范围（含谨慎档）：体检行摆「谨慎档占多少」时用。
+pub fn configured_junk_grant(plan: &CleanupPlan) -> crate::modules::system_junk::Grant {
+    plan.junk_grant()
+}
+pub(crate) fn plan_junk_job(plan: &CleanupPlan, unattended: bool) -> (crate::modules::system_junk::Grant, JunkLeftover) {
     let configured = plan.junk_grant();
     if !unattended {
         return (configured, JunkLeftover::default());
@@ -2239,6 +2252,36 @@ fn short_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 计划的两份授权：到点那份只含安全档，完整范围那份才含谨慎项。
+    ///
+    /// 体检行要摆两个数（自动轮会清多少 / 谨慎档占了多少），两个数必须各取自己那份
+    /// 授权。取错一份就是「读到 447 MB、实际只清 13 MB」那种自相矛盾。
+    #[test]
+    fn plan_grants_split_safe_from_careful() {
+        let plan: CleanupPlan = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "name": "夜清",
+            "time": "03:30",
+            "actions": { "system_junk": true },
+            "junk_scope": "safe_careful"
+        }))
+        .expect("plan json");
+        let auto = unattended_junk_grant(&plan);
+        let configured = configured_junk_grant(&plan);
+        assert!(
+            auto.cautious_ids().is_empty(),
+            "到点那份授权不许含谨慎项——半夜删掉就找不回来"
+        );
+        assert!(
+            !configured.cautious_ids().is_empty(),
+            "完整范围那份必须含谨慎项，否则体检行的「谨慎档」永远报 0"
+        );
+        assert!(
+            auto.ids().iter().all(|id| configured.ids().contains(id)),
+            "安全档必须是完整范围的子集"
+        );
+    }
 
     /// 诊断：把真实落盘文件按本模块结构解析并判触发。
     #[test]

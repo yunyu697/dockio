@@ -2035,6 +2035,52 @@ mod tests {
         assert!(none.ids.is_empty(), "安全档计划不该挑出谨慎项");
         println!("安全档计划：谨慎档出口为空，界面不摆那个按钮");
     }
+    /// 真机：体检行那两个数（「自动轮会清多少」「谨慎档占了多少」）各取哪份授权。
+    ///
+    /// 这一块修的是同一类缺陷的另一半：读数只看规则，只配了计划的用户会遇到
+    /// 「量不到占用」，而计划每晚都在这个目标上动手。这里按真扫描验证两份授权的
+    /// 分工——到点那份必须是安全档，完整范围那份才含谨慎项。
+    #[test]
+    #[ignore]
+    fn probe_real_target_split_with_plans() {
+        use crate::modules::cleanup_plan::{self, CleanupPlan};
+        use crate::modules::system_junk::{self, cautious_all};
+        let elevated = crate::bridge::is_elevated();
+        let scan = system_junk::scan_cached(elevated);
+
+        // 计划存在 tauri store 里，读它要 AppHandle；单测线程没有那个手柄。所以这里
+        // 用一条构造出来的 scope=safe_careful 计划量——量的是真磁盘、真清单，不是假数。
+        println!("本机计划读不到（无 AppHandle），按一条 scope=safe_careful 的计划量真扫描");
+        let plan: CleanupPlan = serde_json::from_value(serde_json::json!({
+            "id": "probe",
+            "name": "probe",
+            "time": "03:30",
+            "actions": { "system_junk": true },
+            "junk_scope": "safe_careful"
+        }))
+        .expect("临时计划解析失败");
+
+        let auto = cleanup_plan::unattended_junk_grant(&plan);
+        let (used, _) = auto.estimate(&scan);
+        let used = used.min(i64::MAX as u64) as i64;
+        let wide_grant = cleanup_plan::configured_junk_grant(&plan);
+        let (wide, _) = wide_grant.estimate(&scan);
+        let wide = wide.min(i64::MAX as u64) as i64;
+        let held = crate::modules::cleanup_log::split_held(wide, used);
+        println!(
+            "到点会清（安全档）：{} B；完整范围：{} B；谨慎档 = {} B",
+            used, wide, held
+        );
+        assert!(used <= wide, "安全档读数不能超过完整范围");
+        for id in cautious_all() {
+            assert!(!auto.ids().contains(&id), "到点那份授权不许含谨慎项：{id}");
+        }
+        println!(
+            "到点授权 {} 项 / 完整授权 {} 项：会自动轮只清安全档，谨慎档留给人",
+            auto.ids().len(),
+            wide_grant.ids().len()
+        );
+    }
     /// 「谨慎档上次清了什么」只能认真清了东西的那条。
     ///
     /// 失败的、清 0 字节的都不算认账——否则体检行会报「上次清了 0 B」，

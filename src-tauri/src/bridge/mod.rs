@@ -1366,6 +1366,12 @@ fn target_used(app: &AppHandle, target: &str) -> i64 {
     {
         best = best.max(crate::core::scheduler::junk_metric(rule));
     }
+    // 计划也在这个目标上动手：只配计划、没配规则时，读数据只看规则会报「量不到」。
+    let scan = system_junk::scan_cached(is_elevated());
+    for plan in junk_plans(app) {
+        let (bytes, _) = crate::modules::cleanup_plan::unattended_junk_grant(&plan).estimate(&scan);
+        best = best.max(bytes.min(i64::MAX as u64) as i64);
+    }
     best
 }
 
@@ -1389,6 +1395,12 @@ fn target_held(app: &AppHandle, target: &str) -> i64 {
         let (bytes, _) = grant.estimate(&scan);
         wide = wide.max(bytes.min(i64::MAX as u64) as i64);
     }
+    // 计划配的完整范围同样是「自动轮不会清的」那一块，读数不能漏。
+    for plan in junk_plans(app) {
+        let (bytes, _) =
+            crate::modules::cleanup_plan::configured_junk_grant(&plan).estimate(&scan);
+        wide = wide.max(bytes.min(i64::MAX as u64) as i64);
+    }
     cleanup_log::split_held(wide, target_used(app, target))
 }
 
@@ -1396,6 +1408,15 @@ fn target_held(app: &AppHandle, target: &str) -> i64 {
 ///
 /// 体检行的读数是「最宽规则的读数」，按钮要清也得清到那儿，否则两个数字对不上。
 /// 一条启用规则都没有时退回安全档——检查行在那时本来也只是一句「还没配规则」。
+/// 会在系统占用上动手的启用计划：点名了范围或排除项的才算，没点名等于用缺省安全档。
+fn junk_plans(app: &AppHandle) -> Vec<crate::modules::cleanup_plan::CleanupPlan> {
+    crate::modules::cleanup_plan::list(app)
+        .into_iter()
+        .filter(|p| p.enabled)
+        .filter(|p| p.junk_scope.is_some() || !p.junk_exclude.is_empty())
+        .collect()
+}
+
 fn widest_junk_grant(app: &AppHandle) -> system_junk::Grant {
     let scan = system_junk::scan_cached(is_elevated());
     // 规则与计划一起看：两处都能配「安全档 + 谨慎档」。只看规则的话，只配了
@@ -1411,18 +1432,8 @@ fn widest_junk_grant(app: &AppHandle) -> system_junk::Grant {
             rule.junk_exclude.as_ref(),
         ));
     }
-    for plan in crate::modules::cleanup_plan::list(app)
-        .iter()
-        .filter(|p| p.enabled)
-    {
-        if plan.junk_scope.is_none() && plan.junk_exclude.is_empty() {
-            // 计划没点名这个范围，等于用缺省安全档，不参与「最宽」评选。
-            continue;
-        }
-        grants.push(system_junk::Grant::new(
-            plan.junk_scope.as_deref(),
-            Some(&plan.junk_exclude),
-        ));
+    for plan in junk_plans(app) {
+        grants.push(crate::modules::cleanup_plan::configured_junk_grant(&plan));
     }
     system_junk::widest_of(&scan, grants)
 }
