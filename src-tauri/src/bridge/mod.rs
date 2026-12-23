@@ -1128,56 +1128,58 @@ pub struct RuleFireState {
 /// 所以是 async + 阻塞池；规则页进页面时读一次，规则真动手时收到事件再读。
 #[tauri::command]
 pub async fn rule_fire_states(app: AppHandle) -> Result<Vec<RuleFireState>, String> {
-    run_blocking(move || {
-        let rules = settings::load_settings(&app).rules;
-        let rearm_ms = crate::core::scheduler::rearm_ms();
-        let now = crate::core::scheduler::now_ms();
-        let probes = crate::core::scheduler::probe_all(&rules);
-        let out = rules
-            .into_iter()
-            .zip(probes)
-            .map(|(rule, (metric, why))| {
-                let last_ms = crate::core::rule_state::last_fire(&rule.id);
-                // 「近 30 天越线几次」：窗口起点还在记录开始之前时，这个数只能说成
-                // 「自 X 起 N 次」，所以连同 covered 一起交出去，别让界面自己猜。
-                let recent = crate::core::rule_history::count_recent(&app, &rule.id, now / 1000, 30);
-                let waiting = rule.target == "folder"
-                    && rule
-                        .path
-                        .as_deref()
-                        .map(|path| crate::core::scheduler::folder_waiting_for(&app, path))
-                        .unwrap_or(false);
-                let verdict = crate::core::rule_state::verdict_of(
-                    &rule,
-                    &crate::core::rule_state::Facts {
-                        metric,
-                        now_ms: now,
-                        last_ms,
-                        rearm_ms,
-                        waiting,
-                        auto_ok: rule.action == "auto_execute"
-                            && crate::core::scheduler::supports_auto(&rule.target),
-                    },
-                );
-                RuleFireState {
-                    id: rule.id.clone(),
-                    fires_as: verdict.as_str().to_string(),
+    run_blocking(move || Ok(fire_states_sync(&app))).await
+}
+
+/// 「每条规则会不会动」的同步体。规则页与固定目标体检表都从这里取，
+/// 免得同一件事各算一遍、各说一种结论（规则页说在盯着、体检页说一直没跑）。
+fn fire_states_sync(app: &AppHandle) -> Vec<RuleFireState> {
+    let rules = settings::load_settings(app).rules;
+    let rearm_ms = crate::core::scheduler::rearm_ms();
+    let now = crate::core::scheduler::now_ms();
+    let probes = crate::core::scheduler::probe_all(&rules);
+    rules
+        .into_iter()
+        .zip(probes)
+        .map(|(rule, (metric, why))| {
+            let last_ms = crate::core::rule_state::last_fire(&rule.id);
+            // 「近 30 天越线几次」：窗口起点还在记录开始之前时，这个数只能说成
+            // 「自 X 起 N 次」，所以连同 covered 一起交出去，别让界面自己猜。
+            let recent = crate::core::rule_history::count_recent(app, &rule.id, now / 1000, 30);
+            let waiting = rule.target == "folder"
+                && rule
+                    .path
+                    .as_deref()
+                    .map(|path| crate::core::scheduler::folder_waiting_for(&app, path))
+                    .unwrap_or(false);
+            let verdict = crate::core::rule_state::verdict_of(
+                &rule,
+                &crate::core::rule_state::Facts {
                     metric,
-                    threshold: rule.threshold_bytes,
-                    why: why.to_string(),
-                    cooling_secs: crate::core::rule_state::cooling_left(now, last_ms, rearm_ms) / 1000,
-                    last_fire_at: last_ms.map(|ms| ms / 1000),
-                    trail_since: crate::core::rule_history::trail(&app, &rule.id)
-                        .map(|t| t.since)
-                        .filter(|s| *s > 0),
-                    crossings_30d: recent.map(|(n, _)| n as u32).unwrap_or(0),
-                    covered_30d: recent.map(|(_, covered)| covered).unwrap_or(false),
-                }
-            })
-            .collect();
-        Ok(out)
-    })
-    .await
+                    now_ms: now,
+                    last_ms,
+                    rearm_ms,
+                    waiting,
+                    auto_ok: rule.action == "auto_execute"
+                        && crate::core::scheduler::supports_auto(&rule.target),
+                },
+            );
+            RuleFireState {
+                id: rule.id.clone(),
+                fires_as: verdict.as_str().to_string(),
+                metric,
+                threshold: rule.threshold_bytes,
+                why: why.to_string(),
+                cooling_secs: crate::core::rule_state::cooling_left(now, last_ms, rearm_ms) / 1000,
+                last_fire_at: last_ms.map(|ms| ms / 1000),
+                trail_since: crate::core::rule_history::trail(app, &rule.id)
+                    .map(|t| t.since)
+                    .filter(|s| *s > 0),
+                crossings_30d: recent.map(|(n, _)| n as u32).unwrap_or(0),
+                covered_30d: recent.map(|(_, covered)| covered).unwrap_or(false),
+            }
+        })
+        .collect()
 }
 
 /// 每条规则最近一次动手的结果：什么时候跑的、清了几项、回收多少、按下了几项
@@ -1434,9 +1436,19 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 used: target_used(app, &rule.target),
                 held: target_held(app, &rule.target),
                 threshold: rule.threshold_bytes,
+                watching: false,
                 rule_ids: vec![rule.id.clone()],
             }),
         }
+    }
+    // 「规则到底在不在看」只认 `rule_state` 那一份判定：`under` = 读数量得到、
+    // 门槛够得着、只是没到线。`blind` 不算——那是量不到读数，属于另一回事，
+    // 不能拿「在等越线」把它盖住。
+    let states = fire_states_sync(app);
+    for seed in seeds.iter_mut() {
+        seed.watching = states
+            .iter()
+            .any(|s| s.fires_as == "under" && seed.rule_ids.iter().any(|id| id == &s.id));
     }
     cleanup_log::target_checkup(app, &seeds, days)
 }

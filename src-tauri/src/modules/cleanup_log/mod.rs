@@ -906,8 +906,15 @@ pub struct TargetCheckup {
     pub skipped: usize,
     pub failed: usize,
     pub dry: usize,
+    /// 其中**被回收量门槛挡掉**的条数（`skipped` 的子集）。
+    ///
+    /// 和 `skipped` 分开记：跳过可能是「文件被占用」，也可能是「不够门槛」。
+    /// 后者的原因就在后端手里（门槛多少、现在多少），不能让界面去猜，也不能
+    /// 让用户顺着「跑了没删到」去查调度查自启。
+    #[serde(default)]
+    pub gated: usize,
     pub last_at: i64,
-    /// `ok` / `thin` / `silent` / `unused` / `notify_only`。
+    /// `ok` / `thin` / `silent` / `unused` / `notify_only` / `gated` / `unreachable`。
     pub verdict: String,
     #[serde(default)]
     pub rule_ids: Vec<String>,
@@ -987,6 +994,11 @@ pub struct TargetSeed {
     pub held: i64,
     /// 该目标现有门槛（多条取最小）；`None` = 没配门槛。
     pub threshold: Option<i64>,
+    /// 盯着这个目标的启用规则里，有没有「读数量得到、门槛够得着、只是没到线」的。
+    ///
+    /// 这一条必须由 `core::rule_state` 那套判定给出（规则页、调度器、这里共用同一份），
+    /// 不能在体检表里自己比大小：比错一次就会出现「规则页说在盯着，体检页说一直没跑」。
+    pub watching: bool,
     pub rule_ids: Vec<String>,
 }
 
@@ -1041,6 +1053,18 @@ pub fn target_actions(
                 vec!["off"]
             }
         }
+        // 门槛够得着，但这一段一次都没越过：量在门槛附近打转。给「用建议门槛」
+        // （按这台的当水位算的），再给「看流水」看具体哪几轮被挡。
+        "gated" => {
+            if has_suggest {
+                vec!["suggest", "go_log"]
+            } else {
+                vec!["go_log"]
+            }
+        }
+        // 正常状态，不是故障：出口只留「看流水」，让他自己核对这段时间确实没记录，
+        // 而不是给他一个按下去也不会改变什么的按钮。
+        "watching" => vec!["go_log"],
         "silent" | "thin" => vec!["go_log"],
         _ => Vec::new(),
     }
@@ -1053,6 +1077,14 @@ pub fn target_actions(
 ///    否则用户会跑去改动作，却漏掉「规则压根没启用」这件更基本的事。
 ///
 /// 两件都不成立又没有任何记录，才是和目录一样的「配了没跑」。
+///
+/// **有记录但一次没删到，还要再分一层**：如果这些记录全是被回收量门槛挡下的，
+/// 那原因就在手上——门槛多少、现在多少都是后端算出来的。这种行不能落进
+/// 「没删到东西」再把人指去看流水：他翻完一圈流水，看到的还是「低于门槛，本轮未执行」。
+///
+/// **没有记录还要再分一层**：规则明明在看（`watching`），只是读数还没到门槛。
+/// 这时候报「一直没跑」会把人支去查调度、查开机自启，而规则页同一时刻写的是
+/// 「在盯着，没到线」——同一件事两处两个结论，用户只会更糊涂。
 pub fn verdict_of_target(
     enabled: usize,
     auto_exec: bool,
@@ -1061,6 +1093,8 @@ pub fn verdict_of_target(
     attempts: usize,
     used: i64,
     threshold: Option<i64>,
+    gated: usize,
+    watching: bool,
 ) -> &'static str {
     // 门槛比当前占用还高：启用了也永远等不到越线。这条必须比「一直没跑」先说出来，
     // 否则用户按「一直没跑」的提示去查调度、查开机自启，查的全是错的方向。
@@ -1075,7 +1109,17 @@ pub fn verdict_of_target(
         if unreachable {
             return "unreachable";
         }
+        // 规则在盯着、门槛也够得着：这是正常状态，不是「配了没跑」。
+        if watching {
+            return "watching";
+        }
         return "unused";
+    }
+    // 跑过、一次没真删到，且记录里确实有被门槛挡下的：归因到门槛。
+    // `unreachable` 是「这条线永远越不过」，`gated` 是「够得着，但这段没到过」——
+    // 两个都要单独说，别混进「没删到东西」。
+    if runs == 0 && gated > 0 {
+        return if unreachable { "unreachable" } else { "gated" };
     }
     verdict_of(runs, bytes, attempts)
 }
@@ -1128,6 +1172,10 @@ pub fn target_checkup_at(
                 row.attempts += 1;
                 if entry.skipped {
                     row.skipped += 1;
+                    // 跳过也分两种：被门槛挡下，和文件被占用。只有前者能归因到门槛。
+                    if entry.gated {
+                        row.gated += 1;
+                    }
                     continue;
                 }
                 if entry.dry_run {
@@ -1152,6 +1200,8 @@ pub fn target_checkup_at(
                 row.attempts,
                 seed.used,
                 seed.threshold,
+                row.gated,
+                seed.watching,
             )
             .to_string();
             // 建议门槛：按这台机器的实际水位算，不是让用户自己猜一个数。
@@ -1178,6 +1228,9 @@ pub fn target_checkup_at(
             if since > 0
                 && !fired_since
                 && within_watch(since, now)
+                // 门槛两档（`gated` / `unreachable`）**不**进待观察：它们说的是
+                // 「门槛 vs 现在的占用」，是结构性结论。改完门槛还够不着就该立刻说，
+                // 拿「刚处置过」盖住它，等于把人哄住 7 天。
                 && matches!(row.verdict.as_str(), "unused" | "thin" | "silent")
             {
                 row.verdict = "pending".to_string();
@@ -1205,10 +1258,12 @@ pub fn target_checkup_at(
     // 需要处理/知情的排前面：配了没跑 → 跑了没删到 → 只提醒 → 删得太少 → 待观察 → 正常。
     let rank = |v: &str| match v {
         "unused" => 0,
-        "silent" => 1,
+        // 门槛够不着 / 够得着但没到过，和「跑了没删到」一样是需要动手的一类。
+        "silent" | "unreachable" | "gated" => 1,
         "notify_only" => 2,
         "thin" => 3,
-        "pending" => 4,
+        // 在等越线 / 刚处置完待观察：都不是故障，排在真需要动手的后面。
+        "watching" | "pending" => 4,
         _ => 5,
     };
     rows.sort_by(|a, b| {
@@ -2145,6 +2200,7 @@ mod tests {
             used: 13 * 1024 * 1024,
             held: 447 * 1024 * 1024,
             threshold: None,
+            watching: false,
             rule_ids: vec!["r1".into()],
         }];
         let rows = target_checkup_at(&[cleared], &seeds, 90, 1000, &WatchMap::default());
@@ -2279,6 +2335,7 @@ mod tests {
                 used: 0,
                 held: 0,
                 threshold: None,
+                watching: false,
                 rule_ids: vec!["r1".into()],
             },
             TargetSeed {
@@ -2292,6 +2349,7 @@ mod tests {
                 used: 0,
                 held: 0,
                 threshold: None,
+                watching: false,
                 rule_ids: vec![],
             },
         ];
@@ -2325,6 +2383,7 @@ mod tests {
             used: 0,
             held: 0,
             threshold: None,
+            watching: false,
             rule_ids: vec!["r2".into()],
         }];
         let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000, &WatchMap::new());
@@ -2343,6 +2402,7 @@ mod tests {
             used: 0,
             held: 0,
             threshold: None,
+            watching: false,
             rule_ids: vec!["r3".into()],
         }];
         assert_eq!(
@@ -2355,9 +2415,9 @@ mod tests {
             vec!["enable".to_string()]
         );
         // 会动手、也启用着，却没有记录，同样算「配了没跑」。
-        assert_eq!(verdict_of_target(1, true, 0, 0, 0, 0, None), "unused");
+        assert_eq!(verdict_of_target(1, true, 0, 0, 0, 0, None, 0, false), "unused");
         // 有记录之后按真实成效判，不再一律 notify_only。
-        assert_eq!(verdict_of_target(1, false, 0, 0, 3, 0, None), "silent");
+        assert_eq!(verdict_of_target(1, false, 0, 0, 3, 0, None, 0, false), "silent");
     }
 
     /// 「这台机器该配多少门槛」：占用加两成、取整到可读刻度，且只在原门槛够不着时给。
@@ -2389,34 +2449,187 @@ mod tests {
         let used = gb * 3 / 2;
         // 启用着、会自动跑、从没跑过、门槛 2 GB > 占用 1.5 GB。
         assert_eq!(
-            verdict_of_target(1, true, 0, 0, 0, used, Some(2 * gb)),
+            verdict_of_target(1, true, 0, 0, 0, used, Some(2 * gb), 0, false),
             "unreachable"
         );
         // 门槛低到够得着：就是普通的「配了没跑」。
         assert_eq!(
-            verdict_of_target(1, true, 0, 0, 0, used, Some(gb)),
+            verdict_of_target(1, true, 0, 0, 0, used, Some(gb), 0, false),
             "unused"
         );
         // 停用优先：先启用，别拿门槛说事。
         assert_eq!(
-            verdict_of_target(0, true, 0, 0, 0, used, Some(2 * gb)),
+            verdict_of_target(0, true, 0, 0, 0, used, Some(2 * gb), 0, false),
             "unused"
         );
         // 只提醒优先：它压根不会自己动手，门槛是下一层问题。
         assert_eq!(
-            verdict_of_target(1, false, 0, 0, 0, used, Some(2 * gb)),
+            verdict_of_target(1, false, 0, 0, 0, used, Some(2 * gb), 0, false),
             "notify_only"
         );
         // 有记录就走成效判分，不回头怀疑门槛。
         assert_eq!(
-            verdict_of_target(1, true, 3, 10 * gb, 3, used, Some(2 * gb)),
+            verdict_of_target(1, true, 3, 10 * gb, 3, used, Some(2 * gb), 0, false),
             "ok"
         );
         // 量不到占用（-1）就不做这个判断。
         assert_eq!(
-            verdict_of_target(1, true, 0, 0, 0, -1, Some(2 * gb)),
+            verdict_of_target(1, true, 0, 0, 0, -1, Some(2 * gb), 0, false),
             "unused"
         );
+    }
+
+    /// 跑过但一次没删到，还要分「门槛挡的」和「别的原因」：前者原因就在手上，
+    /// 后者才该让人去看流水。
+    #[test]
+    fn a_gated_run_is_not_the_same_as_deleting_nothing() {
+        let gb = 1024 * 1024 * 1024;
+        let used = gb * 3 / 2;
+        // 三次都跑、三次都被 2 GB 的门槛挡下，占用 1.5 GB：这条线越不过。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 3, used, Some(2 * gb), 3, false),
+            "unreachable"
+        );
+        // 门槛 1 GB 够得着，但这一段一次都没到过：单独一档，别混进「没删到东西」。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 3, used, Some(gb), 3, false),
+            "gated"
+        );
+        // 同样三次尝试，但没有一条是被门槛挡的（文件占用 / 试运行）：还是「没删到东西」。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 3, used, Some(gb), 0, false),
+            "silent"
+        );
+        // 真删到过就别回头怀疑门槛：成效说话。
+        assert_eq!(
+            verdict_of_target(1, true, 2, 5 * gb, 3, used, Some(2 * gb), 1, false),
+            "ok"
+        );
+    }
+
+    /// 门槛挡下的行：给「用建议门槛」和「看流水」，不给「关掉」——
+    /// 门槛够得着的时候关掉是过头动作。
+    #[test]
+    fn a_gated_row_points_at_the_threshold_not_the_schedule() {
+        assert_eq!(
+            target_actions("gated", 1, true, true, true),
+            vec!["suggest", "go_log"]
+        );
+        assert_eq!(target_actions("gated", 1, true, true, false), vec!["go_log"]);
+    }
+
+    /// 台账里带 `gated` 的跳过条目要单独进 `row.gated`，
+    /// 否则这一行只能报「没删到东西」，把人支去翻流水。
+    #[test]
+    fn target_checkup_counts_the_rows_the_threshold_blocked() {
+        let gb = 1024 * 1024 * 1024;
+        let now = 1_700_000_000;
+        let entries = vec![
+            LogEntry {
+                skipped: true,
+                gated: true,
+                ..entry(now - 3600, "rule", "recycle_bin", 0)
+            },
+            LogEntry {
+                skipped: true,
+                ..entry(now - 7200, "rule", "recycle_bin", 0)
+            },
+        ];
+        let seeds = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            has_threshold: true,
+            used: gb * 3 / 2,
+            held: 0,
+            threshold: Some(2 * gb),
+            watching: false,
+            rule_ids: vec!["r1".into()],
+        }];
+        let rows = target_checkup_at(&entries, &seeds, 30, now, &WatchMap::new());
+        assert_eq!(rows[0].gated, 1);
+        assert_eq!(rows[0].skipped, 2);
+        // 有一次确实被门槛挡下、门槛又越不过：结论落在门槛上，不落在调度上。
+        assert_eq!(rows[0].verdict, "unreachable");
+        assert_eq!(
+            rows[0].actions,
+            vec!["suggest".to_string(), "off".to_string()]
+        );
+    }
+
+    /// 规则明明在看、只是没到线：这不能报成「配了没跑」——那会把人支去查调度、
+    /// 查开机自启，而规则页同一刻写的是「在盯着，门槛没到」。
+    #[test]
+    fn a_watched_target_under_its_line_is_not_unused() {
+        let gb = 1024 * 1024 * 1024;
+        let used = gb * 3 / 2;
+        // 启用、会动手、没记录、门槛够得着、规则在场：在等越线。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 0, used, Some(gb), 0, true),
+            "watching"
+        );
+        // 没人在看：还是「配了没跑」。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 0, used, Some(gb), 0, false),
+            "unused"
+        );
+        // 门槛越不过排在前面：那不是「在等」，是永远等不到。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 0, used, Some(3 * gb), 0, true),
+            "unreachable"
+        );
+        // 停用 / 只提醒也排在前面：那两件更要紧。
+        assert_eq!(
+            verdict_of_target(0, true, 0, 0, 0, used, Some(gb), 0, true),
+            "unused"
+        );
+        assert_eq!(
+            verdict_of_target(1, false, 0, 0, 0, used, Some(gb), 0, true),
+            "notify_only"
+        );
+        // 有记录就按成效说，不拿「在盯着」盖住真实结果。
+        assert_eq!(
+            verdict_of_target(1, true, 0, 0, 2, used, Some(gb), 0, true),
+            "silent"
+        );
+    }
+
+    /// 「在等越线」不是故障，出口只留「看流水」，别给按下去也改不了什么的按钮。
+    #[test]
+    fn a_watching_row_only_offers_the_log() {
+        assert_eq!(target_actions("watching", 1, true, true, true), vec!["go_log"]);
+        assert_eq!(target_actions("watching", 1, true, true, false), vec!["go_log"]);
+    }
+
+    /// 体检行按 `watching` 落进「在等越线」，而不是「一直没跑」。
+    #[test]
+    fn target_checkup_reads_watching_from_the_rule_verdict() {
+        let gb = 1024 * 1024 * 1024;
+        let now = 1_700_000_000;
+        let seed = |watching: bool| {
+            vec![TargetSeed {
+                target: "recycle_bin".into(),
+                rules: 1,
+                enabled: 1,
+                auto_exec: true,
+                supports_auto: true,
+                can_run_now: true,
+                has_threshold: true,
+                used: gb * 3 / 2,
+                held: 0,
+                threshold: Some(gb),
+                watching,
+                rule_ids: vec!["r1".into()],
+            }]
+        };
+        let rows = target_checkup_at(&[], &seed(true), 90, now, &WatchMap::new());
+        assert_eq!(rows[0].verdict, "watching");
+        assert_eq!(rows[0].actions, vec!["go_log".to_string()]);
+        let rows = target_checkup_at(&[], &seed(false), 90, now, &WatchMap::new());
+        assert_eq!(rows[0].verdict, "unused");
     }
 
     /// 门槛越不过的行必须给出出口：有建议给建议，没建议给关掉，不能空手。
@@ -2471,6 +2684,7 @@ mod tests {
             used: 0,
             held: 0,
             threshold: None,
+            watching: false,
             rule_ids: vec!["r1".into()],
         }];
         // 启用后还没等到第一次动手：不能立刻判回「配了没跑」，否则用户以为按钮没生效。
@@ -2517,6 +2731,7 @@ mod tests {
             used: 0,
             held: 0,
             threshold: None,
+            watching: false,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -2577,6 +2792,7 @@ mod tests {
             used: 0,
             held: 0,
             threshold: None,
+            watching: false,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -2665,6 +2881,7 @@ mod tests {
             used: 0,
             held: 0,
             threshold: None,
+            watching: false,
             rule_ids: vec![],
         }];
         let mut watches = WatchMap::new();
@@ -3367,6 +3584,7 @@ mod tests {
                             // 这里不猜，留给 collect_target_checkup 填。
                             held: 0,
                             threshold: rule.get("threshold_bytes").and_then(|t| t.as_i64()),
+                            watching: false,
                             rule_ids: vec![id],
                         }),
                     }

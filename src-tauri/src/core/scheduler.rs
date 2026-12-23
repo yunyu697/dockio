@@ -711,6 +711,85 @@ mod tests {
         println!("（真实规则状态需要 AppHandle，界面接口里由 rule_fire_states 给出）");
     }
 
+    /// 真机探针：体检行对「门槛」的三种归因，在**本机真实读数**上各落哪一档。
+    ///
+    /// 只读，不动任何文件。它回答的是「同一件门槛的事，体检表会不会说错方向」：
+    /// 越不过要说越不过、一直被挡要说一直被挡、在等越线要说在等越线，
+    /// 都不能混成「跑了没删到」或「配了没跑」。
+    #[test]
+    #[ignore]
+    fn probe_real_target_gate_verdicts() {
+        use crate::modules::cleanup_log::{target_actions, verdict_of_target};
+
+        let rule = RuleConfig {
+            id: "probe-gate".into(),
+            enabled: true,
+            target: "recycle_bin".into(),
+            threshold_bytes: Some(0),
+            schedule: None,
+            action: "auto_execute".into(),
+            path: None,
+            older_days: None,
+            junk_scope: None,
+            junk_exclude: None,
+        };
+        let (used, why) = rule_probe(&rule);
+        println!("回收站本机真实读数 = {used} bytes（原因键 \"{why}\"）");
+        if used <= 0 {
+            println!("量不到占用：门槛判断这条链本该走 blind，不在本轮结论范围内。");
+            return;
+        }
+        let reachable = used / 2; // 够得着：门槛只有占用的一半
+        let beyond = used * 2; // 越不过：门槛是占用的两倍
+
+        let cases: Vec<(&str, usize, usize, Option<i64>, usize, bool)> = vec![
+            ("门槛越不过、从没跑过", 0, 0, Some(beyond), 0, false),
+            ("门槛越不过、跑过且全被挡", 0, 3, Some(beyond), 3, false),
+            ("门槛够得着、跑过且全被挡", 0, 3, Some(reachable), 3, false),
+            ("门槛够得着、规则在盯着", 0, 0, Some(reachable), 0, true),
+            ("门槛够得着、没人在盯", 0, 0, Some(reachable), 0, false),
+            ("真删到过（成效说话）", 3, 3, Some(beyond), 1, true),
+        ];
+        for (label, runs, attempts, threshold, gated, watching) in cases {
+            let v = verdict_of_target(
+                1, true, runs, runs as i64 * (used / 4), attempts, used, threshold, gated, watching,
+            );
+            let acts = target_actions(v, 1, true, true, true);
+            println!("  {label:>22} → {v:<12} 出口 {acts:?}");
+        }
+
+        // 本机设置里真有几条规则盯着固定目标：没有时体检表本来就该空着。
+        let appdata = std::env::var("APPDATA").unwrap_or_default();
+        let path = std::path::Path::new(&appdata)
+            .join("com.dockio.desktop")
+            .join("settings.json");
+        let mut total = 0usize;
+        let mut on = 0usize;
+        let mut fixed = 0usize;
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(rules) = v.get("rules").and_then(|r| r.as_array()) {
+                    for r in rules {
+                        total += 1;
+                        if r.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false) {
+                            on += 1;
+                        }
+                        let target = r.get("target").and_then(|t| t.as_str()).unwrap_or("");
+                        if matches!(
+                            target,
+                            "recycle_bin" | "thumbnail_cache" | "temp_files" | "search_index" | "system_junk"
+                        ) {
+                            fixed += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "本机设置：规则 {total} 条（启用 {on}），其中盯固定目标的 {fixed} 条 → 体检表固定目标区应有 {fixed} 行"
+        );
+    }
+
     /// 真机探针：越线历史到底有没有在这台机器上落盘、落了几条。
     ///
     /// 只读：不写设置、不碰任何文件。它回答的是「该写的时候真写了、不该写的

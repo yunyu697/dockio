@@ -676,7 +676,13 @@ export const zhCN = {
     frVerdict_notify_only: "只提醒",
     frVerdict_pending: "等它动手",
     frVerdict_unreachable: "门槛够不着",
+    frVerdict_gated: "一直被门槛挡住",
+    frVerdict_watching: "在等越线",
     frHint_unreachable: "现在占 {{used}}，门槛是 {{now}}——这条线这辈子越不过，所以它一次也不会响。默认门槛是按理想机器拍的，可以按这台机器的水位改一个。",
+    frHint_gated:
+      "近 {{days}} 天跑了 {{attempts}} 回，每回都被回收量门槛挡下：现在占 {{used}}，门槛是 {{now}}。它没坏，只是这条线还没到——想让它在当前水位就动手，就按这台机器的水位把门槛调下来。",
+    frHint_watching:
+      "近 {{days}} 天没有动手记录，但这条规则一直在看：现在占 {{used}}，门槛是 {{now}}，越过了才会动手。这不是「配了没跑」，不用去查调度和开机自启。",
     frHint_ok: "近 {{days}} 天真正回收 {{size}}，每轮平均 {{avg}}。",
     frHint_thin: "每轮只回收到 {{avg}}，量偏小——年龄线可能太松，或者本来就没多少可删的。",
     frHint_silent: "近 {{days}} 天跑了 {{attempts}} 回，一次都没真删到：可能一直在试运行、被回收量门槛挡下，或者文件全被占用。",

@@ -695,8 +695,14 @@ export const enUS: Messages = {
     frVerdict_notify_only: "Alerts only",
     frVerdict_pending: "Waiting to fire",
     frVerdict_unreachable: "Threshold out of reach",
+    frVerdict_gated: "Always blocked by threshold",
+    frVerdict_watching: "Waiting for the line",
     frHint_unreachable:
       "Usage is {{used}} and the threshold is {{now}} — that line can never be crossed, so this rule will never fire. The default threshold assumes a different machine; set one that matches this one.",
+    frHint_gated:
+      "Ran {{attempts}} time(s) in the last {{days}} days and every run was blocked by the size threshold: usage is {{used}}, the threshold is {{now}}. Nothing is broken — the line simply has not been crossed. To make it act at the current level, set the threshold to this machine's water line.",
+    frHint_watching:
+      "No run recorded in the last {{days}} days, but this rule is watching: usage is {{used}}, the threshold is {{now}}, and it acts only above it. This is not a missing run — no need to check the scheduler or autostart.",
     frHint_ok: "Reclaimed {{size}} in the last {{days}} days, {{avg}} per run.",
     frHint_thin:
       "Only {{avg}} per run — the age cutoff may be too loose, or there simply isn't much to remove.",

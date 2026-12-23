@@ -66,6 +66,10 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   notify_only: "text-secondary",
   // 门槛永远越不过：这条规则确实不会响，红色是准确的。
   unreachable: "text-danger",
+  // 跑过但每回都被门槛挡下：不是坏，是够不到，橙色比红色更准。
+  gated: "text-warning",
+  // 规则在盯着、只是没到线：正常状态，用中性色，别吓人。
+  watching: "text-tertiary",
 };
 
 /**
@@ -529,8 +533,11 @@ export function CleanupFolderCheckup({
   // 用户刚按过按钮，再给他数一条问题，就是自己制造的一条假待办。
   const bad =
     (rows?.filter((row) => row.verdict !== "ok" && row.verdict !== "pending").length ?? 0) +
-    targets.filter((row) => row.verdict === "unused" || row.verdict === "silent" || row.verdict === "thin")
-      .length;
+    targets.filter((row) =>
+      // 门槛两档（够不着 / 一直被挡）是真要动手的一类，必须计入；
+      // 「在等越线」是正常状态，和「只提醒」「待观察」一样不计数。
+      ["unused", "silent", "thin", "unreachable", "gated"].includes(row.verdict),
+    ).length;
   const total = (rows?.length ?? 0) + targets.length;
 
   /**
@@ -886,6 +893,10 @@ export function CleanupFolderCheckup({
                     avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
                     attempts: row.attempts,
                     when: row.since ? stampDate(row.since) : "—",
+                    // 门槛两档的说明要说「现在多少、门槛多少」：这两个数在手边，
+                    // 不能让用户自己去规则页翻。
+                    used: formatBytes(Math.max(0, row.used_bytes ?? 0)),
+                    now: row.threshold == null ? "—" : formatBytes(row.threshold),
                   })}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">

@@ -2056,7 +2056,16 @@ export function cleanupFolderCheckup(days = 90): Promise<CleanupFolderCheckup[]>
 /** 处置回执：等待 / 已生效 / 跑过没删到 / 到期没动手。 */
 export type ReceiptOutcome = "" | "waiting" | "fired_ok" | "fired_fail" | "expired";
 
-export type TargetVerdict = FolderVerdict | "notify_only" | "unreachable";
+/**
+ * `gated`：跑过，但每一回都被回收量门槛挡下；`watching`：规则一直在看，
+ * 只是读数还没到门槛。两档都不是「没在干活」，别让用户照着「没删到东西」去查。
+ */
+export type TargetVerdict =
+  | FolderVerdict
+  | "notify_only"
+  | "unreachable"
+  | "gated"
+  | "watching";
 
 /** 回收站 / 缩略图缓存 / 临时文件 / 搜索索引各一行；只出有规则盯着的那几个。 */
 export interface CleanupTargetCheckup {
@@ -2076,6 +2085,8 @@ export interface CleanupTargetCheckup {
   runs: number;
   bytes: number;
   skipped: number;
+  /** 其中被回收量门槛挡掉的条数（`skipped` 的子集）。 */
+  gated: number;
   failed: number;
   dry: number;
   last_at: number;
