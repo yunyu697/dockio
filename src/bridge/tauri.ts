@@ -1942,6 +1942,37 @@ export function cleanupLogRuleReceipts(): Promise<RuleReceipt[]> {
 }
 
 /**
+ * 一条规则被处置之后，后台到底看没看它。和 `RuleFireState` 的分工是：
+ * 那个说「此刻会怎样」，这个说「刚刚那一下生效了没有」——处置完两小时
+ * 没人评估，跟「评估了但没越线」在数据上必须分得开，否则用户只能干等。
+ */
+export interface RuleWatch {
+  rule_id: string;
+  /** 处置时刻（Unix 秒；0 = 没处置过）。 */
+  since: number;
+  /** `tune`（按建议改门槛）/ `save`（手动改）/ `enable`（刚启用）。 */
+  action: string;
+  /** `fired_ok` / `fired_fail` / `waiting` / `blind` / `pending` / `expired`，空 = 不显示。 */
+  outcome: string;
+  /** 处置后第一次真动手的时刻（0 = 还没动过）。 */
+  at: number;
+  /** 真删掉的字节数（只统计真动手的那次）。 */
+  freed_bytes: number;
+  /** 处置后最近一次评估的时刻（0 = 还没被评估过）。 */
+  eval_at: number;
+  /** 那次评估判的档位与读数。 */
+  verdict: string;
+  metric: number;
+  threshold: number;
+  /** 这一行能给哪些出口，后端判断。 */
+  actions: string[];
+}
+
+export function ruleWatches(): Promise<RuleWatch[]> {
+  return invoke<RuleWatch[]>("rule_watches");
+}
+
+/**
  * 一条规则此刻「到点到底会不会动」。结论由后端一处判定，界面只负责说人话——
  * 门槛、平静期、批次闸、量不量得到，这些事各算一遍必然各说一套。
  */

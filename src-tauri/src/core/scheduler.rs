@@ -1032,6 +1032,18 @@ pub fn spawn_scheduler(app: AppHandle) {
                             auto_ok: rule.action == "auto_execute" && supports_auto(&rule.target),
                         },
                     );
+                    // 评估证据先落盘：它是「后台到底看过这条规则没有」的唯一凭据。
+                    // 被门槛挡下的一轮不写台账（那不是一次清理），少了这条记录，
+                    // 规则行就分不出「一直没越线」和「根本没在看」——上一版把这两种
+                    // 情形报成同一句，用户只能怀疑规则坏了。
+                    crate::core::rule_eval::note(
+                        &app,
+                        &rule.id,
+                        now / 1000,
+                        verdict.as_str(),
+                        metric,
+                        rule.threshold_bytes.unwrap_or(0),
+                    );
                     match verdict {
                         // 掉回阈值以下就清掉状态：下一次越线要能立刻响，不能被
                         // 上一次的平静期压住。

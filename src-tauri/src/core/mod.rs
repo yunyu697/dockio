@@ -3,6 +3,7 @@ pub mod heartbeat;
 pub mod kill;
 pub mod metrics;
 pub mod rule_engine;
+pub mod rule_eval;
 pub mod rule_history;
 pub mod rule_state;
 pub mod scheduler;

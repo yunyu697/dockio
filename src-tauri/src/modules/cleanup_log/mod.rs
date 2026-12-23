@@ -576,6 +576,172 @@ pub fn clear_watch(app: &AppHandle, key: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 规则的守候键。规则与目标是两回事：同一个目标下可能有好几条规则，
+/// 体检表按目标聚合，规则页按规则认账——用目标名当键会把几条规则的回执搅成一条。
+pub fn rule_watch_key(rule_id: &str) -> String {
+    format!("rule:{rule_id}")
+}
+
+/// 处置后多久还没被后台评估过，就算「没人看它」。
+///
+/// 调度一轮 5 分钟，2 小时等于连着 24 轮都没碰到这条规则——那不是「还没到点」，
+/// 是它真的被漏掉了（停用没生效、调度线程没跑、规则表读的是另一份）。
+pub const RULE_WATCH_SECS: i64 = 2 * 3600;
+
+/// 一条规则的处置回执。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct RuleWatch {
+    pub rule_id: String,
+    /// 处置时刻（Unix 秒；0 = 没处置过）。
+    pub since: i64,
+    /// `enable`（刚启用）/ `tune`（刚改配置）。
+    pub action: String,
+    /// `fired_ok` / `fired_fail` / `waiting` / `pending` / `blind` / `expired`，空 = 不显示。
+    pub outcome: String,
+    /// 处置后第一次真动手的时刻（0 = 还没动过）。
+    pub at: i64,
+    /// 那一次真删到的字节数。
+    pub freed_bytes: i64,
+    /// 最近一次后台评估的时刻（0 = 从没评估过）。
+    pub eval_at: i64,
+    /// 最近一次评估的档位原话（`under` / `blind` / …）。
+    pub verdict: String,
+    /// 最近一次评估的读数；`-1` = 量不到。
+    pub metric: i64,
+    pub threshold: i64,
+    /// 这一行能给哪些出口：`tune` / `edit` / `off` / `go_log`。后端判断，界面只派发。
+    pub actions: Vec<String>,
+}
+
+/// 回执之后的出口。每一档只给能推进事的那一个：
+/// - `waiting`（够不着门槛）→ 按现在的读数改门槛，否则这条规则等于没配；
+/// - `fired_fail`（动过手却没删到）→ 先看配置，再看流水上的原话；
+/// - `blind`（量不到）→ 去改目录，别的都没用；
+/// - `expired`（后台没在看它）→ 先给「关掉」，因为这时候多半要重配一条。
+fn rule_watch_actions(outcome: &str) -> Vec<&'static str> {
+    match outcome {
+        "waiting" => vec!["tune"],
+        "fired_fail" => vec!["tune", "go_log"],
+        "blind" => vec!["edit"],
+        "expired" => vec!["off"],
+        _ => Vec::new(),
+    }
+}
+
+/// 一条规则处置后的回执。判定所需的三份事实都由调用方量好传进来，自己不读盘。
+///
+/// `first_hit` 是处置之后台账里的第一条 `(at, 真删到了吗)`。`eval` 是最近一次
+/// 后台评估——它才是「有没有人在看这条规则」的凭据：被门槛挡下的一轮不写台账，
+/// 只看台账会把「安静地没越线」和「根本没被评估」判成一回事。
+pub fn rule_watch_of(
+    rule_id: &str,
+    since: i64,
+    action: &str,
+    first_hit: Option<(i64, bool)>,
+    eval: Option<&crate::core::rule_eval::EvalNote>,
+    now: i64,
+) -> RuleWatch {
+    let mut watch = RuleWatch {
+        rule_id: rule_id.to_string(),
+        since,
+        action: action.to_string(),
+        ..Default::default()
+    };
+    if since <= 0 {
+        return watch;
+    }
+    if let Some((at, real)) = first_hit {
+        watch.at = at;
+        if real {
+            watch.outcome = "fired_ok".to_string();
+        } else {
+            watch.outcome = "fired_fail".to_string();
+        }
+    } else if let Some(note) = eval.filter(|e| e.at >= since) {
+        watch.eval_at = note.at;
+        watch.verdict = note.verdict.clone();
+        watch.metric = note.metric;
+        watch.threshold = note.threshold;
+        watch.outcome = if note.verdict == "blind" {
+            "blind".to_string()
+        } else {
+            "waiting".to_string()
+        };
+    } else if now - since <= RULE_WATCH_SECS {
+        // 刚处置完，下一轮评估还没到：这是正常等待，不是失效。
+        watch.outcome = "pending".to_string();
+    } else {
+        watch.outcome = "expired".to_string();
+    }
+    watch.actions = rule_watch_actions(&watch.outcome)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    watch
+}
+
+/// 设置表被改写时，哪些规则的配置真的变了。返回 `(id, action)`：
+/// 从停用变成启用记 `enable`，其余记 `tune`。
+///
+/// 为什么不直接对每条规则都记：`save_settings` 是整表回传，用户改一条也会把
+/// 另外九条原样再存一遍。全记的话，十条规则的回执一起变成「刚改过」，
+/// 那行字就没有信息量了。
+pub fn changed_rules(
+    before: &[crate::core::config::RuleConfig],
+    after: &[crate::core::config::RuleConfig],
+) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    for rule in after {
+        let old = before.iter().find(|r| r.id == rule.id);
+        let action = match old {
+            // 新建的规则也要等第一次评估，按改配置算。
+            None => Some("tune"),
+            Some(old) if !same_rule(old, rule) => Some(if !old.enabled && rule.enabled {
+                "enable"
+            } else {
+                "tune"
+            }),
+            _ => None,
+        };
+        if let Some(action) = action {
+            out.push((rule.id.clone(), action));
+        }
+    }
+    out
+}
+
+/// 两条规则的配置是否一字不差。比的是**会影响它到点行为**的字段，
+/// 描述性的（比如名字）不算——改名不该让回执重新开始。
+fn same_rule(a: &crate::core::config::RuleConfig, b: &crate::core::config::RuleConfig) -> bool {
+    a.enabled == b.enabled
+        && a.target == b.target
+        && a.threshold_bytes == b.threshold_bytes
+        && a.schedule == b.schedule
+        && a.action == b.action
+        && a.path == b.path
+        && a.older_days == b.older_days
+        && a.junk_scope == b.junk_scope
+        && a.junk_exclude == b.junk_exclude
+}
+
+/// 把「这次保存改了哪几条规则」记成守候，并顺手清掉已删规则的守候与评估证据。
+pub fn note_rule_changes(
+    app: &AppHandle,
+    before: &[crate::core::config::RuleConfig],
+    after: &[crate::core::config::RuleConfig],
+) -> Result<(), String> {
+    for (id, action) in changed_rules(before, after) {
+        mark_watch(app, &rule_watch_key(&id), action)?;
+    }
+    for old in before {
+        if !after.iter().any(|r| r.id == old.id) {
+            clear_watch(app, &rule_watch_key(&old.id))?;
+        }
+    }
+    crate::core::rule_eval::retain_rules(app, after);
+    Ok(())
+}
+
 /// 门槛的绝对下限。降到几十 KB 会让规则每轮都被越线、天天响，比不响更烦。
 pub const MIN_THRESHOLD_BYTES: i64 = 64 * 1024 * 1024;
 
@@ -1779,6 +1945,202 @@ mod tests {
             bytes,
             ok: true,
             ..Default::default()
+        }
+    }
+
+    fn rule(id: &str, enabled: bool, threshold: i64) -> crate::core::config::RuleConfig {
+        crate::core::config::RuleConfig {
+            id: id.into(),
+            enabled,
+            target: "recycle_bin".into(),
+            threshold_bytes: Some(threshold),
+            schedule: None,
+            action: "auto_execute".into(),
+            path: None,
+            older_days: None,
+            junk_scope: None,
+            junk_exclude: None,
+        }
+    }
+
+    fn eval_at(at: i64, verdict: &str, metric: i64, threshold: i64) -> crate::core::rule_eval::EvalNote {
+        crate::core::rule_eval::EvalNote {
+            at,
+            verdict: verdict.into(),
+            metric,
+            threshold,
+        }
+    }
+
+    /// 处置之后真动过手：这一下算成了，别再挂着「在等」。
+    #[test]
+    fn rule_watch_reports_a_real_delete() {
+        let w = rule_watch_of("r", 1000, "tune", Some((2000, true)), None, 3000);
+        assert_eq!(w.outcome, "fired_ok");
+        assert_eq!(w.at, 2000);
+        assert!(w.actions.is_empty());
+    }
+
+    /// 处置后后台评估过、只是没越线：这是最容易被误判成「没生效」的那一档。
+    /// 必须说清「看过它了，读到多少、门槛多少」，并给「按现读数改门槛」的出口。
+    #[test]
+    fn rule_watch_tells_evaluated_from_ignored() {
+        let note = eval_at(2000, "under", 800, 2048);
+        let w = rule_watch_of("r", 1000, "tune", None, Some(&note), 3000);
+        assert_eq!(w.outcome, "waiting");
+        assert_eq!(w.metric, 800);
+        assert_eq!(w.threshold, 2048);
+        assert_eq!(w.actions, vec!["tune".to_string()]);
+
+        // 处置前的评估不算数：那时候看到的读数不能替这一下作证。
+        let stale = eval_at(500, "under", 800, 2048);
+        let w = rule_watch_of("r", 1000, "tune", None, Some(&stale), 1000 + 3600);
+        assert_eq!(w.outcome, "pending");
+    }
+
+    /// 刚处置完、下一轮还没到：正常等待，不能说成失效，也不该给出口。
+    #[test]
+    fn rule_watch_waits_for_the_next_pass() {
+        let w = rule_watch_of("r", 1000, "enable", None, None, 1000 + 3600);
+        assert_eq!(w.outcome, "pending");
+        assert!(w.actions.is_empty());
+    }
+
+    /// 两小时都没被评估过：后台没在看这条规则。这一档必须说出来，
+    /// 否则用户会一直等一条根本没人跑的配置。
+    #[test]
+    fn rule_watch_expires_when_nobody_looks() {
+        let w = rule_watch_of("r", 1000, "tune", None, None, 1000 + RULE_WATCH_SECS + 1);
+        assert_eq!(w.outcome, "expired");
+        assert_eq!(w.actions, vec!["off".to_string()]);
+    }
+
+    /// 量不到不是「没到门槛」：读数都拿不到，调门槛没用，出口只能是去改目录。
+    #[test]
+    fn rule_watch_separates_blind_from_under() {
+        let note = eval_at(2000, "blind", -1, 2048);
+        let w = rule_watch_of("r", 1000, "tune", None, Some(&note), 3000);
+        assert_eq!(w.outcome, "blind");
+        assert_eq!(w.actions, vec!["edit".to_string()]);
+    }
+
+    /// 整表保存时只认真的变了的那几条：改一条不该把另外几条的回执全刷新一遍。
+    #[test]
+    fn only_changed_rules_get_a_watch() {
+        let before = vec![rule("a", false, 100), rule("b", true, 200)];
+        let after = vec![rule("a", true, 100), rule("b", true, 200)];
+        let changed = changed_rules(&before, &after);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, "a");
+        // 从停用变启用要记成 enable：这一档说的是「它现在真的会跑了」。
+        assert_eq!(changed[0].1, "enable");
+
+        let mut tuned = before.clone();
+        tuned[1].threshold_bytes = Some(500);
+        let changed = changed_rules(&before, &tuned);
+        assert_eq!(changed, vec![("b".to_string(), "tune")]);
+
+        // 一字没改：不记。
+        assert!(changed_rules(&before, &before).is_empty());
+
+        // 新加的规则也要等第一次评估。
+        let mut added = before.clone();
+        added.push(rule("c", true, 300));
+        let changed = changed_rules(&before, &added);
+        assert_eq!(changed, vec![("c".to_string(), "tune")]);
+    }
+
+    /// 真机：每条规则「处置之后后台到底看没看它」能不能答上来。
+    ///
+    /// 这一句要四份事实才答得出，各在一个文件里：`settings.json` 说规则长什么样、
+    /// `cleanup-watch.json` 说什么时候被处置过、`rule-evals.json` 说后台最近一次
+    /// 怎么评估的、`cleanup-log.json` 说处置之后真动手没有。只读，不动任何文件；
+    /// 本机没配规则时如实打 0，不编。
+    #[test]
+    #[ignore]
+    fn probe_real_rule_evals() {
+        use crate::core::config::RuleConfig;
+        use crate::core::rule_eval::EvalNote;
+        use std::collections::BTreeMap;
+
+        let base = match std::env::var("APPDATA") {
+            Ok(v) => std::path::PathBuf::from(v).join("com.dockio.desktop"),
+            Err(_) => {
+                println!("没有 APPDATA，跳过");
+                return;
+            }
+        };
+        let read = |name: &str| -> serde_json::Value {
+            let path = base.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match serde_json::from_str(&text) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        println!("{name} 解析失败：{e}");
+                        serde_json::Value::Null
+                    }
+                },
+                Err(e) => {
+                    println!("{name} 读不到：{e}");
+                    serde_json::Value::Null
+                }
+            }
+        };
+
+        let settings = read("settings.json");
+        let rules: Vec<RuleConfig> = settings
+            .get("rules")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let evals: BTreeMap<String, EvalNote> = read("rule-evals.json")
+            .get("evals")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let watches: WatchMap = read("cleanup-watch.json")
+            .get("watch")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let entries: Vec<LogEntry> = read("cleanup-log.json")
+            .get("log")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        println!(
+            "规则 {} 条 / 评估证据 {} 条 / 守候 {} 条 / 流水 {} 条（此刻 {}）",
+            rules.len(),
+            evals.len(),
+            watches.len(),
+            entries.len(),
+            now
+        );
+        let rule_watch_keys = watches.keys().filter(|k| k.starts_with("rule:")).count();
+        println!("其中规则守候 {rule_watch_keys} 条");
+
+        for rule in &rules {
+            let key = rule_watch_key(&rule.id);
+            let (since, action) = match watches.get(&key) {
+                Some(w) => (w.at, w.action.clone()),
+                None => (0, String::from("（没处置过）")),
+            };
+            let hit = entries
+                .iter()
+                .filter(|e| e.rule_id == rule.id && e.at >= since)
+                .min_by_key(|e| e.at)
+                .map(|e| (e.at, e.ok && !e.skipped && !e.dry_run));
+            let eval = evals.get(&rule.id);
+            let verdict = rule_watch_of(&rule.id, since, &action, hit, eval, now);
+            println!(
+                "· {} 启用={} 处置={} 结论={} 评估={:?} 出口={:?}",
+                rule.id, rule.enabled, action, verdict.outcome, verdict.eval_at, verdict.actions
+            );
         }
     }
 

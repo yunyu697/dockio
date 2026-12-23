@@ -160,9 +160,15 @@ pub fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
 }
 
 /// Persist settings and automation rules. Light store write; stays sync.
+///
+/// 保存是整表回传：用户改一条也会把其余几条原样再存一遍。所以这里要比对前后，
+/// 只给**真的变了**的那几条记守候——十条一起记「刚改过」，那行字就没有信息量了。
 #[tauri::command]
 pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String> {
-    settings::save_settings(&app, settings)
+    let before = settings::load_settings(&app).rules;
+    let after = settings.rules.clone();
+    settings::save_settings(&app, settings)?;
+    cleanup_log::note_rule_changes(&app, &before, &after)
 }
 
 /// 只翻一条规则的开关。返回是否真的变了（已经是目标值时返回 false）。
@@ -174,12 +180,19 @@ pub fn cleanup_rule_set_enabled(app: AppHandle, id: String, enabled: bool) -> Re
     // 目录键，盯固定目标就记目标名，否则体检表那行认不出来。
     if changed && enabled {
         if let Some(rule) = settings::load_settings(&app).rules.iter().find(|r| r.id == id) {
+            // 两条键都记：规则页按规则认账（`rule:<id>`），体检表按目标/目录认账。
+            // 只记目标键的话，同一目标下的多条规则会共用一个「刚启用」，规则行认不出自己。
             let key = match rule.target.as_str() {
                 "folder" => cleanup_log::folder_watch_key(rule.path.as_deref().unwrap_or("")),
                 other => other.to_string(),
             };
             cleanup_log::mark_watch(&app, &key, "enable")?;
+            cleanup_log::mark_watch(&app, &cleanup_log::rule_watch_key(&id), "enable")?;
         }
+    } else if changed && !enabled {
+        // 停用就撤掉这条规则自己的回执：配置已经不跑了，还挂「N 小时没人看」
+        // 是在报一件不存在的事。
+        cleanup_log::clear_watch(&app, &cleanup_log::rule_watch_key(&id))?;
     }
     Ok(changed)
 }
@@ -976,6 +989,57 @@ pub fn cleanup_plan_set_enabled(
         cleanup_log::clear_watch(&app, &key)?;
     }
     Ok(plan)
+}
+
+/// 每条处置过的规则的处置回执：改完到第一次到点之间，后台到底看过它没有。
+///
+/// 与 `cleanup_log_rule_receipts`（上次执行）分工：那边只说「动过手没有」，
+/// 这边回答「我改的那一下生效了没有、它现在被评估到哪一档」。
+#[tauri::command]
+pub fn rule_watches(app: AppHandle) -> Vec<cleanup_log::RuleWatch> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let watch = cleanup_log::watch_map(&app);
+    let evals = crate::core::rule_eval::all(&app);
+    let entries = cleanup_log::list(&app, 365, Some("rule"), None);
+    let mut out = Vec::new();
+    for rule in settings::load_settings(&app).rules {
+        if !rule.enabled {
+            continue;
+        }
+        let key = cleanup_log::rule_watch_key(&rule.id);
+        let Some(w) = watch.get(&key) else {
+            continue;
+        };
+        // 处置之后的第一条真动手记录：中途失败的也算，它是这一下的结论。
+        let first_hit = entries
+            .iter()
+            .filter(|e| e.rule_id == rule.id && e.at >= w.at)
+            .min_by_key(|e| e.at)
+            .map(|e| (e.at, e.ok && !e.skipped && !e.dry_run));
+        let mut row = cleanup_log::rule_watch_of(
+            &rule.id,
+            w.at,
+            &w.action,
+            first_hit,
+            evals.get(&rule.id),
+            now,
+        );
+        if let Some((_, real)) = first_hit {
+            if real {
+                row.freed_bytes = entries
+                    .iter()
+                    .filter(|e| e.rule_id == rule.id && e.at == row.at && e.ok && !e.dry_run)
+                    .map(|e| e.bytes)
+                    .sum();
+            }
+        }
+        out.push(row);
+    }
+    out.sort_by(|a, b| b.since.cmp(&a.since));
+    out
 }
 
 /// 每条处置过的计划的回执：从哪天起在等、第一轮到点跑成了什么。

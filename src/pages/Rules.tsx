@@ -33,12 +33,14 @@ import {
   formatBytes,
   onRuleFired,
   ruleFireStates,
+  ruleWatches,
   type CleanupFolderHistory,
   type CleanupPlan,
   type FolderUsage,
   type RuleConfig,
   type RuleFireState,
   type RuleReceipt,
+  type RuleWatch,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
 
@@ -305,6 +307,108 @@ function RuleFiresLine({
   );
 }
 
+/**
+ * 处置之后，后台到底看没看它。
+ *
+ * 规则页最容易含糊过去的一段是「我刚改完，它到底生效了没有」：改完既没越线也
+ * 没报错，用户没法区分「后台评估过、只是没到门槛」和「后台压根没在看这条规则」。
+ * 这两种在前端算不出来——被门槛挡下的一轮不写台账，只有后台的评估证据能分开
+ * 它们，所以档位和出口都取 `rule_watches`。
+ *
+ * 结论说到哪，出口跟到哪：
+ * - `waiting`（评估过、够不着门槛）→ 按现在的读数改门槛；
+ * - `fired_fail`（动过手没删到）→ 先看配置，再看流水上的原话；
+ * - `blind`（量不到）→ 只能去改目录，别的都没用；
+ * - `expired`（两小时没人评估）→ 先给「关掉」，这时候多半要重配一条。
+ */
+function RuleWatchLine({
+  watch,
+  busy,
+  onFitThreshold,
+  onEdit,
+  onTurnOff,
+  onGotoLog,
+}: {
+  watch: RuleWatch | undefined;
+  busy: boolean;
+  onFitThreshold: (metric: number) => void;
+  onEdit: () => void;
+  onTurnOff: () => void;
+  onGotoLog: () => void;
+}) {
+  const { t } = useTranslation();
+  if (!watch || !watch.outcome) return null;
+
+  const now = watch.metric >= 0 ? formatBytes(watch.metric) : "";
+  const threshold = watch.threshold > 0 ? formatBytes(watch.threshold) : "";
+  const tone =
+    watch.outcome === "fired_ok"
+      ? "text-secondary"
+      : watch.outcome === "fired_fail" || watch.outcome === "expired" || watch.outcome === "blind"
+        ? "text-warning"
+        : "text-tertiary";
+
+  const line = (() => {
+    switch (watch.outcome) {
+      case "fired_ok":
+        return t("rules.watchOk", {
+          at: shortDate(watch.at),
+          size: formatBytes(watch.freed_bytes),
+        });
+      case "fired_fail":
+        return t("rules.watchFail", { at: shortDate(watch.at) });
+      case "blind":
+        return t("rules.watchBlind", { at: shortDate(watch.eval_at) });
+      case "waiting":
+        return t("rules.watchWaiting", {
+          at: shortDate(watch.eval_at),
+          now,
+          threshold,
+        });
+      case "expired":
+        return t("rules.watchExpired", { at: shortDate(watch.since) });
+      default:
+        return t("rules.watchPending", { at: shortDate(watch.since) });
+    }
+  })();
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption"
+      data-rule-watch={watch.outcome}
+      data-rule-watch-since={watch.since}
+      data-rule-watch-eval={watch.eval_at}
+    >
+      <span className={tone}>{line}</span>
+      {watch.actions.includes("tune") && watch.metric > 0 && (
+        <button
+          className="btn-ghost btn-sm"
+          onClick={() => onFitThreshold(watch.metric)}
+          disabled={busy}
+          data-rule-watch-tune
+        >
+          {t("rules.watchTune")}
+        </button>
+      )}
+      {watch.actions.includes("edit") && (
+        <button className="btn-ghost btn-sm" onClick={onEdit} disabled={busy} data-rule-watch-edit>
+          {t("rules.watchEdit")}
+        </button>
+      )}
+      {watch.actions.includes("go_log") && (
+        <button className="btn-ghost btn-sm" onClick={onGotoLog} data-rule-watch-log>
+          {t("rules.watchLog")}
+        </button>
+      )}
+      {watch.actions.includes("off") && (
+        <button className="btn-ghost btn-sm" onClick={onTurnOff} disabled={busy} data-rule-watch-off>
+          {t("rules.watchOff")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function Rules() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -330,6 +434,8 @@ export function Rules() {
   const [receipts, setReceipts] = useState<Record<string, RuleReceipt>>({});
   /** 每条规则「到点到底会不会动」的结论，键是规则 id。 */
   const [fires, setFires] = useState<Record<string, RuleFireState>>({});
+  /** 每条规则处置之后的回执（后台看没看它），键是规则 id。 */
+  const [watches, setWatches] = useState<Record<string, RuleWatch>>({});
 
   const measurePath = async (path: string) => {
     const trimmed = path.trim();
@@ -386,14 +492,30 @@ export function Rules() {
       });
   }, []);
 
+  // 「刚改完生效了没有」要的是后台的评估证据，前端算不出来：被门槛挡下的一轮
+  // 不写台账，只有评估证据能说明这条规则到底被看过没有。
+  const refreshWatches = useCallback(() => {
+    ruleWatches()
+      .then((list) => {
+        const map: Record<string, RuleWatch> = {};
+        for (const watch of list) map[watch.rule_id] = watch;
+        setWatches(map);
+      })
+      .catch(() => {
+        // 读不出来就不显示这一行，不编一个「已生效」。
+      });
+  }, []);
+
   useEffect(() => {
     refreshReceipts();
     refreshFires();
+    refreshWatches();
     let unlisten: (() => void) | null = null;
     let alive = true;
     onRuleFired(() => {
       refreshReceipts();
       refreshFires();
+      refreshWatches();
     })
       .then((fn) => {
         if (alive) unlisten = fn;
@@ -404,7 +526,7 @@ export function Rules() {
       alive = false;
       unlisten?.();
     };
-  }, [refreshReceipts, refreshFires]);
+  }, [refreshReceipts, refreshFires, refreshWatches]);
 
   const persistRules = useCallback(
     async (rules: RuleConfig[]) => {
@@ -415,13 +537,16 @@ export function Rules() {
         // 门槛、开关、目录、动作任何一项变了，「会不会动」的结论就得重算——
         // 写盘之后立刻重读一次，别让同一张卡片上写着旧结论。
         refreshFires();
+        // 刚写完的设置就是「处置」本身，处置回执也要跟着重取——
+        // 否则同一张卡片上会出现「刚改完」和「上次改完」两条不同的说法。
+        refreshWatches();
       } catch (e) {
         setError(String(e));
       } finally {
         setBusy(false);
       }
     },
-    [updateRules, refreshFires],
+    [updateRules, refreshFires, refreshWatches],
   );
 
   const rules = settings?.rules ?? [];
@@ -1056,6 +1181,16 @@ export function Rules() {
                         onGotoJunk={() => navigate("/tools", { state: { view: "systemJunk" } })}
                       />
                     )}
+                    {/* 上一次跑没跑说完了，还差紧接着的那句：改完之后它被看过没有。
+                        只在真处置过之后出现，没处置过就什么都不说。 */}
+                    <RuleWatchLine
+                      watch={watches[rule.id]}
+                      busy={busy}
+                      onFitThreshold={(metric) => fitThreshold(rule, metric)}
+                      onEdit={() => startEdit(rule)}
+                      onTurnOff={() => toggleRule(rule.id)}
+                      onGotoLog={() => navigate("/tools", { state: { view: "cleanupLog" } })}
+                    />
                   </div>
                   <span className="badge">
                     {t(
