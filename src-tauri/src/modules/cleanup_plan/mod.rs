@@ -14,6 +14,7 @@ use tauri::AppHandle;
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
+use crate::core::exit_action as exit;
 use crate::modules::cleanup_log::{self, LogEntry};
 
 const STORE_PATH: &str = "cleanup-plans.json";
@@ -706,22 +707,27 @@ pub fn watch_window_secs(plan: &CleanupPlan) -> i64 {
 }
 
 /// 回执之后的出口，只给能真正推进事的那一个。
+///
+/// 名字统一走 `core::exit_action`。计划这一族没有 `tune`：`cleanup_plan_tune`
+/// 要两个决策参数（丢哪些动作、门槛压到多少），计划行不替用户拍这个板，
+/// 所以「跑过但没删到」给的是 `edit`——去把配置改成能删到的样子。
 fn plan_watch_actions(outcome: &str, can_run_now: bool) -> Vec<&'static str> {
-    match outcome {
+    let actions = match outcome {
         // 还在等周期：能手动跑就别干等。
-        "waiting" if can_run_now => vec!["run_now"],
+        "waiting" if can_run_now => vec![exit::RUN_NOW],
         // 跑过但没删到 / 被门槛挡住：先看配置怎么配的，再看流水上的原话。
-        "fired_fail" => vec!["edit", "go_log"],
+        "fired_fail" => vec![exit::EDIT, exit::GO_LOG],
         // 到期没动：手动跑一次就知道是配置坏了还是没到点；不想试就停用。
         "expired" => {
             if can_run_now {
-                vec!["run_now", "off"]
+                vec![exit::RUN_NOW, exit::OFF]
             } else {
-                vec!["off"]
+                vec![exit::OFF]
             }
         }
         _ => Vec::new(),
-    }
+    };
+    exit::sort_unique(&actions)
 }
 
 /// 一条计划的处置回执。判定口径与固定目标那张表一致：

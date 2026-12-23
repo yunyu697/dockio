@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
+use crate::core::exit_action as exit;
 use crate::modules::cleanup_plan::CleanupRun;
 
 const STORE_PATH: &str = "cleanup-log.json";
@@ -516,7 +517,16 @@ fn load_watch(app: &AppHandle) -> WatchMap {
     let Some(value) = store.get(WATCH_KEY) else {
         return WatchMap::new();
     };
-    serde_json::from_value(value).unwrap_or_default()
+    let mut map: WatchMap = serde_json::from_value(value).unwrap_or_default();
+    // 旧版本往盘里写过 `suggest` / `lower_threshold`：读出来先归一到同一套词，
+    // 不然界面按现行动作名派发，旧记录一个都点不动。不认识的保留原文，
+    // 至少不吞掉「这里确实处置过」这个事实。
+    for watch in map.values_mut() {
+        if let Some(name) = exit::normalize(&watch.action) {
+            watch.action = name.to_string();
+        }
+    }
+    map
 }
 
 fn save_watch(app: &AppHandle, watch: &WatchMap) -> Result<(), String> {
@@ -678,13 +688,15 @@ pub struct RuleWatch {
 /// - `blind`（量不到）→ 去改目录，别的都没用；
 /// - `expired`（后台没在看它）→ 先给「关掉」，因为这时候多半要重配一条。
 fn rule_watch_actions(outcome: &str) -> Vec<&'static str> {
-    match outcome {
-        "waiting" => vec!["tune"],
-        "fired_fail" => vec!["tune", "go_log"],
-        "blind" => vec!["edit"],
-        "expired" => vec!["off"],
+    let actions = match outcome {
+        "waiting" => vec![exit::TUNE],
+        "fired_fail" => vec![exit::TUNE, exit::GO_LOG],
+        // 量不到是目录/路径的问题，改门槛改配置都没用。
+        "blind" => vec![exit::EDIT],
+        "expired" => vec![exit::OFF],
         _ => Vec::new(),
-    }
+    };
+    exit::sort_unique(&actions)
 }
 
 /// 一条规则处置后的回执。判定所需的三份事实都由调用方量好传进来，自己不读盘。
@@ -889,26 +901,27 @@ pub fn receipt_actions(
     has_threshold: bool,
     can_run_now: bool,
 ) -> Vec<&'static str> {
-    match outcome {
+    let actions = match outcome {
         "fired_fail" => {
             if has_threshold {
-                vec!["lower_threshold", "off"]
+                vec![exit::TUNE, exit::OFF]
             } else {
-                vec!["off"]
+                vec![exit::OFF]
             }
         }
         "expired" => {
             if can_run_now {
-                vec!["run_now", "off"]
+                vec![exit::RUN_NOW, exit::OFF]
             } else {
-                vec!["off"]
+                vec![exit::OFF]
             }
         }
-        "waiting" if can_run_now => vec!["run_now"],
+        "waiting" if can_run_now => vec![exit::RUN_NOW],
         // 读不到时改门槛没用：能推进事的只有自己跑一次看清是权限还是路径。
-        "blind" if can_run_now => vec!["run_now"],
+        "blind" if can_run_now => vec![exit::RUN_NOW],
         _ => Vec::new(),
-    }
+    };
+    exit::sort_unique(&actions)
 }
 
 /// 处置回执的四种状态。`since == 0` 或回执过期时返回空串，界面不显示。
@@ -1175,8 +1188,9 @@ pub struct TargetCheckup {
     /// 那一次真删到的字节数（没删到就是 0）。
     #[serde(default)]
     pub first_bytes: i64,
-    /// 回执之后能给哪些出口：`run_now`（现在跑一次）/ `lower_threshold`（把门槛
-    /// 降到当前占用之下）/ `off`（关掉这条配置）。由后端判断，界面只负责派发。
+    /// 回执之后能给哪些出口：`run_now`（现在跑一次）/ `tune`（按现在的读数把
+    /// 门槛改到够得着）/ `off`（关掉这条配置）。名字取自 `core::exit_action`，
+    /// 与体检行、规则行同一套；由后端判断，界面只负责派发。
     #[serde(default)]
     pub receipt_actions: Vec<String>,
     /// 这个目标**此刻**的占用里，自动轮真正会清的那一份；`-1` = 量不到。
@@ -1291,14 +1305,14 @@ pub fn target_actions(
     has_suggest: bool,
 ) -> Vec<&'static str> {
     if enabled == 0 {
-        return vec!["enable"];
+        return vec![exit::ENABLE];
     }
-    match verdict {
+    let actions = match verdict {
         "notify_only" => {
             if supports_auto {
-                vec!["auto"]
+                vec![exit::AUTO]
             } else if can_run_now {
-                vec!["run_now"]
+                vec![exit::RUN_NOW]
             } else {
                 Vec::new()
             }
@@ -1307,35 +1321,36 @@ pub fn target_actions(
         // 决不能让一行结论空着手，那正是上一版修掉的老毛病。
         "unreachable" => {
             if has_suggest {
-                vec!["suggest", "off"]
+                vec![exit::TUNE, exit::OFF]
             } else {
-                vec!["off"]
+                vec![exit::OFF]
             }
         }
         // 门槛够得着，但这一段一次都没越过：量在门槛附近打转。给「用建议门槛」
         // （按这台的当水位算的），再给「看流水」看具体哪几轮被挡。
         "gated" => {
             if has_suggest {
-                vec!["suggest", "go_log"]
+                vec![exit::TUNE, exit::GO_LOG]
             } else {
-                vec!["go_log"]
+                vec![exit::GO_LOG]
             }
         }
         // 后台每轮都在跑，但一条都读不到占用：改门槛、改动作都没用，能推进事的
         // 只有「自己手动跑一次」——跑一次就能看出是权限问题还是路径没了。
         "blind" => {
             if can_run_now {
-                vec!["run_now"]
+                vec![exit::RUN_NOW]
             } else {
                 Vec::new()
             }
         }
         // 正常状态，不是故障：出口只留「看流水」，让他自己核对这段时间确实没记录，
         // 而不是给他一个按下去也不会改变什么的按钮。
-        "watching" => vec!["go_log"],
-        "silent" | "thin" => vec!["go_log"],
+        "watching" => vec![exit::GO_LOG],
+        "silent" | "thin" => vec![exit::GO_LOG],
         _ => Vec::new(),
-    }
+    };
+    exit::sort_unique(&actions)
 }
 
 /// 固定目标的判断。比目录多两档，因为固定目标有两个独立的坑，且优先级不同：
@@ -2174,13 +2189,6 @@ mod tests {
         assert_eq!(changed, vec![("c".to_string(), "tune")]);
     }
 
-    /// 真机：体检行与规则行是不是同一套证据在说话。
-    ///
-    /// 逐条目标把四份真数据合起来算一遍：设置里谁盯着它、评估证据里后台读到了
-    /// 什么、台账里真动手过几次、守候里有没有刚处置过。打印每行最终结论与出口。
-    /// 只读，不动任何文件；本机没配规则时如实打 0。
-    #[test]
-    #[ignore]
     /// 真机：同一份配置在规则页和体检页是不是一个说法。
     ///
     /// 两边各记一条守候、两个窗口（规则 2 小时 / 目标 7 天），只要体检行还按
@@ -2328,6 +2336,139 @@ mod tests {
         );
     }
 
+    /// 真机：盘上存着的守候动作与三族现算的出口，是不是同一套词。
+    ///
+    /// 只读。存量里写过 `suggest` / `lower_threshold` 的，读出来必须已经归一成
+    /// `tune`；凡是行族给出的名字都得在 `exit_action::all()` 里，且顺序与词汇表
+    /// 一致（同一族在不同页面按钮顺序不同，就是这里没走 `sort_unique`）。
+    #[test]
+    #[ignore]
+    fn probe_real_exit_vocabulary() {
+        use crate::core::exit_action as exit;
+
+        let base = match std::env::var("APPDATA") {
+            Ok(v) => std::path::PathBuf::from(v).join("com.dockio.desktop"),
+            Err(_) => {
+                println!("没有 APPDATA，跳过");
+                return;
+            }
+        };
+        let read = |name: &str| -> serde_json::Value {
+            let path = base.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+                Err(_) => serde_json::Value::Null,
+            }
+        };
+
+        // 1. 存量守候：旧名归一。
+        let raw_watches: WatchMap = read("cleanup-watch.json")
+            .get("watch")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let mut legacy = 0;
+        for (key, watch) in &raw_watches {
+            let canonical = exit::normalize(&watch.action);
+            if canonical != Some(watch.action.as_str()) {
+                legacy += 1;
+            }
+            println!(
+                "· 守候 {key:<28} 盘上 {:?} → 归一到 {:?}",
+                watch.action,
+                canonical.unwrap_or("<不认识，保留原文>")
+            );
+        }
+
+        // 2. 三族现算：本机真实配置跑一遍，名字与顺序都必须合规。
+        let rules: Vec<crate::core::config::RuleConfig> = read("settings.json")
+            .get("rules")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let order = exit::all();
+        let check = |label: &str, actions: &[String]| {
+            let names: Vec<&str> = actions.iter().map(String::as_str).collect();
+            for name in &names {
+                assert!(
+                    exit::is_known(name),
+                    "{label}：出口 {name} 不在词汇表里"
+                );
+            }
+            let expected = exit::sort_unique(
+                &order
+                    .into_iter()
+                    .filter(|name| names.contains(name))
+                    .collect::<Vec<_>>(),
+            );
+            assert_eq!(names, expected, "{label}：顺序与词汇表不一致");
+        };
+
+        let mut rows_seen = 0;
+        for target in [
+            "recycle_bin",
+            "thumbnail_cache",
+            "temp_files",
+            "search_index",
+            "system_junk",
+        ] {
+            let mine: Vec<&crate::core::config::RuleConfig> =
+                rules.iter().filter(|r| r.target == target).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            rows_seen += 1;
+            let enabled: Vec<String> = mine
+                .iter()
+                .filter(|r| r.enabled)
+                .map(|r| r.id.clone())
+                .collect();
+            let actions = target_actions(
+                "gated",
+                enabled.len(),
+                mine.iter().any(|r| r.action == "auto_execute"),
+                can_run_now(target),
+                true,
+            );
+            let receipts = receipt_actions("fired_fail", true, can_run_now(target));
+            println!(
+                "· {target:<16} 行出口 {:?} / 回执出口 {:?}",
+                actions, receipts
+            );
+            check(
+                &format!("{target} 行"),
+                &actions.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            );
+            check(
+                &format!("{target} 回执"),
+                &receipts.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            );
+        }
+
+        // 3. 规则行六档：每一档都得落在词汇表内。
+        for outcome in ["waiting", "fired_fail", "blind", "expired", "pending", "fired_ok"] {
+            let actions = rule_watch_actions(outcome);
+            println!("· 规则行 {outcome:<10} 出口 {actions:?}");
+            check(
+                &format!("规则行 {outcome}"),
+                &actions.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            );
+        }
+
+        println!(
+            "汇总：存量守候 {} 条（其中需要归一 {} 条）/ 本机盯固定目标的规则覆盖 {} 个目标 / 词汇表 {} 个",
+            raw_watches.len(),
+            legacy,
+            rows_seen,
+            exit::all().len()
+        );
+    }
+
+    /// 真机：体检行与规则行是不是同一套证据在说话。
+    ///
+    /// 逐条目标把四份真数据合起来算一遍：设置里谁盯着它、评估证据里后台读到了
+    /// 什么、台账里真动手过几次、守候里有没有刚处置过。打印每行最终结论与出口。
+    /// 只读，不动任何文件；本机没配规则时如实打 0。
     #[test]
     #[ignore]
     fn probe_real_target_eval_link() {
@@ -3307,7 +3448,7 @@ mod tests {
     fn a_gated_row_points_at_the_threshold_not_the_schedule() {
         assert_eq!(
             target_actions("gated", 1, true, true, true),
-            vec!["suggest", "go_log"]
+            vec!["tune", "go_log"]
         );
         assert_eq!(target_actions("gated", 1, true, true, false), vec!["go_log"]);
     }
@@ -3353,7 +3494,7 @@ mod tests {
         assert_eq!(rows[0].verdict, "unreachable");
         assert_eq!(
             rows[0].actions,
-            vec!["suggest".to_string(), "off".to_string()]
+            vec!["tune".to_string(), "off".to_string()]
         );
     }
 
@@ -3631,12 +3772,66 @@ mod tests {
         );
     }
 
+    /// 三个行族必须说同一套话：任何一档冒出新名字，界面那边就没有派发。
+    ///
+    /// 这不是「测试写得好看」——`suggest` / `lower_threshold` / `tune` 曾经是
+    /// 同一个动作的三个名字，两页同一次点击给不同按钮就是这么来的。往后加档
+    /// 只能从 `exit_action::all()` 里挑。
+    #[test]
+    fn every_row_family_speaks_the_same_vocabulary() {
+        use crate::core::exit_action as exit;
+
+        let mut seen: Vec<&'static str> = Vec::new();
+        let mut take = |actions: Vec<&'static str>| {
+            for name in actions {
+                assert!(
+                    exit::is_known(name),
+                    "行族给出了词汇表以外的出口：{name}"
+                );
+                seen.push(name);
+            }
+        };
+
+        let verdicts = [
+            "unused", "thin", "silent", "watching", "gated", "unreachable", "notify_only",
+            "blind", "ok",
+        ];
+        for v in verdicts {
+            for enabled in [0usize, 1] {
+                for auto in [false, true] {
+                    for run_now in [false, true] {
+                        for suggest in [false, true] {
+                            take(target_actions(v, enabled, auto, run_now, suggest));
+                        }
+                    }
+                }
+            }
+        }
+
+        let outcomes = [
+            "fired_ok", "fired_fail", "expired", "waiting", "blind", "pending",
+        ];
+        for o in outcomes {
+            for has_threshold in [false, true] {
+                for run_now in [false, true] {
+                    take(receipt_actions(o, has_threshold, run_now));
+                }
+            }
+            take(rule_watch_actions(o));
+        }
+
+        // 词汇表里的每一个词都得有行族在用：多出来的名字等于没人认领的按钮。
+        for name in exit::all() {
+            assert!(seen.contains(&name), "词汇表里的 {name} 没有任何行族给出");
+        }
+    }
+
     /// 门槛越不过的行必须给出出口：有建议给建议，没建议给关掉，不能空手。
     #[test]
     fn an_unreachable_row_always_has_an_exit() {
         assert_eq!(
             target_actions("unreachable", 1, true, true, true),
-            vec!["suggest", "off"]
+            vec!["tune", "off"]
         );
         assert_eq!(
             target_actions("unreachable", 1, true, true, false),
@@ -3837,7 +4032,7 @@ mod tests {
         // 没删到 + 有门槛：降门槛是第一选择，其次才是关掉这条。
         assert_eq!(
             receipt_actions("fired_fail", true, true),
-            vec!["lower_threshold", "off"]
+            vec!["tune", "off"]
         );
         // 没门槛可降（目录规则靠年龄线）：只剩「关掉」。
         assert_eq!(receipt_actions("fired_fail", false, false), vec!["off"]);
@@ -3909,7 +4104,7 @@ mod tests {
         }];
         let rows = target_checkup_at(&failed, &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].outcome, "fired_fail");
-        assert_eq!(rows[0].receipt_actions, vec!["lower_threshold", "off"]);
+        assert_eq!(rows[0].receipt_actions, vec!["tune", "off"]);
         // 成的行不该再挂按钮。
         let ok = vec![entry(since + 100, "rule", "recycle_bin", 1024)];
         let rows = target_checkup_at(&ok, &seeds, 90, now, &watches, &[]);

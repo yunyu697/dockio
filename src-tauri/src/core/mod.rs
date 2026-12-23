@@ -1,4 +1,5 @@
 pub mod config;
+pub mod exit_action;
 pub mod heartbeat;
 pub mod kill;
 pub mod metrics;

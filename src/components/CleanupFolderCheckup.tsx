@@ -984,7 +984,7 @@ export function CleanupFolderCheckup({
                             {t("tools.frReceiptRun")}
                           </button>
                         )}
-                        {row.receipt_actions?.includes("lower_threshold") && (
+                        {row.receipt_actions?.includes("tune") && (
                           <button
                             className="btn btn-secondary btn-sm"
                             disabled={busy}
@@ -1109,7 +1109,7 @@ export function CleanupFolderCheckup({
                           {t("tools.frTargetRun")}
                         </button>
                       )}
-                      {actions.includes("suggest") && (row.suggested_bytes ?? 0) > 0 && (
+                      {actions.includes("tune") && (row.suggested_bytes ?? 0) > 0 && (
                         <button
                           className="btn btn-accent btn-sm"
                           disabled={busy}
@@ -1156,7 +1156,7 @@ export function CleanupFolderCheckup({
                     {/* 门槛够不着是一条**事实**，和「配没配、开没开」正交：默认门槛按理想机器拍的，
                         这条线一旦越不过，前面的按钮点得再对也不会响。所以它自己带一条建议线。
                         verdict 已经是 unreachable 时上面按钮组里已经有了，别重复。 */}
-                    {!actions.includes("suggest") && (row.suggested_bytes ?? 0) > 0 && (
+                    {!actions.includes("tune") && (row.suggested_bytes ?? 0) > 0 && (
                       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-1.5">
                         <span className="min-w-0 flex-1 text-caption text-tertiary">
                           {t("tools.frSuggestHint", {

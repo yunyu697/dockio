@@ -2180,9 +2180,16 @@ export interface CleanupTargetCheckup {
   eval_last?: number;
 }
 
-export type ReceiptAction = "run_now" | "lower_threshold" | "off";
+export type ReceiptAction = "run_now" | "tune" | "off";
 
-export type TargetAction = "enable" | "auto" | "run_now" | "go_log" | "suggest" | "off";
+export type TargetAction =
+  | "enable"
+  | "auto"
+  | "run_now"
+  | "tune"
+  | "edit"
+  | "go_log"
+  | "off";
 
 export function cleanupTargetCheckup(days = 90): Promise<CleanupTargetCheckup[]> {
   return invoke<CleanupTargetCheckup[]>("cleanup_target_checkup", { days });
