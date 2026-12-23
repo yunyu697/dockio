@@ -647,6 +647,11 @@ fn rounds_of(
     let mut rounds: BTreeMap<i64, RoundAgg> = BTreeMap::new();
     let mut earliest: Option<i64> = None;
     for entry in entries {
+        // 整轮占位行不是一条动作结果：它 `ok=false`，混进来的话每一轮都会
+        // 被记成「有动作失败」——「没跑完」与「跑了但失败」是两件事。
+        if crate::core::tally::is_run_marker(&entry.run_state) {
+            continue;
+        }
         if entry.source != "plan" || entry.plan_id != plan_id {
             continue;
         }
@@ -805,7 +810,7 @@ fn now_secs() -> i64 {
 pub struct PlanReceipt {
     pub plan_id: String,
     pub days: u32,
-    /// 窗口内到点跑过的轮数（含被闸挡住、试运行）。
+    /// 窗口内有动作结果的轮数（含被闸挡住、试运行）。中断轮次单列在 `interrupted`。
     pub rounds: usize,
     /// 真动了手的轮数。
     pub live: usize,
@@ -815,6 +820,8 @@ pub struct PlanReceipt {
     pub dry: usize,
     /// 有动作失败的轮数。
     pub failed: usize,
+    /// 开始过、没等到收尾的轮数（进程被结束、断电）。与四档并列，不合并。
+    pub interrupted: usize,
     /// 真实回收字节。
     pub freed_bytes: i64,
     pub last_at: Option<i64>,
@@ -852,6 +859,16 @@ pub fn receipt_of(
     };
 
     let (rounds, earliest) = rounds_of(entries, plan_id, window_start);
+    // 开始过、没等到收尾的轮次：不进四档（它没有动作结果），但要单列一次。
+    // 少了这一格，「每次都跑到一半被结束」的计划在回执上等于「从没跑过」。
+    receipt.interrupted = entries
+        .iter()
+        .filter(|e| {
+            e.plan_id == plan_id
+                && e.at >= window_start
+                && e.run_state == cleanup_log::RUN_INTERRUPTED
+        })
+        .count();
 
     receipt.since = earliest;
     receipt.covered = earliest.map_or(false, |e| e <= window_start);
@@ -1091,6 +1108,10 @@ fn advised_actions(entries: &[LogEntry]) -> Vec<AdvisedAction> {
 
     let mut groups: BTreeMap<&str, Vec<&LogEntry>> = BTreeMap::new();
     for entry in entries {
+        // 整轮占位行不是动作：并进分组会多出一个「整轮」动作，runs 永远 0。
+        if crate::core::tally::is_run_marker(&entry.run_state) {
+            continue;
+        }
         groups.entry(entry.key.as_str()).or_default().push(entry);
     }
     groups
@@ -2313,6 +2334,8 @@ pub fn topup_admin(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
             .map(str::to_string)
             .collect(),
     };
+    // 补清是这一轮的续，但它是另一次进程在跑：重活之前同样先落占位。
+    let mark = crate::modules::cleanup_log::begin_run(app, Source::Topup, &plan.id, &plan.name);
     let (fresh, left) = run_system_junk(false, true, &grant, &held);
     let run = merge_topup(plan.last_run.clone(), fresh, left, held.withheld, now_ms() / 1000);
 
@@ -2323,7 +2346,14 @@ pub fn topup_admin(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
         file.history.drain(0..drop);
     }
     save_file(app, &file)?;
-    crate::modules::cleanup_log::record_run(app, Source::Topup, &plan.id, &plan.name, &run);
+    crate::modules::cleanup_log::record_run(
+        app,
+        Source::Topup,
+        &plan.id,
+        &plan.name,
+        &run,
+        Some(mark),
+    );
     notify_plan(app, &plan, &run);
     Ok(run)
 }
@@ -2348,6 +2378,9 @@ pub fn run_now(
         source.junk_scope = Some(scope);
         source.junk_exclude = exclude;
     }
+    // 重活之前先落一条「这一轮开始了」的占位：这一步之后进程要是没了，
+    // 台账上至少留得下「开始过、没跑完」，下次启动会把它标成「已中断」。
+    let mark = crate::modules::cleanup_log::begin_run(app, Source::Manual, &source.id, &source.name);
     let (run, batch) = if dry_run {
         (
             execute_with(&source.actions, &source.targets, true, &source.junk_grant(), &JunkLeftover::default()),
@@ -2376,7 +2409,14 @@ pub fn run_now(
     }
     save_file(app, &file)?;
     // 台账把手动执行也算进总账：成效卡上的回收量不能只算计划。
-    crate::modules::cleanup_log::record_run(app, Source::Manual, &notified.id, &notified.name, &run);
+    crate::modules::cleanup_log::record_run(
+        app,
+        Source::Manual,
+        &notified.id,
+        &notified.name,
+        &run,
+        Some(mark),
+    );
     notify_plan(app, &notified, &run);
     Ok(run)
 }
@@ -2387,7 +2427,8 @@ pub fn tick(app: &AppHandle) -> usize {
     let now = now_local();
     let mut file = load_file(app);
     let mut ran = 0usize;
-    let mut notices: Vec<(CleanupPlan, CleanupRun)> = Vec::new();
+    // 每条都是一轮：`Option<i64>` 是这一轮的占位时刻，收尾时凭它撤占位。
+    let mut notices: Vec<(CleanupPlan, CleanupRun, Option<i64>)> = Vec::new();
 
     // 复核窗口是按秒算的，先按秒把超时的那几批结掉，再按分钟判计划到点。
     let ms = now_ms();
@@ -2401,11 +2442,21 @@ pub fn tick(app: &AppHandle) -> usize {
         }
     });
     for batch in expired {
+        let mark = crate::modules::cleanup_log::begin_run(
+            app,
+            Source::Plan,
+            &batch.plan_id,
+            &batch.plan_name,
+        );
         let run = execute_batch(&batch);
         let plan = file.plans.iter_mut().find(|p| p.id == batch.plan_id);
         if let Some(plan) = plan {
             plan.last_run = Some(run.clone());
-            notices.push((plan.clone(), run.clone()));
+            notices.push((plan.clone(), run.clone(), Some(mark)));
+        } else {
+            // 计划已经被删了，这一轮没有可归主的结果：撤掉占位，
+            // 免得下次启动把它误判成「已中断」。
+            crate::modules::cleanup_log::clear_run(app, mark, &batch.plan_id);
         }
         file.history.push(run);
         ran += 1;
@@ -2417,6 +2468,12 @@ pub fn tick(app: &AppHandle) -> usize {
         }
         let source = file.plans[i].clone();
         // 调度线程到点跑：没人点头，谨慎档一律按下来不动。
+        let mark = crate::modules::cleanup_log::begin_run(
+            app,
+            Source::Plan,
+            &source.id,
+            &source.name,
+        );
         let (run, batch) = run_plan_full(&source, ms, true);
         if let Some(batch) = batch {
             file.pending.push(batch);
@@ -2426,7 +2483,7 @@ pub fn tick(app: &AppHandle) -> usize {
             plan.last_run = Some(run.clone());
             plan.last_key = minute_key(&now);
         }
-        notices.push((file.plans[i].clone(), run.clone()));
+        notices.push((file.plans[i].clone(), run.clone(), Some(mark)));
         file.history.push(run);
         ran += 1;
     }
@@ -2436,8 +2493,15 @@ pub fn tick(app: &AppHandle) -> usize {
             file.history.drain(0..drop);
         }
         let _ = save_file(app, &file);
-        for (plan, run) in notices {
-            crate::modules::cleanup_log::record_run(app, Source::Plan, &plan.id, &plan.name, &run);
+        for (plan, run, mark) in notices {
+            crate::modules::cleanup_log::record_run(
+                app,
+                Source::Plan,
+                &plan.id,
+                &plan.name,
+                &run,
+                mark,
+            );
             notify_plan(app, &plan, &run);
         }
     }
@@ -2518,6 +2582,7 @@ pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
         &batch.plan_id,
         &batch.plan_name,
         &run,
+        None,
     );
     Ok(())
 }
@@ -2531,6 +2596,12 @@ pub fn pending_run(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
         .position(|b| b.id == id)
         .ok_or_else(|| format!("没有这个批次：{id}"))?;
     let batch = file.pending.remove(idx);
+    let mark = crate::modules::cleanup_log::begin_run(
+        app,
+        Source::Plan,
+        &batch.plan_id,
+        &batch.plan_name,
+    );
     let run = execute_batch(&batch);
     let notified = if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
         plan.last_run = Some(run.clone());
@@ -2544,7 +2615,14 @@ pub fn pending_run(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
         file.history.drain(0..drop);
     }
     save_file(app, &file)?;
-    crate::modules::cleanup_log::record_run(app, Source::Plan, &batch.plan_id, &batch.plan_name, &run);
+    crate::modules::cleanup_log::record_run(
+        app,
+        Source::Plan,
+        &batch.plan_id,
+        &batch.plan_name,
+        &run,
+        Some(mark),
+    );
     if let Some(plan) = &notified {
         notify_plan(app, plan, &run);
     }
@@ -4167,6 +4245,53 @@ mod tests {
             0,
             "门槛跳过不算执行"
         );
+    }
+
+    /// 跑到一半被结束的轮次：回执上要单列，不许并进失败、也不许当成没跑过。
+    #[test]
+    fn an_interrupted_round_is_counted_apart_from_failed_rounds() {
+        let now = 1_800_000_000i64;
+        let mut entries = plan_entries(
+            "p1",
+            vec![(
+                now - 100,
+                false,
+                false,
+                vec![outcome("temp_files", 700, true, "删了")],
+            )],
+        );
+        // 启动清算后的样子：开始过、没等到收尾。
+        entries.push(cleanup_log::LogEntry {
+            at: now - 50,
+            source: "plan".into(),
+            plan_id: "p1".into(),
+            plan_name: "p".into(),
+            key: cleanup_log::RUN_MARKER_KEY.into(),
+            run_state: cleanup_log::RUN_INTERRUPTED.into(),
+            ..Default::default()
+        });
+
+        let receipt = receipt_of("p1", &entries, 30, now);
+        assert_eq!(receipt.rounds, 1, "中断轮没有动作结果，不算一轮动作");
+        assert_eq!(receipt.failed, 0, "中断不是失败");
+        assert_eq!(receipt.live, 1);
+        assert_eq!(receipt.interrupted, 1, "中断要单列一格，不能悄悄消失");
+        assert_eq!(receipt.freed_bytes, 700, "中断轮不该摊走任何回收量");
+
+        // 还没被清算的占位行（进程正跑着）什么都不算：既不是失败，也还没中断。
+        entries.pop();
+        entries.push(cleanup_log::LogEntry {
+            at: now - 50,
+            source: "plan".into(),
+            plan_id: "p1".into(),
+            key: cleanup_log::RUN_MARKER_KEY.into(),
+            run_state: cleanup_log::RUN_RUNNING.into(),
+            ..Default::default()
+        });
+        let running = receipt_of("p1", &entries, 30, now);
+        assert_eq!(running.failed, 0);
+        assert_eq!(running.rounds, 1);
+        assert_eq!(running.interrupted, 0);
     }
 
     #[test]

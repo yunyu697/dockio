@@ -1881,6 +1881,8 @@ export function cleanupPlanStats(days = 7): Promise<CleanupStats> {
 
 /** 一条清理流水：计划到点跑的、工具页手动点的，都记在这本账上。 */
 export interface CleanupLogEntry {
+  /** 整轮的占位标记：`running` / `interrupted`；动作行没有这个字段。 */
+  run_state?: string;
   at: number;
   /** 原始来源值，只用来筛选；界面上该显示什么看 `source_key`。 */
   source: string;
@@ -1919,6 +1921,8 @@ export interface CleanupLogSummary {
   rule_entries: number;
   manual_entries: number;
   unknown_entries: number;
+  /** 开始过、但没等到收尾的轮次（进程被结束、断电）。不算失败也不算跳过。 */
+  interrupted_runs: number;
 }
 
 /** 台账流水，按时间倒序；`source`/`key` 传 undefined 表示不筛。 */
@@ -2672,6 +2676,8 @@ export interface PlanReceipt {
   dry: number;
   /** 有动作失败的轮数。 */
   failed: number;
+  /** 开始过、没等到收尾的轮数（进程被结束、断电）。不并进失败，也不并进运行轮数。 */
+  interrupted: number;
   freed_bytes: number;
   last_at: number | null;
   /** 最近一轮没动手的原话；成功那轮为空。 */

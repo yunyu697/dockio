@@ -27,7 +27,15 @@ export const SOURCE_KEYS = [
  * `unknown` 只用于「后端没给这个词」——状态本身在后端是四值全枚举，
  * 真出现缺项就是版本对不上，这时候说「不明」而不是猜一个。
  */
-export const STATE_KEYS = ["done", "dry", "skipped", "failed", "unknown"] as const;
+export const STATE_KEYS = [
+  "done",
+  "dry",
+  "skipped",
+  "failed",
+  "running",
+  "interrupted",
+  "unknown",
+] as const;
 
 const SOURCE_SET: readonly string[] = SOURCE_KEYS;
 const STATE_SET: readonly string[] = STATE_KEYS;

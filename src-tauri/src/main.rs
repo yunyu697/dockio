@@ -102,6 +102,13 @@ fn main() {
             }
 
             core::metrics::load_history(handle);
+            // 上一次要是没等到收尾就没了进程（被杀、断电），台账上还挂着
+            // `running` 的整轮占位。这一步发生在调度线程起来之前，所以此刻
+            // 还挂着的必然是死轮次——原地改成「已中断」，账上才看得出没跑完。
+            let swept = modules::cleanup_log::sweep_interrupted(handle);
+            if swept > 0 {
+                eprintln!("dockio: {swept} run(s) found unfinished at startup");
+            }
             core::scheduler::trace_tid("setup");
             core::scheduler::spawn_scheduler(handle.clone());
             // 回收站的慢卷（真机 E: 一项就要三分钟）先发出去，用户点开仪表盘时

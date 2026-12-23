@@ -183,6 +183,12 @@ export function CleanupLogView({
           {summary.failed > 0 && (
             <div className="text-secondary">{t("tools.clFailCount", { count: summary.failed })}</div>
           )}
+          {/* 中断不是失败：这一轮开始过，只是没等到收尾。单列一格，别并进失败数。 */}
+          {summary.interrupted_runs > 0 && (
+            <div className="text-warning">
+              {t("tools.clInterruptedCount", { count: summary.interrupted_runs })}
+            </div>
+          )}
         </div>
       )}
 

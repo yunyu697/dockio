@@ -11,6 +11,7 @@ use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use crate::core::entry_word::{Source, State};
+use crate::core::tally::is_run_marker;
 use std::sync::Mutex;
 use crate::core::exit_action as exit;
 use crate::core::tally::{counts_as_reclaim, Credit};
@@ -30,6 +31,12 @@ fn yes() -> bool {
 pub struct LogEntry {
     /// Unix 秒。
     pub at: i64,
+    /// 整轮的生命周期。空 = 正常收尾（状态由 `ok` / `skipped` / `dry_run` 推）；
+    /// `running` = 这一轮开始了、还没收尾；`interrupted` = 开始了、没等到收尾。
+    ///
+    /// 只在「整轮」占位行上有值（[`RUN_MARKER_KEY`]），动作行一律空。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run_state: String,
     /// `manual`（工具页点的）或 `plan`（计划到点跑的）。
     #[serde(default)]
     pub source: String,
@@ -91,7 +98,13 @@ pub struct LogRow {
 impl LogRow {
     pub fn of(entry: LogEntry) -> LogRow {
         let source_key = Source::of(entry.source.as_str()).key();
-        let state_key = State::of(entry.ok, entry.skipped, entry.dry_run).key();
+        let state_key = State::of_run(
+            entry.run_state.as_str(),
+            entry.ok,
+            entry.skipped,
+            entry.dry_run,
+        )
+        .key();
         LogRow {
             source_key,
             state_key,
@@ -105,7 +118,7 @@ impl LogEntry {
     ///
     /// 只取记账时定死的事实，不取 `note`（说明文案会随版本改，改一次就重复一条）
     /// 也不取 `withheld` / `careful`（那是附录，不是这一次动作的身份）。
-    pub fn fingerprint(&self) -> (i64, &str, &str, &str, &str, i64, bool, bool, bool) {
+    pub fn fingerprint(&self) -> (i64, &str, &str, &str, &str, i64, bool, bool, bool, &str) {
         (
             self.at,
             self.source.as_str(),
@@ -116,6 +129,7 @@ impl LogEntry {
             self.ok,
             self.skipped,
             self.dry_run,
+            self.run_state.as_str(),
         )
     }
 }
@@ -150,6 +164,8 @@ pub struct LogSummary {
     pub unknown_bytes: i64,
     pub plan_entries: usize,
     pub rule_entries: usize,
+    /// 开始过、但没等到收尾的轮次（进程被结束、断电）。不算失败，也不算跳过。
+    pub interrupted_runs: usize,
     pub manual_entries: usize,
     pub unknown_entries: usize,
 }
@@ -189,6 +205,13 @@ fn save(app: &AppHandle, log: &[LogEntry]) -> Result<(), String> {
     store.save().map_err(|e| e.to_string())
 }
 
+/// 「整轮」占位行的动作键：它不代表某个清理动作，只代表这一轮。
+pub const RUN_MARKER_KEY: &str = "run";
+/// 这一轮已经开始、还没收尾。
+pub const RUN_RUNNING: &str = "running";
+/// 这一轮开始过，但没等到收尾。
+pub const RUN_INTERRUPTED: &str = "interrupted";
+
 /// 整本账只有一个写入口，一次只许一个人进。
 ///
 /// `append` 是「读全量 → 追加 → 裁剪 → 全量写回」。两个动作同时收尾时（计划
@@ -198,11 +221,26 @@ static LOG_WRITE: Mutex<()> = Mutex::new(());
 
 /// 追加若干条并落盘；超出上限时从最旧的丢。
 fn append(app: &AppHandle, entries: Vec<LogEntry>) -> Result<usize, String> {
+    append_traced(app, None, entries)
+}
+
+/// 追加若干条，先把指定那一轮的整轮占位行撤掉（同一把锁里做完）。
+///
+/// `clear` 是 `(开始时刻, 计划 id)`：只有这两个都对得上的 `running` 才算这一轮的
+/// 占位——同一个计划连跑两轮时，撤掉的必须是本轮那一条。
+fn append_traced(
+    app: &AppHandle,
+    clear: Option<(i64, &str)>,
+    entries: Vec<LogEntry>,
+) -> Result<usize, String> {
     let write = || -> Result<usize, String> {
-        if entries.is_empty() {
+        if entries.is_empty() && clear.is_none() {
             return Ok(0);
         }
         let mut log = load(app);
+        if let Some((at, plan_id)) = clear {
+            clear_marker(&mut log, at, plan_id);
+        }
         let added = merge(&mut log, entries);
         trim(&mut log);
         save(app, &log)?;
@@ -212,6 +250,69 @@ fn append(app: &AppHandle, entries: Vec<LogEntry>) -> Result<usize, String> {
     match LOG_WRITE.lock() {
         Ok(_guard) => write(),
         Err(_poisoned) => write(),
+    }
+}
+
+/// 一整轮的占位行：只有「这轮开始过」这一个含义，其余字段都是占位值。
+fn run_marker(at: i64, source: Source, plan_id: &str, plan_name: &str) -> LogEntry {
+    LogEntry {
+        at,
+        run_state: RUN_RUNNING.to_string(),
+        source: source.key().to_string(),
+        plan_id: plan_id.to_string(),
+        plan_name: plan_name.to_string(),
+        key: RUN_MARKER_KEY.to_string(),
+        ..Default::default()
+    }
+}
+
+/// 撤掉某一轮的占位行。时刻与计划 id 都要对上：同一个计划连跑两轮时，
+/// 撤的必须是本轮那一条，不能把上一轮还没收尾的占位一起抹掉。
+fn clear_marker(log: &mut Vec<LogEntry>, at: i64, plan_id: &str) {
+    log.retain(|old| {
+        !(old.run_state == RUN_RUNNING && old.at == at && old.plan_id == plan_id)
+    });
+}
+
+/// 开始记账：先落一条「整轮」占位行，返回它的时间戳（收尾时凭它撤掉）。
+///
+/// 这一步的意义全在「收尾之前」：这一轮要是跑到一半进程被杀、机器断电，
+/// 台账上还剩着这条 `running`——下次启动 [`sweep_interrupted`] 把它改成
+/// 「已中断」。没有占位行，这种轮次在账上等于从没发生过。
+pub fn begin_run(app: &AppHandle, source: Source, plan_id: &str, plan_name: &str) -> i64 {
+    let at = now_epoch();
+    let _ = append(app, vec![run_marker(at, source, plan_id, plan_name)]);
+    at
+}
+
+/// 撤掉一轮的占位行而不记任何结果（这一轮确实没东西可记时用），
+/// 免得下次启动把它误判成「已中断」。
+pub fn clear_run(app: &AppHandle, started: i64, plan_id: &str) {
+    let _ = append_traced(app, Some((started, plan_id)), Vec::new());
+}
+
+/// 启动时清算：还挂着 `running` 的轮次，一定是上次没等到收尾就没了进程。
+///
+/// 只在这一处判定「中断」——不按时间猜（一轮真清大目录可以跑很久），
+/// 只看「进程重开时它还挂着」这一件事。
+pub fn sweep_interrupted(app: &AppHandle) -> usize {
+    let sweep = || -> usize {
+        let mut log = load(app);
+        let mut hit = 0;
+        for entry in log.iter_mut() {
+            if entry.run_state == RUN_RUNNING {
+                entry.run_state = RUN_INTERRUPTED.to_string();
+                hit += 1;
+            }
+        }
+        if hit > 0 {
+            let _ = save(app, &log);
+        }
+        hit
+    };
+    match LOG_WRITE.lock() {
+        Ok(_guard) => sweep(),
+        Err(_poisoned) => sweep(),
     }
 }
 
@@ -264,16 +365,26 @@ pub fn entries_of_run(
             rule_id: String::new(),
             withheld: 0,
             careful: outcome.careful.clone(),
+            run_state: String::new(),
         })
         .collect()
 }
 
 /// 记一轮执行。`source` 是闭集里的一档，不接受裸字符串：来源一共有几档，
 /// 由 `core::entry_word` 说了算，不由调用点临时想一个词。
-pub fn record_run(app: &AppHandle, source: Source, plan_id: &str, plan_name: &str, run: &CleanupRun) {
+pub fn record_run(
+    app: &AppHandle,
+    source: Source,
+    plan_id: &str,
+    plan_name: &str,
+    run: &CleanupRun,
+    started: Option<i64>,
+) {
     let entries = entries_of_run(source, plan_id, plan_name, run);
+    // 收尾和撤占位在同一把锁里做：中间被杀，占位还在，下次启动会把它改成
+    // 「已中断」；分成两步就可能出现「结果记了、占位还挂着」。
     // 台账写不进去不能把清理本身判失败，但要留下痕迹。
-    if let Err(err) = append(app, entries) {
+    if let Err(err) = append_traced(app, started.map(|at| (at, plan_id)), entries) {
         crate::core::scheduler::trace_step(
             &format!("cleanup-log-write-failed\terr={err}"),
             std::time::Duration::ZERO,
@@ -1805,6 +1916,13 @@ pub fn summary_of(entries: &[LogEntry], days: u32) -> LogSummary {
         ..Default::default()
     };
     for entry in entries {
+        // 整轮占位行的 key / bytes / ok 都是占位值，进成效口径就全是假数。
+        if is_run_marker(&entry.run_state) {
+            if entry.run_state == RUN_INTERRUPTED {
+                sum.interrupted_runs += 1;
+            }
+            continue;
+        }
         if entry.skipped {
             sum.skipped += 1;
             continue;
@@ -2080,6 +2198,9 @@ fn action_stats(entries: &[LogEntry]) -> Vec<ActionStat> {
 
     let mut groups: BTreeMap<&str, Vec<&LogEntry>> = BTreeMap::new();
     for entry in entries {
+        if is_run_marker(&entry.run_state) {
+            continue;
+        }
         groups.entry(entry.key.as_str()).or_default().push(entry);
     }
     let mut stats: Vec<ActionStat> = groups
@@ -2206,7 +2327,11 @@ pub fn trend_of(entries: &[LogEntry], weeks: u32, now: i64) -> Trend {
         return trend;
     };
 
-    for entry in entries.iter().filter(|e| e.at >= oldest) {
+    for entry in entries
+        .iter()
+        .filter(|e| e.at >= oldest)
+        .filter(|e| !is_run_marker(&e.run_state))
+    {
         let Some((_, start_at)) = week_start_of(entry.at) else {
             continue;
         };
@@ -4841,6 +4966,73 @@ mod tests {
     }
 
     /// 交出去的每一行都带着「它叫什么」：来源闭集 + 状态四级。
+    #[test]
+    fn a_run_that_never_finished_is_not_a_failure() {
+        // 占位行落盘时 ok=false。要是让它进成效口径，「这一轮开始过、没跑完」
+        // 就会被算成「失败一次」——两件不同的事被记成一个数。
+        let kept = entry(300, "plan", "temp_files", 1024);
+        let entries = vec![
+            run_marker(100, Source::Plan, "p1", "夜间清理"),
+            kept.clone(),
+        ];
+        let sum = summary_of(&entries, 7);
+        assert_eq!(sum.failed, 0, "中断不是失败");
+        assert_eq!(sum.skipped, 0);
+        assert_eq!(sum.entries, 1, "只有那一条真动作算数");
+        assert_eq!(sum.bytes, 1024);
+        assert_eq!(sum.interrupted_runs, 0, "还挂着 running 的不算已经中断");
+
+        // 启动清算之后，它才变成「已中断」，而且只在那时计一次。
+        let mut swept = entries.clone();
+        for e in swept.iter_mut() {
+            if e.run_state == RUN_RUNNING {
+                e.run_state = RUN_INTERRUPTED.to_string();
+            }
+        }
+        let after = summary_of(&swept, 7);
+        assert_eq!(after.interrupted_runs, 1);
+        assert_eq!(after.failed, 0);
+        assert_eq!(after.bytes, 1024, "中断的轮次一分钱都不算回收");
+    }
+
+    #[test]
+    fn a_run_marker_is_not_an_action() {
+        // 按动作统计不能让「整轮」占位行占一格，否则台账上会多出一个
+        // 「整轮」动作，跑一次算一次。
+        let entries = vec![
+            run_marker(100, Source::Plan, "p1", "夜间清理"),
+            entry(200, "plan", "temp_files", 4096),
+        ];
+        let stats = action_stats(&entries);
+        assert_eq!(stats.len(), 1);
+        assert_eq!(stats[0].key, "temp_files");
+        assert_eq!(stats[0].runs, 1);
+    }
+
+    #[test]
+    fn a_finished_run_takes_its_marker_with_it() {
+        let mut log = vec![run_marker(100, Source::Plan, "p1", "夜间清理")];
+        // 计划 id 对不上就不许撤：那是别的轮次的占位。
+        clear_marker(&mut log, 100, "p2");
+        assert_eq!(log.len(), 1);
+        // 时刻对不上也不许撤。
+        clear_marker(&mut log, 101, "p1");
+        assert_eq!(log.len(), 1);
+        // 对上了才撤。
+        clear_marker(&mut log, 100, "p1");
+        assert!(log.is_empty());
+    }
+
+    #[test]
+    fn a_running_row_says_running_not_unknown() {
+        let row = LogRow::of(run_marker(100, Source::Plan, "p1", "夜间清理"));
+        assert_eq!(row.state_key, "running");
+        assert_eq!(row.source_key, "plan");
+        let mut done = run_marker(100, Source::Plan, "p1", "夜间清理");
+        done.run_state = RUN_INTERRUPTED.to_string();
+        assert_eq!(LogRow::of(done).state_key, "interrupted");
+    }
+
     #[test]
     fn a_revoked_batch_says_it_was_revoked() {
         // 待确认批次被复核窗口撤销时，计划页写的来源就是 `cancelled`。

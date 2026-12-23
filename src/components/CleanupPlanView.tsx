@@ -220,6 +220,11 @@ function PlanReceiptLine({
       {receipt.dry > 0 && (
         <span className="text-tertiary">{t("tools.cpRcDry", { n: receipt.dry })}</span>
       )}
+      {receipt.interrupted > 0 && (
+        <span className="text-warning" data-plan-receipt-interrupted={receipt.interrupted}>
+          {t("tools.cpRcInterrupted", { n: receipt.interrupted })}
+        </span>
+      )}
       {receipt.failed > 0 && (
         <span className="text-danger" data-plan-receipt-failed={receipt.failed}>
           {t("tools.cpRcFailed", { n: receipt.failed })}

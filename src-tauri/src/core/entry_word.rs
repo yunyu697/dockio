@@ -79,6 +79,10 @@ pub enum State {
     Dry,
     Skipped,
     Failed,
+    /// 这一轮已经开始、还没收尾。
+    Running,
+    /// 这一轮开始过，但没等到收尾（进程被结束、机器断电）。
+    Interrupted,
 }
 
 impl State {
@@ -94,6 +98,16 @@ impl State {
         }
     }
 
+    /// 一条流水的状态：先看持久化的 `run_state`（整轮占位行带来的），
+    /// 没有才由 ok / skipped / dry_run 推。优先级只在这里定一次。
+    pub fn of_run(run_state: &str, ok: bool, skipped: bool, dry_run: bool) -> State {
+        match run_state {
+            "running" => State::Running,
+            "interrupted" => State::Interrupted,
+            _ => State::of(ok, skipped, dry_run),
+        }
+    }
+
     /// 界面词表的后缀：`tools.clState{首字母大写}`——沿用早先就有的键名。
     pub fn key(self) -> &'static str {
         match self {
@@ -101,6 +115,8 @@ impl State {
             State::Dry => "dry",
             State::Skipped => "skipped",
             State::Failed => "failed",
+            State::Running => "running",
+            State::Interrupted => "interrupted",
         }
     }
 }
@@ -149,6 +165,18 @@ mod tests {
         assert_eq!(State::of(false, false, true), State::Dry);
         assert_eq!(State::of(true, false, false), State::Done);
         assert_eq!(State::of(false, false, false), State::Failed);
+    }
+
+    #[test]
+    fn a_run_marker_outranks_its_own_placeholder_flags() {
+        // 占位行落盘时 ok=false，若只看 ok 会被念成「失败」——明明是「还没跑完」。
+        assert_eq!(State::of_run("running", false, false, false), State::Running);
+        assert_eq!(
+            State::of_run("interrupted", false, false, false),
+            State::Interrupted
+        );
+        // 没有占位标记的普通流水照旧由三个结果位推。
+        assert_eq!(State::of_run("", true, false, false), State::Done);
     }
 
     #[test]

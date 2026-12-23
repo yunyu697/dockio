@@ -16,6 +16,14 @@ use crate::core::entry_word::Source;
 /// 真实回收：做成了、不是试运行、不是有意跳过。
 ///
 /// 试运行是量尺，跳过是「有意没做」，失败是没做成——三者都不该进回收量。
+/// 这一条是不是「整轮」占位行（`run_state` 非空），而不是一条动作结果。
+///
+/// 占位行只回答「这轮开始过没有」，`key` / `bytes` / `ok` 全是占位值：
+/// 拿它去算回收量、失败数、按动作分组，报出来的都是假数。
+pub fn is_run_marker(run_state: &str) -> bool {
+    !run_state.is_empty()
+}
+
 pub fn counts_as_reclaim(ok: bool, skipped: bool, dry_run: bool) -> bool {
     ok && !skipped && !dry_run
 }
@@ -64,6 +72,13 @@ mod tests {
     }
 
     /// 补清是计划那一轮的续：钱记在计划头上，这是本次要修的那个洞。
+    #[test]
+    fn a_run_marker_is_not_an_action() {
+        assert!(is_run_marker("running"));
+        assert!(is_run_marker("interrupted"));
+        assert!(!is_run_marker(""));
+    }
+
     #[test]
     fn topup_is_credited_to_the_plan() {
         assert_eq!(Credit::of("plan"), Credit::Plan);
