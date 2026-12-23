@@ -2094,6 +2094,13 @@ export interface CleanupFolderCheckup {
   receipt_say?: Say | null;
   /** 这一行要说的话，与固定目标行同形状（目录没有门槛，只有回执一段）。 */
   trail?: ReceiptStep[];
+  /**
+   * 「为什么是这个结论」：键 + 原始参数，后端选句（`core::why`）、界面只翻译。
+   *
+   * 这句话曾在渲染层拼两份、参数口径还不一样（没门槛一处说「—」、一处说「0 B」）。
+   * 参数缺席就是不显示数——界面渲染成「—」，绝不拿 0 冒充「没配」。
+   */
+  why?: Say;
 }
 
 /**
@@ -2252,6 +2259,8 @@ export interface CleanupTargetCheckup {
   receipt_say?: Say | null;
   /** 这一行按顺序要说的几句话：门槛结论 → 谨慎档 → 回执，同事实只说一次。 */
   trail?: ReceiptStep[];
+  /** 「为什么是这个结论」，与目录行同一处定稿（`core::why`）。 */
+  why?: Say;
 }
 
 /**

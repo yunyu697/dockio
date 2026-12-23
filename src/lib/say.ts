@@ -12,11 +12,15 @@ type Translate = (key: string, params?: Record<string, unknown>) => string;
 
 /**
  * 参数名决定怎么格式化——**这是与后端的约定**，不是各页的偏好：
- * `at` / `when` 是时刻，`size` / `now` / `threshold` 是字节，`wait` 是秒，
- * `age` 是天。名混了就会把字节说成日期，所以只在 `core::say` 里定名。
+ * `at` / `when` 是时刻，`size` / `avg` / `now` / `threshold` / `used` / `gap` /
+ * `held` 是字节，`wait` 是秒，`age` 是天。名混了就会把字节说成日期，所以只在
+ * `core::say` / `core::why` 里定名。
+ *
+ * `avg` 必须算字节：结论句里「每轮平均 {avg}」原来由界面自己 `formatBytes` 好再
+ * 塞进去，搬到后端给原始数之后，漏掉这条就会把「11.8 MB」写成「12345678」。
  */
 const AS_DATE = new Set(["at", "when"]);
-const AS_BYTES = new Set(["size", "now", "threshold", "used", "gap", "held"]);
+const AS_BYTES = new Set(["size", "avg", "now", "threshold", "used", "gap", "held"]);
 const AS_SPAN = new Set(["wait"]);
 
 /**

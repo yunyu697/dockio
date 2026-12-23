@@ -993,6 +993,12 @@ pub struct FolderCheckup {
     /// 目录没有门槛，所以只有回执一段。两族混排才能用同一套渲染。
     #[serde(default)]
     pub trail: Vec<crate::core::receipt_trail::Step>,
+    /// 「这一行为什么是这个结论」那句话：键 + 原始参数，界面只翻译。
+    ///
+    /// 这句话此前是界面拼的，而且只在 `title` 里——**只有鼠标够得着**。同一句
+    /// 在固定目标行还有第二份拷贝，参数口径还不一样。现在随行下发，两族同源。
+    #[serde(default)]
+    pub why: crate::core::say::Say,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -1115,6 +1121,16 @@ pub fn folder_checkup_at(
         );
         row.trail =
             crate::core::receipt_trail::folder_trail(row.receipt_say.as_ref(), &row.outcome);
+        // 「为什么是这个结论」也在这里定稿：verdict 已经过上面的待观察覆盖，
+        // 句子必须跟着**最终的** verdict 走，否则界面上结论列和解释会互相打架。
+        row.why = crate::core::why::folder_why(
+            &row.verdict,
+            row.days,
+            row.bytes,
+            row.runs,
+            row.attempts,
+            row.since,
+        );
     }
     // 有问题的排前面，同档里回收多的靠前：先看该处理的，再看干得好的。
     rows.sort_by(|a, b| {
@@ -1273,6 +1289,12 @@ pub struct TargetCheckup {
     /// 顺序与去重是判据（`core::receipt_trail`），界面只摆成一行。
     #[serde(default)]
     pub trail: Vec<crate::core::receipt_trail::Step>,
+    /// 「这一行为什么是这个结论」那句话：键 + 原始参数，界面只翻译。
+    ///
+    /// 此前它在渲染层拼了两遍（行首 `title`、展开面板正文），参数口径不同：
+    /// 没门槛时一处说「—」、另一处说「0 B」，`pending` 那档还漏了 `when`。
+    #[serde(default)]
+    pub why: crate::core::say::Say,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -1620,6 +1642,19 @@ pub fn target_checkup_at(
                 &row.say,
                 row.receipt_say.as_ref(),
                 &row.outcome,
+            );
+            // 「为什么是这个结论」：verdict 到这里才定稿（上面还有待观察覆盖），
+            // 句子跟着它走。没门槛就不放 `now`——界面显示「—」，不是「0 B」。
+            row.why = crate::core::why::target_why(
+                &row.verdict,
+                row.days,
+                row.bytes,
+                row.runs,
+                row.attempts,
+                row.since,
+                row.used_bytes,
+                row.threshold,
+                row.eval_seen,
             );
             row
         })
@@ -4406,9 +4441,54 @@ mod tests {
         assert!(rows[0].receipt_actions.is_empty());
     }
 
+    /// 「为什么是这个结论」跟着**最终的** verdict 走。
+    ///
+    /// 处置后还在等的那一档，verdict 是被「待观察」覆盖出来的：句子若在覆盖之前
+    /// 定稿，界面上就会出现「结论写等它动手、解释写一直没跑」——同一行两个结论。
+    /// 固定目标那一侧同理：没配门槛时不许出现门槛这个数（界面显示「—」，不是 0 B）。
     #[test]
-    fn a_fixed_folder_is_held_as_pending_under_the_same_rule() {
+    fn why_follows_the_final_verdict() {
         let day = 86_400;
+        let now = 200 * day;
+        let seeds = vec![("D:\\Apps".to_string(), vec!["rule".to_string()])];
+        let mut watches = WatchMap::new();
+        watches.insert(
+            folder_watch_key("D:\\Apps"),
+            Watch {
+                at: now - day,
+                action: "enable".into(),
+            },
+        );
+        let rows = folder_checkup_at(&[], &seeds, 90, now, &watches);
+        assert_eq!(rows[0].verdict, "pending");
+        assert_eq!(rows[0].why.key, "tools.frHint_pending");
+        assert_eq!(rows[0].why.params["when"], now - day);
+
+        let seed = TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            has_threshold: false,
+            used: 800,
+            threshold: None,
+            watching: true,
+            ..Default::default()
+        };
+        let rows = target_checkup_at(&[], &[seed], 90, now, &WatchMap::new(), &[]);
+        assert_eq!(rows[0].verdict, "watching");
+        assert_eq!(rows[0].why.key, "tools.frHint_watching");
+        assert_eq!(rows[0].why.params["used"], 800);
+        assert!(
+            !rows[0].why.params.contains_key("now"),
+            "没门槛却给了门槛这个数"
+        );
+    }
+
+    #[test]
+    fn a_fixed_folder_is_held_as_pending_under_the_same_rule() {        let day = 86_400;
         let now = 200 * day;
         let seeds = vec![("D:\\Apps".to_string(), vec!["rule".to_string()])];
         let mut watches = WatchMap::new();

@@ -20,14 +20,14 @@ pub struct Say {
 }
 
 impl Say {
-    fn of(key: &str) -> Self {
+    pub(crate) fn of(key: &str) -> Self {
         Self {
             key: key.to_string(),
             params: BTreeMap::new(),
         }
     }
 
-    fn p(mut self, name: &str, value: i64) -> Self {
+    pub(crate) fn p(mut self, name: &str, value: i64) -> Self {
         self.params.insert(name.to_string(), value);
         self
     }

@@ -32,6 +32,7 @@ import {
   type FolderPreview,
   type FolderVerdict,
   type ReceiptStep,
+  type Say,
   type RunNowPreview,
   type SchedulerHealth,
   type TargetVerdict,
@@ -123,6 +124,26 @@ function TrailLine({
         </Fragment>
       ))}
       {exits && <span className="ml-auto flex shrink-0 items-center gap-1">{exits}</span>}
+    </div>
+  );
+}
+
+/**
+ * 展开口的第一句话：**这一行为什么是这个结论**。
+ *
+ * 这句话此前在渲染层有两份拷贝，参数口径还不一样：行首 `title` 里没门槛说「—」，
+ * 展开面板里写的是 `formatBytes(row.threshold ?? 0)`，于是「没配门槛」被说成
+ * 「门槛是 0 B」——那是两个相反的结论；`pending` 那档面板还漏了 `when`，把
+ * `{{when}}` 原样漏到界面上。目录行更彻底：这句解释只活在 `title` 里，只有鼠标
+ * 够得着。现在句子由后端给（`core::why`），两族共用这一处渲染。
+ */
+function WhyLine({ why }: { why?: Say }) {
+  const { t } = useTranslation();
+  const text = sayText(why, t, { date: stampDate, bytes: formatBytes });
+  if (!text) return null;
+  return (
+    <div className="text-caption text-tertiary" data-why={why?.key ?? ""}>
+      {text}
     </div>
   );
 }
@@ -933,13 +954,7 @@ export function CleanupFolderCheckup({
               <Fragment key={`folder:${row.path}`}>
                 <div
                   className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
-                  title={t(`tools.frHint_${row.verdict}`, {
-                    days: row.days,
-                    size: formatBytes(row.bytes),
-                    avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
-                    attempts: row.attempts,
-                    when: row.since ? stampDate(row.since) : "—",
-                  })}
+                  title={row.path}
                 >
                   <span className="min-w-0 flex-1 truncate text-primary">{row.path}</span>
                   <span
@@ -999,6 +1014,8 @@ export function CleanupFolderCheckup({
                 {renderDockSummary(row.docks, "folder", row.path, open)}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
+                    {/* 为什么是这个结论 → 谁在盯这一处 → 出口，三段一个顺序。 */}
+                    <WhyLine why={row.why} />
                     {renderDockDetail(row.docks)}
                     <div className="text-footnote text-secondary">
                       {t("tools.frTuneTitle", { path: row.path })}
@@ -1155,20 +1172,7 @@ export function CleanupFolderCheckup({
               <Fragment key={`target:${row.target}`}>
                 <div
                   className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
-                  title={t(`tools.frHint_${row.verdict}`, {
-                    days: row.days,
-                    size: formatBytes(row.bytes),
-                    avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
-                    attempts: row.attempts,
-                    when: row.since ? stampDate(row.since) : "—",
-                    // 门槛两档的说明要说「现在多少、门槛多少」：这两个数在手边，
-                    // 不能让用户自己去规则页翻。
-                    used: formatBytes(Math.max(0, row.used_bytes ?? 0)),
-                    now: row.threshold == null ? "—" : formatBytes(row.threshold),
-                    // 「读不到」这一档必须说清后台确实在评估，否则用户会以为没在跑。
-                    seen: row.eval_seen ?? 0,
-                    at: row.eval_last ? stampMinute(row.eval_last) : "—",
-                  })}
+                  title={t(TARGET_LABEL[row.target] ?? row.target)}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
                     {/* 混排在一张表里，得能看出这是内建目标而不是某个同名目录。 */}
@@ -1276,22 +1280,11 @@ export function CleanupFolderCheckup({
                 {renderDockSummary(row.docks, "target", row.target, open)}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
+                    <WhyLine why={row.why} />
                     {renderDockDetail(row.docks)}
                     <div className="text-footnote text-secondary">
                       {t("tools.frTargetFixTitle", {
                         target: t(TARGET_LABEL[row.target] ?? row.target),
-                      })}
-                    </div>
-                    <div className="text-caption text-tertiary">
-                      {t(`tools.frHint_${row.verdict}`, {
-                        days: row.days,
-                        size: formatBytes(row.bytes),
-                        avg: row.runs > 0 ? formatBytes(Math.round(row.bytes / row.runs)) : "0 B",
-                        attempts: row.attempts,
-                        used: formatBytes(row.used_bytes ?? 0),
-                        now: formatBytes(row.threshold ?? 0),
-                        seen: row.eval_seen ?? 0,
-                        at: row.eval_last ? stampMinute(row.eval_last) : "—",
                       })}
                     </div>
                     {/* 后台到底看没看这条配置：这句话此前没有一处写出来，于是
