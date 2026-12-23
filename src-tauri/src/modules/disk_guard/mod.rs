@@ -25,6 +25,8 @@ pub const GIB: i64 = 1024 * 1024 * 1024;
 /// 门槛允许的范围：太小等于没设，太大等于见底前一直在跑。
 const MIN_FREE_GB: u32 = 1;
 const MAX_FREE_GB: u32 = 500;
+/// 守卫自己的流水留几条。首屏只看一周，24 条足够覆盖反复见底的机器。
+const FIRE_CAP: usize = 24;
 /// 冷却允许的范围：5 分钟到 24 小时。
 const MIN_COOLDOWN_MIN: u32 = 5;
 const MAX_COOLDOWN_MIN: u32 = 1440;
@@ -40,6 +42,20 @@ fn default_free_gb() -> u32 {
 
 fn default_cooldown() -> u32 {
     180
+}
+
+/// 一次自动动手的流水。留在守卫自己的档案里，不另开一本账。
+///
+/// 台账（`cleanup_log`）记的是「清了什么」，这一份只记「为什么动」：哪块盘、
+/// 当时剩多少、跑的是哪条计划。首屏那句「拦在最前面的是 C 盘剩 2 GB」只能从这里来
+/// ——台账里的字节是清理结果，读不出触发条件。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GuardFire {
+    pub at: i64,
+    pub root: String,
+    pub free_bytes: u64,
+    pub plan_name: String,
+    pub freed_bytes: i64,
 }
 
 /// 守卫的配置。字段都带缺省值：老版本升级上来、手改坏了其中一栏，
@@ -70,6 +86,9 @@ pub struct GuardConfig {
     /// 上一次的结果句，直接给界面读。
     #[serde(default)]
     pub last_note: String,
+    /// 最近几次自动动手（新的在后），上限 [`FIRE_CAP`]。
+    #[serde(default)]
+    pub fires: Vec<GuardFire>,
 }
 
 impl Default for GuardConfig {
@@ -83,6 +102,7 @@ impl Default for GuardConfig {
             last_at: None,
             last_try: None,
             last_note: String::new(),
+            fires: Vec::new(),
         }
     }
 }
@@ -191,6 +211,52 @@ fn save(app: &AppHandle, cfg: &GuardConfig) -> Result<(), String> {
     store.save().map_err(|err| err.to_string())
 }
 
+/// 一周里守卫动了什么：几次、最紧的那次是哪块盘、盘回没回到线上。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct GuardReport {
+    /// 窗口内自动动手的次数。
+    pub fires: usize,
+    /// 窗口内一共清掉多少。
+    pub freed_bytes: i64,
+    /// 余量最低的那一次（「拦在最前面」的那次）。
+    pub tightest: Option<GuardFire>,
+    /// 最近一次。
+    pub last: Option<GuardFire>,
+    /// 最近那次之后盘已经回到线上：该说一句「已回落」，而不是一直挂着告警。
+    pub settled: bool,
+}
+
+/// 算这份报告。纯函数：只吃流水、此刻余量和窗口，不碰盘也不碰 store。
+pub fn report_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64, days: u32) -> GuardReport {
+    let since = now - days as i64 * 24 * 60 * 60;
+    let window: Vec<&GuardFire> = cfg
+        .fires
+        .iter()
+        .filter(|fire| fire.at >= since)
+        .collect();
+    let tightest = window
+        .iter()
+        .min_by_key(|fire| fire.free_bytes)
+        .map(|fire| (*fire).clone())
+        .or_else(|| {
+            // 窗口内没动过手：仍然是「最近一次」而不是空——首屏那句「上次是几号动的」
+            // 不该因为跨过一周就消失。
+            cfg.fires.last().cloned()
+        });
+    let last = cfg.fires.last().cloned();
+    let settled = match (&last, free_bytes) {
+        (Some(_), Some(free)) => !is_short(free, cfg.free_gb),
+        _ => false,
+    };
+    GuardReport {
+        fires: window.len(),
+        freed_bytes: window.iter().map(|fire| fire.freed_bytes).sum(),
+        tightest: if window.is_empty() { None } else { tightest },
+        last,
+        settled,
+    }
+}
+
 /// 界面读的一份：配置 + 此刻读数 + 派生状态。
 #[derive(Debug, Clone, Serialize)]
 pub struct GuardStatus {
@@ -207,6 +273,8 @@ pub struct GuardStatus {
     /// `off` / `no_plan` / `unknown` / `ok` / `short` / `cooling`。
     pub state: String,
     pub next_at: Option<i64>,
+    /// 最近 7 天动了什么。
+    pub report: GuardReport,
 }
 
 pub fn status(app: &AppHandle) -> GuardStatus {
@@ -223,6 +291,12 @@ pub fn status(app: &AppHandle) -> GuardStatus {
         plan_enabled: plan.map(|plan| plan.enabled).unwrap_or(false),
         state: state_of(&cfg, reading.as_ref().map(|reading| reading.free_bytes), now).to_string(),
         next_at: next_at(&cfg),
+        report: report_of(
+            &cfg,
+            reading.as_ref().map(|reading| reading.free_bytes),
+            now,
+            7,
+        ),
         config: cfg,
     }
 }
@@ -248,6 +322,8 @@ pub fn set_config(app: &AppHandle, mut incoming: GuardConfig) -> Result<GuardSta
     incoming.last_at = previous.last_at;
     incoming.last_try = previous.last_try;
     incoming.last_note = previous.last_note;
+    // 流水同样不许被界面的一次保存清掉：首屏那份战绩只活在后端。
+    incoming.fires = previous.fires;
     save(app, &incoming)?;
     Ok(status(app))
 }
@@ -278,19 +354,31 @@ pub fn tick(app: &AppHandle) -> usize {
     match crate::modules::cleanup_plan::run_guard(app, &cfg.plan_id) {
         Ok(run) => {
             let mut cfg = cfg;
+            let plan_name = crate::modules::cleanup_plan::list(app)
+                .iter()
+                .find(|plan| plan.id == cfg.plan_id)
+                .map(|plan| plan.name.clone())
+                .unwrap_or_default();
             cfg.last_at = Some(now);
             cfg.last_try = Some(now);
             cfg.last_note = format!(
                 "{} 剩 {}，自动跑了「{}」：清了 {}",
                 cfg.root,
                 crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
-                crate::modules::cleanup_plan::list(app)
-                    .iter()
-                    .find(|plan| plan.id == cfg.plan_id)
-                    .map(|plan| plan.name.clone())
-                    .unwrap_or_default(),
+                plan_name,
                 crate::modules::cleanup_plan::human_bytes(run.freed_bytes)
             );
+            cfg.fires.push(GuardFire {
+                at: now,
+                root: cfg.root.clone(),
+                free_bytes: reading.free_bytes,
+                plan_name,
+                freed_bytes: run.freed_bytes,
+            });
+            if cfg.fires.len() > FIRE_CAP {
+                let drop = cfg.fires.len() - FIRE_CAP;
+                cfg.fires.drain(0..drop);
+            }
             let _ = save(app, &cfg);
             1
         }
@@ -371,6 +459,47 @@ mod tests {
         assert!(!should_fire(&seen, 1, now), "一分钟内不许再动");
         seen.last_try = Some(now - 60 * 60);
         assert!(should_fire(&seen, 1, now), "满一小时该再试一次");
+    }
+
+    fn fire(at: i64, free_gb: u32, freed: i64) -> GuardFire {
+        GuardFire {
+            at,
+            root: "C:".into(),
+            free_bytes: free_gb as u64 * GIB as u64,
+            plan_name: "夜间清理".into(),
+            freed_bytes: freed,
+        }
+    }
+
+    #[test]
+    fn the_report_only_counts_the_window_but_still_remembers_the_last_one() {
+        let now = 10 * 24 * 3600;
+        let mut seen = cfg(10);
+        seen.fires = vec![
+            fire(now - 9 * 24 * 3600, 4, 100), // 窗口外
+            fire(now - 2 * 24 * 3600, 6, 200),
+            fire(now - 3600, 3, 300),
+        ];
+        let report = report_of(&seen, Some(50 * GIB as u64), now, 7);
+        assert_eq!(report.fires, 2, "只算最近 7 天");
+        assert_eq!(report.freed_bytes, 500);
+        assert_eq!(report.tightest.map(|f| f.free_bytes), Some(3 * GIB as u64));
+        assert_eq!(report.last.map(|f| f.free_bytes), Some(3 * GIB as u64));
+        assert!(report.settled, "盘已经回到线上，该说「已回落」");
+        // 仍在线上之下：不许说回落。
+        assert!(!report_of(&seen, Some(2 * GIB as u64), now, 7).settled);
+    }
+
+    #[test]
+    fn a_quiet_week_has_no_record_even_if_older_ones_exist() {
+        let now = 40 * 24 * 3600;
+        let mut seen = cfg(10);
+        seen.fires = vec![fire(now - 20 * 24 * 3600, 4, 100)];
+        let report = report_of(&seen, Some(50 * GIB as u64), now, 7);
+        assert_eq!(report.fires, 0);
+        assert_eq!(report.freed_bytes, 0);
+        assert!(report.tightest.is_none(), "窗口内没动过手就不报「拦在最前面」");
+        assert_eq!(report.last.map(|f| f.at), Some(now - 20 * 24 * 3600));
     }
 
     #[test]

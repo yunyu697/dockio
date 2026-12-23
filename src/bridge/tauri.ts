@@ -2762,6 +2762,24 @@ export interface DiskGuardConfig {
 /** 守卫此刻的处境，由后端一处判定。 */
 export type DiskGuardState = "off" | "no_plan" | "unknown" | "ok" | "short" | "cooling";
 
+/** 一次自动动手：为什么动、动完清了多少��。 */
+export interface GuardFire {
+  at: number;
+  root: string;
+  free_bytes: number;
+  plan_name: string;
+  freed_bytes: number;
+}
+
+/** 最近 7 天守卫的战绩，后端算好再给。 */
+export interface GuardReport {
+  fires: number;
+  freed_bytes: number;
+  tightest: GuardFire | null;
+  last: GuardFire | null;
+  settled: boolean;
+}
+
 export interface DiskGuardStatus extends DiskGuardConfig {
   free_bytes: number | null;
   total_bytes: number | null;
@@ -2770,6 +2788,7 @@ export interface DiskGuardStatus extends DiskGuardConfig {
   plan_enabled: boolean;
   state: DiskGuardState;
   next_at: number | null;
+  report: GuardReport;
 }
 
 export function diskGuardStatus(): Promise<DiskGuardStatus> {

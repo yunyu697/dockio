@@ -33,6 +33,7 @@ import {
   cleanupLogList,
   cleanupLogSummary,
   cleanupPlanReceipts,
+  diskGuardStatus,
   type CleanupLogEntry,
   type CleanupLogSummary,
   type PlanReceipt,
@@ -42,6 +43,7 @@ import {
   type SystemMetrics,
   type TempFilesInfo,
   type ThumbnailCacheInfo,
+  type DiskGuardStatus,
 } from "@/bridge/tauri";
 import { entrySourceText, entryStateText } from "@/lib/entryWord";
 import { useEventsStore } from "@/stores/events.store";
@@ -140,6 +142,8 @@ export function Dashboard() {
    * 断与补这条链断在首屏，用户就得自己翻到计划页才知道昨晚到底收没收尾。
    */
   const [breakRows, setBreakRows] = useState<PlanReceipt[] | null>(null);
+  // 水位守卫的战绩：本周动了几次、拦在最前面的是哪块盘、盘回没回到线上。
+  const [guard, setGuard] = useState<DiskGuardStatus | null>(null);
   const [lastRun, setLastRun] = useState<CleanupLogEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [indexBusy, setIndexBusy] = useState(false);
@@ -238,6 +242,12 @@ export function Dashboard() {
     cleanupPlanReceipts(30)
       .then((rows) => {
         if (!cancelled) setBreakRows(rows);
+      })
+      .catch(() => {});
+    // 守卫的流水只活在后端（`disk-guard.json`），台账里读不出「为什么动」。
+    diskGuardStatus()
+      .then((next) => {
+        if (!cancelled) setGuard(next);
       })
       .catch(() => {});
     return () => {
@@ -573,6 +583,23 @@ export function Dashboard() {
             {!breakNow && breakDone && (
               <span className="text-success" data-dashboard-break-settled>
                 {t("dashboard.cleanupBreakDone")}
+              </span>
+            )}
+            {guard && guard.report.fires > 0 && (
+              <span data-dashboard-guard={guard.report.fires}>
+                {t("dashboard.cleanupGuard", {
+                  n: guard.report.fires,
+                  size: formatBytes(guard.report.freed_bytes),
+                })}
+                {guard.report.tightest
+                  ? ` · ${t("dashboard.cleanupGuardTight", {
+                      root: guard.report.tightest.root,
+                      free: formatBytes(guard.report.tightest.free_bytes),
+                    })}`
+                  : ""}
+                {guard.report.settled ? (
+                  <span className="ml-1 text-success">{t("dashboard.cleanupGuardSettled")}</span>
+                ) : null}
               </span>
             )}
           </div>
