@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
+use crate::core::entry_word::{Source, State};
 use crate::core::exit_action as exit;
 use crate::modules::cleanup_plan::CleanupRun;
 
@@ -69,6 +70,32 @@ pub struct LogEntry {
     /// 里一句人话，体检行想报「上次手动清谨慎档清了 X」就得去解析字符串。
     #[serde(default)]
     pub careful: Option<CarefulClear>,
+}
+
+/// 一条流水给界面的那一份：日志本体 + 两个词。
+///
+/// 词是推出来的（来源闭集、状态四级），不落盘：落盘就等于把结论抄一份进档案，
+/// 以后改口径又多一处要改。只在读出来交给界面时贴上去。
+#[derive(Debug, Clone, Serialize)]
+pub struct LogRow {
+    /// `tools.clSource_{source_key}`：plan / topup / rule / manual / unknown。
+    pub source_key: &'static str,
+    /// `tools.clState{首字母大写}`：done / dry / skipped / failed。
+    pub state_key: &'static str,
+    #[serde(flatten)]
+    pub entry: LogEntry,
+}
+
+impl LogRow {
+    pub fn of(entry: LogEntry) -> LogRow {
+        let source_key = Source::of(entry.source.as_str()).key();
+        let state_key = State::of(entry.ok, entry.skipped, entry.dry_run).key();
+        LogRow {
+            source_key,
+            state_key,
+            entry,
+        }
+    }
 }
 
 /// 一次动作里真正落地的谨慎档那部分。
@@ -1770,12 +1797,9 @@ pub fn csv_text(entries: &[LogEntry]) -> String {
     let mut out = String::from("\u{feff}");
     out.push_str("时间,来源,计划,动作,回收字节,成功,跳过,试运行,说明\r\n");
     for entry in entries.iter().rev() {
-        let source = match entry.source.as_str() {
-            "plan" => "计划",
-            "topup" => "计划补清",
-            "rule" => "规则",
-            _ => "手动",
-        };
+        // 中文词只有 `core::entry_word` 一份：这里原先自带一张表，
+        // 于是「规则」「补清」在界面上有、在导出的 CSV 里又是另一套。
+        let source = Source::of(entry.source.as_str()).zh();
         out.push_str(&format!(
             "{},{},{},{},{},{},{},{},{}\r\n",
             fmt_at(entry.at),
@@ -4743,6 +4767,63 @@ mod tests {
         assert_eq!(csv_cell("普通说明"), "普通说明");
         assert_eq!(csv_cell("删除 12 个, 太新 3 个"), "\"删除 12 个, 太新 3 个\"");
         assert_eq!(csv_cell("他说\"别删\""), "\"他说\"\"别删\"\"\"");
+    }
+
+    /// 交出去的每一行都带着「它叫什么」：来源闭集 + 状态四级。
+    #[test]
+    fn log_row_speaks_for_every_source_without_guessing() {
+        for (raw_source, want) in [
+            ("plan", "plan"),
+            ("topup", "topup"),
+            ("rule", "rule"),
+            ("manual", "manual"),
+        ] {
+            let row = LogRow::of(entry(1, raw_source, "temp_files", 1));
+            assert_eq!(row.source_key, want, "{raw_source} 的说法不对");
+        }
+        // 认不出的来源不许冒充手动：规则夜里自己清掉的东西不能记成「你手动清的」。
+        for raw_source in ["", "scheduled", "Manual", "PLAN", "rule "] {
+            let row = LogRow::of(entry(1, raw_source, "temp_files", 1));
+            assert_eq!(row.source_key, "unknown", "{raw_source:?} 被认成了已知来源");
+            assert_ne!(row.source_key, "manual");
+        }
+    }
+
+    /// 状态词的优先级只有一处：跳过 > 试运行 > 成功 > 失败。
+    #[test]
+    fn log_row_state_follows_the_one_precedence() {
+        let mut e = entry(1, "plan", "temp_files", 1);
+        assert_eq!(LogRow::of(e.clone()).state_key, "done");
+
+        e.dry_run = true;
+        assert_eq!(LogRow::of(e.clone()).state_key, "dry");
+
+        // 试运行又跳过：跳过优先。
+        e.skipped = true;
+        assert_eq!(LogRow::of(e.clone()).state_key, "skipped");
+
+        e.ok = false;
+        e.dry_run = false;
+        e.skipped = false;
+        assert_eq!(LogRow::of(e).state_key, "failed");
+    }
+
+    /// 导出的 CSV 与界面共用一张来源表：改成同一处之后，CSV 里也得四种说法齐全。
+    #[test]
+    fn csv_names_every_source_from_the_shared_table() {
+        let entries = vec![
+            entry(1, "plan", "temp_files", 1),
+            entry(2, "topup", "temp_files", 1),
+            entry(3, "rule", "temp_files", 1),
+            entry(4, "manual", "temp_files", 1),
+            entry(5, "scheduled", "temp_files", 1),
+        ];
+        let text = csv_text(&entries);
+        for want in ["计划", "计划补清", "规则", "手动", "来源不明"] {
+            assert!(text.contains(want), "CSV 少了「{want}」：\n{text}");
+        }
+        // `计划` 是 `计划补清` 的前缀，所以单独确认补清没有被 batched 进计划。
+        assert!(text.contains(",计划补清,"), "{text}");
     }
 
     #[test]

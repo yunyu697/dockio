@@ -1389,8 +1389,12 @@ pub fn cleanup_log_list(
     days: Option<u32>,
     source: Option<String>,
     key: Option<String>,
-) -> Vec<cleanup_log::LogEntry> {
+) -> Vec<cleanup_log::LogRow> {
+    // 交出去的是「一条记录 + 它叫什么」：来源与状态两个词由后端定，界面只查词表。
     cleanup_log::list(&app, days.unwrap_or(30), source.as_deref(), key.as_deref())
+        .into_iter()
+        .map(cleanup_log::LogRow::of)
+        .collect()
 }
 
 #[tauri::command]

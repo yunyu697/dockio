@@ -8,6 +8,7 @@ import {
   formatBytes,
   type CleanupPlanAdvice,
 } from "@/bridge/tauri";
+import { actionText } from "@/lib/entryWord";
 
 /**
  * 按台账调整计划：把趋势页的诊断结论变成一次点击。
@@ -37,15 +38,7 @@ export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
     void load();
   }, [load, refreshKey]);
 
-  const actionLabel = (key: string) => {
-    // 目录目标的键带路径（`folder:D:\Apps`），建议里点名时也要认得出目录。
-    const prefix = "folder:";
-    if (key.startsWith(prefix)) {
-      return t("tools.clAction_folderOf", { path: key.slice(prefix.length) });
-    }
-    const known = t(`tools.clAction_${key}`, { defaultValue: "" });
-    return known || key;
-  };
+  const actionLabel = (key: string) => actionText(key, t);
 
   const run = useCallback(
     async (fn: () => Promise<unknown>, done: string) => {

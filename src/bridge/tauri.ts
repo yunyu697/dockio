@@ -1882,8 +1882,15 @@ export function cleanupPlanStats(days = 7): Promise<CleanupStats> {
 /** 一条清理流水：计划到点跑的、工具页手动点的，都记在这本账上。 */
 export interface CleanupLogEntry {
   at: number;
-  /** `manual` 手动 / `plan` 计划。 */
+  /** 原始来源值，只用来筛选；界面上该显示什么看 `source_key`。 */
   source: string;
+  /**
+   * 来源的闭集键：`plan` / `topup` / `rule` / `manual` / `unknown`。
+   * 由后端 `core::entry_word::Source` 定，认不出的来源是 `unknown`，不是 `manual`。
+   */
+  source_key?: string;
+  /** 状态的闭集键：`done` / `dry` / `skipped` / `failed`，优先级由后端定。 */
+  state_key?: string;
   plan_id: string;
   plan_name: string;
   /** `temp_files` / `recycle_bin` / `thumbnail_cache` / `wsl_compact`。 */

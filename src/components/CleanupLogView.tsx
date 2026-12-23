@@ -13,6 +13,7 @@ import {
   type CleanupLogEntry,
   type CleanupLogSummary,
 } from "@/bridge/tauri";
+import { actionText, entrySourceText, entryStateText } from "@/lib/entryWord";
 
 const ACTION_KEYS = [
   "temp_files",
@@ -105,19 +106,8 @@ export function CleanupLogView({
     }
   }, [days, t]);
 
-  const actionLabel = useCallback(
-    (key: string) => {
-      // 目录目标的键带路径：`folder:D:\Apps`。只显示类名的话一行行全都一样，
-      // 看不出清的是哪个目录，所以这里把路径带出来。
-      const prefix = "folder:";
-      if (key.startsWith(prefix)) {
-        return t("tools.clAction_folderOf", { path: key.slice(prefix.length) });
-      }
-      const known = t(`tools.clAction_${key}`, { defaultValue: "" });
-      return known || key;
-    },
-    [t],
-  );
+  // 动作键怎么读、来源叫什么、这一条算不算失败，都不在这页定（`@/lib/entryWord`）。
+  const actionLabel = useCallback((key: string) => actionText(key, t), [t]);
 
   const rows = entries ?? [];
   const totals = useMemo(
@@ -278,13 +268,9 @@ export function CleanupLogView({
               <span className="min-w-0 flex-1">{t("tools.clColNote")}</span>
             </div>
             {rows.map((row, index) => {
-              const state = row.skipped
-                ? t("tools.clStateSkipped")
-                : row.dry_run
-                  ? t("tools.clStateDry")
-                  : row.ok
-                    ? t("tools.clStateDone")
-                    : t("tools.clStateFailed");
+              // 四级优先（跳过 > 试运行 > 成功 > 失败）由后端 `core::entry_word` 定，
+              // 这里不再自己排一遍序。
+              const state = entryStateText(row, t);
               return (
                 <div
                   key={`${row.at}-${row.key}-${index}`}
@@ -292,15 +278,7 @@ export function CleanupLogView({
                 >
                   <span className="w-32 shrink-0 font-mono text-secondary">{stamp(row.at)}</span>
                   <span className="w-14 shrink-0">
-                    <span className="badge">
-                      {row.source === "plan"
-                        ? t("tools.clSource_plan")
-                        : row.source === "topup"
-                          ? t("tools.clSource_topup")
-                          : row.source === "rule"
-                            ? t("tools.clSource_rule")
-                            : t("tools.clSource_manual")}
-                    </span>
+                    <span className="badge">{entrySourceText(row, t)}</span>
                   </span>
                   <span
                     className="w-40 shrink-0 truncate text-primary"

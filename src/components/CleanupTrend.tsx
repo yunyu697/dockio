@@ -6,6 +6,7 @@ import {
   formatBytes,
   type CleanupTrend as Trend,
 } from "@/bridge/tauri";
+import { actionText } from "@/lib/entryWord";
 
 const WEEK_WINDOWS = [8, 13, 26] as const;
 
@@ -83,15 +84,7 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
     [trend],
   );
 
-  const actionLabel = (key: string) => {
-    // 目录目标的键带路径（`folder:D:\Apps`），趋势表里也要能认清是哪个目录。
-    const prefix = "folder:";
-    if (key.startsWith(prefix)) {
-      return t("tools.clAction_folderOf", { path: key.slice(prefix.length) });
-    }
-    const known = t(`tools.clAction_${key}`, { defaultValue: "" });
-    return known || key;
-  };
+  const actionLabel = (key: string) => actionText(key, t);
 
   if (failure) {
     return (

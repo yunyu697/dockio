@@ -41,11 +41,20 @@ import {
   type TempFilesInfo,
   type ThumbnailCacheInfo,
 } from "@/bridge/tauri";
+import { entrySourceText, entryStateText } from "@/lib/entryWord";
 import { useEventsStore } from "@/stores/events.store";
 import { useWindowVisible } from "@/hooks/useWindowVisible";
 
 /** Ring gauge used by the disk card; stroke gradients are token colours only. */
-function Donut({ percent, label }: { percent: number | null; label: string }) {
+function Donut({
+  percent,
+  label,
+  sub,
+}: {
+  percent: number | null;
+  label: string;
+  sub: string;
+}) {
   const size = 132;
   const stroke = 12;
   const radius = (size - stroke) / 2;
@@ -84,7 +93,7 @@ function Donut({ percent, label }: { percent: number | null; label: string }) {
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
         <span className="text-[26px] font-bold leading-8 text-primary">{label}</span>
-        <span className="text-caption text-tertiary">已使用</span>
+        <span className="text-caption text-tertiary">{sub}</span>
       </div>
     </div>
   );
@@ -301,7 +310,11 @@ export function Dashboard() {
         <div className="card">
           <CardHead icon={<HardDrive className="h-4 w-4" />} title={t("dashboard.disk")} tone="blue" />
           <div className="mt-4 flex items-center gap-5">
-            <Donut percent={diskPct} label={diskPct !== null ? `${diskPct}%` : "—"} />
+            <Donut
+          percent={diskPct}
+          label={diskPct !== null ? `${diskPct}%` : "—"}
+          sub={t("dashboard.used")}
+        />
             <div className="min-w-0 flex-1">
               <div className="text-footnote text-secondary">{diskScope}</div>
               <div className="mt-1 text-subhead text-primary">
@@ -487,14 +500,13 @@ export function Dashboard() {
             {lastRun ? (
               <div className="mt-1 text-caption text-tertiary">
                 {new Date(lastRun.at * 1000).toLocaleString()}
-                {` · ${
-                  lastRun.source === "plan"
-                    ? t("tools.clSource_plan")
-                    : t("tools.clSource_manual")
-                }`}
-                {!lastRun.ok && !lastRun.dry_run && !lastRun.skipped
-                  ? ` · ${t("tools.clStateFailed")}`
-                  : ""}
+                {/*
+                  来源与状态都问后端要（`@/lib/entryWord`）。这里原先是两分支：
+                  计划走计划、其余全说「手动」——规则半夜自己清掉 3 GB，
+                  仪表盘也写「手动」；失败还自己拿三个布尔重推一遍。
+                */}
+                {` · ${entrySourceText(lastRun, t)}`}
+                {lastRun.state_key === "failed" ? ` · ${entryStateText(lastRun, t)}` : ""}
               </div>
             ) : null}
           </div>

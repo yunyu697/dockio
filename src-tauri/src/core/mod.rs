@@ -7,6 +7,7 @@ pub mod say;
 pub mod checkup_snooze;
 pub mod checkup_union;
 pub mod config;
+pub mod entry_word;
 pub mod exit_action;
 pub mod heartbeat;
 pub mod kill;
