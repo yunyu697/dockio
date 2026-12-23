@@ -2693,6 +2693,8 @@ export interface PlanReceipt {
   interrupt_streak: number;
   /** 连续中断的结论档：`""` / `"once"` / `"repeat"`。 */
   interrupt_verdict: string;
+  /** 最近一次中断断在哪儿（没有中断轮、或老记录没记范围时为空）。 */
+  last_break?: BreakScope | null;
   freed_bytes: number;
   last_at: number | null;
   /** 最近一轮没动手的原话；成功那轮为空。 */
@@ -2701,6 +2703,20 @@ export interface PlanReceipt {
   since: number | null;
   /** 记录是否覆盖满整个窗口。为假时不能说「过去 30 天 0 轮」。 */
   covered: boolean;
+}
+
+/** 一轮断在哪儿：打算动哪几项、断之前动了哪些、还剩哪些没动。 */
+export interface BreakScope {
+  /** 断了的那一轮发生在什么时候。 */
+  at: number;
+  /** 打算动的项数（老记录没记范围时是 0）。 */
+  planned: number;
+  /** 断之前已经落账的项（动作 key / `folder:<路径>`）。 */
+  done: string[];
+  /** 打算动、却没来得及动的项。 */
+  left: string[];
+  /** 断之前已经清掉的字节。 */
+  bytes: number;
 }
 
 export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {

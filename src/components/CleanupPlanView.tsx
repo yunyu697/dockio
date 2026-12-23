@@ -233,6 +233,21 @@ function PlanReceiptLine({
           {t("tools.cpRcBrokenRepeat", { times: receipt.interrupt_streak })}
         </span>
       )}
+      {receipt.last_break &&
+        receipt.last_break.planned > 0 &&
+        receipt.last_break.left.length > 0 && (
+          <span
+            className="text-tertiary"
+            data-plan-receipt-left={receipt.last_break.left.length}
+          >
+            {t("tools.cpRcBreakLeft", {
+              at: dayStamp(receipt.last_break.at),
+              done: receipt.last_break.done.length,
+              planned: receipt.last_break.planned,
+              left: receipt.last_break.left.length,
+            })}
+          </span>
+        )}
       {receipt.failed > 0 && (
         <span className="text-danger" data-plan-receipt-failed={receipt.failed}>
           {t("tools.cpRcFailed", { n: receipt.failed })}

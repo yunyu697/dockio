@@ -79,6 +79,12 @@ pub struct LogEntry {
     /// 里一句人话，体检行想报「上次手动清谨慎档清了 X」就得去解析字符串。
     #[serde(default)]
     pub careful: Option<CarefulClear>,
+    /// 这一轮**打算**动哪几项（动作 key 与 `folder:<路径>`，按执行顺序）。
+    ///
+    /// 只写在整轮占位行上。有了它，断了的那一轮才说得清「哪几项没来得及动」——
+    /// 没有它，账上只知道「这一轮开始过」，用户拿不到下一步该补什么。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planned: Vec<String>,
 }
 
 /// 一条流水给界面的那一份：日志本体 + 两个词。
@@ -254,7 +260,13 @@ fn append_traced(
 }
 
 /// 一整轮的占位行：只有「这轮开始过」这一个含义，其余字段都是占位值。
-fn run_marker(at: i64, source: Source, plan_id: &str, plan_name: &str) -> LogEntry {
+fn run_marker(
+    at: i64,
+    source: Source,
+    plan_id: &str,
+    plan_name: &str,
+    planned: &[String],
+) -> LogEntry {
     LogEntry {
         at,
         run_state: RUN_RUNNING.to_string(),
@@ -262,6 +274,7 @@ fn run_marker(at: i64, source: Source, plan_id: &str, plan_name: &str) -> LogEnt
         plan_id: plan_id.to_string(),
         plan_name: plan_name.to_string(),
         key: RUN_MARKER_KEY.to_string(),
+        planned: planned.to_vec(),
         ..Default::default()
     }
 }
@@ -279,9 +292,17 @@ fn clear_marker(log: &mut Vec<LogEntry>, at: i64, plan_id: &str) {
 /// 这一步的意义全在「收尾之前」：这一轮要是跑到一半进程被杀、机器断电，
 /// 台账上还剩着这条 `running`——下次启动 [`sweep_interrupted`] 把它改成
 /// 「已中断」。没有占位行，这种轮次在账上等于从没发生过。
-pub fn begin_run(app: &AppHandle, source: Source, plan_id: &str, plan_name: &str) -> i64 {
+/// `planned` 是这一轮打算动的项（动作 key 与 `folder:<路径>`），由调用方在同一处
+/// 算好：它必须与随后真正跑的清单同源，否则「剩哪几项没动」会指着不存在的东西。
+pub fn begin_run(
+    app: &AppHandle,
+    source: Source,
+    plan_id: &str,
+    plan_name: &str,
+    planned: &[String],
+) -> i64 {
     let at = now_epoch();
-    let _ = append(app, vec![run_marker(at, source, plan_id, plan_name)]);
+    let _ = append(app, vec![run_marker(at, source, plan_id, plan_name, planned)]);
     at
 }
 
@@ -314,6 +335,56 @@ pub fn sweep_interrupted(app: &AppHandle) -> usize {
         Ok(_guard) => sweep(),
         Err(_poisoned) => sweep(),
     }
+}
+
+/// 一轮断在哪儿：这一轮打算动的项、断之前真正落账的项、以及没来得及动的那些。
+///
+/// 不另存一份「剩余清单」：占位行记 `planned`，动作行记做成了什么，两者按 `at`
+/// 对起来就是答案。多存一份就等于把结论抄进档案，以后改口径又得改两处。
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct BreakScope {
+    /// 断了的那一轮发生在什么时候。
+    pub at: i64,
+    /// 打算动的项数（老记录没这一栏 = 0，界面据此不说「还剩几项」）。
+    pub planned: usize,
+    /// 断之前已经落账的项。
+    pub done: Vec<String>,
+    /// 打算动、却没来得及动的项。
+    pub left: Vec<String>,
+    /// 断之前已经清掉的字节。
+    pub bytes: i64,
+}
+
+/// 最近一次「开了头没跑完」的那一轮断在哪儿。没有中断轮就是 `None`。
+pub fn break_scope_of(entries: &[LogEntry], plan_id: &str) -> Option<BreakScope> {
+    let marker = entries
+        .iter()
+        .filter(|entry| {
+            entry.source == "plan"
+                && entry.plan_id == plan_id
+                && entry.run_state == RUN_INTERRUPTED
+        })
+        .max_by_key(|entry| entry.at)?;
+    let done: Vec<&LogEntry> = entries
+        .iter()
+        .filter(|entry| {
+            entry.at == marker.at && entry.plan_id == plan_id && entry.run_state.is_empty()
+        })
+        .collect();
+    let done_keys: Vec<String> = done.iter().map(|entry| entry.key.clone()).collect();
+    let left: Vec<String> = marker
+        .planned
+        .iter()
+        .filter(|key| !done_keys.contains(key))
+        .cloned()
+        .collect();
+    Some(BreakScope {
+        at: marker.at,
+        planned: marker.planned.len(),
+        done: done_keys,
+        left,
+        bytes: done.iter().map(|entry| entry.bytes).sum(),
+    })
 }
 
 /// 合并进账：同一条只留一份，返回真正新增的条数。
@@ -365,6 +436,7 @@ pub fn entries_of_run(
             rule_id: String::new(),
             withheld: 0,
             careful: outcome.careful.clone(),
+            planned: Vec::new(),
             run_state: String::new(),
         })
         .collect()
@@ -4971,6 +5043,52 @@ mod tests {
         assert_eq!(csv_cell("他说\"别删\""), "\"他说\"\"别删\"\"\"");
     }
 
+    /// 断在哪儿：占位行记的「打算动哪几项」减去这一轮已落账的项，就是没来得及动的。
+    #[test]
+    fn a_break_scope_names_what_was_left_undone() {
+        let planned = vec![
+            "temp_files".to_string(),
+            "recycle_bin".to_string(),
+            "folder:D:\\a".to_string(),
+        ];
+        let marker = run_marker(1500, Source::Plan, "p1", "夜间清理", &planned);
+        let marker = LogEntry {
+            run_state: RUN_INTERRUPTED.to_string(),
+            ..marker
+        };
+        let done = LogEntry {
+            at: 1500,
+            source: "plan".to_string(),
+            plan_id: "p1".to_string(),
+            key: "temp_files".to_string(),
+            bytes: 2048,
+            ok: true,
+            ..Default::default()
+        };
+        let scope = break_scope_of(&[marker, done], "p1").expect("有中断轮");
+        assert_eq!(scope.at, 1500);
+        assert_eq!(scope.planned, 3);
+        assert_eq!(scope.done, vec!["temp_files".to_string()]);
+        assert_eq!(
+            scope.left,
+            vec!["recycle_bin".to_string(), "folder:D:\\a".to_string()]
+        );
+        assert_eq!(scope.bytes, 2048);
+
+        // 没有中断轮就没有这回事；老记录（没记范围）也不会凭空说出「还剩几项」。
+        assert!(break_scope_of(&[], "p1").is_none());
+        let old = LogEntry {
+            at: 1600,
+            source: "plan".to_string(),
+            plan_id: "p1".to_string(),
+            run_state: RUN_INTERRUPTED.to_string(),
+            ..Default::default()
+        };
+        let scope = break_scope_of(&[old], "p1").expect("有中断轮");
+        assert_eq!(scope.planned, 0);
+        assert!(scope.left.is_empty());
+    }
+
     /// 交出去的每一行都带着「它叫什么」：来源闭集 + 状态四级。
     #[test]
     fn a_run_that_never_finished_is_not_a_failure() {
@@ -4978,7 +5096,7 @@ mod tests {
         // 就会被算成「失败一次」——两件不同的事被记成一个数。
         let kept = entry(300, "plan", "temp_files", 1024);
         let entries = vec![
-            run_marker(100, Source::Plan, "p1", "夜间清理"),
+            run_marker(100, Source::Plan, "p1", "夜间清理", &[]),
             kept.clone(),
         ];
         let sum = summary_of(&entries, 7);
@@ -5006,7 +5124,7 @@ mod tests {
         // 按动作统计不能让「整轮」占位行占一格，否则台账上会多出一个
         // 「整轮」动作，跑一次算一次。
         let entries = vec![
-            run_marker(100, Source::Plan, "p1", "夜间清理"),
+            run_marker(100, Source::Plan, "p1", "夜间清理", &[]),
             entry(200, "plan", "temp_files", 4096),
         ];
         let stats = action_stats(&entries);
@@ -5017,7 +5135,7 @@ mod tests {
 
     #[test]
     fn a_finished_run_takes_its_marker_with_it() {
-        let mut log = vec![run_marker(100, Source::Plan, "p1", "夜间清理")];
+        let mut log = vec![run_marker(100, Source::Plan, "p1", "夜间清理", &[])];
         // 计划 id 对不上就不许撤：那是别的轮次的占位。
         clear_marker(&mut log, 100, "p2");
         assert_eq!(log.len(), 1);
@@ -5031,10 +5149,10 @@ mod tests {
 
     #[test]
     fn a_running_row_says_running_not_unknown() {
-        let row = LogRow::of(run_marker(100, Source::Plan, "p1", "夜间清理"));
+        let row = LogRow::of(run_marker(100, Source::Plan, "p1", "夜间清理", &[]));
         assert_eq!(row.state_key, "running");
         assert_eq!(row.source_key, "plan");
-        let mut done = run_marker(100, Source::Plan, "p1", "夜间清理");
+        let mut done = run_marker(100, Source::Plan, "p1", "夜间清理", &[]);
         done.run_state = RUN_INTERRUPTED.to_string();
         assert_eq!(LogRow::of(done).state_key, "interrupted");
     }

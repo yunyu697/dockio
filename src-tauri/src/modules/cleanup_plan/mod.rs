@@ -881,6 +881,11 @@ pub struct PlanReceipt {
     pub interrupt_streak: usize,
     /// 连续中断的结论档：空 / `once` / `repeat`，词表在 `core::run_break`。
     pub interrupt_verdict: String,
+    /// 最近一次中断断在哪儿：打算动几项、动了哪些、还剩哪些没动。
+    ///
+    /// 只在窗口内有中断轮时有值；老记录没记范围，`left` 会空着——那时只能说「断了」。
+    #[serde(default)]
+    pub last_break: Option<crate::modules::cleanup_log::BreakScope>,
     /// 真实回收字节。
     pub freed_bytes: i64,
     pub last_at: Option<i64>,
@@ -931,6 +936,8 @@ pub fn receipt_of(
     receipt.interrupt_streak = interrupt_streak(entries, plan_id, window_start);
     receipt.interrupt_verdict =
         crate::core::run_break::verdict_of(receipt.interrupt_streak).to_string();
+    receipt.last_break = crate::modules::cleanup_log::break_scope_of(entries, plan_id)
+        .filter(|scope| scope.at >= window_start);
 
     receipt.since = earliest;
     receipt.covered = earliest.map_or(false, |e| e <= window_start);
@@ -2037,6 +2044,37 @@ fn execute(actions: &CleanupActions, dry_run: bool) -> CleanupRun {
     )
 }
 
+/// 这一轮**打算**动哪几项，按 [`execute_with`] 的执行顺序给 key，目录目标在最后。
+///
+/// 开场时算一次、落到占位行上：断了以后靠它与已落账的行对差集，「剩哪几项没动」
+/// 才有得说。排最后的目录恰恰是最慢、最容易被打断的那几处。
+fn run_scope(actions: &CleanupActions, targets: &[PlanTarget]) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for (on, key) in [
+        (actions.temp_files, "temp_files"),
+        (actions.recycle_bin, "recycle_bin"),
+        (actions.thumbnail_cache, "thumbnail_cache"),
+        (actions.wsl_compact, "wsl_compact"),
+        (actions.system_junk, "system_junk"),
+    ] {
+        if on {
+            keys.push(key.to_string());
+        }
+    }
+    for target in targets {
+        keys.push(folder_log_key(&target.path));
+    }
+    keys
+}
+
+/// 一批待确认的目录目标，这一轮打算动哪几项。
+fn batch_scope(targets: &[PlanTarget]) -> Vec<String> {
+    targets
+        .iter()
+        .map(|target| folder_log_key(&target.path))
+        .collect()
+}
+
 fn execute_with(
     actions: &CleanupActions,
     targets: &[PlanTarget],
@@ -2397,7 +2435,14 @@ pub fn topup_admin(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
             .collect(),
     };
     // 补清是这一轮的续，但它是另一次进程在跑：重活之前同样先落占位。
-    let mark = crate::modules::cleanup_log::begin_run(app, Source::Topup, &plan.id, &plan.name);
+    // 补清这一轮只动系统占用安全档：范围就是那一项。
+    let mark = crate::modules::cleanup_log::begin_run(
+        app,
+        Source::Topup,
+        &plan.id,
+        &plan.name,
+        &["system_junk".to_string()],
+    );
     let (fresh, left) = run_system_junk(false, true, &grant, &held);
     let run = merge_topup(plan.last_run.clone(), fresh, left, held.withheld, now_ms() / 1000);
 
@@ -2442,7 +2487,13 @@ pub fn run_now(
     }
     // 重活之前先落一条「这一轮开始了」的占位：这一步之后进程要是没了，
     // 台账上至少留得下「开始过、没跑完」，下次启动会把它标成「已中断」。
-    let mark = crate::modules::cleanup_log::begin_run(app, Source::Manual, &source.id, &source.name);
+    let mark = crate::modules::cleanup_log::begin_run(
+        app,
+        Source::Manual,
+        &source.id,
+        &source.name,
+        &run_scope(&source.actions, &source.targets),
+    );
     let (run, batch) = if dry_run {
         (
             execute_with(&source.actions, &source.targets, true, &source.junk_grant(), &JunkLeftover::default()),
@@ -2509,6 +2560,7 @@ pub fn tick(app: &AppHandle) -> usize {
             Source::Plan,
             &batch.plan_id,
             &batch.plan_name,
+            &batch_scope(&batch.targets),
         );
         let run = execute_batch(&batch);
         let plan = file.plans.iter_mut().find(|p| p.id == batch.plan_id);
@@ -2535,6 +2587,7 @@ pub fn tick(app: &AppHandle) -> usize {
             Source::Plan,
             &source.id,
             &source.name,
+            &run_scope(&source.actions, &source.targets),
         );
         let (run, batch) = run_plan_full(&source, ms, true);
         if let Some(batch) = batch {
@@ -2663,6 +2716,7 @@ pub fn pending_run(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
         Source::Plan,
         &batch.plan_id,
         &batch.plan_name,
+        &batch_scope(&batch.targets),
     );
     let run = execute_batch(&batch);
     let notified = if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
@@ -3158,6 +3212,7 @@ mod tests {
         );
         let mut entry = entries.pop().expect("一轮至少一条");
         entry.run_state = cleanup_log::RUN_INTERRUPTED.to_string();
+        entry.planned = vec!["temp_files".to_string(), "recycle_bin".to_string()];
         entry
     }
 
@@ -3179,12 +3234,35 @@ mod tests {
         assert_eq!(receipt.interrupted, 2);
         assert_eq!(receipt.interrupt_streak, 2);
         assert_eq!(receipt.interrupt_verdict, "repeat");
+        // 断的那一轮打算动两项，一项都没来得及落账：剩余清单就是这两项。
+        let scope = receipt.last_break.expect("有中断轮");
+        assert_eq!(scope.at, 2500);
+        assert_eq!(scope.planned, 2);
+        assert_eq!(scope.left.len(), 2);
+        assert!(scope.done.is_empty());
 
         // 处置发生在两次断之前：处置后第一轮就是断，回执不能再报「在等」。
         let w = watch_of(&plan, 1000, "tune", &entries, 3000);
         assert_eq!(w.outcome, "fired_broken");
         assert_eq!(w.at, 1500);
         assert!(w.freed_bytes == 0);
+    }
+
+    /// 断之前已经落账的项算做完了：剩余清单只列没动的，字节只算真清掉的。
+    #[test]
+    fn a_break_scope_keeps_what_already_landed() {
+        let mut entries = plan_entries(
+            "p1",
+            vec![(1500, false, false, vec![outcome("temp_files", 700, true, "删了")])],
+        );
+        entries.push(break_entry(1500, "p1"));
+        let scope = cleanup_log::break_scope_of(&entries, "p1").expect("有中断轮");
+        assert_eq!(scope.done, vec!["temp_files".to_string()]);
+        assert_eq!(scope.left, vec!["recycle_bin".to_string()]);
+        assert_eq!(scope.bytes, 700);
+
+        let receipt = receipt_of("p1", &entries, 30, 3000);
+        assert_eq!(receipt.last_break.map(|scope| scope.left.len()), Some(1));
     }
 
     /// 中间跑成过一次，「连着断」就归零——那是一次意外，不是每次都断。

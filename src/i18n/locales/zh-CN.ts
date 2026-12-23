@@ -610,6 +610,7 @@ export const zhCN = {
     clSkipCount: "门槛跳过 {count} 次",
     clInterruptedCount: "中断 {count} 次",
   cpRcBrokenRepeat: "最近连着 {times} 轮开了头没跑完 — 多半是清理那会儿关机或退出了",
+  cpRcBreakLeft: "上次断在 {at}：动了 {done}/{planned} 项，还差 {left} 项",
   cpRcInterrupted: "中断 {n} 次",
   clFailCount: "失败 {count} 次",
     clSource_all: "全部来源",

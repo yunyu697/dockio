@@ -626,6 +626,7 @@ export const enUS: Messages = {
     clSkipCount: "{count} gated",
     clInterruptedCount: "{count} interrupted",
   cpRcBrokenRepeat: "Started {times} runs in a row and never finished — usually shutting down mid-run",
+  cpRcBreakLeft: "Last run cut off {at}: {done}/{planned} done, {left} left",
   cpRcInterrupted: "{n} interrupted",
   clFailCount: "{count} failed",
     clSource_all: "All sources",
