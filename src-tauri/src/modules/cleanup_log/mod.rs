@@ -2610,6 +2610,13 @@ pub struct FailureRow {
     /// 「反复失败」和「从来没成功过」是两件事：前者多半是文件正被占用，后者要先查
     /// 权限或路径本身。混成一句「失败 N 次」，用户只能自己去猜是哪一种。
     pub last_ok_at: i64,
+    /// 最近一次失败的病根：`locked` 被占用 / `denied` 没权限 / `missing` 路径没了 /
+    /// `other` 说不上来。
+    ///
+    /// 这三档给的出口完全不同：被占用要先看是谁占着、可以把它结束掉再试；没权限要
+    /// 以管理员再试一次；路径没了重试多少次都没用。只写一句原样的错误文本，用户得
+    /// 自己从「拒绝访问」里读出该按哪个按钮。
+    pub cause: &'static str,
 }
 
 /// 最近这些天最常删不掉的那几项。
@@ -2666,6 +2673,7 @@ pub fn failure_tally_of(entries: &[LogEntry], days: u32) -> FailureTally {
             row.last_at = entry.at;
             row.note = short_note(&entry.note);
             row.source_key = Source::of(entry.source.as_str()).key();
+            row.cause = cause_of(&entry.note);
         }
     }
     for (key, at) in &last_ok {
@@ -2683,6 +2691,84 @@ pub fn failure_tally_of(entries: &[LogEntry], days: u32) -> FailureTally {
         total,
         items,
     }
+}
+
+/// 一句失败原因属于哪一类病根。
+///
+/// 判据取自我们自己写的 note（`run_temp` 的「占用中 N 个」、`run_system_junk` 的
+/// 「被占用或没权限」）以及 Windows 自己带上来的错误文本。三条的先后不能换：一条
+/// note 里同时出现「权限」和「占用」时（系统占用的汇总行就是这样），能被结束的占用
+/// 才是真出口——提权重试对「另一个进程握着句柄」没有用。
+pub fn cause_of(note: &str) -> &'static str {
+    let text = note.to_lowercase();
+    const LOCKED: &[&str] = &[
+        "占用",
+        "正在使用",
+        "另一个程序",
+        "sharing violation",
+        "in use by another",
+        "being used by another",
+        "os error 32",
+        "(os error 32)",
+        "error 32",
+    ];
+    const DENIED: &[&str] = &[
+        "权限",
+        "拒绝访问",
+        "access is denied",
+        "access denied",
+        "os error 5",
+        "(os error 5)",
+        "administrator",
+        "管理员",
+    ];
+    const MISSING: &[&str] = &[
+        "找不到",
+        "不存在",
+        "已不存在",
+        "not found",
+        "no such file",
+        "os error 2",
+        "(os error 2)",
+        "os error 3",
+        "(os error 3)",
+    ];
+    for (cause, words) in [("locked", LOCKED), ("denied", DENIED), ("missing", MISSING)] {
+        if words.iter().any(|w| text.contains(w)) {
+            return cause;
+        }
+    }
+    "other"
+}
+
+/// 窗口里「一次都没成过」的项：`key -> 失败次数`。
+///
+/// 与 [`failure_tally_of`] 同一套取舍（跳过 / 试运行 / 被门槛挡都不算失败），但**不
+/// 截断**：预演单要按 key 去对，漏一项就会把「注定会失败」说成「会动」。
+pub fn never_ok_keys_of(
+    entries: &[LogEntry],
+    days: u32,
+) -> std::collections::HashMap<String, u32> {
+    let days = days.clamp(1, 365) as i64;
+    let now = now_epoch();
+    let oldest = now - days * 24 * 60 * 60;
+    let mut failed: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut ok: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for entry in entries {
+        if is_run_marker(&entry.run_state) || entry.at < oldest || entry.key.is_empty() {
+            continue;
+        }
+        if entry.skipped || entry.dry_run || entry.gated {
+            continue;
+        }
+        if entry.ok {
+            ok.insert(entry.key.clone());
+            continue;
+        }
+        *failed.entry(entry.key.clone()).or_insert(0) += 1;
+    }
+    failed.retain(|key, _| !ok.contains(key));
+    failed
 }
 
 fn short_note(note: &str) -> String {
@@ -4182,6 +4268,45 @@ mod tests {
         let deck = reconcile_of(&[plain], 7);
         assert!(deck.rounds.is_empty());
         assert_eq!(deck.uncovered, 1);
+    }
+
+    fn entry_at(key: &str, at: i64, ok: bool) -> LogEntry {
+        LogEntry {
+            at,
+            key: key.into(),
+            ok,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cause_separates_lock_from_rights_and_absence() {
+        assert_eq!(cause_of("delete 3 个，占用中 2 个"), "locked");
+        assert_eq!(cause_of("删除失败：拒绝访问（os error 5）"), "denied");
+        assert_eq!(cause_of("系统找不到指定的文件"), "missing");
+        // 汇总行里两种病根同时出现时按「能真解决」的那一档算：提权重试解决不了占有。
+        assert_eq!(cause_of("3 项没删掉（被占用或没权限）"), "locked");
+        assert_eq!(cause_of("清空失败：未知错误"), "other");
+    }
+
+    #[test]
+    fn never_ok_only_counts_items_that_never_succeeded() {
+        let now = now_epoch();
+        let entries = vec![
+            entry_at("temp_files", now - 10, false),
+            entry_at("temp_files", now - 20, false),
+            entry_at("recycle_bin", now - 30, false),
+            entry_at("recycle_bin", now - 40, true),
+            // 跳过不是失败：跳过过的项不许进「注定会失败」。
+            LogEntry {
+                skipped: true,
+                ..entry_at("thumbnail_cache", now - 50, true)
+            },
+        ];
+        let stuck = never_ok_keys_of(&entries, 30);
+        assert_eq!(stuck.get("temp_files").copied(), Some(2));
+        assert!(!stuck.contains_key("recycle_bin"), "有一次成功过就不算");
+        assert!(!stuck.contains_key("thumbnail_cache"));
     }
 
     #[test]

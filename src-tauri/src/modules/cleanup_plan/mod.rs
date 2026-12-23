@@ -2054,6 +2054,102 @@ fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> Target
 /// 只写 `folder` 会让台账里所有目录糊成一行——用户没法回答「这个目录清过几次」，
 /// 也没法在台账里按目录筛。路径原样保留（不归一化），台账要能读；
 /// 比较时用 `config::resolve_folder`（会展开 8.3 短名）。
+/// 一项「重做」走哪条路。`None` 表示这个 key 不是能单独重做的一项。
+///
+/// 台账的 key 是闭集：五个固定动作加 `folder:<路径>`。重做必须按同一套 key 派发，
+/// 否则界面上按下的「重试这一项」和台账里记的那一项会对不上，重试成功了榜单也不消失。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryKind {
+    TempFiles,
+    RecycleBin,
+    ThumbnailCache,
+    WslCompact,
+    SystemJunk,
+    Folder,
+}
+
+pub fn retry_kind_of(key: &str) -> Option<RetryKind> {
+    match key {
+        "temp_files" => Some(RetryKind::TempFiles),
+        "recycle_bin" => Some(RetryKind::RecycleBin),
+        "thumbnail_cache" => Some(RetryKind::ThumbnailCache),
+        "wsl_compact" => Some(RetryKind::WslCompact),
+        "system_junk" => Some(RetryKind::SystemJunk),
+        _ if key.starts_with("folder:") => Some(RetryKind::Folder),
+        _ => None,
+    }
+}
+
+/// 这一项落在磁盘上的哪个位置——查占用者用。固定动作里只有临时目录说得出一个
+/// 具体路径；回收站、缩略图缓存、WSL 压缩都不是「一个被别人打开着的文件」。
+pub fn key_path(key: &str) -> Option<String> {
+    match retry_kind_of(key)? {
+        RetryKind::TempFiles => Some(std::env::temp_dir().to_string_lossy().to_string()),
+        RetryKind::Folder => Some(key.trim_start_matches("folder:").to_string()),
+        _ => None,
+    }
+}
+
+/// 重做一项的结果。
+#[derive(Debug, Clone, Serialize)]
+pub struct RetryOutcome {
+    pub key: String,
+    pub freed_bytes: i64,
+    pub ok: bool,
+    pub note: String,
+}
+
+/// 只重做这一项，并把结果记进台账。
+///
+/// 重试不改配置、不动计划状态：它就是「再试一次这一件」。成功那次作为一次正常记录
+/// 落账，于是「从没成功过」的标记自然消失——不需要另找一处专门去清标。
+pub fn retry_key(app: &AppHandle, key: &str) -> Result<RetryOutcome, String> {
+    let kind = retry_kind_of(key).ok_or_else(|| format!("这一项不能单独重做：{key}"))?;
+    let outcome = match kind {
+        RetryKind::TempFiles => run_temp(false),
+        RetryKind::RecycleBin => run_recycle_bin(false),
+        RetryKind::ThumbnailCache => run_thumbnail(false),
+        RetryKind::WslCompact => run_wsl_compact(false),
+        RetryKind::SystemJunk => {
+            // 重试只按安全档走：谨慎项要有人看着逐条点名，不能借「重试」绕过那道确认。
+            let grant = crate::modules::system_junk::Grant::safe();
+            run_system_junk(
+                false,
+                crate::bridge::is_elevated(),
+                &grant,
+                &JunkLeftover::default(),
+            )
+            .0
+        }
+        RetryKind::Folder => {
+            let path = key.trim_start_matches("folder:").to_string();
+            target_guard(&path)?;
+            // 年龄线沿用配置里那一条：重试是「按原条件再来一次」，不是「换条件」。
+            let days = list(app)
+                .iter()
+                .flat_map(|plan| plan.targets.iter())
+                .find(|target| target.path == path)
+                .map(|target| target.older_days)
+                .unwrap_or_else(month);
+            run_target_at(&PlanTarget { path, older_days: days }, false, now_ms())
+        }
+    };
+    crate::modules::cleanup_log::record_with(
+        app,
+        crate::core::entry_word::Source::Manual,
+        &outcome.key,
+        outcome.bytes,
+        outcome.ok,
+        &outcome.note,
+    );
+    Ok(RetryOutcome {
+        key: outcome.key,
+        freed_bytes: outcome.bytes,
+        ok: outcome.ok,
+        note: outcome.note,
+    })
+}
+
 pub fn folder_log_key(path: &str) -> String {
     format!("folder:{}", path.trim())
 }
@@ -2084,7 +2180,7 @@ pub fn human_bytes(bytes: i64) -> String {
 /// 也会把「到点」用掉；这份单子只读现有读数，不动盘、不记账，用户点下去之前
 /// 就能核对。所以它必须开得很快——临时文件、回收站、系统占用全走缓存读数，
 /// 只有目录目标要真走一遍树，而那正是「试运行」之前给的那份预演。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct PreflightLine {
     /// `temp_files` / `recycle_bin` / `thumbnail_cache` / `wsl_compact` /
     /// `junk:<id>` / `folder:<path>`。界面按前缀分别出词。
@@ -2097,6 +2193,14 @@ pub struct PreflightLine {
     pub state: String,
     /// 面向用户的一句话；空串表示不用解释。
     pub note: String,
+    /// 这一项最近 [`STUCK_DAYS`] 天里一次都没成功过。
+    ///
+    /// 单子上写着「会动 8 GB」，可这一项连续两周每次都失败——照样列成 ready 就是
+    /// 骗人。标签不改结论档（结论还是按门槛 / 试运行 / 量不准说），只把「这一项历史
+    /// 上没成过」提前摆出来，让人在动手前就知道该先去解决什么。
+    pub stuck: bool,
+    /// 这段窗口里这一项失败了几次（`stuck` 为真时有意义）。
+    pub stuck_runs: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2133,6 +2237,10 @@ fn verdict_of(gated: bool, dry_run: bool, blind: bool) -> &'static str {
     }
 }
 
+/// 「从没成功过」看多长的窗口。一个月足够让周计划跑上四次，也不至于把半年前
+/// 修好的问题永远挂在单子上。
+pub const STUCK_DAYS: u32 = 30;
+
 /// 出一份预演单。只读读数：不写盘、不建批次、不记账、不动任何文件。
 pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
     let plan = list(app)
@@ -2151,6 +2259,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 files: None,
                 state: "ready".into(),
                 note: String::new(),
+                ..Default::default()
             }),
             None => lines.push(PreflightLine {
                 key: "temp_files".into(),
@@ -2158,6 +2267,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 files: None,
                 state: "unknown".into(),
                 note: "还没量过这一项，真跑时现量".into(),
+                ..Default::default()
             }),
         }
     }
@@ -2169,6 +2279,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 files: Some(info.item_count.max(0) as u64),
                 state: "ready".into(),
                 note: String::new(),
+                ..Default::default()
             }),
             Err(_) => lines.push(PreflightLine {
                 key: "recycle_bin".into(),
@@ -2176,6 +2287,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 files: None,
                 state: "unknown".into(),
                 note: "回收站现在读不到".into(),
+                ..Default::default()
             }),
         }
     }
@@ -2187,6 +2299,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 files: None,
                 state: "ready".into(),
                 note: String::new(),
+                ..Default::default()
             }),
             Err(_) => lines.push(PreflightLine {
                 key: "thumbnail_cache".into(),
@@ -2194,6 +2307,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 files: None,
                 state: "unknown".into(),
                 note: "缩略图缓存现在读不到".into(),
+                ..Default::default()
             }),
         }
     }
@@ -2204,6 +2318,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
             files: None,
             state: "unknown".into(),
             note: "压缩之后才知道省多少；有发行版在跑时这一条会整条跳过".into(),
+            ..Default::default()
         });
     }
     if plan.actions.system_junk {
@@ -2237,6 +2352,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 } else {
                     String::new()
                 },
+                ..Default::default()
             });
         }
     }
@@ -2256,6 +2372,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 }
                 .into(),
                 note: preview.note,
+                ..Default::default()
             }),
             Err(_) => lines.push(PreflightLine {
                 key: format!("folder:{}", target.path),
@@ -2263,6 +2380,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 files: None,
                 state: "unknown".into(),
                 note: "这个目录现在读不到".into(),
+                ..Default::default()
             }),
         }
     }
@@ -2277,6 +2395,23 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
         .filter(|line| line.state == "ready" || line.state == "review" || line.state == "unknown")
         .map(|line| line.bytes)
         .sum();
+    // 预演单要说「会动什么」，也欠一句「哪一项注定动不了」。key 与台账对不上的
+    // 只有系统占用：台账按 `system_junk` 整条记，单子上是逐项 `junk:<id>`。
+    let stuck = crate::modules::cleanup_log::never_ok_keys_of(
+        &crate::modules::cleanup_log::list(app, STUCK_DAYS, None, None),
+        STUCK_DAYS,
+    );
+    for line in &mut lines {
+        let lookup = if line.key.starts_with("junk:") {
+            "system_junk"
+        } else {
+            line.key.as_str()
+        };
+        if let Some(runs) = stuck.get(lookup) {
+            line.stuck = true;
+            line.stuck_runs = *runs;
+        }
+    }
     let blind = lines.iter().any(|line| line.state == "unknown");
     Ok(Preflight {
         plan_id: plan.id.clone(),
@@ -3276,6 +3411,19 @@ fn short_name(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn retry_dispatch_covers_every_log_key() {
+        use super::{key_path, retry_kind_of, RetryKind};
+        assert_eq!(retry_kind_of("temp_files"), Some(RetryKind::TempFiles));
+        assert_eq!(retry_kind_of("system_junk"), Some(RetryKind::SystemJunk));
+        assert_eq!(retry_kind_of("folder:C:\\Data"), Some(RetryKind::Folder));
+        // 未知 key 不猜：猜错了会拿错的动作去真删东西。
+        assert_eq!(retry_kind_of("junk:wer"), None);
+        assert_eq!(retry_kind_of(""), None);
+        assert_eq!(key_path("folder:C:\\Data").as_deref(), Some("C:\\Data"));
+        assert_eq!(key_path("recycle_bin"), None);
+    }
+
     use super::*;
 
     #[test]

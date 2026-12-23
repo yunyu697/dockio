@@ -8,6 +8,7 @@ pub mod disk_drives;
 pub mod disk_guard;
 pub mod duplicates;
 pub mod file_hash;
+pub mod file_holders;
 pub mod firewall;
 pub mod folder_usage;
 pub mod env_vars;

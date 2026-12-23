@@ -1859,6 +1859,10 @@ export interface PreflightLine {
   /** `ready` 会动 / `unknown` 量不准 / `held` 要管理员会跳过 / `review` 先等确认。 */
   state: "ready" | "unknown" | "held" | "review";
   note: string;
+  /** 这一项最近 30 天一次都没成功过：单子上标出来，别让「会动」骗人。 */
+  stuck: boolean;
+  /** 这段窗口里这一项失败了几次。 */
+  stuck_runs: number;
 }
 
 /**
@@ -2005,6 +2009,8 @@ export interface FailureRow {
   source_key: string;
   /** 窗口内这一项最近一次成功的时刻；0 = 窗口里从来没成功过。 */
   last_ok_at: number;
+  /** 最近一次失败的病根：`locked` 被占用 / `denied` 没权限 / `missing` 路径没了 / `other`。 */
+  cause: string;
 }
 
 /** 最近这些天最常删不掉的那几项。 */
@@ -2019,6 +2025,36 @@ export interface FailureTally {
 
 export function cleanupLogFailures(days = 30): Promise<FailureTally> {
   return invoke<FailureTally>("cleanup_log_failures", { days });
+}
+
+/** 一个占着目标的进程（Restart Manager 登记）。 */
+export interface Holder {
+  pid: number;
+  name: string;
+  /** 系统关键进程、Dockio 自己都不能就地结束。 */
+  may_end: boolean;
+}
+
+/** 现在谁占着这一项。空数组有两种含义：没人占着，或这一项没有可查的路径。 */
+export function cleanupLogFailureHolders(key: string): Promise<Holder[]> {
+  return invoke<Holder[]>("cleanup_log_failure_holders", { key });
+}
+
+/** 只重做台账里的这一项：不动计划、不改配置，结果作为一次正常记录落账。 */
+export interface RetryOutcome {
+  key: string;
+  freed_bytes: number;
+  ok: boolean;
+  note: string;
+}
+
+export function cleanupPlanRetryKey(key: string): Promise<RetryOutcome> {
+  return invoke<RetryOutcome>("cleanup_plan_retry_key", { key });
+}
+
+/** 以管理员身份重试这一项；UAC 被否时 `elevated` 为 false，本进程不动。 */
+export function cleanupPlanRetryKeyAdmin(key: string): Promise<ElevationResult> {
+  return invoke<ElevationResult>("cleanup_plan_retry_key_admin", { key });
 }
 
 /** 台账汇总：只算真实删除，试运行与跳过单列。 */

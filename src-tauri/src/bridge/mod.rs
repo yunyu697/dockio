@@ -1457,6 +1457,48 @@ pub fn cleanup_log_reconcile(
 /// 最近这些天最常删不掉的是谁：按项聚合，带次数、最近原因、上次成功时间。
 ///
 /// 对账回答「这一轮对不对」，这一条回答「这台机器一直在漏什么」。
+/// 一项「删不掉的」现在被谁占着。
+///
+/// 空列表有两种含义，界面必须分开说：没人占着（那就是权限或路径问题），或者这一项
+/// 根本没有一个可查的路径（回收站、缩略图缓存、WSL 压缩都不是一个文件）。
+#[tauri::command]
+pub fn cleanup_log_failure_holders(key: String) -> Vec<crate::modules::file_holders::Holder> {
+    match cleanup_plan::key_path(&key) {
+        Some(path) => crate::modules::file_holders::holders_of(&path),
+        None => Vec::new(),
+    }
+}
+
+/// 重做台账里的某一项（不动计划、不改配置），成功即作为一次正常记录落账。
+#[tauri::command]
+pub async fn cleanup_plan_retry_key(
+    app: AppHandle,
+    key: String,
+) -> Result<cleanup_plan::RetryOutcome, String> {
+    let handle = app.clone();
+    run_blocking(move || cleanup_plan::retry_key(&handle, &key)).await
+}
+
+/// 以管理员身份重做某一项：UAC 一次，提权后的进程带着 key 起来，只重试这一项。
+#[tauri::command]
+pub async fn cleanup_plan_retry_key_admin(
+    app: AppHandle,
+    key: String,
+) -> Result<ElevationResult, String> {
+    if is_elevated() {
+        let handle = app.clone();
+        let wanted = key.clone();
+        run_blocking(move || cleanup_plan::retry_key(&handle, &wanted)).await?;
+        return Ok(ElevationResult { elevated: true });
+    }
+    let elevated =
+        run_blocking(move || launch_elevated_with(&[format!("--retry-key={key}")])).await?;
+    if elevated {
+        app.exit(0);
+    }
+    Ok(ElevationResult { elevated })
+}
+
 #[tauri::command]
 pub fn cleanup_log_failures(app: AppHandle, days: Option<u32>) -> cleanup_log::FailureTally {
     cleanup_log::failure_tally(&app, days.unwrap_or(30))
