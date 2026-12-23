@@ -740,7 +740,10 @@ export const enUS: Messages = {
     frReceipt_fired_ok: "Last fix worked: first run {{at}}, reclaimed {{size}}",
     frReceipt_fired_fail: "Ran {{at}} after the fix, but deleted nothing",
     frReceipt_expired:
-      "No run within {{days}} days of the fix on {{when}} — it did not take effect",
+      "No run {{age}} day(s) after the fix on {{when}} — it did not take effect",
+    frReceipt_blind:
+      "Changed {{when}}, but the background cannot read it — a lower threshold will not help",
+    frReceipt_pending: "Changed {{when}} · not evaluated yet, check after the next round",
     frReceiptRun: "Run it now",
     frReceiptLower: "Drop the threshold below usage",
     frReceiptOff: "Turn this off",

@@ -997,15 +997,21 @@ pub fn cleanup_plan_set_enabled(
 /// 这边回答「我改的那一下生效了没有、它现在被评估到哪一档」。
 #[tauri::command]
 pub fn rule_watches(app: AppHandle) -> Vec<cleanup_log::RuleWatch> {
+    rule_watches_of(&app)
+}
+
+/// 上面那个命令的本体。体检表也要按规则认账：同一次处置在规则页和体检页
+/// 各记一条守候，只有用同一份计算，两页才不会各说一套。
+fn rule_watches_of(app: &AppHandle) -> Vec<cleanup_log::RuleWatch> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let watch = cleanup_log::watch_map(&app);
-    let evals = crate::core::rule_eval::all(&app);
-    let entries = cleanup_log::list(&app, 365, Some("rule"), None);
+    let watch = cleanup_log::watch_map(app);
+    let evals = crate::core::rule_eval::all(app);
+    let entries = cleanup_log::list(app, 365, Some("rule"), None);
     let mut out = Vec::new();
-    for rule in settings::load_settings(&app).rules {
+    for rule in settings::load_settings(app).rules {
         if !rule.enabled {
             continue;
         }
@@ -1571,7 +1577,7 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
         seed.eval_blind = agg.blind;
         seed.eval_last = agg.last_at;
     }
-    cleanup_log::target_checkup(app, &seeds, days)
+    cleanup_log::target_checkup(app, &seeds, days, &rule_watches_of(app))
 }
 
 /// 目标此刻的占用。`-1` = 量不到。
@@ -1672,7 +1678,7 @@ fn widest_junk_grant(app: &AppHandle) -> system_junk::Grant {
 pub fn cleanup_target_enable(app: AppHandle, target: String) -> Result<usize, String> {
     let changed = settings::set_target_rules_enabled(&app, &target, true)?;
     if changed > 0 {
-        cleanup_log::mark_watch(&app, &target, "enable")?;
+        cleanup_log::note_target_change(&app, &target, "enable")?;
     }
     Ok(changed)
 }
@@ -1688,7 +1694,7 @@ pub fn cleanup_target_action_set(
     let changed = settings::set_target_action(&app, &target, &action)?;
     // 改成自动执行才需要等它动手；改回只提醒是用户的明确选择，不必守候。
     if changed > 0 && action == "auto_execute" {
-        cleanup_log::mark_watch(&app, &target, "auto")?;
+        cleanup_log::note_target_change(&app, &target, "auto")?;
     }
     Ok(changed)
 }
@@ -1731,7 +1737,7 @@ pub fn cleanup_target_threshold_relax(
     };
     let changed = settings::set_target_threshold(&app, &target, to)?;
     if changed > 0 {
-        cleanup_log::mark_watch(&app, &target, "threshold")?;
+        cleanup_log::note_target_change(&app, &target, "threshold")?;
     }
     Ok(Some(ThresholdRelaxResult {
         rules: changed,
@@ -1766,7 +1772,7 @@ pub fn cleanup_target_threshold_apply(
     };
     let changed = settings::set_target_threshold(&app, &target, to)?;
     if changed > 0 {
-        cleanup_log::mark_watch(&app, &target, "threshold")?;
+        cleanup_log::note_target_change(&app, &target, "threshold")?;
     }
     Ok(Some(ThresholdRelaxResult {
         rules: changed,

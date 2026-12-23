@@ -562,6 +562,65 @@ pub fn mark_watch(app: &AppHandle, key: &str, action: &str) -> Result<(), String
     save_watch(app, &watch)
 }
 
+/// 体检页处置一个目标，要把同一份配置的每一处守候都记上。
+///
+/// 只记目标键的话，规则页那条 `rule:<id>` 还停在上次的处置时刻（甚至没有），
+/// 于是同一份配置在两页上是两个说法、两个窗口：规则侧 2 小时就敢说「没人看它」，
+/// 目标侧还在按 7 天哄着。
+pub fn note_target_change(app: &AppHandle, target: &str, action: &str) -> Result<(), String> {
+    let rules = crate::core::settings::load_settings(app).rules;
+    let mut watch = load_watch(app);
+    let now = now_epoch();
+    watch.retain(|_, w| now - w.at < WATCH_KEEP_DAYS * 86_400);
+    for key in target_watch_keys(&rules, target) {
+        watch.insert(
+            key,
+            Watch {
+                at: now,
+                action: action.to_string(),
+            },
+        );
+    }
+    save_watch(app, &watch)
+}
+
+/// 处置一个目标该记哪些键：目标本身，加上盯它的每一条**启用**规则。
+///
+/// 停用的规则不记：它本来就不参与轮询，给它记一条守候等于给它编一个
+/// 「刚处置、等下一轮」的假状态。
+pub fn target_watch_keys(
+    rules: &[crate::core::config::RuleConfig],
+    target: &str,
+) -> Vec<String> {
+    let mut keys = vec![target.to_string()];
+    for rule in rules.iter().filter(|r| r.target == target && r.enabled) {
+        keys.push(rule_watch_key(&rule.id));
+    }
+    keys
+}
+
+/// 一个目标该说的那条回执：规则侧有结论就用规则侧的，目标键只作兜底。
+fn best_rule_watch<'a>(watches: &'a [RuleWatch], rule_ids: &[String]) -> Option<&'a RuleWatch> {
+    fn rank(outcome: &str) -> Option<u8> {
+        match outcome {
+            // 动过手没成，最需要说；然后是后台根本没在看它。
+            "fired_fail" => Some(0),
+            "expired" => Some(1),
+            "blind" => Some(2),
+            "waiting" => Some(3),
+            "pending" => Some(4),
+            "fired_ok" => Some(5),
+            _ => None,
+        }
+    }
+    watches
+        .iter()
+        .filter(|w| rule_ids.iter().any(|id| id == &w.rule_id))
+        .filter_map(|w| rank(&w.outcome).map(|r| (r, w)))
+        .min_by(|(ra, a), (rb, b)| ra.cmp(rb).then(b.since.cmp(&a.since)))
+        .map(|(_, w)| w)
+}
+
 /// 撤掉一条守候：判定已经给出结论，这条回执到此为止。
 ///
 /// 用在「回执说这一下没生效 → 用户选择关掉这条配置」这一跳。如果只停用规则、
@@ -846,6 +905,8 @@ pub fn receipt_actions(
             }
         }
         "waiting" if can_run_now => vec!["run_now"],
+        // 读不到时改门槛没用：能推进事的只有自己跑一次看清是权限还是路径。
+        "blind" if can_run_now => vec!["run_now"],
         _ => Vec::new(),
     }
 }
@@ -1350,6 +1411,7 @@ pub fn target_checkup_at(
     days: u32,
     now: i64,
     watches: &WatchMap,
+    rule_watches: &[RuleWatch],
 ) -> Vec<TargetCheckup> {
     let cutoff = now - (days as i64) * 86_400;
     let mut rows: Vec<TargetCheckup> = seeds
@@ -1444,6 +1506,18 @@ pub fn target_checkup_at(
                 row.first_after = at;
                 row.first_bytes = bytes;
             }
+            // 同一次处置会同时记目标键和 `rule:<id>` 两条守候，可两个窗口不一样：
+            // 规则侧 2 小时就敢说「没人看它」，目标侧还按 7 天哄着。规则侧有结论
+            // 就用它的——它更早、也更细（能说清是没删到还是量不到）。
+            if let Some(best) = best_rule_watch(rule_watches, &seed.rule_ids) {
+                row.outcome = best.outcome.clone();
+                row.since = best.since;
+                row.watch = best.action.clone();
+                if best.at > 0 {
+                    row.first_after = best.at;
+                    row.first_bytes = best.freed_bytes;
+                }
+            }
             // 刚处置完、还没等到第一次动手：这段时间不该再报「配了没跑」。
             // 处置前的旧账同样不能拿来判这次修复，所以连同「跑了没删到/删得太少」
             // 一起标待观察。
@@ -1497,13 +1571,19 @@ pub fn target_checkup_at(
     rows
 }
 
-pub fn target_checkup(app: &AppHandle, seeds: &[TargetSeed], days: u32) -> Vec<TargetCheckup> {
+pub fn target_checkup(
+    app: &AppHandle,
+    seeds: &[TargetSeed],
+    days: u32,
+    rule_watches: &[RuleWatch],
+) -> Vec<TargetCheckup> {
     target_checkup_at(
         &list(app, days, None, None),
         seeds,
         days,
         now_epoch(),
         &load_watch(app),
+        rule_watches,
     )
 }
 
@@ -2099,6 +2179,155 @@ mod tests {
     /// 逐条目标把四份真数据合起来算一遍：设置里谁盯着它、评估证据里后台读到了
     /// 什么、台账里真动手过几次、守候里有没有刚处置过。打印每行最终结论与出口。
     /// 只读，不动任何文件；本机没配规则时如实打 0。
+    #[test]
+    #[ignore]
+    /// 真机：同一份配置在规则页和体检页是不是一个说法。
+    ///
+    /// 两边各记一条守候、两个窗口（规则 2 小时 / 目标 7 天），只要体检行还按
+    /// 目标键自己算，同一次处置就会一边说「没人看它」一边说「等下一轮」。
+    /// 这个探针拿本机真数据把两边的结论摆出来对一遍。
+    #[test]
+    #[ignore]
+    fn probe_real_target_rule_receipts() {
+        use crate::core::config::RuleConfig;
+        use crate::core::rule_eval::agg_of;
+        use std::collections::BTreeMap;
+
+        let base = match std::env::var("APPDATA") {
+            Ok(v) => std::path::PathBuf::from(v).join("com.dockio.desktop"),
+            Err(_) => {
+                println!("没有 APPDATA，跳过");
+                return;
+            }
+        };
+        let read = |name: &str| -> serde_json::Value {
+            let path = base.join(name);
+            match std::fs::read_to_string(&path) {
+                Ok(text) => serde_json::from_str(&text).unwrap_or(serde_json::Value::Null),
+                Err(_) => serde_json::Value::Null,
+            }
+        };
+
+        let rules: Vec<RuleConfig> = read("settings.json")
+            .get("rules")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let evals: BTreeMap<String, crate::core::rule_eval::EvalNote> = read("rule-evals.json")
+            .get("evals")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let entries: Vec<LogEntry> = read("cleanup-log.json")
+            .get("log")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        let watches: WatchMap = read("cleanup-watch.json")
+            .get("watch")
+            .cloned()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let fixed = [
+            "recycle_bin",
+            "thumbnail_cache",
+            "temp_files",
+            "search_index",
+            "system_junk",
+        ];
+        let mut seen_any = false;
+        for target in fixed {
+            let mine: Vec<&RuleConfig> = rules.iter().filter(|r| r.target == target).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            seen_any = true;
+            // 写侧口径：处置一次该记哪些键。
+            let keys = target_watch_keys(&rules, target);
+            let mut rule_watches: Vec<RuleWatch> = Vec::new();
+            for rule in mine.iter().filter(|r| r.enabled) {
+                let Some(w) = watches.get(&rule_watch_key(&rule.id)) else {
+                    continue;
+                };
+                let first_hit = entries
+                    .iter()
+                    .filter(|e| e.rule_id == rule.id && e.at >= w.at)
+                    .min_by_key(|e| e.at)
+                    .map(|e| (e.at, e.ok && !e.skipped && !e.dry_run));
+                rule_watches.push(rule_watch_of(
+                    &rule.id,
+                    w.at,
+                    &w.action,
+                    first_hit,
+                    evals.get(&rule.id),
+                    now,
+                ));
+            }
+            let enabled: Vec<String> = mine
+                .iter()
+                .filter(|r| r.enabled)
+                .map(|r| r.id.clone())
+                .collect();
+            let agg = agg_of(&evals, &enabled);
+            let seeds = vec![TargetSeed {
+                target: target.into(),
+                rules: mine.len(),
+                enabled: enabled.len(),
+                auto_exec: mine.iter().any(|r| r.action == "auto_execute"),
+                supports_auto: crate::core::scheduler::supports_auto(target),
+                can_run_now: can_run_now(target),
+                has_threshold: mine.iter().any(|r| r.threshold_bytes.is_some()),
+                used: -1,
+                held: 0,
+                threshold: mine.iter().filter_map(|r| r.threshold_bytes).min(),
+                watching: false,
+                eval_seen: agg.seen,
+                eval_blind: agg.blind,
+                eval_last: agg.last_at,
+                rule_ids: mine.iter().map(|r| r.id.clone()).collect(),
+            }];
+            let rows = target_checkup_at(&entries, &seeds, 90, now, &watches, &rule_watches);
+            let row = &rows[0];
+            let rule_side = best_rule_watch(&rule_watches, &seeds[0].rule_ids)
+                .map(|w| format!("{}={}", w.rule_id, w.outcome))
+                .unwrap_or_else(|| "—".into());
+            println!(
+                "· {target:<16} 守候键 {:?}  规则侧 {rule_side}  体检行 {} / {} 出口 {:?}",
+                keys, row.outcome, row.verdict, row.receipt_actions
+            );
+            // 不变量：规则侧有结论，体检行就必须说同一句话。
+            if let Some(best) = best_rule_watch(&rule_watches, &seeds[0].rule_ids) {
+                assert_eq!(
+                    row.outcome, best.outcome,
+                    "{target}：规则侧说「{}」，体检行说「{}」——同一份配置两个说法",
+                    best.outcome, row.outcome
+                );
+            }
+            // 写侧不变量：每条启用规则都必须有自己的守候键可写。
+            for id in &enabled {
+                assert!(
+                    keys.iter().any(|k| k == &rule_watch_key(id)),
+                    "{target}：规则 {id} 没有可写的守候键"
+                );
+            }
+        }
+        if !seen_any {
+            println!("本机没有盯固定目标的规则，两边都为空——如实打 0，不造数据");
+        }
+        println!(
+            "汇总：规则 {} 条 / 评估 {} 条 / 台账 {} 条 / 守候 {} 条",
+            rules.len(),
+            evals.len(),
+            entries.len(),
+            watches.len()
+        );
+    }
+
     #[test]
     #[ignore]
     fn probe_real_target_eval_link() {
@@ -2756,7 +2985,7 @@ mod tests {
             eval_last: 0,
             rule_ids: vec!["r1".into()],
         }];
-        let rows = target_checkup_at(&[cleared], &seeds, 90, 1000, &WatchMap::default());
+        let rows = target_checkup_at(&[cleared], &seeds, 90, 1000, &WatchMap::default(), &[]);
         let row = rows.iter().find(|r| r.target == "system_junk").expect("要有这一行");
         assert_eq!(row.held_bytes, 447 * 1024 * 1024);
         assert_eq!(row.held_cleared_at, 500);
@@ -2912,7 +3141,7 @@ mod tests {
                 rule_ids: vec![],
             },
         ];
-        let rows = target_checkup_at(&entries, &seeds, 30, now, &WatchMap::new());
+        let rows = target_checkup_at(&entries, &seeds, 30, now, &WatchMap::new(), &[]);
         assert_eq!(rows.len(), 2);
         let bin = rows.iter().find(|r| r.target == "recycle_bin").unwrap();
         assert_eq!(bin.attempts, 2);
@@ -2948,7 +3177,7 @@ mod tests {
             eval_last: 0,
             rule_ids: vec!["r2".into()],
         }];
-        let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000, &WatchMap::new());
+        let rows = target_checkup_at(&[], &seeds, 30, 1_700_000_000, &WatchMap::new(), &[]);
         assert_eq!(rows[0].verdict, "notify_only");
         // 这一档能做的只有手动清一次：改自动对临时文件是空按钮。
         assert_eq!(rows[0].actions, vec!["run_now".to_string()]);
@@ -2971,12 +3200,12 @@ mod tests {
             rule_ids: vec!["r3".into()],
         }];
         assert_eq!(
-            target_checkup_at(&[], &off, 30, 1_700_000_000, &WatchMap::new())[0].verdict,
+            target_checkup_at(&[], &off, 30, 1_700_000_000, &WatchMap::new(), &[])[0].verdict,
             "unused"
         );
         // 停用的行只给「启用」：这时候改动作是白改，规则关着改完也不会跑。
         assert_eq!(
-            target_checkup_at(&[], &off, 30, 1_700_000_000, &WatchMap::new())[0].actions,
+            target_checkup_at(&[], &off, 30, 1_700_000_000, &WatchMap::new(), &[])[0].actions,
             vec!["enable".to_string()]
         );
         // 会动手、也启用着，却没有记录，同样算「配了没跑」。
@@ -3117,7 +3346,7 @@ mod tests {
             eval_last: 0,
             rule_ids: vec!["r1".into()],
         }];
-        let rows = target_checkup_at(&entries, &seeds, 30, now, &WatchMap::new());
+        let rows = target_checkup_at(&entries, &seeds, 30, now, &WatchMap::new(), &[]);
         assert_eq!(rows[0].gated, 1);
         assert_eq!(rows[0].skipped, 2);
         // 有一次确实被门槛挡下、门槛又越不过：结论落在门槛上，不落在调度上。
@@ -3196,10 +3425,10 @@ mod tests {
                 rule_ids: vec!["r1".into()],
             }]
         };
-        let rows = target_checkup_at(&[], &seed(true), 90, now, &WatchMap::new());
+        let rows = target_checkup_at(&[], &seed(true), 90, now, &WatchMap::new(), &[]);
         assert_eq!(rows[0].verdict, "watching");
         assert_eq!(rows[0].actions, vec!["go_log".to_string()]);
-        let rows = target_checkup_at(&[], &seed(false), 90, now, &WatchMap::new());
+        let rows = target_checkup_at(&[], &seed(false), 90, now, &WatchMap::new(), &[]);
         assert_eq!(rows[0].verdict, "unused");
     }
 
@@ -3229,7 +3458,7 @@ mod tests {
             }]
         };
 
-        let rows = target_checkup_at(&[], &seed(1, 1), 90, now, &WatchMap::new());
+        let rows = target_checkup_at(&[], &seed(1, 1), 90, now, &WatchMap::new(), &[]);
         assert_eq!(rows[0].verdict, "blind");
         // 读不到时改门槛没有意义，能推进事的只有手动跑一次。
         assert_eq!(rows[0].actions, vec!["run_now".to_string()]);
@@ -3238,11 +3467,11 @@ mod tests {
         assert_eq!(rows[0].eval_blind, 1);
 
         // 两条规则里只有一条读不到：另一条还可能在正常工作，整行报读不到就是谎报。
-        let rows = target_checkup_at(&[], &seed(1, 2), 90, now, &WatchMap::new());
+        let rows = target_checkup_at(&[], &seed(1, 2), 90, now, &WatchMap::new(), &[]);
         assert_eq!(rows[0].verdict, "unused");
 
         // 连评估证据都没有：后台还没轮到看它，也不能说成读不到。
-        let rows = target_checkup_at(&[], &seed(0, 1), 90, now, &WatchMap::new());
+        let rows = target_checkup_at(&[], &seed(0, 1), 90, now, &WatchMap::new(), &[]);
         assert_eq!(rows[0].verdict, "unused");
         assert_eq!(rows[0].eval_last, 0);
     }
@@ -3254,6 +3483,151 @@ mod tests {
         assert_eq!(
             target_actions("blind", 1, true, true, false),
             vec!["run_now"]
+        );
+    }
+
+    /// 同一次处置在规则页和体检页各记一条守候，可窗口不一样：规则侧 2 小时
+    /// 就敢说「没人看它」，目标侧还按 7 天哄着。规则侧先到期时，体检行必须跟着
+    /// 说同一句话，不能还挂着「等下一轮」。
+    #[test]
+    fn a_target_takes_the_rule_side_verdict_when_it_expires_first() {
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            has_threshold: true,
+            used: 0,
+            held: 0,
+            threshold: None,
+            watching: false,
+            eval_seen: 0,
+            eval_blind: 0,
+            eval_last: 0,
+            rule_ids: vec!["r1".into()],
+        }];
+        let mut watches = WatchMap::new();
+        watches.insert(
+            "recycle_bin".into(),
+            Watch {
+                at: now - day,
+                action: "threshold".into(),
+            },
+        );
+        // 只有目标键：还在 7 天守候里，报「在等」。
+        let rows = target_checkup_at(&[], &seeds, 90, now, &watches, &[]);
+        assert_eq!(rows[0].outcome, "waiting");
+        assert_eq!(rows[0].since, now - day);
+
+        // 规则侧同刻处置、2 小时没人评估过：这里也必须报「这一下没生效」。
+        let rule_watches = vec![RuleWatch {
+            rule_id: "r1".into(),
+            since: now - day,
+            action: "threshold".into(),
+            outcome: "expired".into(),
+            ..Default::default()
+        }];
+        let rows = target_checkup_at(&[], &seeds, 90, now, &watches, &rule_watches);
+        assert_eq!(rows[0].outcome, "expired");
+        assert_eq!(rows[0].watch, "threshold");
+        // 出口也得跟上：到期没动手，先自己跑一次看清，再考虑关掉。
+        assert_eq!(
+            rows[0].receipt_actions,
+            vec!["run_now".to_string(), "off".to_string()]
+        );
+    }
+
+    /// 一个目标挂着几条规则时，说最需要说的那一条：动过手没成 > 没人看 > 在等。
+    #[test]
+    fn a_target_reports_the_rule_that_needs_attention_most() {
+        let day = 86_400;
+        let now = 200 * day;
+        let seeds = vec![TargetSeed {
+            target: "recycle_bin".into(),
+            rules: 2,
+            enabled: 2,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            has_threshold: true,
+            used: 0,
+            held: 0,
+            threshold: None,
+            watching: false,
+            eval_seen: 0,
+            eval_blind: 0,
+            eval_last: 0,
+            rule_ids: vec!["r1".into(), "r2".into()],
+        }];
+        let rule_watches = vec![
+            RuleWatch {
+                rule_id: "r1".into(),
+                since: now - day,
+                action: "enable".into(),
+                outcome: "blind".into(),
+                ..Default::default()
+            },
+            RuleWatch {
+                rule_id: "r2".into(),
+                since: now - 3 * day,
+                action: "threshold".into(),
+                outcome: "fired_fail".into(),
+                at: now - 2 * day,
+                freed_bytes: 0,
+                ..Default::default()
+            },
+        ];
+        let rows = target_checkup_at(&[], &seeds, 90, now, &WatchMap::new(), &rule_watches);
+        assert_eq!(rows[0].outcome, "fired_fail");
+        assert_eq!(rows[0].since, now - 3 * day);
+        // 第一次动手的时刻与回收量也一起带出来，界面才不用另查一次。
+        assert_eq!(rows[0].first_after, now - 2 * day);
+
+        // 只留「读不到」那一条：整行按读不到说，出口是手动跑一次。
+        let rows = target_checkup_at(
+            &[],
+            &seeds,
+            90,
+            now,
+            &WatchMap::new(),
+            &rule_watches[..1],
+        );
+        assert_eq!(rows[0].outcome, "blind");
+        assert_eq!(rows[0].receipt_actions, vec!["run_now".to_string()]);
+    }
+
+    /// 体检页处置一个目标，要把盯它的每条启用规则一起记上；停用的不记。
+    #[test]
+    fn a_target_change_touches_every_key_of_the_same_config() {
+        let make = |id: &str, target: &str, enabled: bool| crate::core::config::RuleConfig {
+            id: id.into(),
+            enabled,
+            target: target.into(),
+            threshold_bytes: Some(1024),
+            schedule: None,
+            action: "auto_execute".into(),
+            path: None,
+            older_days: None,
+            junk_scope: None,
+            junk_exclude: None,
+        };
+        let rules = vec![
+            make("a", "recycle_bin", true),
+            make("b", "recycle_bin", false),
+            make("c", "thumbnails", true),
+        ];
+        assert_eq!(
+            target_watch_keys(&rules, "recycle_bin"),
+            vec!["recycle_bin".to_string(), "rule:a".to_string()]
+        );
+        // 没配规则的固定目标：只记它自己。
+        assert_eq!(
+            target_watch_keys(&rules, "temp_files"),
+            vec!["temp_files".to_string()]
         );
     }
 
@@ -3324,7 +3698,7 @@ mod tests {
                 action: "enable".into(),
             },
         );
-        let rows = target_checkup_at(&[], &seeds, 90, now, &watches);
+        let rows = target_checkup_at(&[], &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].verdict, "pending");
         assert_eq!(rows[0].since, now - day);
         assert_eq!(rows[0].watch, "enable");
@@ -3335,12 +3709,12 @@ mod tests {
             ok: false,
             ..entry(now - 3600, "rule", "recycle_bin", 0)
         }];
-        let rows = target_checkup_at(&fired, &seeds, 90, now, &watches);
+        let rows = target_checkup_at(&fired, &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].verdict, "silent", "动过手就不再挂待观察");
 
         // 处置之前的旧记录不算这次修复的成效：仍按待观察等它真动手。
         let before = vec![entry(now - 3 * day, "rule", "recycle_bin", 1024)];
-        let rows = target_checkup_at(&before, &seeds, 90, now, &watches);
+        let rows = target_checkup_at(&before, &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].verdict, "pending", "整改前的旧账不算整改结果");
     }
 
@@ -3373,7 +3747,7 @@ mod tests {
                 action: "enable".into(),
             },
         );
-        let rows = target_checkup_at(&[], &seeds, 90, now, &watches);
+        let rows = target_checkup_at(&[], &seeds, 90, now, &watches, &[]);
         // 逾期没动静就必须报出来：守候是给一个周期的耐心，不是把问题藏起来。
         assert_eq!(rows[0].verdict, "unused");
         // 保留处置痕迹，界面才能说清「处置过、但一个周期都没等到」。
@@ -3448,7 +3822,7 @@ mod tests {
             // 之后才成功：回执仍取第一次，别拿后面的好成绩美化第一次。
             entry(since + 200, "rule", "recycle_bin", 30 * 1024 * 1024),
         ];
-        let rows = target_checkup_at(&entries, &seeds, 90, now, &watches);
+        let rows = target_checkup_at(&entries, &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].outcome, "fired_fail");
         assert_eq!(rows[0].first_after, since + 100);
         assert_eq!(rows[0].first_bytes, 0);
@@ -3533,12 +3907,12 @@ mod tests {
             ok: false,
             ..entry(since + 100, "rule", "recycle_bin", 0)
         }];
-        let rows = target_checkup_at(&failed, &seeds, 90, now, &watches);
+        let rows = target_checkup_at(&failed, &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].outcome, "fired_fail");
         assert_eq!(rows[0].receipt_actions, vec!["lower_threshold", "off"]);
         // 成的行不该再挂按钮。
         let ok = vec![entry(since + 100, "rule", "recycle_bin", 1024)];
-        let rows = target_checkup_at(&ok, &seeds, 90, now, &watches);
+        let rows = target_checkup_at(&ok, &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].outcome, "fired_ok");
         assert!(rows[0].receipt_actions.is_empty());
     }
@@ -4249,7 +4623,7 @@ mod tests {
             entries.len(),
             watches.len()
         );
-        let rows = target_checkup_at(&entries, &seeds, 90, now_epoch(), &watches);
+        let rows = target_checkup_at(&entries, &seeds, 90, now_epoch(), &watches, &[]);
         for row in &rows {
             println!(
                 "{} | 规则 {}（启用 {}）| 动作 {} | 记录 {}（真删 {} / 失败 {} / 跳过 {} / 试运行 {}）| 回收 {} | 最近 {} | 判断 {} | 可处置 {} | 守候 {} | 回执 {} | 占用 {} | 门槛 {:?} | 建议 {}",

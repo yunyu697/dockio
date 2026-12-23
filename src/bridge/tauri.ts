@@ -2085,7 +2085,16 @@ export function cleanupFolderCheckup(days = 90): Promise<CleanupFolderCheckup[]>
  * 根本不动手，没有记录是必然的，不能报成「配了没跑」。
  */
 /** 处置回执：等待 / 已生效 / 跑过没删到 / 到期没动手。 */
-export type ReceiptOutcome = "" | "waiting" | "fired_ok" | "fired_fail" | "expired";
+export type ReceiptOutcome =
+  | ""
+  | "waiting"
+  | "fired_ok"
+  | "fired_fail"
+  | "expired"
+  // 这两个来自规则侧：同一次处置，规则页 2 小时就敢说「没人看它」「量不到」，
+  // 体检行不能只报「还在等」。
+  | "blind"
+  | "pending";
 
 /**
  * `gated`：跑过，但每一回都被回收量门槛挡下；`watching`：规则一直在看，

@@ -81,8 +81,11 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
  */
 const RECEIPT_COLOR: Record<string, string> = {
   waiting: "text-tertiary",
+  pending: "text-tertiary",
   fired_ok: "text-success",
   fired_fail: "text-warning",
+  // 量不到不是「没删到」，但它同属要动手的一类，用提醒色而不是危险色。
+  blind: "text-warning",
   expired: "text-danger",
 };
 
@@ -729,7 +732,6 @@ export function CleanupFolderCheckup({
                       at: row.first_after ? stampDate(row.first_after) : "—",
                       age: daysSince(row.since),
                       size: formatBytes(row.first_bytes ?? 0),
-                      days: 7,
                     })}
                   </div>
                 ) : null}
@@ -967,7 +969,6 @@ export function CleanupFolderCheckup({
                         at: row.first_after ? stampDate(row.first_after) : "—",
                         age: daysSince(row.since),
                         size: formatBytes(row.first_bytes ?? 0),
-                        days: 7,
                       })}
                     </span>
                     {/* 回执只说成没成，出口还得给：知道「没删到」却无处可点，
