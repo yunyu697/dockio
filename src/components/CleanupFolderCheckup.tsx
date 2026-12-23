@@ -39,6 +39,14 @@ function stampDate(unix: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** 精确到分：同一天可能手动清过两回，只报到日就分不清是哪一回。 */
+function stampMinute(unix: number): string {
+  if (unix <= 0) return "—";
+  const d = new Date(unix * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 /** 处置到现在过了几天。刚处置当天算 1 天，别显示「已等 0 天」。 */
 function daysSince(unix?: number): number {
   if (!unix) return 0;
@@ -1019,6 +1027,22 @@ export function CleanupFolderCheckup({
                         )}
                       </div>
                     )}
+                    {/* 出口给了就得回来说这一下去哪了：只说「还剩多少」，
+                        用户清完回来分不清「清掉了」和「本来就没那么多」。 */}
+                    {(row.held_bytes ?? 0) > 0 || (row.held_cleared_at ?? 0) > 0 ? (
+                      <div
+                        className="text-caption text-tertiary"
+                        data-held-cleared={row.held_cleared_at ?? 0}
+                      >
+                        {(row.held_cleared_at ?? 0) > 0
+                          ? t("tools.frHeldCleared", {
+                              at: stampMinute(row.held_cleared_at ?? 0),
+                              size: formatBytes(row.held_cleared_bytes ?? 0),
+                              count: row.held_cleared_items ?? 0,
+                            })
+                          : t("tools.frHeldNeverCleared")}
+                      </div>
+                    ) : null}
                     <div className="flex flex-wrap items-center gap-2">
                       {actions.includes("enable") && (
                         <button

@@ -1556,11 +1556,29 @@ pub fn system_junk_delete(app: AppHandle, ids: Vec<String>) -> Result<system_jun
     // 「这页的清理没进总账」。计划路径由 execute_with 走 record_run，页面上
     // 手动点的这一下必须自己记。
     let cleanable_left = report.scan.cleanable;
+    // 这一下清掉的东西要按风险档分开报：手动清一次很可能只清了安全档，
+    // 也可能真把谨慎档动了——两者写成一个「删除 N 项」，体检行就分不清
+    // 「谨慎档清过没有」，用户点完出口回来也看不出效果。
+    let mut careful = cleanup_log::CarefulClear::default();
+    for outcome in &report.outcomes {
+        if system_junk::risk_of(&outcome.id) == Some(system_junk::RISK_CAREFUL) {
+            careful.bytes += outcome.bytes as i64;
+            careful.items += 1;
+            careful.ids.push(outcome.id.clone());
+        }
+    }
     let mut note = format!(
         "删除 {} 项、{} 个条目",
         report.outcomes.len(),
         report.removed
     );
+    if careful.items > 0 {
+        note.push_str(&format!(
+            "，其中谨慎档 {} 项 {}",
+            careful.items,
+            human_bytes(careful.bytes)
+        ));
+    }
     if report.failed > 0 {
         note.push_str(&format!("；{} 项没删掉", report.failed));
     }
@@ -1571,8 +1589,33 @@ pub fn system_junk_delete(app: AppHandle, ids: Vec<String>) -> Result<system_jun
         "；可清余量 {:.1} MB",
         cleanable_left as f64 / 1024.0 / 1024.0
     ));
-    cleanup_log::record_one(&app, "system_junk", report.freed as i64, true, &note);
+    if careful.items > 0 {
+        cleanup_log::record_manual_junk(
+            &app,
+            "system_junk",
+            report.freed as i64,
+            true,
+            &note,
+            careful,
+        );
+    } else {
+        cleanup_log::record_one(&app, "system_junk", report.freed as i64, true, &note);
+    }
     Ok(report)
+}
+
+/// 流水文案里给人看的体积，只用于 `note`，不参与任何判断。
+fn human_bytes(bytes: i64) -> String {
+    let b = bytes.max(0) as f64;
+    if b >= 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} GB", b / 1024.0 / 1024.0 / 1024.0)
+    } else if b >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / 1024.0 / 1024.0)
+    } else if b >= 1024.0 {
+        format!("{:.1} KB", b / 1024.0)
+    } else {
+        format!("{b:.0} B")
+    }
 }
 
 /// 后台心跳：调度线程还活着吗、上次动是什么时候。///

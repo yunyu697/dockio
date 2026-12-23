@@ -586,6 +586,13 @@ pub fn auto_estimate(scan: &JunkScan) -> (u64, usize) {
     auto_estimate_in(scan, SCOPE_SAFE)
 }
 
+/// 某一项的风险档；不认识的 id 给 `None`（调用方不许猜）。
+///
+/// 台账要按档分账：手动清一次可能同时清了安全档和谨慎档，混成一个数字写进流水，
+/// 体检行就没法回答「谨慎档上次清了没有」。
+pub fn risk_of(id: &str) -> Option<&'static str> {
+    specs().iter().find(|s| s.id == id).map(|s| s.risk)
+}
 /// 一次自动清理的结果，给计划 / 台账直接用。
 #[derive(Debug, Clone, Serialize)]
 pub struct SafeClean {
@@ -596,6 +603,10 @@ pub struct SafeClean {
     pub touched: Vec<String>,
     /// 没提权而整项跳过的 id。
     pub skipped_admin: Vec<String>,
+    /// 其中谨慎档那部分（id 与真腾出来的字节）。自动轮永远是空的；只有
+    /// 「手动确认过的宽范围」才会非空，台账与体检行靠它回答「谨慎档清过没有」。
+    pub careful: Vec<String>,
+    pub careful_bytes: u64,
 }
 
 // 说明：清理只有一条正规入口——`Grant::clean`。范围、排除项、清单三件事在
@@ -612,6 +623,8 @@ fn clean_ids(elevated: bool, ids: Vec<&'static str>) -> SafeClean {
             failed: 0,
             touched: Vec::new(),
             skipped_admin: Vec::new(),
+            careful: Vec::new(),
+            careful_bytes: 0,
         };
     }
     let report = match delete(&ids, elevated) {
@@ -628,16 +641,30 @@ fn clean_ids(elevated: bool, ids: Vec<&'static str>) -> SafeClean {
                 failed: 0,
                 touched: Vec::new(),
                 skipped_admin: ids,
+                careful: Vec::new(),
+                careful_bytes: 0,
             };
         }
     };
     invalidate();
+    // 谨慎档要单独分出来：`freed` 是两档混在一起的数，拿它去说「谨慎档清了 X」
+    // 就会把安全档的字节也算进去。
+    let mut careful = Vec::new();
+    let mut careful_bytes = 0u64;
+    for o in &report.outcomes {
+        if risk_of(&o.id) == Some(RISK_CAREFUL) {
+            careful.push(o.id.clone());
+            careful_bytes += o.bytes;
+        }
+    }
     SafeClean {
         freed: report.freed,
         removed: report.removed,
         failed: report.failed,
         touched: report.outcomes.iter().map(|o| o.id.clone()).collect(),
         skipped_admin: report.skipped_admin,
+        careful,
+        careful_bytes,
     }
 }
 
@@ -743,6 +770,10 @@ pub fn delete(ids: &[String], elevated: bool) -> Result<PurgeReport, String> {
     let freed = outcomes.iter().map(|o| o.bytes).sum();
     let removed = outcomes.iter().map(|o| o.removed).sum();
     let failed = outcomes.iter().map(|o| o.failed).sum();
+    // 删完立刻作废缓存：体检行与这一页都读 `scan_cached`，不作废就要顶着
+    // 五分钟前的旧数字说「还剩 447 MB」——明明刚清掉。这份 report 里的 scan
+    // 是新扫的，但别的命令不会拿到它。
+    invalidate();
     Ok(PurgeReport {
         outcomes,
         freed,

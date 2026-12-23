@@ -55,6 +55,20 @@ pub struct LogEntry {
     /// 界面上读出来，否则「我配了宽范围」和「实际清了什么」永远对不上。
     #[serde(default)]
     pub withheld: usize,
+    /// 这一下真清掉的谨慎档。`None` = 没碰谨慎档（自动轮、别的目标、老记录）。
+    ///
+    /// 谨慎档只能手动清，所以「清完了有没有认账」必须落到这里：光有 `note`
+    /// 里一句人话，体检行想报「上次手动清谨慎档清了 X」就得去解析字符串。
+    #[serde(default)]
+    pub careful: Option<CarefulClear>,
+}
+
+/// 一次动作里真正落地的谨慎档那部分。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CarefulClear {
+    pub bytes: i64,
+    pub items: usize,
+    pub ids: Vec<String>,
 }
 
 /// 台账口径的汇总。只算真实删除，试运行与跳过单列。
@@ -152,6 +166,7 @@ pub fn entries_of_run(source: &str, plan_id: &str, plan_name: &str, run: &Cleanu
             note: outcome.note.clone(),
             rule_id: String::new(),
             withheld: 0,
+            careful: outcome.careful.clone(),
         })
         .collect()
 }
@@ -189,6 +204,51 @@ pub fn record_with(app: &AppHandle, source: &str, key: &str, bytes: i64, ok: boo
 /// 手动清理只做一个动作，没有 run 结构，单独记一条。
 pub fn record_one(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) {
     record_with(app, "manual", key, bytes, ok, note);
+}
+
+/// 手动在工具页清了一次系统占用，且这一下真碰了谨慎档：把谨慎档那部分单独记账。
+///
+/// 谨慎档只能手动清，所以「清了没有」不能只写在 `note` 里等人读——体检行要报
+/// 「上次手动清谨慎档清了 X、还剩 Y」，得有个能直接取的结构。没碰谨慎档时不走这里，
+/// 免得给每条手动记录都挂一个空的 `Some`。
+pub fn record_manual_junk(
+    app: &AppHandle,
+    key: &str,
+    bytes: i64,
+    ok: bool,
+    note: &str,
+    careful: CarefulClear,
+) {
+    let entry = LogEntry {
+        at: now_epoch(),
+        source: "manual".into(),
+        key: key.into(),
+        bytes,
+        ok,
+        note: note.into(),
+        careful: Some(careful),
+        ..Default::default()
+    };
+    if let Err(err) = append(app, vec![entry]) {
+        crate::core::scheduler::trace_step(
+            &format!("cleanup-log-write-failed\terr={err}"),
+            std::time::Duration::ZERO,
+        );
+    }
+}
+
+/// 最近一次真清掉谨慎档的记录：`(时间, 字节, 项数)`。从没手动清过就是 `None`。
+///
+/// 只认「真清了东西」的那条：`ok = false`（删不掉）与 `bytes = 0`（碰了但一个
+/// 字节都没腾出来）都不算认账，否则体检行会报「上次清了 0 B」这种没意义的话。
+pub fn last_careful_clear(entries: &[LogEntry]) -> Option<(i64, i64, usize)> {
+    entries
+        .iter()
+        .filter(|e| e.key == "system_junk" && e.ok)
+        .filter_map(|e| e.careful.as_ref().map(|c| (e.at, c)))
+        .filter(|(_, c)| c.bytes > 0)
+        .max_by_key(|(at, _)| *at)
+        .map(|(at, c)| (at, c.bytes, c.items))
 }
 
 /// 规则在后台真的动手时记一条。
@@ -865,15 +925,30 @@ pub struct TargetCheckup {
     /// 降到当前占用之下）/ `off`（关掉这条配置）。由后端判断，界面只负责派发。
     #[serde(default)]
     pub receipt_actions: Vec<String>,
-    /// 这个目标**此刻**的占用；`-1` = 量不到。与「窗口内累计回收」是两回事。
+    /// 这个目标**此刻**的占用里，自动轮真正会清的那一份；`-1` = 量不到。
+    ///
+    /// 门槛、建议门槛、降门槛都拿这个数判——它们是「这一轮能不能清够」的判据，
+    /// 不是「磁盘上摆着多少」。磁盘上摆着多少 = 这个数 + `held_bytes`。
     #[serde(default)]
     pub used_bytes: i64,
     /// 其中自动轮**不会**清的那部分（系统占用的谨慎档）。`0` = 没有分档。
     ///
-    /// `used_bytes` 回答「占多少」，`used_bytes - held_bytes` 回答「这一轮会清多少」。
+    /// `used_bytes` 回答「这一轮会清多少」，`used_bytes + held_bytes` 回答「占多少」。
     /// 两个数一起摆，用户才不会把「有 460 MB 但只自动清 13 MB」看成规则偷懒。
     #[serde(default)]
     pub held_bytes: i64,
+    /// 上一次**真清掉**谨慎档的时刻（0 = 从没手动清过）。
+    ///
+    /// 体检行给了「去清谨慎项」的出口，就必须回来说这一下去哪了：只说「剩下多少」，
+    /// 用户清完回来分不清「清掉了」和「本来就没那么多」。
+    #[serde(default)]
+    pub held_cleared_at: i64,
+    /// 那一次清掉的谨慎档字节数。
+    #[serde(default)]
+    pub held_cleared_bytes: i64,
+    /// 那一次清掉的谨慎档项数。
+    #[serde(default)]
+    pub held_cleared_items: usize,
     /// 该目标现有门槛（多条取最小）；`None` = 没配门槛。
     #[serde(default)]
     pub threshold: Option<i64>,
@@ -1074,6 +1149,12 @@ pub fn target_checkup_at(
             // 建议门槛：按这台机器的实际水位算，不是让用户自己猜一个数。
             row.used_bytes = seed.used;
             row.held_bytes = seed.held.max(0);
+            // 「剩下多少」有了，「上次清掉多少」也得有：出口给了就得认账。
+            if let Some((at, bytes, items)) = last_careful_clear(entries) {
+                row.held_cleared_at = at;
+                row.held_cleared_bytes = bytes;
+                row.held_cleared_items = items;
+            }
             row.threshold = seed.threshold;
             row.suggested_bytes = suggested_threshold(seed.used, seed.threshold).unwrap_or(0);
             row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
@@ -1611,6 +1692,7 @@ mod tests {
             ok,
             note: String::new(),
             skipped: false,
+            careful: None,
         }
     }
 
@@ -1688,6 +1770,114 @@ mod tests {
             "界面口径：此刻占用 {} / 其中这一轮会清 {} / 谨慎档 {}（谨慎档有出口，自动轮不碰）",
             wide, used, held
         );
+
+        // 出口给了，回来得认账：真台账里「上次手动清谨慎档」是什么，就直接说。
+        let mut entries: Vec<LogEntry> = Vec::new();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let path = std::path::PathBuf::from(appdata)
+                .join("com.dockio.desktop")
+                .join("cleanup-log.json");
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    entries = v.get("log").map(|l| parse(l.clone())).unwrap_or_default();
+                }
+            }
+        }
+        println!("真台账条目 {}", entries.len());
+        match last_careful_clear(&entries) {
+            Some((at, bytes, items)) => println!(
+                "上次手动清谨慎档：{}（{} 项 {}）",
+                at,
+                items,
+                crate::modules::cleanup_plan::human_bytes(bytes)
+            ),
+            None => println!("上次手动清谨慎档：从没清过（界面会说「自动轮不会碰它」）"),
+        }
+        // 真机 specs 的分档：界面把哪些算谨慎档，直接列出来对一遍。
+        let cautious: Vec<&str> = wide_grant
+            .ids()
+            .into_iter()
+            .filter(|id| {
+                crate::modules::system_junk::risk_of(id)
+                    == Some(crate::modules::system_junk::RISK_CAREFUL)
+            })
+            .collect();
+        println!(
+            "完整范围里谨慎档 {} 项 {:?}（其余 {} 项是安全档）",
+            cautious.len(),
+            cautious,
+            wide_grant.ids().len() - cautious.len()
+        );
+        assert_eq!(
+            cautious.len() + safe_grant.ids().len(),
+            wide_grant.ids().len(),
+            "两档加起来必须正好是完整范围，不许有项两档都不算"
+        );
+    }
+    /// 「谨慎档上次清了什么」只能认真清了东西的那条。
+    ///
+    /// 失败的、清 0 字节的都不算认账——否则体检行会报「上次清了 0 B」，
+    /// 用户看着像是白点了一下。
+    #[test]
+    fn last_careful_clear_skips_failed_and_empty() {
+        let mut failed = entry(100, "manual", "system_junk", 0);
+        failed.ok = false;
+        failed.careful = Some(CarefulClear {
+            bytes: 300,
+            items: 2,
+            ids: vec!["cbs_logs".into(), "system_temp".into()],
+        });
+        let mut empty = entry(200, "manual", "system_junk", 0);
+        empty.careful = Some(CarefulClear {
+            bytes: 0,
+            items: 1,
+            ids: vec!["prefetch".into()],
+        });
+        let real = {
+            let mut e = entry(300, "manual", "system_junk", 1024);
+            e.careful = Some(CarefulClear {
+                bytes: 1024,
+                items: 1,
+                ids: vec!["cbs_logs".into()],
+            });
+            e
+        };
+        let entries = vec![failed, empty, real];
+        assert_eq!(last_careful_clear(&entries), Some((300, 1024, 1)));
+
+        // 只有安全档的手动清理不写 `careful`：不能把它的字节冒充成谨慎档。
+        let safe_only = entry(400, "manual", "system_junk", 2048);
+        assert_eq!(last_careful_clear(&[safe_only]), None, "没碰谨慎档就不算清过谨慎档");
+    }
+
+    /// 谨慎档的账要体现在体检行上：清过之后，「上次清了多少、还剩多少」两个数同时给。
+    #[test]
+    fn checkup_carries_last_careful_clear() {
+        let mut cleared = entry(500, "manual", "system_junk", 4096);
+        cleared.careful = Some(CarefulClear {
+            bytes: 4096,
+            items: 3,
+            ids: vec!["cbs_logs".into(), "dism_logs".into(), "prefetch".into()],
+        });
+        let seeds = vec![TargetSeed {
+            target: "system_junk".into(),
+            rules: 1,
+            enabled: 1,
+            auto_exec: true,
+            supports_auto: true,
+            can_run_now: true,
+            has_threshold: false,
+            used: 13 * 1024 * 1024,
+            held: 447 * 1024 * 1024,
+            threshold: None,
+            rule_ids: vec!["r1".into()],
+        }];
+        let rows = target_checkup_at(&[cleared], &seeds, 90, 1000, &WatchMap::default());
+        let row = rows.iter().find(|r| r.target == "system_junk").expect("要有这一行");
+        assert_eq!(row.held_bytes, 447 * 1024 * 1024);
+        assert_eq!(row.held_cleared_at, 500);
+        assert_eq!(row.held_cleared_bytes, 4096);
+        assert_eq!(row.held_cleared_items, 3);
     }
     /// 「占多少」与「这一轮会清多少」的差额。量不到时不许编数：
     /// 界面上出现一个凭空的「谨慎档 447 MB」，比不显示更糟。

@@ -563,6 +563,8 @@ export const zhCN = {
     clSource_topup: "计划补清",
     frTargetHeld: "磁盘上占 {{wide}}，其中 {{held}} 是谨慎档，自动轮不碰；这一轮会清 {{auto}}",
     frTargetHeldGo: "去清谨慎项",
+    frHeldCleared: "上次手动清谨慎档：{{at}}，清掉 {{size}}（{{count}} 项）",
+    frHeldNeverCleared: "谨慎档从没手动清过——自动轮不会碰它",
     clActionFilter: "动作",
     clActionAll: "全部动作",
     clAction_temp_files: "临时文件",

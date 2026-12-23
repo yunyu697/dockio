@@ -579,6 +579,8 @@ export const enUS: Messages = {
     clSource_topup: "Top-up",
     frTargetHeld: "{{wide}} sits on disk; {{held}} of it is the careful tier the unattended run never touches, and {{auto}} gets cleared this round",
     frTargetHeldGo: "Clear careful items",
+    frHeldCleared: "Last manual careful-tier clear: {{at}}, {{size}} ({{count}} items)",
+    frHeldNeverCleared: "The careful tier has never been cleared by hand — the unattended run never touches it",
     clActionFilter: "Action",
     clActionAll: "All actions",
     clAction_temp_files: "Temp files",

@@ -97,6 +97,10 @@ pub struct ActionOutcome {
     /// 这一条被有意没做（低于门槛、或有发行版在跑），不是失败。
     #[serde(default)]
     pub skipped: bool,
+    /// 这一条真清掉的谨慎档。只有「手动确认过的宽范围」才会非空——到点自动跑
+    /// 永远只清安全档。空着表示这条动作没碰谨慎档。
+    #[serde(default)]
+    pub careful: Option<crate::modules::cleanup_log::CarefulClear>,
 }
 
 /// 这一轮没清到、但换个条件就能清的项。
@@ -1009,6 +1013,7 @@ fn outcome(key: &str, bytes: i64, ok: bool, note: impl Into<String>) -> ActionOu
         ok,
         note: note.into(),
         skipped: false,
+        careful: None,
     }
 }
 
@@ -1019,6 +1024,7 @@ fn skipped_outcome(key: &str, note: impl Into<String>) -> ActionOutcome {
         ok: true,
         note: note.into(),
         skipped: true,
+        careful: None,
     }
 }
 
@@ -1097,10 +1103,22 @@ fn run_system_junk(
         ));
     }
     note.push_str(&held_note);
-    (
-        outcome("system_junk", done.freed as i64, true, note),
-        leftover,
-    )
+    // 手动确认过的宽范围真把谨慎档动了：这一笔要跟着流水走，否则「谨慎档清过没有」
+    // 只能靠界面自己猜（或去 note 里抠字符串）。
+    let mut out = outcome("system_junk", done.freed as i64, true, note);
+    if !done.careful.is_empty() {
+        out.note.push_str(&format!(
+            "；其中谨慎档 {} 项 {}",
+            done.careful.len(),
+            human_bytes(done.careful_bytes as i64)
+        ));
+        out.careful = Some(crate::modules::cleanup_log::CarefulClear {
+            bytes: done.careful_bytes as i64,
+            items: done.careful.len(),
+            ids: done.careful,
+        });
+    }
+    (out, leftover)
 }
 
 fn run_temp(dry: bool) -> ActionOutcome {
@@ -1565,7 +1583,7 @@ pub fn folder_log_key(path: &str) -> String {
     format!("folder:{}", path.trim())
 }
 
-fn human_bytes(bytes: i64) -> String {
+pub fn human_bytes(bytes: i64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut value = bytes as f64;
     let mut unit = 0;
