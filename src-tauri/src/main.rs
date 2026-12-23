@@ -236,6 +236,7 @@ fn main() {
             bridge::cleanup_plan_run_preview,
             bridge::cleanup_plan_stats,
             bridge::cleanup_plan_advice,
+    bridge::cleanup_plan_receipts,
             bridge::cleanup_plan_tune,
             bridge::cleanup_plan_pending,
             bridge::cleanup_plan_pending_cancel,

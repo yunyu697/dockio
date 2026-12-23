@@ -2483,6 +2483,34 @@ export function cleanupPlanAdvice(weeks = 8): Promise<CleanupPlanAdvice[]> {
   return invoke<CleanupPlanAdvice[]>("cleanup_plan_advice", { weeks });
 }
 
+/** 一条计划过去这些天到点跑成了什么。数据来自清理台账，不另建仓储。 */
+export interface PlanReceipt {
+  plan_id: string;
+  days: number;
+  /** 窗口内到点跑过的轮数（含被闸挡住、试运行）。 */
+  rounds: number;
+  /** 真动了手的轮数。 */
+  live: number;
+  /** 被门槛挡住的轮数。 */
+  gated: number;
+  /** 试运行的轮数。 */
+  dry: number;
+  /** 有动作失败的轮数。 */
+  failed: number;
+  freed_bytes: number;
+  last_at: number | null;
+  /** 最近一轮没动手的原话；成功那轮为空。 */
+  last_note: string;
+  /** 台账里这条计划最早的一条记录。 */
+  since: number | null;
+  /** 记录是否覆盖满整个窗口。为假时不能说「过去 30 天 0 轮」。 */
+  covered: boolean;
+}
+
+export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {
+  return invoke<PlanReceipt[]>("cleanup_plan_receipts", { days });
+}
+
 /** 按建议写回计划：去掉若干动作、设一个新门槛。 */
 export function cleanupPlanTune(
   id: string,

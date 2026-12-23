@@ -16,7 +16,9 @@ import {
   cleanupPlanPendingCancel,
   cleanupPlanPendingRun,
   cleanupPlanStats,
+  cleanupPlanReceipts,
   type CleanupStats,
+  type PlanReceipt,
   cleanupPlanList,
   cleanupPlanRun,
   cleanupPlanRunPreview,
@@ -150,6 +152,84 @@ function stamp(unix: number): string {
   )}`;
 }
 
+/** 只到天：`MM-DD`。「自什么时候起开始记」不需要时分。 */
+function dayStamp(unix: number): string {
+  const d = new Date(unix * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * 这条计划过去这些天**到点跑成了什么**。
+ *
+ * `runsAsLine` 说的是预期（到点会不会删），这里说的是事实。三种「没删」在旧读数里
+ * 长得一样——被门槛挡住、在试运行、动作失败——而处理方式完全不同：门槛挡住了要调
+ * 门槛，试运行是用户自己的选择，失败要去修。所以这里必须分开数，并且各自给出口。
+ *
+ * 窗口没覆盖满时不许念「过去 30 天」：台账里最早一条是什么时候，就从那时说起。
+ */
+function PlanReceiptLine({
+  receipt,
+  t,
+  formatBytes,
+  onTune,
+  onGoLog,
+}: {
+  receipt: PlanReceipt;
+  t: (key: string, vars?: Record<string, unknown>) => string;
+  formatBytes: (bytes: number) => string;
+  onTune: () => void;
+  onGoLog?: () => void;
+}) {
+  const head = receipt.covered
+    ? t("tools.cpRcRounds", { days: receipt.days, n: receipt.rounds })
+    : receipt.since
+      ? t("tools.cpRcSince", { at: dayStamp(receipt.since), n: receipt.rounds })
+      : t("tools.cpRcNone");
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption"
+      data-plan-receipt={receipt.rounds}
+      data-plan-receipt-covered={receipt.covered ? "1" : "0"}
+    >
+      <span className={receipt.rounds > 0 ? "text-tertiary" : "text-secondary"}>
+        {head}
+      </span>
+      {receipt.live > 0 && (
+        <span className="text-tertiary" data-plan-receipt-live={receipt.live}>
+          {t("tools.cpRcLive", {
+            n: receipt.live,
+            size: formatBytes(receipt.freed_bytes),
+          })}
+        </span>
+      )}
+      {receipt.gated > 0 && (
+        <button
+          className="btn-ghost btn-sm"
+          onClick={onTune}
+          data-plan-receipt-gated={receipt.gated}
+        >
+          {t("tools.cpRcGated", { n: receipt.gated })}
+        </button>
+      )}
+      {receipt.dry > 0 && (
+        <span className="text-tertiary">{t("tools.cpRcDry", { n: receipt.dry })}</span>
+      )}
+      {receipt.failed > 0 && (
+        <span className="text-danger" data-plan-receipt-failed={receipt.failed}>
+          {t("tools.cpRcFailed", { n: receipt.failed })}
+        </span>
+      )}
+      {onGoLog && (
+        <button className="btn-ghost btn-sm" onClick={onGoLog} data-plan-receipt-log>
+          {t("tools.cpRcLog")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * 上一轮没清到的项分成两类：提权能解决的和必须有人看着的。
  *
@@ -176,7 +256,13 @@ function leftoverOf(run: CleanupRun | null): {
  * 清临时文件与缩略图）。计划只复用已有的三个清理模块，自己不实现删除；
  * 每个计划都能先试运行，试运行只统计不删。
  */
-export function CleanupPlanView({ onBack }: { onBack: () => void }) {
+export function CleanupPlanView({
+  onBack,
+  onGoLog,
+}: {
+  onBack: () => void;
+  onGoLog?: () => void;
+}) {
   const { t } = useTranslation();
   const [plans, setPlans] = useState<CleanupPlan[] | null>(null);
   const [history, setHistory] = useState<CleanupRun[]>([]);
@@ -196,18 +282,21 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
   const [planConfirm, setPlanConfirm] = useState<{ plan: CleanupPlan; preview: RunNowPreview } | null>(null);
   /** 目录目标近 90 天的成效：配了计划却一直没回收到东西，要能一眼看见。 */
   const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
+  /** 每条计划过去 30 天到点跑成了什么：配置说的是预期，这里说的是事实。 */
+  const [receipts, setReceipts] = useState<Record<string, PlanReceipt>>({});
   /** 当前进程有没有管理员权限：决定「补清」是直接点还是先提权重开。 */
   const [elevated, setElevated] = useState(false);
 
   const load = useCallback(async () => {
     setFailure(null);
     try {
-      const [list, runs, aggregate, waiting, folders] = await Promise.all([
+      const [list, runs, aggregate, waiting, folders, receipts] = await Promise.all([
         cleanupPlanList(),
         cleanupPlanHistory(),
         cleanupPlanStats(30),
         cleanupPlanPending(),
         cleanupFolderRollup(90).catch(() => [] as CleanupFolderHistory[]),
+        cleanupPlanReceipts(30).catch(() => [] as PlanReceipt[]),
       ]);
       setPlans(list);
       setHistory(runs);
@@ -216,6 +305,9 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
       const byPath: Record<string, CleanupFolderHistory> = {};
       for (const row of folders) byPath[folderKey(row.path)] = row;
       setRollup(byPath);
+      const byPlan: Record<string, PlanReceipt> = {};
+      for (const row of receipts) byPlan[row.plan_id] = row;
+      setReceipts(byPlan);
     } catch (err) {
       setFailure(String(err));
       setPlans([]);
@@ -921,6 +1013,19 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                         >
                           {runsAsLine(plan, t, formatBytes)}
                         </div>
+                      )}
+                      {receipts[plan.id] && (
+                        <PlanReceiptLine
+                          receipt={receipts[plan.id]}
+                          t={t}
+                          formatBytes={formatBytes}
+                          onTune={() => {
+                            setDraft(draftOf(plan));
+                            setMessage(null);
+                            setFailure(null);
+                          }}
+                          onGoLog={onGoLog}
+                        />
                       )}
                       {(plan.targets?.length ?? 0) > 0 && (
                         <div className="truncate font-mono text-caption text-tertiary">

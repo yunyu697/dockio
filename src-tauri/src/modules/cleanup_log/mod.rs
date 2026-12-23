@@ -45,6 +45,13 @@ pub struct LogEntry {
     pub skipped: bool,
     #[serde(default)]
     pub dry_run: bool,
+    /// 这一轮是被门槛挡住的（可回收量没到 `min_bytes`），不是失败也不是成功。
+    ///
+    /// 光靠 `skipped` 分不出来：「低于门槛」与「有发行版在跑」都是 skipped。
+    /// 计划行要报「过去 30 天被门槛挡了几次」，靠解析 note 文案判断一次就漏一次，
+    /// 所以由 `CleanupRun.gated` 直接带下来。
+    #[serde(default)]
+    pub gated: bool,
     #[serde(default)]
     pub note: String,
     /// 规则动手时是哪一条规则。此前只有 `note` 里一句 `rule:{id}`，界面想按规则
@@ -163,6 +170,7 @@ pub fn entries_of_run(source: &str, plan_id: &str, plan_name: &str, run: &Cleanu
             ok: outcome.ok,
             skipped: outcome.skipped,
             dry_run: run.dry_run,
+            gated: run.gated,
             note: outcome.note.clone(),
             rule_id: String::new(),
             withheld: 0,

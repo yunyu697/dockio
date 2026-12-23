@@ -5320,7 +5320,7 @@ export function Tools() {
   }
 
   if (view === "cleanupPlan") {
-    return <CleanupPlanView onBack={() => setView("grid")} />;
+    return <CleanupPlanView onBack={() => setView("grid")} onGoLog={() => setView("cleanupLog")} />;
   }
 
   if (view === "systemJunk") {

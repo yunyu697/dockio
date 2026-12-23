@@ -917,6 +917,15 @@ pub fn cleanup_plan_advice(app: AppHandle, weeks: Option<u32>) -> Vec<cleanup_pl
     cleanup_plan::advice(&app, weeks.unwrap_or(8))
 }
 
+/// 每条计划过去这些天到点跑成了什么：真清、被门槛挡住、试运行、失败各几轮。
+#[tauri::command]
+pub fn cleanup_plan_receipts(
+    app: AppHandle,
+    days: Option<u32>,
+) -> Vec<cleanup_plan::PlanReceipt> {
+    cleanup_plan::receipts(&app, days.unwrap_or(30))
+}
+
 /// 按建议写回计划。只有用户在界面上点了才会走到这里。
 #[tauri::command]
 pub fn cleanup_plan_tune(

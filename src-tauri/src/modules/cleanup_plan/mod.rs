@@ -633,6 +633,137 @@ pub fn stats(app: &AppHandle, days: u32) -> CleanupStats {
     stats
 }
 
+/// 一条计划过去这些天到底跑成了什么。
+///
+/// 计划行已经能说「到点会不会删」，但那只是预期。真正要回答的是另一半：
+/// **它上个月真的动过几次手**。三种「没删」在旧读数里长得一样——被门槛挡住、
+/// 在试运行、以及动作失败——而三种的处理方式完全不同：门槛挡住了要调门槛，
+/// 试运行是用户自己的选择，失败则要去修。
+///
+/// 数据来自清理台账（`source == "plan"` + `plan_id`），不另建仓储。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct PlanReceipt {
+    pub plan_id: String,
+    pub days: u32,
+    /// 窗口内到点跑过的轮数（含被闸挡住、试运行）。
+    pub rounds: usize,
+    /// 真动了手的轮数。
+    pub live: usize,
+    /// 被门槛挡住的轮数。
+    pub gated: usize,
+    /// 试运行的轮数。
+    pub dry: usize,
+    /// 有动作失败的轮数。
+    pub failed: usize,
+    /// 真实回收字节。
+    pub freed_bytes: i64,
+    pub last_at: Option<i64>,
+    /// 最近一轮没动手的原话（多为「可回收约 X，低于门槛 Y」）；没有就空。
+    pub last_note: String,
+    /// 台账里这条计划最早的一条记录。
+    pub since: Option<i64>,
+    /// 记录是否真的覆盖满整个窗口。为假时「过去 30 天 0 轮」是假话。
+    pub covered: bool,
+}
+
+/// 一轮的执行，按 `at` 归并多条动作条目。
+#[derive(Default)]
+struct RoundAgg {
+    dry: bool,
+    gated: bool,
+    failed: bool,
+    bytes: i64,
+    note: String,
+}
+
+/// 一条计划的回执。`entries` 可以是比窗口更长的一段台账，覆盖判定要用到窗口外的记录。
+pub fn receipt_of(
+    plan_id: &str,
+    entries: &[LogEntry],
+    days: u32,
+    now: i64,
+) -> PlanReceipt {
+    use std::collections::BTreeMap;
+
+    let days = days.clamp(1, 365);
+    let window_start = now - days as i64 * 24 * 3600;
+    let mut receipt = PlanReceipt {
+        plan_id: plan_id.to_string(),
+        days,
+        ..Default::default()
+    };
+
+    let mut rounds: BTreeMap<i64, RoundAgg> = BTreeMap::new();
+    let mut earliest: Option<i64> = None;
+    for entry in entries {
+        if entry.source != "plan" || entry.plan_id != plan_id {
+            continue;
+        }
+        if earliest.map_or(true, |e| entry.at < e) {
+            earliest = Some(entry.at);
+        }
+        if entry.at < window_start {
+            continue;
+        }
+        let round = rounds.entry(entry.at).or_insert_with(|| RoundAgg {
+            dry: entry.dry_run,
+            ..Default::default()
+        });
+        round.gated |= entry.gated;
+        if !entry.ok && !entry.skipped {
+            round.failed = true;
+        }
+        if entry.ok && !entry.skipped && !entry.dry_run {
+            round.bytes += entry.bytes;
+        }
+        if round.note.is_empty() && !entry.note.is_empty() {
+            round.note = entry.note.clone();
+        }
+    }
+
+    receipt.since = earliest;
+    receipt.covered = earliest.map_or(false, |e| e <= window_start);
+    for (at, round) in &rounds {
+        receipt.rounds += 1;
+        // 四档互斥，加起来正好是总轮数：被闸挡住 → 试运行 → 有失败 → 真清成功。
+        // 失败轮不能算进「真清」——它可能一个文件都没删掉，混进去就成了虚报。
+        if round.gated {
+            receipt.gated += 1;
+        } else if round.dry {
+            receipt.dry += 1;
+        } else if round.failed {
+            receipt.failed += 1;
+        } else {
+            receipt.live += 1;
+        }
+        receipt.freed_bytes += round.bytes;
+        if receipt.last_at.map_or(true, |t| *at > t) {
+            receipt.last_at = Some(*at);
+            // 最近一轮没动手的原因才值得说；成功那轮没有原因。
+            receipt.last_note = if round.gated {
+                round.note.clone()
+            } else {
+                String::new()
+            };
+        }
+    }
+    receipt
+}
+
+/// 计划页读的回执：每条计划一份。台账取满 365 天，覆盖判定才不是瞎猜。
+pub fn receipts(app: &AppHandle, days: u32) -> Vec<PlanReceipt> {
+    let days = days.clamp(1, 365);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let entries = cleanup_log::list(app, 365, Some("plan"), None);
+    list(app)
+        .iter()
+        .map(|plan| receipt_of(&plan.id, &entries, days, now))
+        .collect()
+}
+
 /// 新建或整体更新一条计划。`id` 为空时生成新的。
 pub fn upsert(app: &AppHandle, mut plan: CleanupPlan) -> Result<CleanupPlan, String> {
     // 派生字段只读：界面回传的旧值不许写回配置。
@@ -2705,6 +2836,19 @@ mod tests {
         }
     }
 
+    /// 把几轮执行按真实路径转成台账条目：`entries_of_run` 是产品里唯一的手，
+    /// 测试也走它，免得把 `gated` 这类字段在两边各写一遍。
+    fn plan_entries(
+        plan_id: &str,
+        runs: Vec<(i64, bool, bool, Vec<ActionOutcome>)>,
+    ) -> Vec<cleanup_log::LogEntry> {
+        runs.into_iter()
+            .flat_map(|(at, dry, gated, outcomes)| {
+                cleanup_log::entries_of_run("plan", plan_id, "p", &run_at(at, dry, gated, outcomes))
+            })
+            .collect()
+    }
+
     /// 试运行与门槛跳过都不能算进回收量，否则「成效」是吹出来的。
     #[test]
     fn aggregate_counts_only_real_runs() {
@@ -2753,6 +2897,196 @@ mod tests {
         assert_eq!(s.runs, 1);
         assert_eq!(s.last_failed, 1);
         assert_eq!(s.by_action[0].failed, 1);
+    }
+
+    /// 计划回执：四种「没删」必须分开数完，加起来就是总轮数。
+    #[test]
+    fn receipt_splits_every_kind_of_no_delete() {
+        let now = 100 * 86_400i64;
+        let day = 86_400i64;
+        let entries = plan_entries(
+            "p1",
+            vec![
+                // 真清：两个动作同一轮，回收要合并成 150。
+                (
+                    now - 3 * day,
+                    false,
+                    false,
+                    vec![
+                        outcome("temp_files", 100, true, "删了"),
+                        outcome("recycle_bin", 50, true, "删了"),
+                    ],
+                ),
+                // 被门槛挡住：整轮跳过。
+                (
+                    now - 2 * day,
+                    false,
+                    true,
+                    vec![skipped_outcome("temp_files", "可回收约 1 MB，低于门槛 1 GB，本轮未执行")],
+                ),
+                // 试运行。
+                (
+                    now - day,
+                    true,
+                    false,
+                    vec![outcome("temp_files", 80, true, "试运行")],
+                ),
+                // 有动作失败的轮：不许被算进「真清」。
+                (
+                    now - 3600,
+                    false,
+                    false,
+                    vec![outcome("recycle_bin", 0, false, "拒绝访问")],
+                ),
+            ],
+        );
+        let r = receipt_of("p1", &entries, 30, now);
+        assert_eq!(r.rounds, 4);
+        assert_eq!(r.live, 1);
+        assert_eq!(r.gated, 1);
+        assert_eq!(r.dry, 1);
+        assert_eq!(r.failed, 1);
+        assert_eq!(r.live + r.gated + r.dry + r.failed, r.rounds);
+        assert_eq!(r.freed_bytes, 150);
+        assert_eq!(r.last_at, Some(now - 3600));
+        // 最近一轮是失败不是被闸挡住，所以没有「为什么没动手」的原因句。
+        assert!(r.last_note.is_empty());
+    }
+
+    /// 记录没覆盖满窗口时不许念「过去 30 天」：`covered` 必须为假。
+    #[test]
+    fn receipt_knows_when_the_window_is_not_covered() {
+        let now = 100 * 86_400i64;
+        let entries = plan_entries(
+            "p2",
+            vec![(now - 86_400, false, false, vec![outcome("temp_files", 10, true, "删了")])],
+        );
+        let r = receipt_of("p2", &entries, 30, now);
+        assert_eq!(r.rounds, 1);
+        assert!(!r.covered, "只有一天记录，不能说覆盖了 30 天");
+        assert_eq!(r.since, Some(now - 86_400));
+
+        // 窗口外的旧记录不进轮数，但能把 since 推老、让 covered 成立。
+        let mut longer = entries.clone();
+        let mut old = plan_entries(
+            "p2",
+            vec![(now - 40 * 86_400, false, false, vec![outcome("temp_files", 5, true, "删了")])],
+        );
+        longer.append(&mut old);
+        let r = receipt_of("p2", &longer, 30, now);
+        assert_eq!(r.rounds, 1, "窗口外那轮不该算进来");
+        assert!(r.covered, "记录已覆盖满 30 天");
+        assert_eq!(r.freed_bytes, 10);
+    }
+
+    /// 别的计划的流水一条都不许串进来。
+    #[test]
+    fn receipt_ignores_other_plans_and_other_sources() {
+        let now = 100 * 86_400i64;
+        let mine = plan_entries(
+            "p3",
+            vec![(now - 100, false, false, vec![outcome("temp_files", 7, true, "删了")])],
+        );
+        let mut other = plan_entries(
+            "p4",
+            vec![(now - 100, false, false, vec![outcome("temp_files", 900, true, "删了")])],
+        );
+        let mut manual = cleanup_log::entries_of_run(
+            "manual",
+            "p3",
+            "p3",
+            &run_at(now - 100, false, false, vec![outcome("temp_files", 500, true, "手动")]),
+        );
+        let mut entries = mine;
+        entries.append(&mut other);
+        entries.append(&mut manual);
+        let r = receipt_of("p3", &entries, 30, now);
+        assert_eq!(r.rounds, 1);
+        assert_eq!(r.freed_bytes, 7);
+    }
+
+    /// 真机探针：拿这台机器上真实的清理台账，按计划逐条算回执。
+    ///
+    /// 只读：不写设置、不动台账。它验的是「聚合在真数据上跑得通、数得对」，
+    /// 而不是「设计上应该如此」——同时把本机当前没有计划这件事如实打出来。
+    #[test]
+    #[ignore]
+    fn probe_real_plan_receipts() {
+        let appdata = std::env::var("APPDATA").unwrap_or_default();
+        let path = std::path::Path::new(&appdata)
+            .join("com.dockio.desktop")
+            .join("cleanup-log.json");
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                println!("台账文件读不到（{}）：{err}", path.display());
+                return;
+            }
+        };
+        let json: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(err) => {
+                println!("台账不是 JSON：{err}");
+                return;
+            }
+        };
+        let items = json
+            .get("log")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let entries: Vec<cleanup_log::LogEntry> = items
+            .iter()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect();
+        let plan_entries: Vec<_> = entries.iter().filter(|e| e.source == "plan").collect();
+        println!(
+            "台账共 {} 条，其中计划来源 {} 条；配置里 {} 条计划",
+            entries.len(),
+            plan_entries.len(),
+            list_plans_stub()
+        );
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let mut ids: Vec<String> = plan_entries.iter().map(|e| e.plan_id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            println!("台账里没有计划来源的流水 —— 本机也就没有可回执的计划（尚未建过计划或从未到点）");
+            return;
+        }
+        for id in ids {
+            let r = receipt_of(&id, &entries, 30, now);
+            println!(
+                "计划 {id}：30 天内 {} 轮 = 真清 {} / 被门槛挡 {} / 试运行 {} / 失败 {}，回收 {} bytes，完全覆盖={} since={:?}",
+                r.rounds, r.live, r.gated, r.dry, r.failed, r.freed_bytes, r.covered, r.since
+            );
+            if r.rounds != r.live + r.gated + r.dry + r.failed {
+                println!("  !! 四档之和与总轮数不等，分类漏了");
+            }
+        }
+    }
+
+    /// 探针里只想知道「配置里有几条计划」，但 `list` 要 AppHandle；
+    /// 直接读盘上的计划文件，不经设置层。
+    fn list_plans_stub() -> usize {
+        let appdata = std::env::var("APPDATA").unwrap_or_default();
+        let path = std::path::Path::new(&appdata)
+            .join("com.dockio.desktop")
+            .join("cleanup-plans.json");
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return 0;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return 0;
+        };
+        json.get("plans")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0)
     }
 
     /// 每天同一时刻的计划：当天还没到就是今天，过了就是明天。
