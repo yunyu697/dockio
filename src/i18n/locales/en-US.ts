@@ -773,6 +773,10 @@ export const enUS: Messages = {
     unOut_pending: "not checked yet",
     unOut_blind: "could not be measured",
     unOut_expired: "due time passed, nothing happened",
+    unSnooze: "Park it",
+    unSnoozeAll: "Bring {{count}} back",
+    unSnoozeDone: "“{{name}}” parked; it comes back on {{when}} or when the verdict changes",
+    unUnsnoozeAllDone: "{{count}} row(s) brought back",
     frReceiptRanLocked: ", {{count}} still in use",
     frJunkConfirmTitle: "This scope deletes careful items",
     frJunkConfirmBody:

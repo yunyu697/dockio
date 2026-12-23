@@ -2627,10 +2627,32 @@ export interface CheckupUnionRow {
   /** 计划侧第一轮的结论原话；规则为空。 */
   note: string;
   actions: string[];
+  /** 这一行被「先放着」认领着：界面默认收起，但仍是这一行的真实结论。 */
+  snoozed: boolean;
+  /** 认领到什么时候（0 = 没认领）。到期或结论一变就自己回来。 */
+  snooze_until: number;
 }
 
 export function cleanupCheckupUnion(): Promise<CheckupUnionRow[]> {
   return invoke<CheckupUnionRow[]>("cleanup_checkup_union");
+}
+
+/**
+ * 把归口表上一行「先放着」，返回到期时刻。
+ *
+ * 认领的是这一刻的结论，不是这个对象：结论一变（没删到 → 成了）自动放回来。
+ */
+export function cleanupCheckupSnooze(
+  kind: UnionKind,
+  id: string,
+  days?: number,
+): Promise<number> {
+  return invoke<number>("cleanup_checkup_snooze", { kind, id, days });
+}
+
+/** 让所有被放着的行回来，返回到放回来几条。 */
+export function cleanupCheckupUnsnoozeAll(): Promise<number> {
+  return invoke<number>("cleanup_checkup_unsnooze_all");
 }
 
 /** 按建议写回计划：去掉若干动作、设一个新门槛。 */

@@ -746,6 +746,10 @@ export const zhCN = {
     unOut_pending: "后台还没轮到",
     unOut_blind: "后台量不到",
     unOut_expired: "到期一直没动",
+    unSnooze: "先放着",
+    unSnoozeAll: "让 {{count}} 条回来",
+    unSnoozeDone: "「{{name}}」先放着，到 {{when}} 或结论一变就自己回来",
+    unUnsnoozeAllDone: "{{count}} 条已放回来",
     frReceiptRanLocked: "，其中 {{count}} 个被占用删不掉",
     frJunkConfirmTitle: "这一档会删掉谨慎项",
     frJunkConfirmBody:

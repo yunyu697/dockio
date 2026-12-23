@@ -2,7 +2,9 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { Activity, FolderSearch, ListChecks, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
+  cleanupCheckupSnooze,
   cleanupCheckupUnion,
+  cleanupCheckupUnsnoozeAll,
   cleanupFolderCheckup,
   cleanupFolderHandoff,
   cleanupPlanFolderPreview,
@@ -612,6 +614,39 @@ export function CleanupFolderCheckup({
     [load, t],
   );
 
+  /** 归口行「先放着」：认领这一刻的结论，到点或结论变了自动回来。 */
+  const unionSnooze = useCallback(
+    async (row: CheckupUnionRow) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        const until = await cleanupCheckupSnooze(row.kind, row.id);
+        await load();
+        setNote(t("tools.unSnoozeDone", { name: row.label, when: stampDate(until) }));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
+  /** 让被放着的行全部回来：认得太多就等于把这张表关掉了，得留一个总闸。 */
+  const unionUnsnoozeAll = useCallback(async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const count = await cleanupCheckupUnsnoozeAll();
+      await load();
+      setNote(t("tools.unUnsnoozeAllDone", { count }));
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [load, t]);
+
   /** 归口行「关掉」：就地停用，不跳页——这一行的结论已经说完，剩的只是别再让它动。 */
   const unionOff = useCallback(
     async (row: CheckupUnionRow) => {
@@ -634,6 +669,10 @@ export function CleanupFolderCheckup({
     },
     [load, refreshSettings, t],
   );
+
+  // 「先放着」的行不隐藏掉结论，只是先收起来；数出来让人知道自己藏过几条。
+  const openRows = union.filter((row) => !row.snoozed);
+  const parkedRows = union.length - openRows.length;
 
   return (
     <div className="card mb-3">
@@ -1264,8 +1303,17 @@ export function CleanupFolderCheckup({
             <span className="ml-auto text-footnote text-tertiary">
               {t("tools.unSummary", { count: union.length })}
             </span>
+            {parkedRows > 0 && (
+              <button
+                className="btn-ghost btn-sm"
+                disabled={busy}
+                onClick={() => void unionUnsnoozeAll()}
+              >
+                {t("tools.unSnoozeAll", { count: parkedRows })}
+              </button>
+            )}
           </div>
-          {union.map((row) => (
+          {openRows.map((row) => (
             <div
               key={`${row.kind}:${row.id}`}
               className="border-t border-border py-2 first:border-t-0"
@@ -1350,6 +1398,14 @@ export function CleanupFolderCheckup({
                       {t("tools.frReceiptOff")}
                     </button>
                   )}
+                  {/* 认领不是隐藏：到点回来，结论一变也回来。 */}
+                  <button
+                    className="btn-ghost btn-sm"
+                    disabled={busy}
+                    onClick={() => void unionSnooze(row)}
+                  >
+                    {t("tools.unSnooze")}
+                  </button>
                 </div>
               </div>
             </div>

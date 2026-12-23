@@ -1,5 +1,6 @@
 use serde::Serialize;
 use tauri::AppHandle;
+use crate::core::checkup_snooze;
 use crate::core::checkup_union;
 use crate::core::config::AppSettings;
 use crate::core::metrics::{self, MetricSample};
@@ -1008,9 +1009,17 @@ pub fn rule_watches(app: AppHandle) -> Vec<cleanup_log::RuleWatch> {
 /// 排序。名字查不到时退回 id——宁可难看，也不能让一行没有名字。
 #[tauri::command]
 pub fn cleanup_checkup_union(app: AppHandle) -> Vec<checkup_union::UnionRow> {
-    let settings = settings::load_settings(&app);
+    let mut rows = union_rows_of(&app);
+    checkup_union::mark_snoozed(&mut rows, &checkup_snooze::load(&app), now_secs());
+    rows
+}
+
+/// 归口行的本体。认领命令也要用它取「这一行现在的结论」——结论从这一处来，
+/// 认领记的才是同一档，不能靠前端把上一条回包原样回传。
+fn union_rows_of(app: &AppHandle) -> Vec<checkup_union::UnionRow> {
+    let settings = settings::load_settings(app);
     let mut rows = Vec::new();
-    for watch in rule_watches_of(&app) {
+    for watch in rule_watches_of(app) {
         let cfg = settings.rules.iter().find(|r| r.id == watch.rule_id);
         rows.push(checkup_union::rule_row(
             &watch,
@@ -1019,8 +1028,8 @@ pub fn cleanup_checkup_union(app: AppHandle) -> Vec<checkup_union::UnionRow> {
             cfg.map(|c| c.enabled).unwrap_or(false),
         ));
     }
-    let plans = cleanup_plan::list(&app);
-    for watch in cleanup_plan::watches(&app) {
+    let plans = cleanup_plan::list(app);
+    for watch in cleanup_plan::watches(app) {
         let plan = plans.iter().find(|p| p.id == watch.plan_id);
         rows.push(checkup_union::plan_row(
             &watch,
@@ -1029,6 +1038,37 @@ pub fn cleanup_checkup_union(app: AppHandle) -> Vec<checkup_union::UnionRow> {
         ));
     }
     checkup_union::union(rows)
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 把归口表上的一行「先放着」：到点或结论变了自动回来。
+///
+/// 找不到这一行就报错——认领一个已经不存在的对象，等于给一张空表上的行做标记。
+#[tauri::command]
+pub fn cleanup_checkup_snooze(
+    app: AppHandle,
+    kind: String,
+    id: String,
+    days: Option<i64>,
+) -> Result<i64, String> {
+    let key = checkup_snooze::key_of(&kind, &id);
+    let row = union_rows_of(&app)
+        .into_iter()
+        .find(|row| checkup_snooze::key_of(&row.kind, &row.id) == key)
+        .ok_or_else(|| format!("归口表上没有 {key} 这一行"))?;
+    checkup_snooze::claim(&app, &key, &row.outcome, now_secs(), days.unwrap_or(0))
+}
+
+/// 让所有被放着的行回来，返回放回来几条。
+#[tauri::command]
+pub fn cleanup_checkup_unsnooze_all(app: AppHandle) -> Result<usize, String> {
+    checkup_snooze::release_all(&app)
 }
 
 /// 上面那个命令的本体。体检表也要按规则认账：同一次处置在规则页和体检页
