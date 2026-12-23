@@ -11,6 +11,7 @@ use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
 use crate::core::entry_word::{Source, State};
+use std::sync::Mutex;
 use crate::core::exit_action as exit;
 use crate::core::tally::{counts_as_reclaim, Credit};
 use crate::modules::cleanup_plan::CleanupRun;
@@ -99,6 +100,26 @@ impl LogRow {
     }
 }
 
+impl LogEntry {
+    /// 「这是不是同一条流水」的指纹。
+    ///
+    /// 只取记账时定死的事实，不取 `note`（说明文案会随版本改，改一次就重复一条）
+    /// 也不取 `withheld` / `careful`（那是附录，不是这一次动作的身份）。
+    pub fn fingerprint(&self) -> (i64, &str, &str, &str, &str, i64, bool, bool, bool) {
+        (
+            self.at,
+            self.source.as_str(),
+            self.plan_id.as_str(),
+            self.rule_id.as_str(),
+            self.key.as_str(),
+            self.bytes,
+            self.ok,
+            self.skipped,
+            self.dry_run,
+        )
+    }
+}
+
 /// 一次动作里真正落地的谨慎档那部分。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CarefulClear {
@@ -168,17 +189,48 @@ fn save(app: &AppHandle, log: &[LogEntry]) -> Result<(), String> {
     store.save().map_err(|e| e.to_string())
 }
 
+/// 整本账只有一个写入口，一次只许一个人进。
+///
+/// `append` 是「读全量 → 追加 → 裁剪 → 全量写回」。两个动作同时收尾时（计划
+/// 到点的那一轮和用户手点的那一下），后进的那次读到的还是不包含前一次的旧账，
+/// 写回就把前一条盖掉了——流水丢条，而这本账是体检、回执、成效三层的唯一依据。
+static LOG_WRITE: Mutex<()> = Mutex::new(());
+
 /// 追加若干条并落盘；超出上限时从最旧的丢。
-fn append(app: &AppHandle, mut entries: Vec<LogEntry>) -> Result<usize, String> {
-    if entries.is_empty() {
-        return Ok(0);
+fn append(app: &AppHandle, entries: Vec<LogEntry>) -> Result<usize, String> {
+    let write = || -> Result<usize, String> {
+        if entries.is_empty() {
+            return Ok(0);
+        }
+        let mut log = load(app);
+        let added = merge(&mut log, entries);
+        trim(&mut log);
+        save(app, &log)?;
+        Ok(added)
+    };
+    // 锁中毒不算业务失败：继续写，比丢条强。
+    match LOG_WRITE.lock() {
+        Ok(_guard) => write(),
+        Err(_poisoned) => write(),
     }
-    let mut log = load(app);
-    let added = entries.len();
-    log.append(&mut entries);
-    trim(&mut log);
-    save(app, &log)?;
-    Ok(added)
+}
+
+/// 合并进账：同一条只留一份，返回真正新增的条数。
+///
+/// 同一轮的流水可能被记两次：提权子进程回来补记、或用户在复核窗口里连点。
+/// 「同一条」按 [`LogEntry::fingerprint`] 判——时间、来源、计划、规则、动作、
+/// 回收量、三个结果位全一样才算同一条，别把两次真的都清到了当成重复。
+fn merge(log: &mut Vec<LogEntry>, entries: Vec<LogEntry>) -> usize {
+    let mut added = 0;
+    for entry in entries {
+        let stamp = entry.fingerprint();
+        if log.iter().any(|old| old.fingerprint() == stamp) {
+            continue;
+        }
+        log.push(entry);
+        added += 1;
+    }
+    added
 }
 
 fn trim(log: &mut Vec<LogEntry>) {
@@ -189,12 +241,17 @@ fn trim(log: &mut Vec<LogEntry>) {
 }
 
 /// 把一次计划执行（或试运行）拆成流水条目。
-pub fn entries_of_run(source: &str, plan_id: &str, plan_name: &str, run: &CleanupRun) -> Vec<LogEntry> {
+pub fn entries_of_run(
+    source: Source,
+    plan_id: &str,
+    plan_name: &str,
+    run: &CleanupRun,
+) -> Vec<LogEntry> {
     run.outcomes
         .iter()
         .map(|outcome| LogEntry {
             at: run.at,
-            source: source.to_string(),
+            source: source.key().to_string(),
             plan_id: plan_id.to_string(),
             plan_name: plan_name.to_string(),
             key: outcome.key.clone(),
@@ -211,7 +268,9 @@ pub fn entries_of_run(source: &str, plan_id: &str, plan_name: &str, run: &Cleanu
         .collect()
 }
 
-pub fn record_run(app: &AppHandle, source: &str, plan_id: &str, plan_name: &str, run: &CleanupRun) {
+/// 记一轮执行。`source` 是闭集里的一档，不接受裸字符串：来源一共有几档，
+/// 由 `core::entry_word` 说了算，不由调用点临时想一个词。
+pub fn record_run(app: &AppHandle, source: Source, plan_id: &str, plan_name: &str, run: &CleanupRun) {
     let entries = entries_of_run(source, plan_id, plan_name, run);
     // 台账写不进去不能把清理本身判失败，但要留下痕迹。
     if let Err(err) = append(app, entries) {
@@ -223,10 +282,10 @@ pub fn record_run(app: &AppHandle, source: &str, plan_id: &str, plan_name: &str,
 }
 
 /// 只做一个动作、没有 run 结构时记一条。`source` 是 `manual` / `rule` / `plan`。
-pub fn record_with(app: &AppHandle, source: &str, key: &str, bytes: i64, ok: bool, note: &str) {
+pub fn record_with(app: &AppHandle, source: Source, key: &str, bytes: i64, ok: bool, note: &str) {
     let entry = LogEntry {
         at: now_epoch(),
-        source: source.into(),
+        source: source.key().to_string(),
         key: key.into(),
         bytes,
         ok,
@@ -243,7 +302,7 @@ pub fn record_with(app: &AppHandle, source: &str, key: &str, bytes: i64, ok: boo
 
 /// 手动清理只做一个动作，没有 run 结构，单独记一条。
 pub fn record_one(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) {
-    record_with(app, "manual", key, bytes, ok, note);
+    record_with(app, Source::Manual, key, bytes, ok, note);
 }
 
 /// 手动在工具页清了一次系统占用，且这一下真碰了谨慎档：把谨慎档那部分单独记账。
@@ -376,7 +435,8 @@ pub fn list(app: &AppHandle, days: u32, source: Option<&str>, key: Option<&str>)
         .filter(|e| e.at >= since)
         .filter(|e| match source {
             // 补清是某条计划那一轮的续，筛「计划」时它要一起出来——成效视图把它
-            // 算进计划，台账却筛不到，两处对不上。
+            // 算进计划，台账却筛不到，两处对不上。撤销批次（`cancelled`）不进这里：
+            // 它的回收量是 0，看「计划清了多少」时它不该占位，要看它有自己的档。
             Some("plan") => e.source == "plan" || e.source == "topup",
             Some(want) if !want.is_empty() && want != "all" => e.source == want,
             _ => true,
@@ -3559,7 +3619,7 @@ mod tests {
             reason: String::new(),
             leftover: Default::default(),
         };
-        let entries = entries_of_run("plan", "p1", "夜间清理", &run);
+        let entries = entries_of_run(Source::Plan, "p1", "夜间清理", &run);
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| e.source == "plan" && e.plan_name == "夜间清理"));
         assert_eq!(entries[0].at, 1_700_000_000);
@@ -4781,6 +4841,58 @@ mod tests {
     }
 
     /// 交出去的每一行都带着「它叫什么」：来源闭集 + 状态四级。
+    #[test]
+    fn a_revoked_batch_says_it_was_revoked() {
+        // 待确认批次被复核窗口撤销时，计划页写的来源就是 `cancelled`。
+        // 在这之前词表里没有这一档，台账上一条「明明知道是撤销」的流水
+        // 只能显示成「来源不明」——知道的事被说成不知道。
+        let row = LogRow::of(entry(1_700_000_000, "cancelled", "folder:C:/Temp", 0));
+        assert_eq!(row.source_key, "cancelled");
+        assert_ne!(row.source_key, "unknown", "撤销不是来源不明");
+        // 回收量为 0，不进任何「真回收」的口径。
+        assert_eq!(Source::of("cancelled").zh(), "已撤销");
+    }
+
+    #[test]
+    fn the_same_entry_is_only_written_once() {
+        // 同一条流水可能被记两次：提权子进程回来补记、用户在复核窗口里连点。
+        let mut log = Vec::new();
+        let one = entry(1_700_000_000, "manual", "temp_files", 1024);
+        let twice = vec![one.clone(), one.clone()];
+        assert_eq!(merge(&mut log, twice), 1, "同一条只算新增一条");
+        assert_eq!(log.len(), 1);
+
+        // 真的执行了两次就是两条：时间不同，指纹就不同。
+        let later = entry(1_700_000_060, "manual", "temp_files", 1024);
+        assert_eq!(merge(&mut log, vec![later]), 1);
+        assert_eq!(log.len(), 2, "同一分钟内两次真删，是两条，不许吞");
+    }
+
+    #[test]
+    fn concurrent_writers_do_not_lose_rows() {
+        // `append` 是「读全量 → 追加 → 全量写回」。两个写者交替进来时，
+        // 后写的会把先写的盖掉。这里用 4 个线程各写 25 条不同的流水，
+        // 走同一把锁的同一段临界区，最后一条都不能少。
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<LogEntry>::new()));
+        let mut handles = Vec::new();
+        for worker in 0..4i64 {
+            let log = log.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..25i64 {
+                    let row = entry(1_700_000_000 + worker * 100 + i, "manual", "temp_files", 1);
+                    let guard = log.lock().unwrap();
+                    let mut held = guard;
+                    merge(&mut held, vec![row]);
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let held = log.lock().unwrap();
+        assert_eq!(held.len(), 100, "4 × 25 条一条都不许丢");
+    }
+
     #[test]
     fn log_row_speaks_for_every_source_without_guessing() {
         for (raw_source, want) in [

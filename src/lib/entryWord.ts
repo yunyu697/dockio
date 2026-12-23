@@ -13,7 +13,14 @@ import type { TFunction } from "i18next";
 import type { CleanupLogEntry } from "@/bridge/tauri";
 
 /** 来源的闭集，与后端 `core::entry_word::Source::key` 一一对应。 */
-export const SOURCE_KEYS = ["plan", "topup", "rule", "manual", "unknown"] as const;
+export const SOURCE_KEYS = [
+  "plan",
+  "topup",
+  "rule",
+  "manual",
+  "cancelled",
+  "unknown",
+] as const;
 
 /**
  * 状态的闭集。前四个与后端 `core::entry_word::State::key` 一致，

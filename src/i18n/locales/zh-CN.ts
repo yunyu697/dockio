@@ -613,6 +613,7 @@ export const zhCN = {
     clSource_rule: "规则",
     clSource_manual: "手动",
     clSource_topup: "计划补清",
+  clSource_cancelled: "已撤销",
     clSource_unknown: "来源不明",
     frTargetHeld: "磁盘上占 {wide}，其中 {held} 是谨慎档，自动轮不碰；这一轮会清 {auto}",
     frTargetHeldGo: "去清谨慎项",

@@ -14,6 +14,7 @@ use tauri::AppHandle;
 use tauri::Manager;
 use tauri_plugin_store::StoreExt;
 
+use crate::core::entry_word::Source;
 use crate::modules::cleanup_log::{self, LogEntry};
 
 const STORE_PATH: &str = "cleanup-plans.json";
@@ -2322,7 +2323,7 @@ pub fn topup_admin(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
         file.history.drain(0..drop);
     }
     save_file(app, &file)?;
-    crate::modules::cleanup_log::record_run(app, "topup", &plan.id, &plan.name, &run);
+    crate::modules::cleanup_log::record_run(app, Source::Topup, &plan.id, &plan.name, &run);
     notify_plan(app, &plan, &run);
     Ok(run)
 }
@@ -2375,7 +2376,7 @@ pub fn run_now(
     }
     save_file(app, &file)?;
     // 台账把手动执行也算进总账：成效卡上的回收量不能只算计划。
-    crate::modules::cleanup_log::record_run(app, "manual", &notified.id, &notified.name, &run);
+    crate::modules::cleanup_log::record_run(app, Source::Manual, &notified.id, &notified.name, &run);
     notify_plan(app, &notified, &run);
     Ok(run)
 }
@@ -2436,7 +2437,7 @@ pub fn tick(app: &AppHandle) -> usize {
         }
         let _ = save_file(app, &file);
         for (plan, run) in notices {
-            crate::modules::cleanup_log::record_run(app, "plan", &plan.id, &plan.name, &run);
+            crate::modules::cleanup_log::record_run(app, Source::Plan, &plan.id, &plan.name, &run);
             notify_plan(app, &plan, &run);
         }
     }
@@ -2509,7 +2510,15 @@ pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
         file.history.drain(0..drop);
     }
     save_file(app, &file)?;
-    crate::modules::cleanup_log::record_run(app, "cancelled", &batch.plan_id, &batch.plan_name, &run);
+    // 复核窗口内撤销：一个文件都没删，但它确实是一轮，得进流水，
+    // 否则「这一轮到点到底跑没跑」在台账上就断了。
+    crate::modules::cleanup_log::record_run(
+        app,
+        Source::Cancelled,
+        &batch.plan_id,
+        &batch.plan_name,
+        &run,
+    );
     Ok(())
 }
 
@@ -2535,7 +2544,7 @@ pub fn pending_run(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
         file.history.drain(0..drop);
     }
     save_file(app, &file)?;
-    crate::modules::cleanup_log::record_run(app, "plan", &batch.plan_id, &batch.plan_name, &run);
+    crate::modules::cleanup_log::record_run(app, Source::Plan, &batch.plan_id, &batch.plan_name, &run);
     if let Some(plan) = &notified {
         notify_plan(app, plan, &run);
     }
@@ -2975,7 +2984,7 @@ mod tests {
     ) -> Vec<cleanup_log::LogEntry> {
         runs.into_iter()
             .flat_map(|(at, dry, gated, outcomes)| {
-                cleanup_log::entries_of_run("plan", plan_id, "p", &run_at(at, dry, gated, outcomes))
+                cleanup_log::entries_of_run(Source::Plan, plan_id, "p", &run_at(at, dry, gated, outcomes))
             })
             .collect()
     }
@@ -3187,7 +3196,7 @@ mod tests {
             vec![(now - 100, false, false, vec![outcome("temp_files", 900, true, "删了")])],
         );
         let mut manual = cleanup_log::entries_of_run(
-            "manual",
+            Source::Manual,
             "p3",
             "p3",
             &run_at(now - 100, false, false, vec![outcome("temp_files", 500, true, "手动")]),

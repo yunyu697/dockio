@@ -23,7 +23,10 @@ pub fn counts_as_reclaim(ok: bool, skipped: bool, dry_run: bool) -> bool {
 /// 这笔回收记谁头上。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Credit {
-    /// 计划到点跑的，以及它的续（提权补清）。补清是同一轮的续，钱算同一笔。
+    /// 计划到点跑的、它的续（提权补清）、以及被撤销的待确认批次。
+    ///
+    /// 补清是同一轮的续，钱算同一笔；撤销批次的回收量为 0（一个文件都没删），
+    /// 归到计划是因为它本来就是那条计划的一轮，只是没走到删。
     Plan,
     /// 规则命中阈值自己动手的。
     Rule,
@@ -39,6 +42,7 @@ impl Credit {
             Source::Plan | Source::Topup => Credit::Plan,
             Source::Rule => Credit::Rule,
             Source::Manual => Credit::Manual,
+            Source::Cancelled => Credit::Plan,
             Source::Unknown => Credit::Unknown,
         }
     }
@@ -81,15 +85,20 @@ mod tests {
     #[test]
     fn every_source_lands_in_exactly_one_bucket() {
         let mut seen = Vec::new();
-        for raw in ["plan", "topup", "rule", "manual", "whatever"] {
+        for raw in ["plan", "topup", "rule", "manual", "cancelled", "whatever"] {
             seen.push(Credit::of(raw));
         }
-        // 五个来源值 → 四个桶（plan 与 topup 合流），其余互不重叠。
-        assert_eq!(seen.len(), 5);
+        // 六个来源值 → 四个桶（plan / topup / cancelled 合流到计划），其余互不重叠。
+        assert_eq!(seen.len(), 6);
         assert_eq!(
             seen.iter().filter(|c| **c == Credit::Plan).count(),
-            2,
-            "计划桶要收下 plan 与 topup 两条"
+            3,
+            "计划桶要收下 plan、topup 与 cancelled 三条"
+        );
+        assert_eq!(
+            seen.last(),
+            Some(&Credit::Unknown),
+            "认不出的仍要单列一档"
         );
     }
 }
