@@ -2059,6 +2059,10 @@ export interface CleanupFolderCheckup {
   first_bytes?: number;
   /** 盯着这处目录的配置与它们各自的处置回执（规则在前、计划在后）。 */
   docks?: CleanupDock[];
+  /** 与固定目标同一刻度的严重度（1 正常 → 5 没开）。 */
+  severity?: number;
+  /** 这一处要不要动手（只提醒/待观察不算）。 */
+  todo?: boolean;
 }
 
 /**
@@ -2203,6 +2207,10 @@ export interface CleanupTargetCheckup {
   docks?: CleanupDock[];
   /** 「这一轮会清多少 / 占到多少 / 差多少才越线」压成的一句结论。 */
   say?: ThresholdSay;
+  /** 与目录同一刻度的严重度（1 正常 → 5 没开）。 */
+  severity?: number;
+  /** 这一处要不要动手（只提醒/待观察不算）。 */
+  todo?: boolean;
 }
 
 /**

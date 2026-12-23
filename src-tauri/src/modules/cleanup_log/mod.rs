@@ -994,6 +994,12 @@ pub struct FolderCheckup {
     /// 「到期一直没动」。下沉到行内之后，一处只有一行、一处只有一套出口。
     #[serde(default)]
     pub docks: Vec<crate::core::checkup_dock::Dock>,
+    /// 与固定目标同一刻度的严重度（1 正常 → 5 没开）。两族混排只用这一个数。
+    #[serde(default)]
+    pub severity: u8,
+    /// 这一处要不要动手。与刻度分开：只提醒/待观察是配置方式，不数成待办。
+    #[serde(default)]
+    pub todo: bool,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -1101,18 +1107,16 @@ pub fn folder_checkup_at(
             row
         })
         .collect();
+    // 严重度只用 `core::checkup_order` 那一条刻度：这里曾自己维护一张 rank 表，
+    // 和固定目标那张各排各的，两族混排时就对不上号（DT-1567）。
+    for row in rows.iter_mut() {
+        row.severity = crate::core::checkup_order::severity(&row.verdict);
+        row.todo = crate::core::checkup_order::needs_work(&row.verdict);
+    }
     // 有问题的排前面，同档里回收多的靠前：先看该处理的，再看干得好的。
-    // 「待观察」排在正常之前：它是刚处置完、还没验证，值得比「在干活」多看半眼。
-    let rank = |v: &str| match v {
-        "unused" => 0,
-        "silent" => 1,
-        "thin" => 2,
-        "pending" => 3,
-        _ => 4,
-    };
     rows.sort_by(|a, b| {
-        rank(&a.verdict)
-            .cmp(&rank(&b.verdict))
+        b.severity
+            .cmp(&a.severity)
             .then(b.bytes.cmp(&a.bytes))
             .then(a.path.cmp(&b.path))
     });
@@ -1250,6 +1254,12 @@ pub struct TargetCheckup {
     /// 结论由 `core::threshold_say` 算一次，界面只翻译。
     #[serde(default)]
     pub say: crate::core::threshold_say::ThresholdSay,
+    /// 与目录同一刻度的严重度（1 正常 → 5 没开）。两族混排只用这一个数。
+    #[serde(default)]
+    pub severity: u8,
+    /// 这一处要不要动手。与刻度分开：只提醒/待观察是配置方式，不数成待办。
+    #[serde(default)]
+    pub todo: bool,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -1562,6 +1572,9 @@ pub fn target_checkup_at(
             {
                 row.verdict = "pending".to_string();
             }
+            // verdict 到这里才定稿（上面还有待观察覆盖），所以刻度也在这里落一次。
+            row.severity = crate::core::checkup_order::severity(&row.verdict);
+            row.todo = crate::core::checkup_order::needs_work(&row.verdict);
             row.actions = target_actions(
                 &row.verdict,
                 row.enabled,
@@ -2704,6 +2717,61 @@ mod tests {
                 rule.id, rule.enabled, action, verdict.outcome, verdict.eval_at, verdict.actions
             );
         }
+    }
+
+    /// 真机探针：两族体检行压到同一刻度上是什么次序。
+    ///
+    /// 只读：先报本机真配了几处目录、几个固定目标；没配就是 0 行空态。再拿一组
+    /// 典型的两族结论走一遍混排，把「先看哪一行」打出来对照。
+    #[test]
+    #[ignore]
+    fn probe_real_checkup_order() {
+        use crate::core::checkup_order;
+
+        let mut rules = 0usize;
+        let mut plans = 0usize;
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let dir = std::path::PathBuf::from(appdata).join("com.dockio.desktop");
+            for (file, field, out) in [
+                ("settings.json", "rules", &mut rules),
+                ("cleanup-plans.json", "plans", &mut plans),
+            ] {
+                if let Ok(body) = std::fs::read_to_string(dir.join(file)) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                        *out = v
+                            .get(field)
+                            .and_then(|a| a.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                    }
+                }
+            }
+        }
+        println!("本机真配置：规则 {rules} 条 / 计划 {plans} 条（0 条即体检表没有行可排）");
+
+        // 两族词表落在同一刻度上：最高档都是「没开」，最低档都是「正常」。
+        for verdict in [
+            "unused",
+            "notify_only",
+            "unreachable",
+            "gated",
+            "blind",
+            "silent",
+            "thin",
+            "watching",
+            "ok",
+            "pending",
+        ] {
+            println!(
+                "· {verdict} → 刻度 {} 待办={}",
+                checkup_order::severity(verdict),
+                checkup_order::needs_work(verdict)
+            );
+        }
+        assert!(checkup_order::severity("unused") > checkup_order::severity("ok"));
+        assert!(checkup_order::severity("unreachable") > checkup_order::severity("watching"));
+        assert!(!checkup_order::needs_work("notify_only"));
+        assert!(checkup_order::needs_work("thin"));
     }
 
     /// 真机探针：门槛一句话在本机读数上分几档，边界落在哪。

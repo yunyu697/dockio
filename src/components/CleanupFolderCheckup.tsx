@@ -113,6 +113,11 @@ const RECEIPT_COLOR: Record<string, string> = {
   system_junk: "tools.frTargetJunk",
 };
 
+/** 一张表里的一行：目录或固定目标。`sev` 是后端算好的同一刻度（1 正常 → 5 没开）。 */
+type UnifiedRow =
+  | { kind: "folder"; row: CheckupRow; sev: number }
+  | { kind: "target"; row: TargetRow; sev: number };
+
 /** 来源带上「停用」，因为「配了没跑」十次里有九次是这一处被关掉了。 */
 const SOURCE_LABEL: Record<string, string> = {
   rule: "tools.frSourceRule",
@@ -182,10 +187,12 @@ export function CleanupFolderCheckup({
   /** 固定目标（回收站 / 缩略图 / 临时文件 / 搜索索引）的体检行。 */
   const [targets, setTargets] = useState<TargetRow[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
-  // 展开中的处置区（同一时间只开一行，避免多行按钮堆在一起）。
-  const [openPath, setOpenPath] = useState<string | null>(null);
-  /** 固定目标展开中的处置区，与目录行各自独立（键是目标名，不会撞路径）。 */
-  const [openTarget, setOpenTarget] = useState<string | null>(null);
+  /**
+   * 展开中的那一处处置区。目录行与固定目标行共用这一个口：一次只开一处，
+   * 开新的自动收起旧的。两套 state 并存时能同时开两个，一屏按钮堆在一起，
+   * 看不出是哪一行在响应。
+   */
+  const [openRow, setOpenRow] = useState<{ kind: "folder" | "target"; id: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   /** 试跑结果：点年龄线先看能收到什么，确认之后才真改。 */
@@ -552,17 +559,25 @@ export function CleanupFolderCheckup({
     [load, refreshSettings, t],
   );
 
-  // 「待处理」只算真有问题的那几档：固定目标里的「只提醒」是配置方式，
-  // 不是故障，算进去会让每一台机器都挂着一条红字。刚处置完的「待观察」同理——
-  // 用户刚按过按钮，再给他数一条问题，就是自己制造的一条假待办。
-  const bad =
-    (rows?.filter((row) => row.verdict !== "ok" && row.verdict !== "pending").length ?? 0) +
-    targets.filter((row) =>
-      // 门槛两档（够不着 / 一直被挡）是真要动手的一类，必须计入；
-      // 「在等越线」是正常状态，和「只提醒」「待观察」一样不计数。
-      ["unused", "silent", "thin", "unreachable", "gated", "blind"].includes(row.verdict),
-    ).length;
-  const total = (rows?.length ?? 0) + targets.length;
+  /**
+   * 一张表：目录行与固定目标行混排。
+   *
+   * 排序只用后端给每行算好的 `severity`（同一刻度），前端不自己判谁更严重；
+   * 同档保持后端顺序（目录先、固定目标后），不会因为一次刷新就跳位。
+   */
+  const unified: UnifiedRow[] = [
+    ...(rows ?? []).map((row) => ({
+      kind: "folder" as const,
+      row,
+      sev: row.severity ?? 1,
+    })),
+    ...targets.map((row) => ({ kind: "target" as const, row, sev: row.severity ?? 1 })),
+  ];
+  unified.sort((a, b) => b.sev - a.sev);
+  // 「要处理」也由后端判（`row.todo`）：只提醒、待观察是配置方式，不是待办。
+  // 这里曾经自己列一份 verdict 白名单，两族各列一次，加一档就要改两处。
+  const bad = unified.filter((item) => item.row.todo).length;
+  const total = unified.length;
 
   /**
    * 归口：把一处目录的配置收到一边。
@@ -578,7 +593,7 @@ export function CleanupFolderCheckup({
       setPreview(null);
       try {
         const done = await cleanupFolderHandoff(path, keep);
-        setOpenPath(null);
+        setOpenRow(null);
         // 规则开关和计划都在别的入口写，这里必须回读，否则界面还是旧状态。
         await Promise.all([load(), refreshSettings()]);
         setNote(
@@ -843,89 +858,20 @@ export function CleanupFolderCheckup({
   };
 
 
-  return (
-    <div className="card mb-3">
-      <div className="mb-2 flex items-center gap-2">
-        <FolderSearch className="h-4 w-4 text-secondary" />
-        <span className="text-subhead text-primary">{t("tools.frTitle")}</span>
-        <span className="text-footnote text-tertiary">
-          {t("tools.frSubtitle", { days })}
-        </span>
-        {rows && total > 0 && (
-          <span className="ml-auto text-footnote text-tertiary">
-            {t("tools.frSummary", { total, bad })}
-          </span>
-        )}
-      </div>
+  /** 总账里的短名：目录给路径，固定目标给「回收站」这类短名。 */
+  const rowLabel = (item: UnifiedRow) =>
+    item.kind === "folder"
+      ? item.row.path
+      : t(TARGET_LABEL[item.row.target] ?? item.row.target);
 
-      {failure && (
-        <div className="whitespace-pre-wrap break-all text-body text-danger">{failure}</div>
-      )}
-
-      {/* 前提先摆出来：下面每一行的「没跑过」都假定后台在跑。后台停着的时候，
-          逐行结论全都是废的，所以先把这一条讲清楚，再谈配置。 */}
-      {beat && (
-        <div className="mb-2 rounded-md border border-border bg-inset px-3 py-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Activity className={`h-3.5 w-3.5 shrink-0 ${BEAT_COLOR[beat.state]}`} />
-            <span className={`text-footnote ${BEAT_COLOR[beat.state]}`}>
-              {beat.state === "running" &&
-                t("tools.frBeatRunning", {
-                  lapse: span(beat.interval_secs),
-                  ago: span(Math.max(0, nowSecs() - beat.last_pass)),
-                })}
-              {beat.state === "starting" &&
-                t("tools.frBeatStarting", { lapse: span(beat.interval_secs) })}
-              {beat.state === "stopped" &&
-                t("tools.frBeatStopped", { down: span(beat.down_secs) })}
-              {beat.state === "unknown" && t("tools.frBeatUnknown")}
-            </span>
-            {beat.passes > 0 && (
-              <span className="ml-auto font-mono text-caption text-tertiary">
-                {t("tools.frBeatPasses", { count: beat.passes })}
-              </span>
-            )}
-          </div>
-          {beat.state === "stopped" && logon === false && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              <span className="text-caption text-tertiary">{t("tools.frBeatAutoHint")}</span>
-              <button
-                className="btn btn-secondary btn-sm ml-auto"
-                disabled={busy}
-                onClick={() => void enableLogon()}
-              >
-                {t("tools.frBeatAutoOn")}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {rows === null ? (
-        <div className="flex items-center gap-2 text-body text-secondary">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          {t("common.loading")}
-        </div>
-      ) : total === 0 ? (
-        <div className="text-body text-secondary">{t("tools.frEmpty", { days })}</div>
-      ) : (
-        <>
-          <div className="flex items-center gap-3 border-b border-border px-2 pb-1.5 text-caption text-tertiary">
-            <span className="min-w-0 flex-1">{t("tools.frColPath")}</span>
-            <span className="w-20 shrink-0">{t("tools.frColSource")}</span>
-            <span className="w-20 shrink-0">{t("tools.frColVerdict")}</span>
-            <span className="w-12 shrink-0 text-right">{t("tools.frColRuns")}</span>
-            <span className="w-20 shrink-0 text-right">{t("tools.frColBytes")}</span>
-            <span className="w-20 shrink-0 text-right">{t("tools.frColAvg")}</span>
-            <span className="w-24 shrink-0 text-right">{t("tools.frColLast")}</span>
-            <span className="w-28 shrink-0" />
-          </div>
-          {rows.map((row) => {
+  /** 一处目录的一行体检结果。列与固定目标同一套，差别只在各自那一栏说什么。 */
+  const renderFolderRow = (row: CheckupRow) => {
+            const open = openRow?.kind === "folder" && openRow.id === row.path;
             const hasPlan = inPlans(row);
             const hasRule = inRules(row);
             const rule = hasRule ? ruleOf(row) : null;
             return (
-              <Fragment key={row.path}>
+              <Fragment key={`folder:${row.path}`}>
                 <div
                   className="flex items-center gap-3 rounded-md px-2 py-1.5 text-footnote row-hover"
                   title={t(`tools.frHint_${row.verdict}`, {
@@ -975,11 +921,11 @@ export function CleanupFolderCheckup({
                     </button>
                     {(hasPlan || hasRule) && (
                       <button
-                        className={`btn-ghost btn-sm ${openPath === row.path ? "text-accent" : ""}`}
+                        className={`btn-ghost btn-sm ${open ? "text-accent" : ""}`}
                         onClick={() => {
                           setNote(null);
                           setPreview(null);
-                          setOpenPath(openPath === row.path ? null : row.path);
+                          setOpenRow(open ? null : { kind: "folder", id: row.path });
                         }}
                         title={t("tools.frTuneHint")}
                       >
@@ -1000,7 +946,7 @@ export function CleanupFolderCheckup({
                     })}
                   </div>
                 ) : null}
-                {openPath === row.path && (
+                {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
                     <div className="text-footnote text-secondary">
                       {t("tools.frTuneTitle", { path: row.path })}
@@ -1147,13 +1093,13 @@ export function CleanupFolderCheckup({
                 {renderDocks(row.docks)}
               </Fragment>
             );
-          })}
-          {/* 固定目标：回收站 / 缩略图 / 临时文件 / 搜索索引。
-              只提醒的目标也占一行——用户配完以为会自动清，不写出来就永远等不到。 */}
-          {targets.map((row) => {
+  };
+
+  /** 一个固定目标的一行体检结果。 */
+  const renderTargetRow = (row: TargetRow) => {
             // 后端算好的处置按钮；空数组说明这一行配置没问题，没什么可点的。
             const actions = row.actions ?? [];
-            const open = openTarget === row.target;
+            const open = openRow?.kind === "target" && openRow.id === row.target;
             return (
               <Fragment key={`target:${row.target}`}>
                 <div
@@ -1174,6 +1120,10 @@ export function CleanupFolderCheckup({
                   })}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
+                    {/* 混排在一张表里，得能看出这是内建目标而不是某个同名目录。 */}
+                    <span className="shrink-0 text-caption text-tertiary">
+                      {t("tools.frKindTarget")}
+                    </span>
                     <span className="truncate text-primary">
                       {t(TARGET_LABEL[row.target] ?? row.target)}
                     </span>
@@ -1208,7 +1158,7 @@ export function CleanupFolderCheckup({
                         className={`btn-ghost btn-sm ${open ? "text-accent" : ""}`}
                         onClick={() => {
                           setNote(null);
-                          setOpenTarget(open ? null : row.target);
+                          setOpenRow(open ? null : { kind: "target", id: row.target });
                         }}
                         title={t("tools.frTargetFixHint")}
                       >
@@ -1471,7 +1421,106 @@ export function CleanupFolderCheckup({
                 {renderDocks(row.docks)}
               </Fragment>
             );
-          })}
+  };
+
+  return (
+    <div className="card mb-3">
+      <div className="mb-2 flex items-center gap-2">
+        <FolderSearch className="h-4 w-4 text-secondary" />
+        <span className="text-subhead text-primary">{t("tools.frTitle")}</span>
+        <span className="text-footnote text-tertiary">
+          {t("tools.frSubtitle", { days })}
+        </span>
+        {rows && total > 0 && (
+          <span className="ml-auto text-footnote text-tertiary">
+            {t("tools.frSummary", { total, bad })}
+          </span>
+        )}
+      </div>
+
+      {failure && (
+        <div className="whitespace-pre-wrap break-all text-body text-danger">{failure}</div>
+      )}
+
+      {/* 前提先摆出来：下面每一行的「没跑过」都假定后台在跑。后台停着的时候，
+          逐行结论全都是废的，所以先把这一条讲清楚，再谈配置。 */}
+      {beat && (
+        <div className="mb-2 rounded-md border border-border bg-inset px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Activity className={`h-3.5 w-3.5 shrink-0 ${BEAT_COLOR[beat.state]}`} />
+            <span className={`text-footnote ${BEAT_COLOR[beat.state]}`}>
+              {beat.state === "running" &&
+                t("tools.frBeatRunning", {
+                  lapse: span(beat.interval_secs),
+                  ago: span(Math.max(0, nowSecs() - beat.last_pass)),
+                })}
+              {beat.state === "starting" &&
+                t("tools.frBeatStarting", { lapse: span(beat.interval_secs) })}
+              {beat.state === "stopped" &&
+                t("tools.frBeatStopped", { down: span(beat.down_secs) })}
+              {beat.state === "unknown" && t("tools.frBeatUnknown")}
+            </span>
+            {beat.passes > 0 && (
+              <span className="ml-auto font-mono text-caption text-tertiary">
+                {t("tools.frBeatPasses", { count: beat.passes })}
+              </span>
+            )}
+          </div>
+          {beat.state === "stopped" && logon === false && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <span className="text-caption text-tertiary">{t("tools.frBeatAutoHint")}</span>
+              <button
+                className="btn btn-secondary btn-sm ml-auto"
+                disabled={busy}
+                onClick={() => void enableLogon()}
+              >
+                {t("tools.frBeatAutoOn")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {rows === null ? (
+        <div className="flex items-center gap-2 text-body text-secondary">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          {t("common.loading")}
+        </div>
+      ) : total === 0 ? (
+        <div className="text-body text-secondary">{t("tools.frEmpty", { days })}</div>
+      ) : (
+        <>
+          <div className="flex items-center gap-3 border-b border-border px-2 pb-1.5 text-caption text-tertiary">
+            <span className="min-w-0 flex-1">{t("tools.frColPath")}</span>
+            <span className="w-20 shrink-0">{t("tools.frColSource")}</span>
+            <span className="w-20 shrink-0">{t("tools.frColVerdict")}</span>
+            <span className="w-12 shrink-0 text-right">{t("tools.frColRuns")}</span>
+            <span className="w-20 shrink-0 text-right">{t("tools.frColBytes")}</span>
+            <span className="w-20 shrink-0 text-right">{t("tools.frColAvg")}</span>
+            <span className="w-24 shrink-0 text-right">{t("tools.frColLast")}</span>
+            <span className="w-28 shrink-0" />
+          </div>
+          {/* 一句总账：几处要处理、最急的是哪一处。表已按刻度排好，这里只报数。 */}
+          {bad > 0 ? (
+            <div
+              className="mt-1 flex flex-wrap items-baseline gap-2 px-2 text-caption text-warning"
+              data-checkup-need={bad}
+            >
+              <span>{t("tools.ordNeed", { n: bad, total })}</span>
+              <span className="min-w-0 truncate text-tertiary" title={rowLabel(unified[0])}>
+                {t("tools.ordWorst", { label: rowLabel(unified[0]) })}
+              </span>
+            </div>
+          ) : (
+            <div className="mt-1 px-2 text-caption text-tertiary" data-checkup-need={0}>
+              {t("tools.ordFine", { total })}
+            </div>
+          )}
+          {/* 一张表：目录与固定目标都是一处配置，共用一套列；行序按后端给的同一刻度排，
+              最该先看的那一处排在最上面——不必用户自己在两段里逐个比对。 */}
+          {unified.map((item) =>
+            item.kind === "folder" ? renderFolderRow(item.row) : renderTargetRow(item.row),
+          )}
           {note && <div className="mt-2 text-footnote text-success">{note}</div>}
           {bad > 0 && onGoPlans && (
             <div className="mt-2 flex items-center gap-2 border-t border-border px-2 pt-2">
