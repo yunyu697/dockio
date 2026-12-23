@@ -74,11 +74,6 @@ pub fn mark_snoozed(docks: &mut [Dock], claims: &ClaimMap, now: i64) {
     }
 }
 
-/// 这一处还有几条被放着——表尾要报这个数，不能让收起变成悄悄消失。
-pub fn parked(docks: &[Dock]) -> usize {
-    docks.iter().filter(|dock| dock.snoozed).count()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,11 +151,11 @@ mod tests {
         assert_eq!(docks[0].snooze_until, NOW + checkup_snooze::WINDOW_SECS);
         // 没认领的那条不受影响；数出来的是「这一处被放着几条」。
         assert!(!docks[1].snoozed);
-        assert_eq!(parked(&docks), 1);
+        assert_eq!(docks.iter().filter(|dock| dock.snoozed).count(), 1);
         // 结论翻档：同一条认领当场失效。
         let mut flipped = vec![dock(KIND_RULE, "r1", "folder:a", "fired_ok")];
         mark_snoozed(&mut flipped, &claims, NOW);
         assert!(!flipped[0].snoozed);
-        assert_eq!(parked(&flipped), 0);
+        assert_eq!(flipped.iter().filter(|dock| dock.snoozed).count(), 0);
     }
 }
