@@ -32,8 +32,10 @@ import {
   cleanupPlanStats,
   cleanupLogList,
   cleanupLogSummary,
+  cleanupPlanReceipts,
   type CleanupLogEntry,
   type CleanupLogSummary,
+  type PlanReceipt,
   type CleanupStats,
   type RecycleBinInfo,
   type SearchIndexInfo,
@@ -131,6 +133,13 @@ export function Dashboard() {
   const [temp, setTemp] = useState<TempFilesInfo | null>(null);
   const [effect, setEffect] = useState<CleanupStats | null>(null);
   const [ledger, setLedger] = useState<CleanupLogSummary | null>(null);
+  /**
+   * 计划回执：首屏要能一眼看出「上次断了、补完了没有」。
+   *
+   * 台账汇总只说「一共清了多少钱」，说不出「其中有一轮是断在半路、后来补上的」。
+   * 断与补这条链断在首屏，用户就得自己翻到计划页才知道昨晚到底收没收尾。
+   */
+  const [breakRows, setBreakRows] = useState<PlanReceipt[] | null>(null);
   const [lastRun, setLastRun] = useState<CleanupLogEntry | null>(null);
   const [busy, setBusy] = useState(false);
   const [indexBusy, setIndexBusy] = useState(false);
@@ -225,6 +234,12 @@ export function Dashboard() {
         if (!cancelled) setEffect(stats);
       })
       .catch(() => {});
+    // 断点比窗口长：最近一次断在半路可能发生在 7 天之前，取 30 天才说得准。
+    cleanupPlanReceipts(30)
+      .then((rows) => {
+        if (!cancelled) setBreakRows(rows);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -298,6 +313,24 @@ export function Dashboard() {
     sys && sys.disk_total_bytes > 0 ? Math.round((diskUsed / sys.disk_total_bytes) * 100) : null;
   const cpuPercent = sys && sys.cpu_percent >= 0 ? Math.round(sys.cpu_percent) : null;
   const diskScope = t("dashboard.diskScope", { root: sys?.disk_root ?? "C:" });
+
+  // 首屏这一句只认两件事：最近一次断在半路还剩几项（欠账）、以及补完过没有。
+  // 欠账优先：还差着的时候说「已补完」是假话。
+  const owed = (breakRows ?? [])
+    .map((row) => ({
+      left: row.last_break
+        ? row.last_break.left.filter(
+            (key) => !(row.last_break?.settled ?? []).includes(key),
+          ).length
+        : 0,
+      at: row.last_break?.at ?? 0,
+    }))
+    .filter((row) => row.left > 0)
+    .sort((a, b) => b.at - a.at);
+  const breakNow = owed[0] ?? null;
+  const breakDone = (breakRows ?? []).some(
+    (row) => (row.last_break?.settled?.length ?? 0) > 0,
+  );
 
   return (
     <div>
@@ -519,10 +552,29 @@ export function Dashboard() {
           <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-caption text-tertiary">
             <span>
               {t("tools.clSource_plan")} · {formatBytes(ledger.plan_bytes)}
+              {ledger.topup_bytes > 0 &&
+                ` （${t("dashboard.cleanupPlanTopup", {
+                  n: ledger.topup_entries,
+                  size: formatBytes(ledger.topup_bytes),
+                })}）`}
             </span>
             <span>
               {t("tools.clSource_manual")} · {formatBytes(ledger.manual_bytes)}
             </span>
+            {breakNow && (
+              <button
+                className="text-warning underline-offset-2 hover:underline"
+                onClick={() => navigate("/tools", { state: { view: "cleanupPlan" } })}
+                data-dashboard-break={breakNow.left}
+              >
+                {t("dashboard.cleanupBreakOwed", { left: breakNow.left })}
+              </button>
+            )}
+            {!breakNow && breakDone && (
+              <span className="text-success" data-dashboard-break-settled>
+                {t("dashboard.cleanupBreakDone")}
+              </span>
+            )}
           </div>
         ) : null}
       </div>
