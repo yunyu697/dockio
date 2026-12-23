@@ -638,6 +638,45 @@ pub fn stats(app: &AppHandle, days: u32) -> CleanupStats {
 ///
 /// `receipt_of`（过去 N 天的账）与处置回执（上次改完这一轮跑成什么）都从这里取：
 /// 「这一轮到底算不算真清」只能有一处判断，否则两个数会各说一套。
+/// 这条计划在窗口内「开了头没跑完」的那几轮的时刻（按时间正序，同一时刻只算一次）。
+pub fn interrupted_rounds_of(entries: &[LogEntry], plan_id: &str, window_start: i64) -> Vec<i64> {
+    let mut ats: Vec<i64> = entries
+        .iter()
+        .filter(|entry| {
+            entry.source == "plan"
+                && entry.plan_id == plan_id
+                && entry.at >= window_start
+                && entry.run_state == cleanup_log::RUN_INTERRUPTED
+        })
+        .map(|entry| entry.at)
+        .collect();
+    ats.sort_unstable();
+    ats.dedup();
+    ats
+}
+
+/// 这条计划最近连着断了几轮：把窗口内每一轮按时刻排开（动作轮与整轮占位轮
+/// 各算一轮），从最近那轮往前数连续中断的个数。
+///
+/// 只认 `source == "plan"`：补清（`topup`）是上一轮的续、手动调试是人在试，
+/// 都不能把「计划到点总断」这件事说歪。
+pub fn interrupt_streak(entries: &[LogEntry], plan_id: &str, window_start: i64) -> usize {
+    use std::collections::BTreeMap;
+
+    let mut rounds: BTreeMap<i64, bool> = BTreeMap::new();
+    for entry in entries {
+        if entry.source != "plan" || entry.plan_id != plan_id || entry.at < window_start {
+            continue;
+        }
+        let slot = rounds.entry(entry.at).or_insert(false);
+        if entry.run_state == cleanup_log::RUN_INTERRUPTED {
+            *slot = true;
+        }
+    }
+    let flags: Vec<bool> = rounds.into_values().collect();
+    crate::core::run_break::streak_of(&flags)
+}
+
 fn rounds_of(
     entries: &[LogEntry],
     plan_id: &str,
@@ -687,7 +726,7 @@ pub struct PlanWatch {
     pub since: i64,
     /// `tune`（按建议改）/ `save`（手动改）/ `enable`（刚启用）。
     pub action: String,
-    /// `waiting` / `fired_ok` / `fired_fail` / `expired`，空 = 不显示。
+    /// `waiting` / `fired_ok` / `fired_fail` / `fired_broken` / `expired`，空 = 不显示。
     pub outcome: String,
     /// 第一轮的结论原话（被门槛挡住的原因 / 失败），空 = 没有可用的话。
     pub note: String,
@@ -743,7 +782,23 @@ pub fn watch_of(
     }
     let (rounds, _) = rounds_of(entries, &plan.id, 0);
     let first = rounds.iter().find(|(at, _)| **at >= since);
-    if let Some((at, round)) = first {
+    // 中断轮不在 `rounds` 里（那是「跑成没跑成」，断的是「没跑完」）。所以得单独
+    // 去问一遍：处置之后最先发生的那一轮，是不是开了头就断。否则一条每次都断的
+    // 计划在处置后会一直显示「还在等第一次动手」——它等不到，因为它每次都断。
+    let broke_first = match (
+        interrupted_rounds_of(entries, &plan.id, 0)
+            .into_iter()
+            .find(|at| *at >= since),
+        first.map(|(at, _)| *at),
+    ) {
+        (Some(broke), Some(ran)) => Some(broke).filter(|broke| *broke < ran),
+        (Some(broke), None) => Some(broke),
+        (None, _) => None,
+    };
+    if let Some(broke) = broke_first {
+        watch.at = broke;
+        watch.outcome = "fired_broken".to_string();
+    } else if let Some((at, round)) = first {
         let real = !round.gated && !round.dry && !round.failed;
         watch.at = *at;
         watch.freed_bytes = if real { round.bytes } else { 0 };
@@ -822,6 +877,10 @@ pub struct PlanReceipt {
     pub failed: usize,
     /// 开始过、没等到收尾的轮数（进程被结束、断电）。与四档并列，不合并。
     pub interrupted: usize,
+    /// 最近**连着**断了几轮（末尾连续中断）。中间跑成过一次就归零。
+    pub interrupt_streak: usize,
+    /// 连续中断的结论档：空 / `once` / `repeat`，词表在 `core::run_break`。
+    pub interrupt_verdict: String,
     /// 真实回收字节。
     pub freed_bytes: i64,
     pub last_at: Option<i64>,
@@ -869,6 +928,9 @@ pub fn receipt_of(
                 && e.run_state == cleanup_log::RUN_INTERRUPTED
         })
         .count();
+    receipt.interrupt_streak = interrupt_streak(entries, plan_id, window_start);
+    receipt.interrupt_verdict =
+        crate::core::run_break::verdict_of(receipt.interrupt_streak).to_string();
 
     receipt.since = earliest;
     receipt.covered = earliest.map_or(false, |e| e <= window_start);
@@ -3084,6 +3146,68 @@ mod tests {
         assert_eq!(w.at, 2000);
         assert_eq!(w.freed_bytes, 100);
         assert!(w.actions.is_empty());
+    }
+
+    /// 一条「开了头没跑完」的占位行：真实写法由 `begin_run` 落，测试里只造同形状。
+    fn break_entry(at: i64, plan_id: &str) -> cleanup_log::LogEntry {
+        let mut entries = cleanup_log::entries_of_run(
+            Source::Plan,
+            plan_id,
+            "p",
+            &run_at(at, false, false, vec![outcome("temp_files", 0, true, "断了")]),
+        );
+        let mut entry = entries.pop().expect("一轮至少一条");
+        entry.run_state = cleanup_log::RUN_INTERRUPTED.to_string();
+        entry
+    }
+
+    /// 连着断两次：计数是 2、结论是 repeat，处置后的回执不许再说「还在等」。
+    #[test]
+    fn a_plan_that_always_gets_cut_off_says_so() {
+        let plan = plan_from(
+            serde_json::json!({ "id": "p1", "name": "每天", "time": "03:00", "actions": {} }),
+        );
+        let mut entries = plan_entries(
+            "p1",
+            vec![(500, false, false, vec![outcome("temp_files", 100, true, "删了")])],
+        );
+        entries.push(break_entry(1500, "p1"));
+        entries.push(break_entry(2500, "p1"));
+        assert_eq!(interrupt_streak(&entries, "p1", 0), 2);
+
+        let receipt = receipt_of("p1", &entries, 30, 3000);
+        assert_eq!(receipt.interrupted, 2);
+        assert_eq!(receipt.interrupt_streak, 2);
+        assert_eq!(receipt.interrupt_verdict, "repeat");
+
+        // 处置发生在两次断之前：处置后第一轮就是断，回执不能再报「在等」。
+        let w = watch_of(&plan, 1000, "tune", &entries, 3000);
+        assert_eq!(w.outcome, "fired_broken");
+        assert_eq!(w.at, 1500);
+        assert!(w.freed_bytes == 0);
+    }
+
+    /// 中间跑成过一次，「连着断」就归零——那是一次意外，不是每次都断。
+    #[test]
+    fn a_round_that_finished_resets_the_streak() {
+        let mut entries = plan_entries(
+            "p1",
+            vec![
+                (1500, false, false, vec![outcome("temp_files", 10, true, "删了")]),
+                (2500, false, false, vec![outcome("temp_files", 10, true, "删了")]),
+            ],
+        );
+        entries.push(break_entry(2000, "p1"));
+        assert_eq!(interrupt_streak(&entries, "p1", 0), 0);
+
+        // 窗口只盖到那次断：就只剩一次，结论退回 once 而不是 repeat。
+        let only_break: Vec<cleanup_log::LogEntry> =
+            entries.into_iter().filter(|e| e.at <= 2000).collect();
+        assert_eq!(interrupt_streak(&only_break, "p1", 0), 1);
+        assert_eq!(
+            crate::core::run_break::verdict_of(interrupt_streak(&only_break, "p1", 0)),
+            crate::core::run_break::VERDICT_ONCE
+        );
     }
 
     /// 回执的等待窗口必须跟着计划自己的周期走：每天跑的计划 30 小时内不算失效，

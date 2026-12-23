@@ -37,7 +37,7 @@ pub struct UnionRow {
     pub at: i64,
     /// 那一次真删到的字节数。
     pub bytes: i64,
-    /// `fired_ok` / `fired_fail` / `waiting` / `pending` / `blind` / `expired`。
+    /// `fired_ok` / `fired_fail` / `fired_broken` / `waiting` / `pending` / `blind` / `expired`。
     pub outcome: String,
     /// 规则侧最近一次评估的档位原话；计划没有这一格。
     pub verdict: String,
@@ -56,14 +56,16 @@ pub fn rank(outcome: &str) -> u8 {
     match outcome {
         // 动过手却没删到：最坏，用户在等结果却等来个空。
         "fired_fail" => 0,
+        // 开了头没跑完：可能删了一半，比「压根没动」更该先看。
+        "fired_broken" => 1,
         // 到期一直没动：配置在，人以为它在干活。
-        "expired" => 1,
+        "expired" => 2,
         // 量不到：连判断都做不了。
-        "blind" => 2,
-        "waiting" => 3,
-        "pending" => 4,
-        "fired_ok" => 5,
-        _ => 6,
+        "blind" => 3,
+        "waiting" => 4,
+        "pending" => 5,
+        "fired_ok" => 6,
+        _ => 7,
     }
 }
 

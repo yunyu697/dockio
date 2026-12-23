@@ -67,6 +67,7 @@ pub fn plan_watch(outcome: &str, since: i64, at: i64, freed_bytes: i64) -> Optio
             .p("at", at)
             .p("size", freed_bytes),
         "fired_fail" => Say::of("tools.cpWatchFail").p("at", at),
+        "fired_broken" => Say::of("tools.cpWatchBroken").p("at", at),
         "expired" => Say::of("tools.cpWatchExpired").p("at", since),
         "waiting" => Say::of("tools.cpWatchWaiting").p("at", since),
         _ => return None,

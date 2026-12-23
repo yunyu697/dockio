@@ -225,6 +225,14 @@ function PlanReceiptLine({
           {t("tools.cpRcInterrupted", { n: receipt.interrupted })}
         </span>
       )}
+      {receipt.interrupt_verdict === "repeat" && (
+        <span
+          className="text-warning"
+          data-plan-receipt-broken={receipt.interrupt_streak}
+        >
+          {t("tools.cpRcBrokenRepeat", { times: receipt.interrupt_streak })}
+        </span>
+      )}
       {receipt.failed > 0 && (
         <span className="text-danger" data-plan-receipt-failed={receipt.failed}>
           {t("tools.cpRcFailed", { n: receipt.failed })}

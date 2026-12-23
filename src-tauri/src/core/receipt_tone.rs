@@ -35,6 +35,8 @@ pub fn tone_of(outcome: &str) -> &'static str {
         "fired_ok" => TONE_OK,
         "pending" | "waiting" => TONE_WAIT,
         _ => match checkup_dock::outcome_severity(outcome) {
+            // 断了：开了头没跑完，要看一眼并排下一步，但它不是「承诺落空」。
+            checkup_dock::SEV_BROKEN => TONE_WARN,
             checkup_dock::SEV_FAILED => TONE_BAD,
             checkup_dock::SEV_EXPIRED | checkup_dock::SEV_BLIND => TONE_WARN,
             checkup_dock::SEV_WAITING => TONE_WAIT,

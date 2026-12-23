@@ -568,6 +568,7 @@ export const enUS: Messages = {
   cpWatchWaiting: "Changed {at}, waiting for the next run",
   cpWatchOk: "Ran {at}, freed {size}",
   cpWatchFail: "Ran {at}, freed nothing",
+  cpWatchBroken: "Started {at} but never finished",
   cpWatchExpired: "Changed {at}, no run since",
   cpWatchNote: "({note})",
   cpWatchRun: "Run now",
@@ -624,6 +625,7 @@ export const enUS: Messages = {
     clDryCount: "{count} dry runs",
     clSkipCount: "{count} gated",
     clInterruptedCount: "{count} interrupted",
+  cpRcBrokenRepeat: "Started {times} runs in a row and never finished — usually shutting down mid-run",
   cpRcInterrupted: "{n} interrupted",
   clFailCount: "{count} failed",
     clSource_all: "All sources",
@@ -722,6 +724,8 @@ export const enUS: Messages = {
     frVerdict_gated: "Always blocked by threshold",
     frVerdict_watching: "Waiting for the line",
     frVerdict_blind: "Unreadable",
+    frVerdict_broken: "Cut off mid-run",
+    frBrokenHint: "\"{plans}\" started and never finished — usually shutdown mid-run",
     frHint_blind:
       "Every pass in the last {days} days evaluated this config but could not read any size: all {seen} rules came back empty. Changing the threshold won't help — a threshold compares measured numbers. Run it once yourself to see whether it's permissions or a missing path.",
     frEvalLast: "Evaluated {at}, {seen} rules with evidence",
@@ -744,6 +748,7 @@ export const enUS: Messages = {
     frReceipt_waiting: "Fixed {when} · {age} day(s) waiting · closes itself on the first run",
     frReceipt_fired_ok: "Last fix worked: first run {at}, reclaimed {size}",
     frReceipt_fired_fail: "Ran {at} after the fix, but deleted nothing",
+    frReceipt_fired_broken: "Started {at} after the fix but never finished",
     frReceipt_expired:
       "No run {age} day(s) after the fix on {when} — it did not take effect",
     frReceipt_blind:
@@ -775,6 +780,7 @@ export const enUS: Messages = {
     unOut_none: "no verdict yet",
     unOut_fired_ok: "it ran and worked",
     unOut_fired_fail: "it ran but freed nothing",
+    unOut_fired_broken: "it started but never finished",
     unOut_waiting: "waiting for the next round",
     unOut_pending: "not checked yet",
     unOut_blind: "could not be measured",

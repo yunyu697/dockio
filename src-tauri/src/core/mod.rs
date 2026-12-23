@@ -17,6 +17,7 @@ pub mod rule_engine;
 pub mod rule_eval;
 pub mod rule_history;
 pub mod rule_state;
+pub mod run_break;
 pub mod threshold_say;
 pub mod why;
 pub mod scheduler;

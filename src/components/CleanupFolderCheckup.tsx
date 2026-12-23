@@ -66,6 +66,8 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   silent: "text-danger",
   unused: "text-tertiary",
   pending: "text-accent",
+  // 开了头没跑完：不是坏，但也不是没事——橙色就够，红色留给「真删不到」。
+  broken: "text-warning",
   // 只提醒不是故障，是配置方式——中性色，别用红色吓人。
   notify_only: "text-secondary",
   // 门槛永远越不过：这条规则确实不会响，红色是准确的。
@@ -947,6 +949,8 @@ export function CleanupFolderCheckup({
   /** 一处目录的一行体检结果。列与固定目标同一套，差别只在各自那一栏说什么。 */
   const renderFolderRow = (row: CheckupRow) => {
             const open = openRow?.kind === "folder" && openRow.id === row.path;
+            // 盯着这处目录、而且连着断的计划：判定那一格要能点开看是谁。
+            const brokenPlans = row.broken_plans ?? [];
             const hasPlan = inPlans(row);
             const hasRule = inRules(row);
             const rule = hasRule ? ruleOf(row) : null;
@@ -967,7 +971,14 @@ export function CleanupFolderCheckup({
                       )
                       .join(" + ")}
                   </span>
-                  <span className={`w-20 shrink-0 text-footnote ${VERDICT_COLOR[row.verdict]}`}>
+                  <span
+                    className={`w-20 shrink-0 truncate text-footnote ${VERDICT_COLOR[row.verdict]}`}
+                    title={
+                      brokenPlans.length > 0
+                        ? t("tools.frBrokenHint", { plans: brokenPlans.join(" / ") })
+                        : undefined
+                    }
+                  >
                     {t(`tools.frVerdict_${row.verdict}`)}
                   </span>
                   <span className="w-12 shrink-0 text-right font-mono text-secondary">

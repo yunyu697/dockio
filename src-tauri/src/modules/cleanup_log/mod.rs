@@ -1153,6 +1153,12 @@ pub struct FolderCheckup {
     /// 命中这处目录的计划目标路径（原样，界面要能显示）。
     #[serde(default)]
     pub plan_paths: Vec<String>,
+    /// 盯这处目录、而且最近连着两轮跑到一半被中断的计划名。
+    ///
+    /// 有它，这一行就不能再说「一直没跑」——它跑了，只是没跑完。
+    /// 归属与数量由 bridge 按目录键算（同 `plan_paths`）。
+    #[serde(default)]
+    pub broken_plans: Vec<String>,
     /// 规则和计划**都启用着**盯这处目录：谁先到点谁备批，另一处会被挡下来。
     /// 由 bridge 按 sources 判定——含 `rule` 说明至少一条启用规则，含 `plan` 同理。
     #[serde(default)]

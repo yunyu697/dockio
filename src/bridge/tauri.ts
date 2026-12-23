@@ -2064,7 +2064,14 @@ export function cleanupFolderRollup(days = 90): Promise<CleanupFolderHistory[]> 
 }
 
 /** 体检结论：`ok` 在干活 / `thin` 删得太少 / `silent` 跑了但没删到 / `unused` 配了没跑过。 */
-export type FolderVerdict = "ok" | "thin" | "silent" | "unused" | "pending";
+export type FolderVerdict =
+  | "ok"
+  | "thin"
+  | "silent"
+  | "unused"
+  | "pending"
+  /** 盯着它的计划开了头却每回都没跑完：它跑过，只是没跑到底。 */
+  | "broken";
 
 /** 一个配过的目录的体检结果；有一条记录都没有的目录也会出现。 */
 export interface CleanupFolderCheckup {
@@ -2084,6 +2091,8 @@ export interface CleanupFolderCheckup {
   rule_ids?: string[];
   /** 命中这处目录的计划目标路径（原样）。 */
   plan_paths?: string[];
+  /** 盯这处目录、最近连着两轮跑到一半被中断的计划名（空 = 没有）。 */
+  broken_plans?: string[];
   /** 规则和计划都启用着盯这处目录：谁先到点谁备批，另一处会被挡下来。 */
   conflict?: boolean;
   /** 处置过的时刻（0 = 没处置过）；`verdict = pending` 时用它说「从哪天起在等」。 */
@@ -2171,6 +2180,8 @@ export type ReceiptOutcome =
   | "waiting"
   | "fired_ok"
   | "fired_fail"
+  /** 开了头没跑完（动手期间被结束、断电）：不是失败，也不是还在等。 */
+  | "fired_broken"
   | "expired"
   // 这两个来自规则侧：同一次处置，规则页 2 小时就敢说「没人看它」「量不到」，
   // 体检行不能只报「还在等」。
@@ -2678,6 +2689,10 @@ export interface PlanReceipt {
   failed: number;
   /** 开始过、没等到收尾的轮数（进程被结束、断电）。不并进失败，也不并进运行轮数。 */
   interrupted: number;
+  /** 最近**连着**断了几轮；中间跑成过一次就归零。 */
+  interrupt_streak: number;
+  /** 连续中断的结论档：`""` / `"once"` / `"repeat"`。 */
+  interrupt_verdict: string;
   freed_bytes: number;
   last_at: number | null;
   /** 最近一轮没动手的原话；成功那轮为空。 */

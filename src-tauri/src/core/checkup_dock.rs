@@ -29,7 +29,8 @@ pub struct Dock {
     pub label: String,
     /// 归属：`folder:<目录键>` / `target:<目标>`。与行身份同口径。
     pub owner: String,
-    /// 这一类处置回执：`waiting` / `fired_ok` / `fired_fail` / `expired` / `blind` / `pending`。
+    /// 这一类处置回执：`waiting` / `fired_ok` / `fired_fail` / `fired_broken` / `expired` /
+    /// `blind` / `pending`。
     pub outcome: String,
     /// 回执之后还能做什么，名字取自 `core::exit_action`。
     pub actions: Vec<String>,
@@ -38,7 +39,7 @@ pub struct Dock {
     pub snoozed: bool,
     #[serde(default)]
     pub snooze_until: i64,
-    /// 这条回执该不该先看（0 = 不用看 → 4 = 承诺动手却失败）。
+    /// 这条回执该不该先看（0 = 不用看 → 5 = 承诺动手却失败）。
     ///
     /// 一处下面挂几条配置时，界面只出一句摘要，得先挑出「最该看的那条」。
     /// 挑谁是判断，所以在这里算，界面只比大小，不自己拿 outcome 拍序。
@@ -57,12 +58,16 @@ pub const SEV_WAITING: u8 = 1;
 pub const SEV_BLIND: u8 = 2;
 /// 到期一直没动。
 pub const SEV_EXPIRED: u8 = 3;
+/// 开了头却没跑完（动手期间进程被结束、断电）。比「到期没动」急——它可能删了一半；
+/// 又不能并进「失败」：失败是计划干完了没删到，断是根本没干完。
+pub const SEV_BROKEN: u8 = 4;
 /// 真动手却失败。
-pub const SEV_FAILED: u8 = 4;
+pub const SEV_FAILED: u8 = 5;
 
 /// 回执 → 刻度。未知回执按「量不到」算：宁可看一眼，也不静默当成没事。
 pub fn outcome_severity(outcome: &str) -> u8 {
     match outcome {
+        "fired_broken" => SEV_BROKEN,
         "fired_fail" => SEV_FAILED,
         "expired" => SEV_EXPIRED,
         "blind" => SEV_BLIND,

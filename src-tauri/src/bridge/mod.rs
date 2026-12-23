@@ -1623,6 +1623,37 @@ pub fn cleanup_log_folder_checkup(
             .map(|(_, path)| path.clone())
             .collect();
     }
+    // 哪处目录的哪条计划连着断（连续两轮跑到一半被中断）。
+    // 判据在 `core::run_break`，这里只按目录键归口。
+    let receipts = cleanup_plan::receipts(&app, days);
+    let mut broken: Vec<(String, String)> = Vec::new();
+    for plan in cleanup_plan::list(&app) {
+        let Some(receipt) = receipts.iter().find(|receipt| receipt.plan_id == plan.id) else {
+            continue;
+        };
+        if receipt.interrupt_streak < 2 {
+            continue;
+        }
+        for target in &plan.targets {
+            broken.push((
+                crate::core::config::resolve_folder(&target.path),
+                plan.name.clone(),
+            ));
+        }
+    }
+    for row in rows.iter_mut() {
+        let key = crate::core::config::resolve_folder(&row.path);
+        row.broken_plans = broken
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, name)| name.clone())
+            .collect();
+        // 一处目录一条都没清到、而盯着它的计划连着断：这一行的结论是「断了」，
+        // 不是「一直没跑」。两句话对用户意味着完全不同的下一步。
+        if !row.broken_plans.is_empty() && row.runs == 0 {
+            row.verdict = "broken".into();
+        }
+    }
     // 回执下沉到行内：一处一行，一处一套出口。
     let mut docks = checkup_dock::group(checkup_docks_of(&app));
     for row in rows.iter_mut() {

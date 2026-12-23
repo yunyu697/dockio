@@ -70,6 +70,7 @@ impl Reach {
 /// - `fired_fail`（动过手却没删到）：先改配置（配置改不了才退回一键压门槛），
 ///   有流水就给一条「它到底怎么写的」。**这一档不给「关掉」**：承诺刚落空就去关，
 ///   等于把问题藏起来，而「关掉」在「到期一直没动」那一档已经给过了；
+/// - `fired_broken`（开了头没跑完）：跑一次看能不能跑到底，跑不了看它断在哪一行；
 /// - `expired`（到期没动）：自己跑一次就能分清是配置坏了还是没到点，不想试就停用；
 /// - `blind`（量不到）：跑一次看清是权限还是路径；跑不了就去改目录，改门槛没用。
 pub fn exits_for(outcome: &str, reach: Reach) -> Vec<&'static str> {
@@ -87,6 +88,16 @@ pub fn exits_for(outcome: &str, reach: Reach) -> Vec<&'static str> {
                 actions.push(exit::EDIT);
             } else if reach.tune {
                 actions.push(exit::TUNE);
+            }
+            if reach.log {
+                actions.push(exit::GO_LOG);
+            }
+        }
+        "fired_broken" => {
+            // 开了头没跑完：自己跑一次能分清是「每次都被打断」还是「那一次刚好断电」；
+            // 跑不了就去看流水，它断在哪一行只有台账知道。
+            if reach.run {
+                actions.push(exit::RUN_NOW);
             }
             if reach.log {
                 actions.push(exit::GO_LOG);
