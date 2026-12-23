@@ -1,3 +1,4 @@
+pub mod checkup_dock;
 pub mod checkup_snooze;
 pub mod checkup_union;
 pub mod config;

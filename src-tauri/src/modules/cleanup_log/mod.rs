@@ -988,6 +988,12 @@ pub struct FolderCheckup {
     /// 那一次真删到的字节数（没删到就是 0）。
     #[serde(default)]
     pub first_bytes: i64,
+    /// 盯着这处目录的配置与它们各自的处置回执（规则在前、计划在后）。
+    ///
+    /// 回执原来单独占一张表，同一处目录会露两次：这里说「配了没跑」，那里说
+    /// 「到期一直没动」。下沉到行内之后，一处只有一行、一处只有一套出口。
+    #[serde(default)]
+    pub docks: Vec<crate::core::checkup_dock::Dock>,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -1235,6 +1241,9 @@ pub struct TargetCheckup {
     /// 这批规则最近一次被评估的时刻（0 = 从没评估过）。
     #[serde(default)]
     pub eval_last: i64,
+    /// 盯着这个目标的配置与它们各自的处置回执（规则在前、计划在后）。
+    #[serde(default)]
+    pub docks: Vec<crate::core::checkup_dock::Dock>,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。

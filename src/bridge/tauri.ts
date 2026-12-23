@@ -2057,6 +2057,27 @@ export interface CleanupFolderCheckup {
   first_after?: number;
   /** 那一次真删到的字节数（没删到就是 0）。 */
   first_bytes?: number;
+  /** 盯着这处目录的配置与它们各自的处置回执（规则在前、计划在后）。 */
+  docks?: CleanupDock[];
+}
+
+/**
+ * 一条挂在某处下面的配置回执（归口下沉）。
+ *
+ * `owner` 是归属：`folder:<目录键>` / `target:<目标>`，与行身份同口径；目录键由后端
+ * 归一（8.3 短名与长名要落到同一行），界面只拿它当字符串传回去。
+ */
+export interface CleanupDock {
+  kind: UnionKind;
+  id: string;
+  label: string;
+  owner: string;
+  /** 这一类处置回执：`waiting` / `fired_ok` / `fired_fail` / `expired` / `blind` / `pending`。 */
+  outcome: ReceiptOutcome;
+  actions: string[];
+  enabled: boolean;
+  snoozed: boolean;
+  snooze_until: number;
 }
 
 /** 「目录归口」的结果：这处目录只留一种配置，另一种被收走。 */
@@ -2178,6 +2199,8 @@ export interface CleanupTargetCheckup {
   eval_blind?: number;
   /** 最近一次评估的时刻（0 = 还没轮到评估）。 */
   eval_last?: number;
+  /** 盯着这个目标的配置与它们各自的处置回执（规则在前、计划在后）。 */
+  docks?: CleanupDock[];
 }
 
 export type ReceiptAction = "run_now" | "tune" | "off";
@@ -2648,6 +2671,19 @@ export function cleanupCheckupSnooze(
   days?: number,
 ): Promise<number> {
   return invoke<number>("cleanup_checkup_snooze", { kind, id, days });
+}
+
+/** 把这一处下面所有配置一起「先放着」，返回新认下的条数。 */
+export function cleanupCheckupSnoozeAt(
+  owner: string,
+  days?: number,
+): Promise<number> {
+  return invoke<number>("cleanup_checkup_snooze_at", { owner, days });
+}
+
+/** 让这一处下面被放着的配置全部回来。 */
+export function cleanupCheckupUnsnoozeAt(owner: string): Promise<number> {
+  return invoke<number>("cleanup_checkup_unsnooze_at", { owner });
 }
 
 /** 某一族当前露着的行一次全部「先放着」，返回新认下的条数。 */

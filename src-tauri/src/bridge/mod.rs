@@ -1,5 +1,6 @@
 use serde::Serialize;
 use tauri::AppHandle;
+use crate::core::checkup_dock::{self, Dock};
 use crate::core::checkup_snooze;
 use crate::core::checkup_union;
 use crate::core::config::AppSettings;
@@ -1040,6 +1041,105 @@ fn union_rows_of(app: &AppHandle) -> Vec<checkup_union::UnionRow> {
     checkup_union::union(rows)
 }
 
+/// 把每条处置回执挂到它真正盯着的那一处：目录按目录键、固定目标按目标名。
+///
+/// 归属由这一层算，因为目录键要过 `config::resolve_folder`（8.3 短名与长名归一），
+/// 界面拿不到也不该自己比字符串（DT-1433）。
+fn checkup_docks_of(app: &AppHandle) -> Vec<Dock> {
+    let settings = settings::load_settings(app);
+    let plans = cleanup_plan::list(app);
+    let mut docks: Vec<Dock> = Vec::new();
+    for row in union_rows_of(app) {
+        if row.kind == checkup_dock::KIND_RULE {
+            let Some(cfg) = settings.rules.iter().find(|rule| rule.id == row.id) else {
+                continue;
+            };
+            let folder = if cfg.target == "folder" {
+                cfg.path.as_deref()
+            } else {
+                None
+            };
+            docks.push(Dock {
+                kind: checkup_dock::KIND_RULE.into(),
+                id: row.id.clone(),
+                label: row.label.clone(),
+                owner: checkup_dock::owner_of(&cfg.target, folder),
+                outcome: row.outcome.clone(),
+                actions: row.actions.clone(),
+                enabled: row.enabled,
+                ..Default::default()
+            });
+        } else if let Some(plan) = plans.iter().find(|plan| plan.id == row.id) {
+            // 一条计划管三处目录，就在三行里各挂一次：它确实同时管着那三处。
+            if plan.targets.is_empty() {
+                docks.push(Dock {
+                    kind: checkup_dock::KIND_PLAN.into(),
+                    id: row.id.clone(),
+                    label: row.label.clone(),
+                    owner: format!("{}:plan", checkup_dock::OWNER_TARGET),
+                    outcome: row.outcome.clone(),
+                    actions: row.actions.clone(),
+                    enabled: row.enabled,
+                    ..Default::default()
+                });
+            }
+            for target in &plan.targets {
+                docks.push(Dock {
+                    kind: checkup_dock::KIND_PLAN.into(),
+                    id: row.id.clone(),
+                    label: row.label.clone(),
+                    owner: checkup_dock::owner_of("folder", Some(&target.path)),
+                    outcome: row.outcome.clone(),
+                    actions: row.actions.clone(),
+                    enabled: row.enabled,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    checkup_dock::mark_snoozed(&mut docks, &checkup_snooze::load(app), now_secs());
+    docks
+}
+
+/// 这一处下面挂着的回执，按归属取一份。取不到就是没有——不是错。
+fn docks_at(app: &AppHandle, owner: &str) -> Vec<Dock> {
+    checkup_dock::group(checkup_docks_of(app))
+        .remove(owner)
+        .unwrap_or_default()
+}
+
+/// 把这一处下面所有配置一起「先放着」，返回新认下的条数。
+///
+/// 每一条各按自己**这一刻**的结论认领：一处下面可能一条「在等」、一条「到期没动」，
+/// 拿其中一条的结论代表全部，就会让另一半记录挂在错档上、结论一变集体静默失效。
+#[tauri::command]
+pub fn cleanup_checkup_snooze_at(
+    app: AppHandle,
+    owner: String,
+    days: Option<i64>,
+) -> Result<usize, String> {
+    let pairs: Vec<(String, String)> = docks_at(&app, &owner)
+        .into_iter()
+        .map(|dock| (checkup_snooze::key_of(&dock.kind, &dock.id), dock.outcome))
+        .collect();
+    if pairs.is_empty() {
+        return Err(format!("这一处没有任何配置回执：{owner}"));
+    }
+    checkup_snooze::claim_many(&app, &pairs, now_secs(), days.unwrap_or(0))
+}
+
+/// 让这一处下面被放着的配置全部回来，返回放回来几条。
+#[tauri::command]
+pub fn cleanup_checkup_unsnooze_at(app: AppHandle, owner: String) -> Result<usize, String> {
+    let mut released = 0;
+    for dock in docks_at(&app, &owner) {
+        if checkup_snooze::release(&app, &checkup_snooze::key_of(&dock.kind, &dock.id))? {
+            released += 1;
+        }
+    }
+    Ok(released)
+}
+
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1507,6 +1607,12 @@ pub fn cleanup_log_folder_checkup(
             .map(|(_, path)| path.clone())
             .collect();
     }
+    // 回执下沉到行内：一处一行，一处一套出口。
+    let mut docks = checkup_dock::group(checkup_docks_of(&app));
+    for row in rows.iter_mut() {
+        let key = crate::core::config::resolve_folder(&row.path);
+        row.docks = docks.remove(&format!("folder:{key}")).unwrap_or_default();
+    }
     rows
 }
 
@@ -1682,7 +1788,15 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
         seed.eval_blind = agg.blind;
         seed.eval_last = agg.last_at;
     }
-    cleanup_log::target_checkup(app, &seeds, days, &rule_watches_of(app))
+    let mut rows = cleanup_log::target_checkup(app, &seeds, days, &rule_watches_of(app));
+    // 回执下沉：这一目标下面盯着的配置与它们的结论，跟行一起回去。
+    let mut docks = checkup_dock::group(checkup_docks_of(app));
+    for row in rows.iter_mut() {
+        row.docks = docks
+            .remove(&format!("{}:{}", checkup_dock::OWNER_TARGET, row.target))
+            .unwrap_or_default();
+    }
+    rows
 }
 
 /// 目标此刻的占用。`-1` = 量不到。

@@ -1,13 +1,11 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { Activity, FolderSearch, ListChecks, Loader2 } from "lucide-react";
+import { Activity, FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   cleanupCheckupSnooze,
-  cleanupCheckupSnoozeKind,
-  cleanupCheckupUnion,
+  cleanupCheckupSnoozeAt,
   cleanupCheckupUnsnooze,
-  cleanupCheckupUnsnoozeAll,
-  cleanupCheckupUnsnoozeKind,
+  cleanupCheckupUnsnoozeAt,
   cleanupFolderCheckup,
   cleanupFolderHandoff,
   cleanupPlanFolderPreview,
@@ -28,8 +26,7 @@ import {
   formatBytes,
   getAutostart,
   setAutostart,
-  type CheckupUnionRow,
-  type UnionKind,
+  type CleanupDock,
   type CleanupFolderCheckup as CheckupRow,
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
@@ -175,16 +172,12 @@ export function CleanupFolderCheckup({
   const [rows, setRows] = useState<CheckupRow[] | null>(null);
   /** 固定目标（回收站 / 缩略图 / 临时文件 / 搜索索引）的体检行。 */
   const [targets, setTargets] = useState<TargetRow[]>([]);
-  /** 规则与计划的归口行：处置过、还在等结果的那些，与本页目录行同一套结论词。 */
-  const [union, setUnion] = useState<CheckupUnionRow[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
   // 展开中的处置区（同一时间只开一行，避免多行按钮堆在一起）。
   const [openPath, setOpenPath] = useState<string | null>(null);
   /** 固定目标展开中的处置区，与目录行各自独立（键是目标名，不会撞路径）。 */
   const [openTarget, setOpenTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // 「先放着」的那几条默认折起来：它们的作用就是把表压短，展开只为了逐条撤销。
-  const [showParked, setShowParked] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   /** 试跑结果：点年龄线先看能收到什么，确认之后才真改。 */
   const [preview, setPreview] = useState<FolderPreview | null>(null);
@@ -201,22 +194,19 @@ export function CleanupFolderCheckup({
       // 只列目录的话回收站/临时文件这些配了白配的目标就看不见。
       // 规则与计划也一起取：它们各自在别的页面，但「我配的这套到底哪处在干活」
       // 只有一个答案，分三页看等于让用户自己去拼。
-      const [folderRows, targetRows, health, unionRows] = await Promise.all([
+      const [folderRows, targetRows, health] = await Promise.all([
         cleanupFolderCheckup(days),
         cleanupTargetCheckup(days),
         cleanupSchedulerHealth(),
-        cleanupCheckupUnion().catch(() => [] as CheckupUnionRow[]),
       ]);
       setRows(folderRows);
       setTargets(targetRows);
       setBeat(health);
-      setUnion(unionRows);
       setFailure(null);
     } catch (err) {
       setFailure(String(err));
       setRows([]);
       setTargets([]);
-      setUnion([]);
     }
   }, [days]);
 
@@ -597,16 +587,16 @@ export function CleanupFolderCheckup({
     [load, refreshSettings, t],
   );
 
-  /** 归口行「现在跑一次」：只有计划族会给这个出口，跑的是它自己的到点逻辑。 */
-  const unionRun = useCallback(
-    async (row: CheckupUnionRow) => {
+  /** 回执行「现在跑一次」：只有计划族会给这个出口，跑的是它自己的到点逻辑。 */
+  const dockRun = useCallback(
+    async (dock: CleanupDock) => {
       setBusy(true);
       setNote(null);
       try {
-        const run = await cleanupPlanRun(row.id, false);
+        const run = await cleanupPlanRun(dock.id, false);
         setNote(
           t("tools.unRan", {
-            name: row.label,
+            name: dock.label,
             size: formatBytes(run.freed_bytes ?? 0),
           }),
         );
@@ -620,15 +610,15 @@ export function CleanupFolderCheckup({
     [load, t],
   );
 
-  /** 归口行「先放着」：认领这一刻的结论，到点或结论变了自动回来。 */
-  const unionSnooze = useCallback(
-    async (row: CheckupUnionRow) => {
+  /** 这一条「先放着」：认领这一刻的结论，到点或结论变了自动回来。 */
+  const dockSnooze = useCallback(
+    async (dock: CleanupDock) => {
       setBusy(true);
       setNote(null);
       try {
-        const until = await cleanupCheckupSnooze(row.kind, row.id);
+        const until = await cleanupCheckupSnooze(dock.kind, dock.id);
         await load();
-        setNote(t("tools.unSnoozeDone", { name: row.label, when: stampDate(until) }));
+        setNote(t("tools.unSnoozeDone", { name: dock.label, when: stampDate(until) }));
       } catch (err) {
         setFailure(String(err));
       } finally {
@@ -638,15 +628,15 @@ export function CleanupFolderCheckup({
     [load, t],
   );
 
-  /** 一族一起先放着：十几行一条条点，等于逼用户放弃这个出口。 */
-  const unionSnoozeKind = useCallback(
-    async (kind: UnionKind) => {
+  /** 这一条回来：误点一下不该只能等它自己到期。 */
+  const dockBack = useCallback(
+    async (dock: CleanupDock) => {
       setBusy(true);
       setNote(null);
       try {
-        const count = await cleanupCheckupSnoozeKind(kind);
+        await cleanupCheckupUnsnooze(dock.kind, dock.id);
         await load();
-        setNote(t("tools.unFamilyDone", { count }));
+        setNote(t("tools.unBackDone", { name: dock.label }));
       } catch (err) {
         setFailure(String(err));
       } finally {
@@ -656,71 +646,20 @@ export function CleanupFolderCheckup({
     [load, t],
   );
 
-  /** 单行撤销：误点一下不该只能等它自己到期。 */
-  const unionBack = useCallback(
-    async (row: CheckupUnionRow) => {
+  /** 这一条的「关掉」：就地停用，不跳页——结论已经说完，剩的只是别再让它动。 */
+  const dockOff = useCallback(
+    async (dock: CleanupDock) => {
       setBusy(true);
       setNote(null);
       try {
-        await cleanupCheckupUnsnooze(row.kind, row.id);
-        await load();
-        setNote(t("tools.unBackDone", { name: row.label }));
-      } catch (err) {
-        setFailure(String(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [load, t],
-  );
-
-  /** 一族一起回来：族级收起一次压十几条，撤销不能只给一条条点。 */
-  const unionBackKind = useCallback(
-    async (kind: UnionKind) => {
-      setBusy(true);
-      setNote(null);
-      try {
-        const count = await cleanupCheckupUnsnoozeKind(kind);
-        await load();
-        setNote(t("tools.unFamilyBackDone", { count }));
-      } catch (err) {
-        setFailure(String(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [load, t],
-  );
-
-  /** 让被放着的行全部回来：认得太多就等于把这张表关掉了，得留一个总闸。 */
-  const unionUnsnoozeAll = useCallback(async () => {
-    setBusy(true);
-    setNote(null);
-    try {
-      const count = await cleanupCheckupUnsnoozeAll();
-      await load();
-      setNote(t("tools.unUnsnoozeAllDone", { count }));
-    } catch (err) {
-      setFailure(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [load, t]);
-
-  /** 归口行「关掉」：就地停用，不跳页——这一行的结论已经说完，剩的只是别再让它动。 */
-  const unionOff = useCallback(
-    async (row: CheckupUnionRow) => {
-      setBusy(true);
-      setNote(null);
-      try {
-        if (row.kind === "rule") {
-          await cleanupRuleSetEnabled(row.id, false);
+        if (dock.kind === "rule") {
+          await cleanupRuleSetEnabled(dock.id, false);
         } else {
-          await cleanupPlanSetEnabled(row.id, false);
+          await cleanupPlanSetEnabled(dock.id, false);
         }
         await refreshSettings();
         await load();
-        setNote(t("tools.unOffDone", { name: row.label }));
+        setNote(t("tools.unOffDone", { name: dock.label }));
       } catch (err) {
         setFailure(String(err));
       } finally {
@@ -730,14 +669,170 @@ export function CleanupFolderCheckup({
     [load, refreshSettings, t],
   );
 
-  // 「先放着」的行不隐藏掉结论，只是先收起来；数出来让人知道自己藏过几条。
-  const openRows = union.filter((row) => !row.snoozed);
-  const parked = union.filter((row) => row.snoozed);
-  const parkedRows = parked.length;
-  // 族级收起只在同族还剩多条时出现：一条也摆个「一起先放着」纯属噪声。
-  const families = (["rule", "plan"] as const)
-    .map((kind) => ({ kind, count: openRows.filter((row) => row.kind === kind).length }))
-    .filter((item) => item.count >= 2);
+  /** 这一处所有配置一起先放着：一处下面几条时，一条条点等于逼用户放弃这个出口。 */
+  const docksSnooze = useCallback(
+    async (owner: string) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        const count = await cleanupCheckupSnoozeAt(owner);
+        await load();
+        setNote(t("tools.dkSnoozeDone", { count }));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
+  /** 这一处被放着的全部回来：认得太多就等于把这一处的结论关掉了。 */
+  const docksBack = useCallback(
+    async (owner: string) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        const count = await cleanupCheckupUnsnoozeAt(owner);
+        await load();
+        setNote(t("tools.unUnsnoozeAllDone", { count }));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
+  /**
+   * 一处下面的配置与其处置回执。
+   *
+   * 回执原来单独占一张表，同一处目录会在两处各露一次、各说一句。下沉到行内之后，
+   * 一处只有一行、一处只有一套出口：处置、看流水、先放着都在这一行里说完。
+   */
+  const renderDocks = (docks: CleanupDock[] | undefined) => {
+    if (!docks || docks.length === 0) return null;
+    const owner = docks[0]?.owner ?? "";
+    const openDocks = docks.filter((dock) => !dock.snoozed);
+    const parkedDocks = docks.filter((dock) => dock.snoozed);
+    return (
+      <div className="mt-1 rounded-md bg-inset px-2 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-caption text-tertiary">{t("tools.dkTitle")}</span>
+          {openDocks.length >= 2 && (
+            <button
+              className="btn-ghost btn-sm"
+              disabled={busy}
+              onClick={() => void docksSnooze(owner)}
+            >
+              {t("tools.dkSnoozeAll", { count: openDocks.length })}
+            </button>
+          )}
+          {parkedDocks.length > 0 && (
+            <button
+              className="btn-ghost btn-sm ml-auto"
+              disabled={busy}
+              onClick={() => void docksBack(owner)}
+            >
+              {t("tools.dkBackAll", { count: parkedDocks.length })}
+            </button>
+          )}
+        </div>
+        {docks.map((dock) => (
+          <div
+            key={`dock:${dock.kind}:${dock.id}`}
+            className={`flex flex-wrap items-baseline gap-2 py-1 ${
+              dock.snoozed ? "opacity-60" : ""
+            }`}
+          >
+            <span className="badge">
+              {dock.kind === "rule" ? t("tools.unKindRule") : t("tools.unKindPlan")}
+            </span>
+            <span
+              className="min-w-0 flex-1 truncate text-caption text-secondary"
+              title={dock.label}
+            >
+              {dock.label}
+            </span>
+            <span
+              className={`text-caption ${RECEIPT_COLOR[dock.outcome] ?? "text-tertiary"}`}
+            >
+              {t(`tools.unOut_${dock.outcome || "none"}`)}
+              {dock.snoozed &&
+                dock.snooze_until > 0 &&
+                ` · ${t("tools.unParkedUntil", { when: stampDate(dock.snooze_until) })}`}
+            </span>
+            <div className="ml-auto flex flex-wrap gap-1.5">
+              {dock.kind === "plan" && dock.actions.includes("run_now") && (
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void dockRun(dock)}
+                >
+                  {t("tools.frReceiptRun")}
+                </button>
+              )}
+              {dock.actions.includes("tune") && (
+                <button
+                  className="btn-ghost btn-sm"
+                  disabled={busy || !onGoRule}
+                  onClick={() => onGoRule?.(dock.id)}
+                >
+                  {t("tools.unTune")}
+                </button>
+              )}
+              {dock.actions.includes("edit") && (
+                <button
+                  className="btn-ghost btn-sm"
+                  disabled={busy}
+                  onClick={() => (dock.kind === "rule" ? onGoRule?.(dock.id) : onGoPlans?.())}
+                >
+                  {t("tools.unEdit")}
+                </button>
+              )}
+              {dock.actions.includes("go_log") && (
+                <button
+                  className="btn-ghost btn-sm"
+                  disabled={busy}
+                  onClick={() => (dock.kind === "rule" ? onGoRule?.(dock.id) : onGoPlans?.())}
+                >
+                  {t("tools.unLog")}
+                </button>
+              )}
+              {dock.actions.includes("off") && (
+                <button
+                  className="btn-ghost btn-sm text-danger"
+                  disabled={busy}
+                  onClick={() => void dockOff(dock)}
+                >
+                  {t("tools.frReceiptOff")}
+                </button>
+              )}
+              {dock.snoozed ? (
+                <button
+                  className="btn-ghost btn-sm"
+                  disabled={busy}
+                  onClick={() => void dockBack(dock)}
+                >
+                  {t("tools.unBack")}
+                </button>
+              ) : (
+                <button
+                  className="btn-ghost btn-sm"
+                  disabled={busy}
+                  onClick={() => void dockSnooze(dock)}
+                >
+                  {t("tools.unSnooze")}
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
 
   return (
     <div className="card mb-3">
@@ -1040,6 +1135,7 @@ export function CleanupFolderCheckup({
                     )}
                   </div>
                 )}
+                {renderDocks(row.docks)}
               </Fragment>
             );
           })}
@@ -1341,6 +1437,7 @@ export function CleanupFolderCheckup({
                     )}
                   </div>
                 )}
+                {renderDocks(row.docks)}
               </Fragment>
             );
           })}
@@ -1356,199 +1453,6 @@ export function CleanupFolderCheckup({
             </div>
           )}
         </>
-      )}
-      {/* 规则与计划：这两族的结论原本只在各自页面，体检页只认目录与固定目标。
-          放在这里是为了让「哪几处配了白配」一个屏幕说得完。顺序由后端给。 */}
-      {union.length > 0 && (
-        <div className="mt-3 border-t border-border pt-2">
-          <div className="mb-1.5 flex flex-wrap items-center gap-2">
-            <ListChecks className="h-4 w-4 text-secondary" />
-            <span className="text-subhead text-primary">{t("tools.unTitle")}</span>
-            <span className="text-footnote text-tertiary">{t("tools.unSubtitle")}</span>
-            <span className="ml-auto text-footnote text-tertiary">
-              {t("tools.unSummary", { count: union.length })}
-            </span>
-            {parkedRows > 0 && (
-              <button
-                className="btn-ghost btn-sm"
-                disabled={busy}
-                onClick={() => void unionUnsnoozeAll()}
-              >
-                {t("tools.unSnoozeAll", { count: parkedRows })}
-              </button>
-            )}
-          </div>
-          {families.length > 0 && (
-            <div className="mb-1 flex flex-wrap items-center gap-1.5">
-              {families.map(({ kind, count }) => (
-                <button
-                  key={kind}
-                  className="btn-ghost btn-sm"
-                  disabled={busy}
-                  onClick={() => void unionSnoozeKind(kind)}
-                >
-                  {t("tools.unFamily", {
-                    kind: t(kind === "rule" ? "tools.unKindRule" : "tools.unKindPlan"),
-                    count,
-                  })}
-                </button>
-              ))}
-            </div>
-          )}
-          {openRows.map((row) => (
-            <div
-              key={`${row.kind}:${row.id}`}
-              className="border-t border-border py-2 first:border-t-0"
-            >
-              <div className="flex flex-wrap items-baseline gap-2">
-                <span className="badge">
-                  {row.kind === "rule" ? t("tools.unKindRule") : t("tools.unKindPlan")}
-                </span>
-                <span
-                  className="min-w-0 flex-1 truncate text-body text-primary"
-                  title={row.label}
-                >
-                  {row.kind === "rule"
-                    ? t(TARGET_LABEL[row.target] ?? row.target, { defaultValue: row.label })
-                    : row.label}
-                </span>
-                {!row.enabled && (
-                  <span className="text-caption text-tertiary">{t("tools.unDisabled")}</span>
-                )}
-                <span className={`text-footnote ${RECEIPT_COLOR[row.outcome] ?? "text-tertiary"}`}>
-                  {t(`tools.unOut_${row.outcome || "none"}`)}
-                </span>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-tertiary">
-                {row.since > 0 && <span>{t("tools.unSince", { when: stampDate(row.since) })}</span>}
-                {row.bytes > 0 && (
-                  <span>{t("tools.unFreed", { size: formatBytes(row.bytes) })}</span>
-                )}
-                {row.verdict && <span>{t("tools.unVerdict", { verdict: row.verdict })}</span>}
-                {row.note && (
-                  <span className="min-w-0 truncate" title={row.note}>
-                    {row.note}
-                  </span>
-                )}
-                <div className="ml-auto flex flex-wrap gap-1.5">
-                  {row.actions.includes("run_now") && (
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      disabled={busy}
-                      onClick={() => void unionRun(row)}
-                    >
-                      {t("tools.frReceiptRun")}
-                    </button>
-                  )}
-                  {row.actions.includes("tune") && (
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      disabled={busy || !onGoRule}
-                      onClick={() => onGoRule?.(row.id)}
-                    >
-                      {t("tools.unTune")}
-                    </button>
-                  )}
-                  {row.actions.includes("edit") && (
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      disabled={busy}
-                      onClick={() =>
-                        row.kind === "rule" ? onGoRule?.(row.id) : onGoPlans?.()
-                      }
-                    >
-                      {t("tools.unEdit")}
-                    </button>
-                  )}
-                  {row.actions.includes("go_log") && (
-                    <button
-                      className="btn-ghost btn-sm"
-                      disabled={busy}
-                      onClick={() =>
-                        row.kind === "rule" ? onGoRule?.(row.id) : onGoPlans?.()
-                      }
-                    >
-                      {t("tools.unLog")}
-                    </button>
-                  )}
-                  {row.actions.includes("off") && (
-                    <button
-                      className="btn-ghost btn-sm text-danger"
-                      disabled={busy}
-                      onClick={() => void unionOff(row)}
-                    >
-                      {t("tools.frReceiptOff")}
-                    </button>
-                  )}
-                  {/* 认领不是隐藏：到点回来，结论一变也回来。 */}
-                  <button
-                    className="btn-ghost btn-sm"
-                    disabled={busy}
-                    onClick={() => void unionSnooze(row)}
-                  >
-                    {t("tools.unSnooze")}
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))}
-          {parkedRows > 0 && (
-            <div className="mt-1 border-t border-border pt-1.5">
-              <button
-                className="btn-ghost btn-sm"
-                onClick={() => setShowParked((v) => !v)}
-              >
-                {showParked
-                  ? t("tools.unParkedHide")
-                  : t("tools.unParkedToggle", { count: parkedRows })}
-              </button>
-              {showParked &&
-                (["rule", "plan"] as const)
-                  .filter((kind) => parked.filter((row) => row.kind === kind).length >= 2)
-                  .map((kind) => (
-                    <button
-                      key={`back:${kind}`}
-                      className="btn-ghost btn-sm ml-1.5"
-                      disabled={busy}
-                      onClick={() => void unionBackKind(kind)}
-                    >
-                      {t("tools.unFamilyBack", {
-                        kind: t(kind === "rule" ? "tools.unKindRule" : "tools.unKindPlan"),
-                      })}
-                    </button>
-                  ))}
-              {showParked &&
-                parked.map((row) => (
-                  <div
-                    key={`parked:${row.kind}:${row.id}`}
-                    className="flex flex-wrap items-baseline gap-2 py-1 opacity-70"
-                  >
-                    <span className="badge">
-                      {row.kind === "rule" ? t("tools.unKindRule") : t("tools.unKindPlan")}
-                    </span>
-                    <span
-                      className="min-w-0 flex-1 truncate text-caption text-secondary"
-                      title={row.label}
-                    >
-                      {row.label}
-                    </span>
-                    <span className="text-caption text-tertiary">
-                      {t(`tools.unOut_${row.outcome || "none"}`)}
-                      {row.snooze_until > 0 &&
-                        ` · ${t("tools.unParkedUntil", { when: stampDate(row.snooze_until) })}`}
-                    </span>
-                    <button
-                      className="btn-ghost btn-sm"
-                      disabled={busy}
-                      onClick={() => void unionBack(row)}
-                    >
-                      {t("tools.unBack")}
-                    </button>
-                  </div>
-                ))}
-            </div>
-          )}
-        </div>
       )}
       {junkConfirm && (
         <JunkRunConfirmDialog

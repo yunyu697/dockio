@@ -249,6 +249,8 @@ fn main() {
     bridge::rule_watches,
     bridge::cleanup_checkup_union,
     bridge::cleanup_checkup_snooze,
+    bridge::cleanup_checkup_snooze_at,
+    bridge::cleanup_checkup_unsnooze_at,
     bridge::cleanup_checkup_snooze_kind,
     bridge::cleanup_checkup_unsnooze,
     bridge::cleanup_checkup_unsnooze_kind,
