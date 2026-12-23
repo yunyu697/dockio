@@ -577,6 +577,8 @@ export const enUS: Messages = {
     clSource_rule: "Rule",
     clSource_manual: "Manual",
     clSource_topup: "Top-up",
+    frTargetHeld: "{{wide}} sits on disk; {{held}} of it is the careful tier the unattended run never touches, and {{auto}} gets cleared this round",
+    frTargetHeldGo: "Clear careful items",
     clActionFilter: "Action",
     clActionAll: "All actions",
     clAction_temp_files: "Temp files",
@@ -703,7 +705,7 @@ export const enUS: Messages = {
     frTargetRunDone: "Removed {{count}} file(s), {{size}} reclaimed",
     frSuggest: "Set to {{size}} for this machine",
     frSuggestHint:
-      "Usage {{used}}, threshold {{now}}. The suggestion is usage + 20%, rounded to a readable step.",
+      "This round would clear {{used}} ({{occupied}} sits on disk), threshold {{now}}. The suggestion is what gets cleared + 20%, rounded to a readable step.",
     frSuggestDone:
       "Threshold {{from}} → {{to}}, {{count}} rule(s) updated — it fires the next time usage passes {{to}}",
     frSuggestNone:

@@ -44,12 +44,15 @@ export function CleanupLogView({
   onBack,
   onGoPlans,
   onGoRule,
+  onGoJunk,
 }: {
   onBack: () => void;
   /** 体检发现问题时的出口：跳到清理计划页去改计划。 */
   onGoPlans?: () => void;
   /** 规则侧的出口：带着规则 id 跳到规则页定位那条规则。 */
   onGoRule?: (ruleId: string) => void;
+  /** 系统占用有谨慎档被按下时的出口：去工具页按名字清。 */
+  onGoJunk?: () => void;
 }) {
   const { t } = useTranslation();
   const [days, setDays] = useState<number>(30);
@@ -199,6 +202,7 @@ export function CleanupLogView({
         onDrillTarget={(target) => setAction(target)}
         onGoPlans={onGoPlans}
         onGoRule={onGoRule}
+        onGoJunk={onGoJunk}
       />
       <CleanupAdvice refreshKey={tick} />
 

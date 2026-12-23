@@ -507,6 +507,19 @@ pub const MIN_THRESHOLD_BYTES: i64 = 64 * 1024 * 1024;
 ///
 /// 返回 `None` 的两种情形都是「问题不在门槛」，这时候不该给这个按钮：
 /// 现在的占用本来就是 0（没东西可删），或者门槛本来就在占用之下（那是动作本身坏了）。
+/// 「占多少」与「这一轮会清多少」的差额：系统占用里被按下的谨慎档。
+///
+/// 两者是不同的问题，用一个数字回答就必然错一处：只报占用，用户以为规则偷懒；
+/// 只报会清的量，用户以为磁盘上没那么多东西。任一侧量不到（<0）时给 0——
+/// 不知道的时候不分这笔账，也不要凭空编一个「谨慎档 447 MB」。
+pub fn split_held(wide: i64, used: i64) -> i64 {
+    if used < 0 || wide < 0 || wide <= used {
+        return 0;
+    }
+    wide - used
+}
+/// 有门槛的固定目标：占用超标才动手。`used` 是「这一轮会清多少」，不是磁盘上
+/// 摆着多少——系统占用的谨慎档永远不会被自动清，拿它去比门槛会得出假的「够得着」。
 pub fn relaxed_threshold(used: i64, current: Option<i64>) -> Option<i64> {
     let current = current?;
     if used <= 0 || current <= used {
@@ -855,6 +868,12 @@ pub struct TargetCheckup {
     /// 这个目标**此刻**的占用；`-1` = 量不到。与「窗口内累计回收」是两回事。
     #[serde(default)]
     pub used_bytes: i64,
+    /// 其中自动轮**不会**清的那部分（系统占用的谨慎档）。`0` = 没有分档。
+    ///
+    /// `used_bytes` 回答「占多少」，`used_bytes - held_bytes` 回答「这一轮会清多少」。
+    /// 两个数一起摆，用户才不会把「有 460 MB 但只自动清 13 MB」看成规则偷懒。
+    #[serde(default)]
+    pub held_bytes: i64,
     /// 该目标现有门槛（多条取最小）；`None` = 没配门槛。
     #[serde(default)]
     pub threshold: Option<i64>,
@@ -877,6 +896,12 @@ pub struct TargetSeed {
     pub has_threshold: bool,
     /// 这个目标此刻的占用（`-1` = 量不到）。由 bridge 现场量，体检表不自己扫盘。
     pub used: i64,
+    /// 其中**自动轮不会清**的那部分（系统占用的谨慎档）。`0` = 这个目标没有分档。
+    ///
+    /// 「占多少」和「这一轮会清多少」是两个问题。系统占用上它们差一个量级：
+    /// 谨慎档 447 MB 摆在磁盘上，自动轮只清 13 MB。只报一个数字，用户要么以为
+    /// 「才 13 MB 不值得清」，要么以为「配了 460 MB 却在偷懒」。
+    pub held: i64,
     /// 该目标现有门槛（多条取最小）；`None` = 没配门槛。
     pub threshold: Option<i64>,
     pub rule_ids: Vec<String>,
@@ -1048,6 +1073,7 @@ pub fn target_checkup_at(
             .to_string();
             // 建议门槛：按这台机器的实际水位算，不是让用户自己猜一个数。
             row.used_bytes = seed.used;
+            row.held_bytes = seed.held.max(0);
             row.threshold = seed.threshold;
             row.suggested_bytes = suggested_threshold(seed.used, seed.threshold).unwrap_or(0);
             row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
@@ -1601,6 +1627,78 @@ mod tests {
 
     /// 规则页要显示「上次执行」：同一规则多条记录只留最新一条；没有 rule_id 的
     /// 老记录跳过——归到「空规则」上会让界面冒出一条谁都认领不了的执行记录。
+    /// 真机探针：体检表上两个数各自是什么。
+    ///
+    /// 「此刻占用」按自动轮真正会用的安全档量（`target_used`），「这一轮会清多少」
+    /// 就是它，「谨慎档多少」是完整范围减它（`split_held`）。只读，不动任何文件。
+    #[test]
+    #[ignore]
+    fn probe_real_target_split() {
+        use crate::modules::system_junk::{self, Grant, SCOPE_SAFE_CAREFUL};
+        let elevated = crate::bridge::is_elevated();
+        let scan = system_junk::scan_cached(elevated);
+        println!("已提权 = {elevated}");
+
+        // 先看真配置里有没有 system_junk 规则；没有就是「没配规则 → 不分档」。
+        let mut configured = 0usize;
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let path = std::path::PathBuf::from(appdata)
+                .join("com.dockio.desktop")
+                .join("settings.json");
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    configured = v
+                        .get("rules")
+                        .and_then(|r| r.as_array())
+                        .map(|rules| {
+                            rules
+                                .iter()
+                                .filter(|r| r.get("target").and_then(|t| t.as_str()) == Some("system_junk"))
+                                .count()
+                        })
+                        .unwrap_or(0);
+                }
+            }
+        }
+        println!("真配置里 system_junk 规则 = {configured} 条");
+
+        // 按真机磁盘读数算一遍：安全档（自动轮会清）× 完整范围（磁盘上摆着）。
+        let wide_grant = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        let safe_grant = wide_grant.safe_only();
+        let (safe_bytes, _) = safe_grant.estimate(&scan);
+        let (wide_bytes, _) = wide_grant.estimate(&scan);
+        let used = safe_bytes.min(i64::MAX as u64) as i64;
+        let wide = wide_bytes.min(i64::MAX as u64) as i64;
+        let held = split_held(wide, used);
+        println!(
+            "安全档 {} 项 {:?} = {} bytes",
+            safe_grant.ids().len(),
+            safe_grant.ids(),
+            used
+        );
+        println!(
+            "完整范围 {} 项 = {} bytes / 谨慎档 {} bytes",
+            wide_grant.ids().len(),
+            wide,
+            held
+        );
+        assert_eq!(held, wide - used, "分档必须是不多不少的那一笔差额");
+        assert_eq!(split_held(wide, used) + used, wide, "两笔账加起来要等于占用");
+        println!(
+            "界面口径：此刻占用 {} / 其中这一轮会清 {} / 谨慎档 {}（谨慎档有出口，自动轮不碰）",
+            wide, used, held
+        );
+    }
+    /// 「占多少」与「这一轮会清多少」的差额。量不到时不许编数：
+    /// 界面上出现一个凭空的「谨慎档 447 MB」，比不显示更糟。
+    #[test]
+    fn held_bytes_only_when_both_sides_are_known() {
+        assert_eq!(split_held(460 * 1024 * 1024, 13 * 1024 * 1024), 447 * 1024 * 1024);
+        assert_eq!(split_held(13, 13), 0, "两档相同就没有分档");
+        assert_eq!(split_held(13, 20), 0, "读数比宽范围还大时不倒欠");
+        assert_eq!(split_held(-1, 13), 0, "量不到宽范围就不分账");
+        assert_eq!(split_held(460, -1), 0, "量不到自动轮读数也不分账");
+    }
     #[test]
     fn rule_receipts_keep_latest_per_rule_and_skip_legacy() {
         let mut legacy = entry(10, "rule", "system_junk", 100);
@@ -1714,6 +1812,7 @@ mod tests {
                 can_run_now: true,
                 has_threshold: true,
                 used: 0,
+                held: 0,
                 threshold: None,
                 rule_ids: vec!["r1".into()],
             },
@@ -1726,6 +1825,7 @@ mod tests {
                 can_run_now: true,
                 has_threshold: true,
                 used: 0,
+                held: 0,
                 threshold: None,
                 rule_ids: vec![],
             },
@@ -1758,6 +1858,7 @@ mod tests {
             can_run_now: true,
             has_threshold: true,
             used: 0,
+            held: 0,
             threshold: None,
             rule_ids: vec!["r2".into()],
         }];
@@ -1775,6 +1876,7 @@ mod tests {
             can_run_now: true,
             has_threshold: true,
             used: 0,
+            held: 0,
             threshold: None,
             rule_ids: vec!["r3".into()],
         }];
@@ -1902,6 +2004,7 @@ mod tests {
             can_run_now: true,
             has_threshold: true,
             used: 0,
+            held: 0,
             threshold: None,
             rule_ids: vec!["r1".into()],
         }];
@@ -1947,6 +2050,7 @@ mod tests {
             can_run_now: true,
             has_threshold: true,
             used: 0,
+            held: 0,
             threshold: None,
             rule_ids: vec![],
         }];
@@ -2006,6 +2110,7 @@ mod tests {
             can_run_now: true,
             has_threshold: true,
             used: 0,
+            held: 0,
             threshold: None,
             rule_ids: vec![],
         }];
@@ -2093,6 +2198,7 @@ mod tests {
             can_run_now: true,
             has_threshold: true,
             used: 0,
+            held: 0,
             threshold: None,
             rule_ids: vec![],
         }];
@@ -2792,6 +2898,9 @@ mod tests {
                             can_run_now: can_run_now(target),
                             has_threshold: rule.get("threshold_bytes").and_then(|t| t.as_i64()).is_some(),
                             used: crate::core::scheduler::current_metric(target),
+                            // 只有系统占用会分这第二笔账，且要问 bridge 才知道宽范围读数；
+                            // 这里不猜，留给 collect_target_checkup 填。
+                            held: 0,
                             threshold: rule.get("threshold_bytes").and_then(|t| t.as_i64()),
                             rule_ids: vec![id],
                         }),

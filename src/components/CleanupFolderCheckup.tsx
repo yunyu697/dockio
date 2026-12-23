@@ -126,6 +126,7 @@ export function CleanupFolderCheckup({
   onDrillTarget,
   onGoPlans,
   onGoRule,
+  onGoJunk,
 }: {
   days: number;
   refreshKey: number;
@@ -136,6 +137,8 @@ export function CleanupFolderCheckup({
   onGoPlans?: () => void;
   /** 规则侧的出口：带着规则 id 跳到规则页，那边定位到具体那条规则。 */
   onGoRule?: (ruleId: string) => void;
+  /** 系统占用里有谨慎档被按下时：去工具页按名字清。 */
+  onGoJunk?: () => void;
 }) {
   const { t } = useTranslation();
   const settings = useAppStore((s) => s.settings);
@@ -994,6 +997,28 @@ export function CleanupFolderCheckup({
                         now: formatBytes(row.threshold ?? 0),
                       })}
                     </div>
+                    {/* 「占多少」和「这一轮会清多少」是两个数。只报占用，用户会把
+                        「有 460 MB 却只自动清 13 MB」看成规则偷懒；所以把按下的那块
+                        单独摆出来，并在同处给出口。 */}
+                    {(row.held_bytes ?? 0) > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className="text-caption text-warning"
+                          data-target-held={row.held_bytes}
+                        >
+                          {t("tools.frTargetHeld", {
+                            wide: formatBytes((row.used_bytes ?? 0) + (row.held_bytes ?? 0)),
+                            held: formatBytes(row.held_bytes ?? 0),
+                            auto: formatBytes(row.used_bytes ?? 0),
+                          })}
+                        </span>
+                        {onGoJunk && (
+                          <button className="btn-ghost btn-sm" onClick={onGoJunk}>
+                            {t("tools.frTargetHeldGo")}
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       {actions.includes("enable") && (
                         <button
@@ -1030,6 +1055,9 @@ export function CleanupFolderCheckup({
                           onClick={() => void applySuggest(row.target)}
                           title={t("tools.frSuggestHint", {
                             used: formatBytes(row.used_bytes ?? 0),
+                            occupied: formatBytes(
+                              (row.used_bytes ?? 0) + (row.held_bytes ?? 0),
+                            ),
                             now: formatBytes(row.threshold ?? 0),
                           })}
                         >
@@ -1072,6 +1100,9 @@ export function CleanupFolderCheckup({
                         <span className="min-w-0 flex-1 text-caption text-tertiary">
                           {t("tools.frSuggestHint", {
                             used: formatBytes(row.used_bytes ?? 0),
+                            occupied: formatBytes(
+                              (row.used_bytes ?? 0) + (row.held_bytes ?? 0),
+                            ),
                             now: formatBytes(row.threshold ?? 0),
                           })}
                         </span>

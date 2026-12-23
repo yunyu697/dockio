@@ -5344,6 +5344,7 @@ export function Tools() {
         onBack={() => setView("grid")}
         onGoPlans={() => setView("cleanupPlan")}
         onGoRule={(ruleId) => navigate(`/rules?rule=${encodeURIComponent(ruleId)}`)}
+        onGoJunk={() => setView("systemJunk")}
       />
     );
   }

@@ -1320,12 +1320,13 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 if let Some(t) = rule.threshold_bytes {
                     seed.threshold = Some(seed.threshold.map_or(t, |cur| cur.min(t)));
                 }
-                // 同一目标下可能有一条「安全档」和一条「安全档+谨慎档」：读数取宽的，
-                // 与 `target_used` 一个口径。
+                // 同一目标下可能有一条「安全档」和一条「安全档+谨慎档」：读数是
+                // **自动轮真正会清的那一份**（`junk_metric`），与阈值判断同一口径。
                 let used = target_used(app, &rule.target);
                 if used > seed.used {
                     seed.used = used;
                 }
+                seed.held = target_held(app, &rule.target).max(seed.held);
             }
             None => seeds.push(cleanup_log::TargetSeed {
                 target: rule.target.clone(),
@@ -1338,6 +1339,7 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 // 占用在这里现场量：体检表本身不扫盘，量不到就是 -1（不知道），
                 // 不能当成 0 去判「门槛越不过」。
                 used: target_used(app, &rule.target),
+                held: target_held(app, &rule.target),
                 threshold: rule.threshold_bytes,
                 rule_ids: vec![rule.id.clone()],
             }),
@@ -1348,9 +1350,10 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
 
 /// 目标此刻的占用。`-1` = 量不到。
 ///
-/// 系统占用要按规则自己的范围量（安全档 / 安全档+谨慎档），这里取该目标所有规则里
-/// **最宽的那个读数**：谈「门槛够不够得着」时用最宽的尺子，才不会把一条本来能清
-/// 350 MB 的规则判成「永远越不过」。
+/// 系统占用按规则**这一轮真正会用的那份授权**量（安全档），也就是 `junk_metric`
+/// 的口径：门槛是拿这个数判的，阈值对比、建议门槛、降门槛都跟着它走。此前这里取
+/// 「最宽规则的完整范围」，于是出现「读到 460 MB、过了门槛、规则实际只清 13 MB」。
+/// 「谨慎档占了多少」由 `target_held` 单独给，两个数在界面上一起摆。
 fn target_used(app: &AppHandle, target: &str) -> i64 {
     if target != "system_junk" {
         return crate::core::scheduler::current_metric(target);
@@ -1364,6 +1367,29 @@ fn target_used(app: &AppHandle, target: &str) -> i64 {
         best = best.max(crate::core::scheduler::junk_metric(rule));
     }
     best
+}
+
+/// 目标里「自动轮不会清」的那部分：系统占用的谨慎档。别的目标天生没分档，一律 0。
+///
+/// 量法是把规则配置的**完整范围**再量一次，减去自动轮的读数。差值就是摆在磁盘上、
+/// 但规则永远不会自己去删的那一块。量不到（-1）时给 0，不编一个数。
+fn target_held(app: &AppHandle, target: &str) -> i64 {
+    if target != "system_junk" {
+        return 0;
+    }
+    let scan = system_junk::scan_cached(is_elevated());
+    let mut wide = -1i64;
+    for rule in settings::load_settings(app)
+        .rules
+        .iter()
+        .filter(|r| r.target == "system_junk")
+    {
+        let grant =
+            system_junk::Grant::new(rule.junk_scope.as_deref(), rule.junk_exclude.as_ref());
+        let (bytes, _) = grant.estimate(&scan);
+        wide = wide.max(bytes.min(i64::MAX as u64) as i64);
+    }
+    cleanup_log::split_held(wide, target_used(app, target))
 }
 
 /// 系统占用这个目标下**最宽的启用规则授权**：体检行「现在清一次」用它。

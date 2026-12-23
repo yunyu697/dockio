@@ -2069,6 +2069,13 @@ export interface CleanupTargetCheckup {
   receipt_actions?: ReceiptAction[];
   /** 这个目标此刻的占用；-1 = 量不到。「窗口内累计回收」是另一回事。 */
   used_bytes?: number;
+  /**
+   * 其中自动轮**不会**清的那部分（系统占用的谨慎档）；0 = 没有分档。
+   *
+   * `used_bytes` 回答「占多少」，`used_bytes - held_bytes` 回答「这一轮会清多少」。
+   * 只报前者，用户会把「有 460 MB 却只自动清 13 MB」看成规则偷懒。
+   */
+  held_bytes?: number;
   /** 该目标现有门槛（多条取最小）。 */
   threshold?: number;
   /** 按本机实际水位算出的建议门槛（0 = 没有建议）。 */
