@@ -1550,7 +1550,12 @@ pub fn system_junk_scan() -> system_junk::JunkScan {
 /// 早晚会被拿去删别的东西。没提权时需管理员的项整项跳过并如实回报，
 /// 不报成失败（那是前提不满足，不是删不掉）。
 #[tauri::command]
-pub fn system_junk_delete(app: AppHandle, ids: Vec<String>) -> Result<system_junk::PurgeReport, String> {
+/// 真删一批并记账。手动勾选与「一次清掉谨慎项」走同一条，免得两处各写一份
+/// 台账口径——记错一处，体检行的「上次清了什么」就会和流水对不上。
+fn purge_and_record(
+    app: &AppHandle,
+    ids: Vec<String>,
+) -> Result<system_junk::PurgeReport, String> {
     let report = system_junk::delete(&ids, is_elevated())?;
     // 台账是唯一的流水页：这里清了不记账，成效卡上看不见，用户就会以为
     // 「这页的清理没进总账」。计划路径由 execute_with 走 record_run，页面上
@@ -1591,7 +1596,7 @@ pub fn system_junk_delete(app: AppHandle, ids: Vec<String>) -> Result<system_jun
     ));
     if careful.items > 0 {
         cleanup_log::record_manual_junk(
-            &app,
+            app,
             "system_junk",
             report.freed as i64,
             true,
@@ -1599,11 +1604,64 @@ pub fn system_junk_delete(app: AppHandle, ids: Vec<String>) -> Result<system_jun
             careful,
         );
     } else {
-        cleanup_log::record_one(&app, "system_junk", report.freed as i64, true, &note);
+        cleanup_log::record_one(app, "system_junk", report.freed as i64, true, &note);
     }
     Ok(report)
 }
 
+/// 按 id 清理（界面点的那一下）。
+#[tauri::command]
+pub fn system_junk_delete(
+    app: AppHandle,
+    ids: Vec<String>,
+) -> Result<system_junk::PurgeReport, String> {
+    purge_and_record(&app, ids)
+}
+
+/// 提权后跑的那一下：这一批谨慎项已经在原进程里给用户看过，这里只管删。
+///
+/// 非 command——它由启动钩子（`--careful-batch`）调，不带界面返回值。
+pub fn run_careful_batch(app: &AppHandle) -> Result<system_junk::PurgeReport, String> {
+    let scan = system_junk::scan_cached(is_elevated());
+    let batch = system_junk::careful_batch(&scan, &widest_junk_grant(app));
+    if batch.ids.is_empty() {
+        return Err("本机没有可清的谨慎项".into());
+    }
+    purge_and_record(app, batch.ids)
+}
+
+/// 体检行「一次清掉谨慎项」要删的那一批：项、体积、要不要管理员。
+///
+/// 只读，不动任何文件。界面拿它先摆一句「会删 9 项、446.7 MB」，用户点头才真删；
+/// 不先给这一批，用户就得跳去系统占用页自己找自己勾。
+#[tauri::command]
+pub fn cleanup_careful_batch(app: AppHandle, target: String) -> system_junk::CarefulBatch {
+    if target != "system_junk" {
+        // 别的目标没有分档：谨慎档这个概念只存在于系统占用。
+        return system_junk::CarefulBatch::default();
+    }
+    let scan = system_junk::scan_cached(is_elevated());
+    system_junk::careful_batch(&scan, &widest_junk_grant(&app))
+}
+/// 体检行「一次清掉谨慎项」的提权路。
+///
+/// 本机这九项里能删的那几项（CBS 日志、Windows\Temp、DISM 日志）全在系统目录下，
+/// 不提权点下去只会一项项跳过——「说有 446 MB，结果删了 0 字节」。所以全都要
+/// 管理员时不再假装能删，直接走这条：UAC 一次，提权后的进程带 `--careful-batch`
+/// 起来自己删；不装服务、不留常驻任务。
+#[tauri::command]
+pub async fn cleanup_careful_batch_admin(app: AppHandle) -> Result<ElevationResult, String> {
+    if is_elevated() {
+        let handle = app.clone();
+        run_blocking(move || run_careful_batch(&handle).map(|_| ())).await?;
+        return Ok(ElevationResult { elevated: true });
+    }
+    let elevated = run_blocking(|| launch_elevated_with(&["--careful-batch".to_string()])).await?;
+    if elevated {
+        app.exit(0);
+    }
+    Ok(ElevationResult { elevated })
+}
 /// 流水文案里给人看的体积，只用于 `note`，不参与任何判断。
 fn human_bytes(bytes: i64) -> String {
     let b = bytes.max(0) as f64;

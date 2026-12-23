@@ -593,6 +593,50 @@ pub fn auto_estimate(scan: &JunkScan) -> (u64, usize) {
 pub fn risk_of(id: &str) -> Option<&'static str> {
     specs().iter().find(|s| s.id == id).map(|s| s.risk)
 }
+/// 「一次把谨慎档清掉」要删的那一批，连同体积与权限前提。
+///
+/// 体检行只报「谨慎档 447 MB」是不够的：用户点下去还得在系统占用页里自己找、
+/// 自己勾九项。这一批就是那九项，按本机真实存在且有体积的算——清一个本来就不存在
+/// 的项只会白点一次，所以 `absent` 单列，不进待删清单。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct CarefulBatch {
+    /// 会被删的谨慎档项（本机真实存在、体积不为 0），按清单顺序。
+    pub ids: Vec<String>,
+    /// 这一批合计能腾出来多少字节。
+    pub bytes: u64,
+    /// 需管理员才删得掉的项。未提权时它们在 `ids` 里也删不动，界面要提前说。
+    pub needs_admin: Vec<String>,
+    /// 本机没有这一项（或体积为 0），不进待删清单。
+    pub absent: Vec<String>,
+    /// 这一份进程是不是管理员。界面上「全都要管理员」时点下去只会跳过，
+    /// 得换成提权那条路，所以这个事实要和批次一起给。
+    pub elevated: bool,
+}
+
+/// 从一次扫描和一个授权里挑出「谨慎档这一批」。纯函数，不扫盘、不动文件。
+///
+/// 只认 `grant.cautious_ids()`：范围与排除项已经在 `Grant` 里合成过一次，
+/// 这里再自己拼一遍 ids，排除项就会漏。
+pub fn careful_batch(scan: &JunkScan, grant: &Grant) -> CarefulBatch {
+    let mut batch = CarefulBatch::default();
+    for id in grant.cautious_ids() {
+        let Some(row) = scan.rows.iter().find(|r| r.id == id) else {
+            batch.absent.push(id.to_string());
+            continue;
+        };
+        if !row.deletable || !row.present || row.bytes == 0 {
+            batch.absent.push(id.to_string());
+            continue;
+        }
+        if row.needs_admin && !scan.elevated {
+            batch.needs_admin.push(id.to_string());
+        }
+        batch.bytes += row.bytes;
+        batch.ids.push(id.to_string());
+    }
+    batch.elevated = scan.elevated;
+    batch
+}
 /// 一次自动清理的结果，给计划 / 台账直接用。
 #[derive(Debug, Clone, Serialize)]
 pub struct SafeClean {
@@ -839,6 +883,82 @@ mod tests {
                 assert!(!spec.deletable, "{} 标了只报却允许删除", spec.id);
             }
         }
+    }
+
+    /// 体检行点下去要删的那一批：本机没有的项不进清单，需管理员的要单列。
+    ///
+    /// 以前这个出口只是把用户扔到系统占用页，九项还得自己找自己勾；现在这一批
+    /// 就是那九项。算错的后果是「点了没反应」或「说有 447 MB 结果只腾出 13 MB」，
+    /// 所以两条边界都要钉住：不存在的项不进 ids（否则白点），未提权时需管理员的
+    /// 项要进 needs_admin（否则用户不知道那几项这次动不了）。
+    #[test]
+    fn careful_batch_skips_absent_and_flags_admin() {
+        let grant = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        let present: Vec<&'static str> = grant
+            .cautious_ids()
+            .into_iter()
+            .take(3)
+            .collect();
+        assert_eq!(present.len(), 3, "谨慎档应至少有三项");
+        let mut rows = Vec::new();
+        for id in grant.cautious_ids() {
+            let here = present.contains(&id);
+            rows.push(JunkRow {
+                id: id.to_string(),
+                path: format!("C:\\fake\\{id}"),
+                bytes: if here { 1024 } else { 0 },
+                files: if here { 1 } else { 0 },
+                risk: RISK_CAREFUL.to_string(),
+                needs_admin: id == present[0],
+                deletable: true,
+                present: here,
+                denied: 0,
+                truncated: false,
+                error: None,
+            });
+        }
+        let scan = JunkScan {
+            rows,
+            cleanable: 0,
+            report_only: 0,
+            elevated: false,
+        };
+        let batch = careful_batch(&scan, &grant);
+        assert_eq!(batch.ids.len(), 3, "只有本机存在的三项该进待删清单");
+        assert_eq!(batch.bytes, 3072);
+        assert_eq!(batch.needs_admin, vec![present[0].to_string()]);
+        assert_eq!(
+            batch.absent.len(),
+            grant.cautious_ids().len() - 3,
+            "不存在的项要单列，不能混进待删清单"
+        );
+
+        assert!(!batch.elevated, "未提权的扫描要如实说没提权");
+        // 提了权就不该再提示「需要管理员」——那会让人以为还有事没办。
+        let elevated = JunkScan {
+            rows: scan.rows.clone(),
+            cleanable: 0,
+            report_only: 0,
+            elevated: true,
+        };
+        let admin = careful_batch(&elevated, &grant);
+        assert!(admin.needs_admin.is_empty());
+        assert!(admin.elevated, "提权的扫描要如实说已提权——界面靠它决定给不给提权按钮");
+    }
+
+    /// 安全档授权下不许挑出任何谨慎项：这一批只能来自授予的范围，不能自己拼 ids。
+    #[test]
+    fn careful_batch_respects_the_grant() {
+        let grant = Grant::new(Some(SCOPE_SAFE), None);
+        let scan = JunkScan {
+            rows: Vec::new(),
+            cleanable: 0,
+            report_only: 0,
+            elevated: true,
+        };
+        let batch = careful_batch(&scan, &grant);
+        assert!(batch.ids.is_empty(), "安全档授权不该挑出谨慎项");
+        assert!(batch.absent.is_empty(), "授权里没有的项不该记成 absent");
     }
 
     /// 不认识的 id 要报错，不能静默成功——否则界面显示「已清理」而什么都没动。

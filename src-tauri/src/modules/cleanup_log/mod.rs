@@ -1814,6 +1814,65 @@ mod tests {
             "两档加起来必须正好是完整范围，不许有项两档都不算"
         );
     }
+
+    /// 真机：体检行点「一次清掉谨慎项」，点下去到底会删哪几项、腾多少。
+    ///
+    /// 这一批是给按钮用的，算错的后果比读数错更严重——多算一项就是删了不该删的，
+    /// 少算一项就是「说有 447 MB 结果只腾出 380 MB」。所以这里既要对账（ids 与
+    /// absent 不重不漏、字节与谨慎档差额相等），也要把真机读数打出来给人看。
+    #[test]
+    #[ignore]
+    fn probe_real_careful_batch() {
+        use crate::modules::system_junk::{self, careful_batch, Grant, RISK_CAREFUL, SCOPE_SAFE_CAREFUL};
+        let elevated = crate::bridge::is_elevated();
+        let scan = system_junk::scan_cached(elevated);
+        let wide = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        let cautious = wide.cautious_ids();
+        println!("已提权 = {elevated} / 谨慎档共 {} 项 {:?}", cautious.len(), cautious);
+
+        let batch = careful_batch(&scan, &wide);
+        println!("这一批会删 {} 项 {:?}", batch.ids.len(), batch.ids);
+        println!(
+            "合计 {}（{} bytes）",
+            crate::modules::cleanup_plan::human_bytes(batch.bytes.min(i64::MAX as u64) as i64),
+            batch.bytes
+        );
+        println!("需管理员 {:?}", batch.needs_admin);
+        println!("本机没有 {:?}", batch.absent);
+
+        assert_eq!(
+            batch.ids.len() + batch.absent.len(),
+            cautious.len(),
+            "待删与不存在两项加起来必须正好是谨慎档全部，不许有项漏掉"
+        );
+        for id in &batch.ids {
+            assert_eq!(
+                system_junk::risk_of(id),
+                Some(RISK_CAREFUL),
+                "{id} 不是谨慎档却被排进这一批"
+            );
+        }
+        // 字节对账：这一批 = 谨慎档的差额。项对了字节不对，界面上的「能腾 X」
+        // 就是假数。
+        let (wide_bytes, _) = wide.estimate(&scan);
+        let (safe_bytes, _) = wide.safe_only().estimate(&scan);
+        println!(
+            "对账：谨慎档差额 {} bytes vs 这一批 {} bytes",
+            wide_bytes - safe_bytes,
+            batch.bytes
+        );
+        assert_eq!(
+            batch.bytes,
+            wide_bytes - safe_bytes,
+            "这一批的字节必须等于谨慎档差额"
+        );
+        if !elevated {
+            println!(
+                "未提权：其中 {} 项这次点下去会跳过（界面已提前说明）",
+                batch.needs_admin.len()
+            );
+        }
+    }
     /// 「谨慎档上次清了什么」只能认真清了东西的那条。
     ///
     /// 失败的、清 0 字节的都不算认账——否则体检行会报「上次清了 0 B」，

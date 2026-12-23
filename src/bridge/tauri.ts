@@ -2216,6 +2216,33 @@ export function systemJunkDelete(ids: string[]): Promise<JunkPurgeReport> {
   return invoke<JunkPurgeReport>("system_junk_delete", { ids });
 }
 
+/** 「一次清掉谨慎项」要删的那一批，以及往下要付的前提。 */
+export interface CarefulBatch {
+  /** 会被删的谨慎项（本机真实存在、体积不为 0）。 */
+  ids: string[];
+  /** 这一批合计能腾出来多少字节。 */
+  bytes: number;
+  /** 需管理员才删得掉的项：未提权时点了也是白点，界面得先说。 */
+  needs_admin: string[];
+  /** 本机没有这一项，不进待删清单。 */
+  absent: string[];
+  /** 这一份进程是不是管理员。全都要管理员时点「删除」只会跳过，得改走提权。 */
+  elevated: boolean;
+}
+
+/** 只读：算出「一次清掉谨慎项」会删哪些、能腾多少。不传 target 就是系统占用。 */
+export function cleanupCarefulBatch(target: string): Promise<CarefulBatch> {
+  return invoke<CarefulBatch>("cleanup_careful_batch", { target });
+}
+
+/**
+ * 以管理员清掉这一批谨慎项：UAC 一次，提权后的进程带着 `--careful-batch` 起来删。
+ * 提权真起来了，这个窗口会退出（返回 elevated: true）。
+ */
+export function cleanupCarefulBatchAdmin(): Promise<ElevationResult> {
+  return invoke<ElevationResult>("cleanup_careful_batch_admin");
+}
+
 export interface SchedulerHealth {  state: "running" | "starting" | "stopped" | "unknown";
   /** 本次进程里调度线程起来的时刻。 */
   started: number;

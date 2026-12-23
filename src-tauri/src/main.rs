@@ -67,6 +67,9 @@ fn main() {
     let launched_at_login = std::env::args().any(|arg| arg == "--autostart");
     // 「以管理员补清」会把计划 id 带进提权后的这一份进程：它起来后自己把那几项补掉。
     let topup_plan = modules::cleanup_plan::topup_plan_arg(std::env::args().skip(1));
+    // 「一次清掉谨慎项」提权后的这一份进程：那批 id 在原进程里已经给用户看过，
+    // 这里只负责带管理员去删，删完把流水记上。
+    let careful_batch = std::env::args().any(|arg| arg == "--careful-batch");
 
     install_panic_hook();
 
@@ -117,6 +120,21 @@ fn main() {
                             run.leftover.total()
                         ),
                         Err(err) => eprintln!("dockio: 补清计划 {id} 没做成：{err}"),
+                    }
+                });
+            }
+            // 提权进来清谨慎项：等窗口先立住，再动手。
+            if careful_batch {
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    match bridge::run_careful_batch(&handle) {
+                        Ok(report) => eprintln!(
+                            "dockio: 谨慎项清完，回收 {} 字节，删了 {} 项",
+                            report.freed,
+                            report.outcomes.len()
+                        ),
+                        Err(err) => eprintln!("dockio: 谨慎项没清成：{err}"),
                     }
                 });
             }
@@ -231,6 +249,8 @@ fn main() {
             bridge::cleanup_log_folder_rollup,
             bridge::cleanup_log_folder_checkup,
             bridge::cleanup_target_checkup,
+            bridge::cleanup_careful_batch,
+            bridge::cleanup_careful_batch_admin,
             bridge::cleanup_plan_folder_tune,
             bridge::cleanup_plan_folder_preview,
             bridge::cleanup_rule_set_enabled,
