@@ -194,6 +194,14 @@ pub struct CleanupPlan {
     /// 缺字段时是安全档——老计划升级上来不会因为多了一个字段就半夜去删 Windows.old。
     #[serde(default)]
     pub junk_scope: Option<String>,
+    /// 到点**实际会怎么动**：`live` / `dry` / `gated` / `off`，由后端一处判定。
+    ///
+    /// 这是给界面读的派生字段，不落盘（`skip_serializing_if`），也不参与配置。
+    /// 为什么不让前端自己算：`dry_run` 缺字段时后端兜底为 true，`min_bytes` 只对
+    /// 可测量的动作生效，`targets` 非空时门槛整个不参与——这三条规则各写一遍，
+    /// 界面迟早把「只测算」显示成「真删」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_as: Option<String>,
     /// 系统占用里点名不动的项（按 id）。范围与排除项一起决定这一轮到底碰什么，
     /// 也一起决定门槛读数——尺子和剪刀不能是两把。
     #[serde(default)]
@@ -444,7 +452,32 @@ fn save_file(app: &AppHandle, file: &PlanFile) -> Result<(), String> {
 pub fn list(app: &AppHandle) -> Vec<CleanupPlan> {
     let mut plans = load_file(app).plans;
     plans.sort_by(|a, b| a.time.cmp(&b.time).then_with(|| a.name.cmp(&b.name)));
+    for plan in plans.iter_mut() {
+        plan.runs_as = Some(runs_as_of(plan).to_string());
+    }
     plans
+}
+
+/// 这条计划到点**实际会怎么动**。
+///
+/// 四种结论各有各的出口，混成一句「已启用」会让用户以为在清东西：
+/// - `off`：停用，到点不跑；
+/// - `dry`：试运行，到点只量不删（新计划默认就是这一档）；
+/// - `gated`：真删，但回收量低于门槛时整轮跳过；
+/// - `live`：真删。
+pub fn runs_as_of(plan: &CleanupPlan) -> &'static str {
+    if !plan.enabled {
+        return "off";
+    }
+    if plan.dry_run {
+        return "dry";
+    }
+    // 门槛只对「能被快照估算的动作」生效，带目录目标的计划不参与门槛——
+    // 与 `gate_run` 的判定同源，界面不能另算一套。
+    if plan.min_bytes > 0 && plan.actions.measurable() && plan.targets.is_empty() {
+        return "gated";
+    }
+    "live"
 }
 
 pub fn history(app: &AppHandle) -> Vec<CleanupRun> {
@@ -602,6 +635,8 @@ pub fn stats(app: &AppHandle, days: u32) -> CleanupStats {
 
 /// 新建或整体更新一条计划。`id` 为空时生成新的。
 pub fn upsert(app: &AppHandle, mut plan: CleanupPlan) -> Result<CleanupPlan, String> {
+    // 派生字段只读：界面回传的旧值不许写回配置。
+    plan.runs_as = None;
     if plan.name.trim().is_empty() {
         return Err("计划需要一个名字".into());
     }
@@ -666,6 +701,8 @@ pub fn upsert(app: &AppHandle, mut plan: CleanupPlan) -> Result<CleanupPlan, Str
         *slot = plan.clone();
     }
     save_file(app, &file)?;
+    let effect = runs_as_of(&plan).to_string();
+    plan.runs_as = Some(effect);
     Ok(plan)
 }
 
@@ -695,7 +732,8 @@ pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<CleanupPl
         .find(|p| p.id == id)
         .ok_or_else(|| format!("没有这个计划：{id}"))?;
     plan.enabled = enabled;
-    let updated = plan.clone();
+    let mut updated = plan.clone();
+    updated.runs_as = Some(runs_as_of(&updated).to_string());
     save_file(app, &file)?;
     Ok(updated)
 }
@@ -1318,6 +1356,7 @@ pub fn stage_folder(
             older_days: days,
         }],
         review_minutes,
+        runs_as: None,
         junk_scope: None,
         junk_exclude: Vec::new(),
     };
@@ -2253,6 +2292,59 @@ fn short_name(path: &str) -> String {
 mod tests {
     use super::*;
 
+    fn plan_from(v: serde_json::Value) -> CleanupPlan {
+        serde_json::from_value(v).expect("plan json")
+    }
+
+    /// 「到点到底会不会删」四种结论各自成立，且门槛只对可测量的动作生效。
+    ///
+    /// 这一行是计划页唯一的结论句：dry_run 缺字段时后端兜底为 true，界面若自己
+    /// 再算一遍，最容易出的错就是把「只测算」显示成「真删」。
+    #[test]
+    fn runs_as_tells_the_truth_for_every_switch_combo() {
+        let base = serde_json::json!({
+            "id": "p",
+            "name": "p",
+            "time": "03:30",
+            "actions": { "temp_files": true }
+        });
+        // 缺字段：后端兜底 dry_run=true、enabled=true → 只测算。
+        assert_eq!(runs_as_of(&plan_from(base.clone())), "dry");
+
+        let mut v = base.clone();
+        v["dry_run"] = serde_json::json!(false);
+        assert_eq!(runs_as_of(&plan_from(v.clone())), "live");
+
+        // 停用优先于一切：停着的计划说「只测算」会让人以为它还在跑。
+        let mut off = base.clone();
+        off["enabled"] = serde_json::json!(false);
+        assert_eq!(runs_as_of(&plan_from(off)), "off");
+
+        let mut gated = v.clone();
+        gated["min_bytes"] = serde_json::json!(2_000_000_000i64);
+        assert_eq!(runs_as_of(&plan_from(gated)), "gated");
+
+        // 带目录目标的计划不参与门槛：门槛靠快照估算，目录的量只能走一遍才知道。
+        let mut with_target = {
+            let mut x = v.clone();
+            x["min_bytes"] = serde_json::json!(2_000_000_000i64);
+            x
+        };
+        with_target["targets"] = serde_json::json!([{ "path": "D:\\\\Temp", "older_days": 30 }]);
+        assert_eq!(
+            runs_as_of(&plan_from(with_target)),
+            "live",
+            "带目录目标的计划门槛不参与，不能说成「低于门槛就跳过」"
+        );
+
+        // 只选 WSL 压缩（不可测量）时门槛同样不参与。
+        let mut wsl = base.clone();
+        wsl["dry_run"] = serde_json::json!(false);
+        wsl["actions"] = serde_json::json!({ "wsl_compact": true });
+        wsl["min_bytes"] = serde_json::json!(2_000_000_000i64);
+        assert_eq!(runs_as_of(&plan_from(wsl)), "live");
+    }
+
     /// 计划的两份授权：到点那份只含安全档，完整范围那份才含谨慎项。
     ///
     /// 体检行要摆两个数（自动轮会清多少 / 谨慎档占了多少），两个数必须各取自己那份
@@ -2340,6 +2432,7 @@ mod tests {
             dry_run: false,
             targets: Vec::new(),
             review_minutes: 10,
+            runs_as: None,
             junk_scope: None,
             junk_exclude: Vec::new(),
         }

@@ -114,6 +114,34 @@ function draftOf(plan: CleanupPlan): Draft {
   };
 }
 
+/**
+ * 这条计划到点**实际会怎么动**，一句话说完。
+ *
+ * 配置值是四个独立的开关（启用、试运行、门槛、复核），用户要在徽标里自己拼出
+ * 「到底会不会删」。结论由后端 `runs_as` 一处判定，这里只负责把它说成人话：
+ * 前端再算一遍就会和后端兜底规则（dry_run 缺字段为 true）对不上。
+ */
+function runsAsLine(
+  plan: CleanupPlan,
+  t: (key: string, vars?: Record<string, unknown>) => string,
+  formatBytes: (bytes: number) => string,
+): string {
+  const review =
+    (plan.targets?.length ?? 0) > 0 && (plan.review_minutes ?? 0) > 0
+      ? t("tools.cpRunsReview", { minutes: plan.review_minutes })
+      : "";
+  switch (plan.runs_as) {
+    case "off":
+      return t("tools.cpRunsOff");
+    case "dry":
+      return t("tools.cpRunsDry");
+    case "gated":
+      return t("tools.cpRunsGated", { size: formatBytes(plan.min_bytes) }) + review;
+    default:
+      return t("tools.cpRunsLive") + review;
+  }
+}
+
 function stamp(unix: number): string {
   const d = new Date(unix * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -886,6 +914,14 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                       <div className="truncate text-footnote text-secondary">
                         {scheduleLabel(plan)}
                       </div>
+                      {plan.runs_as && (
+                        <div
+                          className="truncate text-caption text-tertiary"
+                          data-plan-runs-as={plan.runs_as}
+                        >
+                          {runsAsLine(plan, t, formatBytes)}
+                        </div>
+                      )}
                       {(plan.targets?.length ?? 0) > 0 && (
                         <div className="truncate font-mono text-caption text-tertiary">
                           {(plan.targets ?? [])
@@ -926,9 +962,7 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                           {t("tools.cpMinBadge", { size: formatBytes(plan.min_bytes) })}
                         </span>
                       )}
-                      <span className="badge">
-                        {plan.dry_run ? t("tools.cpPlanDryTag") : t("tools.cpPlanRealTag")}
-                      </span>
+
                     </div>
                     <Switch
                       checked={plan.enabled}

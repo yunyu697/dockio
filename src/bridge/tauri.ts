@@ -1748,6 +1748,11 @@ export interface CleanupPlan {
    */
   review_minutes?: number;
   /**
+   * 到点**实际会怎么动**：`off` / `dry` / `gated` / `live`，由后端一处判定。
+   * 只读派生字段，不落盘；缺字段（老数据）时界面不显示这一行，不自己再算一遍。
+   */
+  runs_as?: "off" | "dry" | "gated" | "live";
+  /**
    * 系统占用这一动作清到哪：`safe`（缺省，只清安全档）/ `safe_careful`。
    * 与规则上的同名字段一个口径；缺字段按安全档，老计划升级不会突然去删系统目录。
    */
