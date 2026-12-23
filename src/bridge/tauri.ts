@@ -2091,8 +2091,8 @@ export interface CleanupFolderCheckup {
   rule_ids?: string[];
   /** 命中这处目录的计划目标路径（原样）。 */
   plan_paths?: string[];
-  /** 盯这处目录、最近连着两轮跑到一半被中断的计划名（空 = 没有）。 */
-  broken_plans?: string[];
+  /** 盯这处目录、最近连着两轮跑到一半被中断的计划（空 = 没有）。 */
+  broken_plans?: BrokenPlan[];
   /** 规则和计划都启用着盯这处目录：谁先到点谁备批，另一处会被挡下来。 */
   conflict?: boolean;
   /** 处置过的时刻（0 = 没处置过）；`verdict = pending` 时用它说「从哪天起在等」。 */
@@ -2705,6 +2705,16 @@ export interface PlanReceipt {
   covered: boolean;
 }
 
+/** 连着断、还欠着余量的一条计划，挂在它盯的那处目录那一行上。 */
+export interface BrokenPlan {
+  plan_id: string;
+  plan_name: string;
+  /** 还欠几项（已经补上的不算）。 */
+  left: number;
+  /** 最近那次断点的余量已经补齐。 */
+  settled: boolean;
+}
+
 /** 一轮断在哪儿：打算动哪几项、断之前动了哪些、还剩哪些没动。 */
 export interface BreakScope {
   /** 断了的那一轮发生在什么时候。 */
@@ -2715,6 +2725,14 @@ export interface BreakScope {
   done: string[];
   /** 打算动、却没来得及动的项。 */
   left: string[];
+  /**
+   * 这些没来得及动的项里，后来续跑真正补做完的。
+   *
+   * 中断是历史事实，补做是还账：两件事分开记，才说得清「断了」和「还欠着」不是一回事。
+   */
+  settled: string[];
+  /** 续跑那次落账的时刻（null = 还没补过）。 */
+  settled_at: number | null;
   /** 断之前已经清掉的字节。 */
   bytes: number;
 }

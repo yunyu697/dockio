@@ -351,8 +351,40 @@ pub struct BreakScope {
     pub done: Vec<String>,
     /// 打算动、却没来得及动的项。
     pub left: Vec<String>,
+    /// 这些没来得及动的项里，后来（续跑那次）真正补做完的。
+    ///
+    /// 中断是**历史事实**，补做是**还账**：两件事分开记，回执才说得清「断了」和
+    /// 「还差」不是同一件事。反复中断说明计划太长、机器中途被关，这条不因为补做就消失。
+    pub settled: Vec<String>,
+    /// 续跑那次落账的时刻（0 = 还没补过）。
+    pub settled_at: Option<i64>,
     /// 断之前已经清掉的字节。
     pub bytes: i64,
+}
+
+impl BreakScope {
+    /// 还欠着的项：说好要动、既没在那一轮做完、也没被后来的续跑补上。
+    pub fn pending(&self) -> Vec<String> {
+        self.left
+            .iter()
+            .filter(|key| !self.settled.contains(key))
+            .cloned()
+            .collect()
+    }
+}
+
+/// 连着断、还欠着余量的一条计划，挂在它盯的目录那一行上。
+///
+/// 带 `plan_id`：体检页要能在行内直接补做（`cleanup_plan_run_left`），只带名字的话
+/// 用户还得回计划页自己找——那正是这一版要消掉的一步。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct BrokenPlan {
+    pub plan_id: String,
+    pub plan_name: String,
+    /// 还欠几项（已经补上的不算）。
+    pub left: usize,
+    /// 最近那次断点的余量已经补齐：`left` 为 0 且续跑确有落账。
+    pub settled: bool,
 }
 
 /// 最近一次「开了头没跑完」的那一轮断在哪儿。没有中断轮就是 `None`。
@@ -378,11 +410,31 @@ pub fn break_scope_of(entries: &[LogEntry], plan_id: &str) -> Option<BreakScope>
         .filter(|key| !done_keys.contains(key))
         .cloned()
         .collect();
+    // 续跑那次的落账行：来源是 topup、不是占位、不是试运行、而且真做成了某几项。
+    // 判据只认「有序号往后的成功落账」，不认计划自己的 `last_run`——补做本来就不改它。
+    let settle_rows: Vec<&LogEntry> = entries
+        .iter()
+        .filter(|entry| {
+            entry.source == "topup"
+                && entry.plan_id == plan_id
+                && entry.run_state.is_empty()
+                && !entry.dry_run
+                && entry.ok
+                && entry.at > marker.at
+        })
+        .collect();
+    let settled: Vec<String> = left
+        .iter()
+        .filter(|key| settle_rows.iter().any(|entry| entry.key == **key))
+        .cloned()
+        .collect();
     Some(BreakScope {
         at: marker.at,
         planned: marker.planned.len(),
         done: done_keys,
         left,
+        settled,
+        settled_at: settle_rows.iter().map(|entry| entry.at).min(),
         bytes: done.iter().map(|entry| entry.bytes).sum(),
     })
 }
@@ -1225,12 +1277,12 @@ pub struct FolderCheckup {
     /// 命中这处目录的计划目标路径（原样，界面要能显示）。
     #[serde(default)]
     pub plan_paths: Vec<String>,
-    /// 盯这处目录、而且最近连着两轮跑到一半被中断的计划名。
+    /// 盯这处目录、而且最近连着两轮跑到一半被中断的计划。
     ///
-    /// 有它，这一行就不能再说「一直没跑」——它跑了，只是没跑完。
-    /// 归属与数量由 bridge 按目录键算（同 `plan_paths`）。
+    /// 有它，这一行就不能再说「一直没跑」——它跑了，只是没跑完。带着 `plan_id`
+    /// 和还欠的项数，行内就能直接补做。归属与数量由 bridge 按目录键算（同 `plan_paths`）。
     #[serde(default)]
-    pub broken_plans: Vec<String>,
+    pub broken_plans: Vec<BrokenPlan>,
     /// 规则和计划**都启用着**盯这处目录：谁先到点谁备批，另一处会被挡下来。
     /// 由 bridge 按 sources 判定——含 `rule` 说明至少一条启用规则，含 `plan` 同理。
     #[serde(default)]
@@ -5087,6 +5139,44 @@ mod tests {
         let scope = break_scope_of(&[old], "p1").expect("有中断轮");
         assert_eq!(scope.planned, 0);
         assert!(scope.left.is_empty());
+    }
+
+    /// 续跑补上的那几项算还清了：剩余清单不动（中断是历史事实），欠账清单变空。
+    #[test]
+    fn a_later_topup_settles_what_the_break_left() {
+        let marker = run_marker(
+            1500,
+            Source::Plan,
+            "p1",
+            "夜间清理",
+            &[
+                "temp_files".to_string(),
+                "recycle_bin".to_string(),
+                "folder:D:\\a".to_string(),
+            ],
+        );
+        // run_marker 造出来的是「还挂着」的占位行；按启动清算之后的样子当已中断。
+        let mut marker = marker;
+        marker.run_state = RUN_INTERRUPTED.to_string();
+        let mut done = entry(1500, "plan", "temp_files", 2048);
+        done.plan_id = "p1".to_string();
+        // 续跑只补上了回收站那项：固定动作补齐，目录那项还得走复核窗口。
+        let fixed = break_scope_of(&[marker.clone(), done.clone()], "p1").expect("有中断轮");
+        assert!(fixed.settled.is_empty());
+        assert_eq!(fixed.settled_at, None);
+        assert_eq!(fixed.pending().len(), 2);
+
+        let mut topup = entry(1800, "topup", "recycle_bin", 0);
+        topup.plan_id = "p1".to_string();
+        let scope = break_scope_of(&[marker, done, topup], "p1").expect("有中断轮");
+        assert_eq!(scope.settled, vec!["recycle_bin".to_string()]);
+        assert_eq!(scope.settled_at, Some(1800));
+        assert_eq!(
+            scope.pending(),
+            vec!["folder:D:\\a".to_string()],
+            "目录那项没补：还欠着"
+        );
+        assert_eq!(scope.left.len(), 2, "剩余清单是当时的事实，不因为补过就改写");
     }
 
     /// 交出去的每一行都带着「它叫什么」：来源闭集 + 状态四级。

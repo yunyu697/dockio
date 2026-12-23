@@ -2554,7 +2554,12 @@ pub fn run_left(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
     if scope.left.is_empty() {
         return Err("最近那次中断没留下没做完的项".into());
     }
-    let (actions, targets, folder_left) = left_scope(&plan, &scope.left);
+    // 已经补过的那几项不再算数：否则连点两下就变成又清一遍。
+    let pending = scope.pending();
+    if pending.is_empty() {
+        return Err("上次没动的那几项已经补完了".into());
+    }
+    let (actions, targets, folder_left) = left_scope(&plan, &pending);
     if !actions.any() {
         return Err(if folder_left.is_empty() {
             "剩下的项已经不在计划里了，没有可补做的".to_string()

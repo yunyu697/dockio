@@ -193,6 +193,13 @@ function PlanReceiptLine({
     : receipt.since
       ? t("tools.cpRcSince", { at: dayStamp(receipt.since), n: receipt.rounds })
       : t("tools.cpRcNone");
+  // 断点之后补过的那几项不再算欠：中断是历史事实，补做是还账。
+  const brk = receipt.last_break;
+  const brkLive = brk && brk.planned > 0 && brk.left.length > 0 ? brk : null;
+  const brkPending = brkLive
+    ? brkLive.left.filter((key) => !(brkLive.settled ?? []).includes(key))
+    : [];
+  const brkFixable = brkPending.filter((key) => !key.startsWith("folder:"));
 
   return (
     <div
@@ -236,37 +243,35 @@ function PlanReceiptLine({
           {t("tools.cpRcBrokenRepeat", { times: receipt.interrupt_streak })}
         </span>
       )}
-      {receipt.last_break &&
-        receipt.last_break.planned > 0 &&
-        receipt.last_break.left.length > 0 && (
-          <span
-            className="text-tertiary"
-            data-plan-receipt-left={receipt.last_break.left.length}
-          >
-            {t("tools.cpRcBreakLeft", {
-              at: dayStamp(receipt.last_break.at),
-              done: receipt.last_break.done.length,
-              planned: receipt.last_break.planned,
-              left: receipt.last_break.left.length,
-            })}
-          </span>
-        )}
-      {onRunLeft &&
-        receipt.last_break &&
-        receipt.last_break.left.some((key) => !key.startsWith("folder:")) && (
-          // 只剩固定动作时才给这个出口：目录目标那部分要走复核窗口，不能从这儿绕过去。
-          <button
-            className="btn-ghost btn-sm"
-            onClick={onRunLeft}
-            data-plan-receipt-left-run={
-              receipt.last_break.left.filter((key) => !key.startsWith("folder:")).length
-            }
-          >
-            {t("tools.cpRcRunLeft", {
-              n: receipt.last_break.left.filter((key) => !key.startsWith("folder:")).length,
-            })}
-          </button>
-        )}
+      {brkLive && brkPending.length > 0 && (
+        <span className="text-tertiary" data-plan-receipt-left={brkPending.length}>
+          {t("tools.cpRcBreakLeft", {
+            at: dayStamp(brkLive.at),
+            done: brkLive.done.length,
+            planned: brkLive.planned,
+            left: brkPending.length,
+          })}
+        </span>
+      )}
+      {brkLive && brkPending.length === 0 && brkLive.settled_at ? (
+        <span className="text-success" data-plan-receipt-settled={brkLive.settled.length}>
+          {t("tools.cpRcBreakSettled", {
+            at: dayStamp(brkLive.at),
+            n: brkLive.settled.length,
+            when: dayStamp(brkLive.settled_at),
+          })}
+        </span>
+      ) : null}
+      {onRunLeft && brkFixable.length > 0 && (
+        // 只剩固定动作时才给这个出口：目录目标那部分要走复核窗口，不能从这儿绕过去。
+        <button
+          className="btn-ghost btn-sm"
+          onClick={onRunLeft}
+          data-plan-receipt-left-run={brkFixable.length}
+        >
+          {t("tools.cpRcRunLeft", { n: brkFixable.length })}
+        </button>
+      )}
       {receipt.failed > 0 && (
         <span className="text-danger" data-plan-receipt-failed={receipt.failed}>
           {t("tools.cpRcFailed", { n: receipt.failed })}

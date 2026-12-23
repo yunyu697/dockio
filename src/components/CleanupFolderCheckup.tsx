@@ -11,6 +11,7 @@ import {
   cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
   cleanupPlanRun,
+  cleanupPlanRunLeft,
   cleanupPlanSetEnabled,
   cleanupRuleSetEnabled,
   cleanupSchedulerHealth,
@@ -946,11 +947,38 @@ export function CleanupFolderCheckup({
       ? item.row.path
       : t(TARGET_LABEL[item.row.target] ?? item.row.target);
 
+  /**
+   * 断链行的余量就地补完。
+   *
+   * 范围由后端按台账里那次中断的「计划过 - 已经做完」重算，这一页不传范围；补完重取
+   * 一遍体检，这一行的结论自然跟着变（补齐了就不再判「断了」）。
+   */
+  const runLeft = async (planId: string, planName: string) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const result = await cleanupPlanRunLeft(planId);
+      setNote(
+        t("tools.frBrokenFixed", {
+          name: planName,
+          size: formatBytes(result.freed_bytes),
+        }),
+      );
+      await load();
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   /** 一处目录的一行体检结果。列与固定目标同一套，差别只在各自那一栏说什么。 */
   const renderFolderRow = (row: CheckupRow) => {
             const open = openRow?.kind === "folder" && openRow.id === row.path;
             // 盯着这处目录、而且连着断的计划：判定那一格要能点开看是谁。
             const brokenPlans = row.broken_plans ?? [];
+            // 还欠着余量的那条（已经补齐的不给出口）：供给判定那一格当按钮用。
+            const brokenFix = brokenPlans.find((plan) => !plan.settled && plan.left > 0);
             const hasPlan = inPlans(row);
             const hasRule = inRules(row);
             const rule = hasRule ? ruleOf(row) : null;
@@ -971,16 +999,34 @@ export function CleanupFolderCheckup({
                       )
                       .join(" + ")}
                   </span>
-                  <span
-                    className={`w-20 shrink-0 truncate text-footnote ${VERDICT_COLOR[row.verdict]}`}
-                    title={
-                      brokenPlans.length > 0
-                        ? t("tools.frBrokenHint", { plans: brokenPlans.join(" / ") })
-                        : undefined
-                    }
-                  >
-                    {t(`tools.frVerdict_${row.verdict}`)}
-                  </span>
+                  {brokenFix ? (
+                    // 断了、余量还欠着：结论就是出口，点一下把上次没动的那几项补完。
+                    <button
+                      className={`w-20 shrink-0 truncate text-left text-footnote ${VERDICT_COLOR[row.verdict]} underline-offset-2 hover:underline`}
+                      disabled={busy}
+                      onClick={() => void runLeft(brokenFix.plan_id, brokenFix.plan_name)}
+                      title={t("tools.frBrokenFixHint", {
+                        plan: brokenFix.plan_name,
+                        n: brokenFix.left,
+                      })}
+                      data-fr-left-run={brokenFix.left}
+                    >
+                      {t(`tools.frVerdict_${row.verdict}`)}
+                    </button>
+                  ) : (
+                    <span
+                      className={`w-20 shrink-0 truncate text-footnote ${VERDICT_COLOR[row.verdict]}`}
+                      title={
+                        brokenPlans.length > 0
+                          ? t("tools.frBrokenHint", {
+                              plans: brokenPlans.map((plan) => plan.plan_name).join(" / "),
+                            })
+                          : undefined
+                      }
+                    >
+                      {t(`tools.frVerdict_${row.verdict}`)}
+                    </span>
+                  )}
                   <span className="w-12 shrink-0 text-right font-mono text-secondary">
                     {row.runs}
                     {row.attempts > row.runs && (

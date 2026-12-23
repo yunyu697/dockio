@@ -1635,10 +1635,10 @@ pub fn cleanup_log_folder_checkup(
             .map(|(_, path)| path.clone())
             .collect();
     }
-    // 哪处目录的哪条计划连着断（连续两轮跑到一半被中断）。
-    // 判据在 `core::run_break`，这里只按目录键归口。
+    // 哪处目录的哪条计划连着断（连续两轮跑到一半被中断），以及还欠不欠余量。
+    // 判据在 `core::run_break`，余量在 `cleanup_log::break_scope_of`，这里只按目录键归口。
     let receipts = cleanup_plan::receipts(&app, days);
-    let mut broken: Vec<(String, String)> = Vec::new();
+    let mut broken: Vec<(String, cleanup_log::BrokenPlan)> = Vec::new();
     for plan in cleanup_plan::list(&app) {
         let Some(receipt) = receipts.iter().find(|receipt| receipt.plan_id == plan.id) else {
             continue;
@@ -1646,10 +1646,27 @@ pub fn cleanup_log_folder_checkup(
         if receipt.interrupt_streak < 2 {
             continue;
         }
+        // 还欠几项：中断那一轮说好要动、既没做完也还没补上的那些。补过的不再算。
+        let left = receipt
+            .last_break
+            .as_ref()
+            .map(|scope| scope.pending().len())
+            .unwrap_or(0);
+        let settled = receipt
+            .last_break
+            .as_ref()
+            .map(|scope| !scope.settled.is_empty() && left == 0)
+            .unwrap_or(false);
+        let plan_row = cleanup_log::BrokenPlan {
+            plan_id: plan.id.clone(),
+            plan_name: plan.name.clone(),
+            left,
+            settled,
+        };
         for target in &plan.targets {
             broken.push((
                 crate::core::config::resolve_folder(&target.path),
-                plan.name.clone(),
+                plan_row.clone(),
             ));
         }
     }
@@ -1658,11 +1675,14 @@ pub fn cleanup_log_folder_checkup(
         row.broken_plans = broken
             .iter()
             .filter(|(k, _)| *k == key)
-            .map(|(_, name)| name.clone())
+            .map(|(_, plan)| plan.clone())
             .collect();
-        // 一处目录一条都没清到、而盯着它的计划连着断：这一行的结论是「断了」，
+        // 一处目录一条都没清到、盯着它的计划连着断、余量还欠着：这一行的结论是「断了」，
         // 不是「一直没跑」。两句话对用户意味着完全不同的下一步。
-        if !row.broken_plans.is_empty() && row.runs == 0 {
+        //
+        // 余量已经补齐的不再判 broken：账还完了，剩下的只是「这计划太长」这件事本身，
+        // 那要在计划页调时间，不该挂在目录行的结论上反复吓人。
+        if row.broken_plans.iter().any(|plan| !plan.settled) && row.runs == 0 {
             row.verdict = "broken".into();
         }
     }
