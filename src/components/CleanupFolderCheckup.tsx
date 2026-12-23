@@ -735,7 +735,7 @@ export function CleanupFolderCheckup({
    * 回执原来单独占一张表，同一处目录会在两处各露一次、各说一句。下沉到行内之后，
    * 一处只有一行、一处只有一套出口：处置、看流水、先放着都在这一行里说完。
    */
-  const renderDocks = (docks: CleanupDock[] | undefined) => {
+  const renderDockDetail = (docks: CleanupDock[] | undefined) => {
     if (!docks || docks.length === 0) return null;
     const owner = docks[0]?.owner ?? "";
     const openDocks = docks.filter((dock) => !dock.snoozed);
@@ -858,6 +858,51 @@ export function CleanupFolderCheckup({
   };
 
 
+  /**
+   * 一处下面挂着几条配置：行里只出一句摘要。
+   *
+   * 原来这里直接摊开一张小表（每条一行、每行一串按钮），一处挂三条就把这一处撑成
+   * 六七行，整页最该看的结论反而被按钮埋掉。现在行内只留「几条配置 · 最该看哪条」，
+   * 明细连同出口都在同一个展开口里。
+   */
+  const renderDockSummary = (
+    docks: CleanupDock[] | undefined,
+    kind: "folder" | "target",
+    id: string,
+    open: boolean,
+  ) => {
+    if (!docks || docks.length === 0) return null;
+    // 最该看哪条由后端给的 severity 决定（失败 > 到期没动 > 量不到 > 在等），
+    // 界面只比大小；被放着的那些后端已经压到 0，不会在这里抢位置。
+    const lead = docks.reduce(
+      (best, dock) => ((dock.severity ?? 0) > (best.severity ?? 0) ? dock : best),
+      docks[0],
+    );
+    const leadSeverity = lead.severity ?? 0;
+    return (
+      <div className="flex flex-wrap items-baseline gap-2 pb-1 pl-2 text-caption text-tertiary">
+        <span>{t("tools.dkLine", { n: docks.length })}</span>
+        {leadSeverity > 0 && (
+          <span className={RECEIPT_COLOR[lead.outcome as ReceiptOutcome] ?? "text-tertiary"}>
+            {t("tools.dkWorst", {
+              label: lead.label,
+              out: t(`tools.unOut_${lead.outcome || "none"}`),
+            })}
+          </span>
+        )}
+        <button
+          className={`btn-ghost btn-sm ${open ? "text-accent" : ""}`}
+          onClick={() => {
+            setNote(null);
+            setOpenRow(open ? null : { kind, id });
+          }}
+        >
+          {t("tools.dkDetail")}
+        </button>
+      </div>
+    );
+  };
+
   /** 总账里的短名：目录给路径，固定目标给「回收站」这类短名。 */
   const rowLabel = (item: UnifiedRow) =>
     item.kind === "folder"
@@ -946,8 +991,10 @@ export function CleanupFolderCheckup({
                     })}
                   </div>
                 ) : null}
+                {renderDockSummary(row.docks, "folder", row.path, open)}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
+                    {renderDockDetail(row.docks)}
                     <div className="text-footnote text-secondary">
                       {t("tools.frTuneTitle", { path: row.path })}
                     </div>
@@ -1090,7 +1137,6 @@ export function CleanupFolderCheckup({
                     )}
                   </div>
                 )}
-                {renderDocks(row.docks)}
               </Fragment>
             );
   };
@@ -1244,8 +1290,10 @@ export function CleanupFolderCheckup({
                     )}
                   </div>
                 ) : null}
+                {renderDockSummary(row.docks, "target", row.target, open)}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
+                    {renderDockDetail(row.docks)}
                     <div className="text-footnote text-secondary">
                       {t("tools.frTargetFixTitle", {
                         target: t(TARGET_LABEL[row.target] ?? row.target),
@@ -1418,7 +1466,6 @@ export function CleanupFolderCheckup({
                     )}
                   </div>
                 )}
-                {renderDocks(row.docks)}
               </Fragment>
             );
   };

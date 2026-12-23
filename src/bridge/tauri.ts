@@ -2082,6 +2082,8 @@ export interface CleanupDock {
   enabled: boolean;
   snoozed: boolean;
   snooze_until: number;
+  /** 这条回执该不该先看（0 不用看 → 4 承诺动手却失败）。 */
+  severity?: number;
 }
 
 /** 「目录归口」的结果：这处目录只留一种配置，另一种被收走。 */

@@ -38,6 +38,35 @@ pub struct Dock {
     pub snoozed: bool,
     #[serde(default)]
     pub snooze_until: i64,
+    /// 这条回执该不该先看（0 = 不用看 → 4 = 承诺动手却失败）。
+    ///
+    /// 一处下面挂几条配置时，界面只出一句摘要，得先挑出「最该看的那条」。
+    /// 挑谁是判断，所以在这里算，界面只比大小，不自己拿 outcome 拍序。
+    #[serde(default)]
+    pub severity: u8,
+}
+
+/// 回执刻度：被放着（用户已认领）与已经清成功，都不用再看。
+pub const SEV_SETTLED: u8 = 0;
+/// 刚处置完在等第一次动手。
+pub const SEV_WAITING: u8 = 1;
+/// 量不到：坐实了「读不出来」，要去看权限或路径。
+pub const SEV_BLIND: u8 = 2;
+/// 到期一直没动。
+pub const SEV_EXPIRED: u8 = 3;
+/// 真动手却失败。
+pub const SEV_FAILED: u8 = 4;
+
+/// 回执 → 刻度。未知回执按「量不到」算：宁可看一眼，也不静默当成没事。
+pub fn outcome_severity(outcome: &str) -> u8 {
+    match outcome {
+        "fired_fail" => SEV_FAILED,
+        "expired" => SEV_EXPIRED,
+        "blind" => SEV_BLIND,
+        "waiting" => SEV_WAITING,
+        "pending" | "fired_ok" | "" => SEV_SETTLED,
+        _ => SEV_BLIND,
+    }
 }
 
 /// 一条配置盯着哪儿：目录规则看 `path`，其余固定目标看目标名。
@@ -71,6 +100,12 @@ pub fn mark_snoozed(docks: &mut [Dock], claims: &ClaimMap, now: i64) {
         let until = checkup_snooze::claimed_in(claims, &key, &dock.outcome, now);
         dock.snoozed = until.is_some();
         dock.snooze_until = until.unwrap_or(0);
+        // 被用户明确放着的这条不该再抢「最该看」的位置：认领就是让它安静。
+        dock.severity = if dock.snoozed {
+            SEV_SETTLED
+        } else {
+            outcome_severity(&dock.outcome)
+        };
     }
 }
 
@@ -135,6 +170,39 @@ mod tests {
         assert_eq!(list[0].kind, KIND_RULE);
         assert_eq!(list[1].kind, KIND_PLAN);
         assert_eq!(list[2].kind, KIND_PLAN);
+    }
+
+    /// 回执刻度：失败 > 到期没动 > 量不到 > 在等 > 已处理。
+    #[test]
+    fn a_failed_run_outranks_a_missed_one() {
+        assert!(outcome_severity("fired_fail") > outcome_severity("expired"));
+        assert!(outcome_severity("expired") > outcome_severity("blind"));
+        assert!(outcome_severity("blind") > outcome_severity("waiting"));
+        assert!(outcome_severity("waiting") > outcome_severity("pending"));
+        assert_eq!(outcome_severity("fired_ok"), SEV_SETTLED);
+        assert_eq!(outcome_severity(""), SEV_SETTLED);
+        // 没写进词表的回执不能静默当没事。
+        assert_eq!(outcome_severity("brand_new_outcome"), SEV_BLIND);
+    }
+
+    /// 被放着的那条不再抢「最该看」：认领就是让它安静。
+    #[test]
+    fn a_parked_dock_stops_competing_for_attention() {
+        let mut claims = ClaimMap::new();
+        checkup_snooze::claim_in(&mut claims, "rule:r1", "fired_fail", NOW, 0);
+        let mut docks = vec![
+            dock(KIND_RULE, "r1", "folder:a", "fired_fail"),
+            dock(KIND_RULE, "r2", "folder:a", "waiting"),
+        ];
+        mark_snoozed(&mut docks, &claims, NOW);
+        assert!(docks[0].snoozed);
+        assert_eq!(docks[0].severity, SEV_SETTLED, "放着的那条让位");
+        assert_eq!(docks[1].severity, SEV_WAITING, "没被放的照常算");
+        // 结论翻了档（失败 → 到期没动），原认领立刻失效，它立刻回到该先看的位置。
+        let mut flipped = vec![dock(KIND_RULE, "r1", "folder:a", "expired")];
+        mark_snoozed(&mut flipped, &claims, NOW);
+        assert!(!flipped[0].snoozed);
+        assert_eq!(flipped[0].severity, SEV_EXPIRED);
     }
 
     /// 认领下沉后仍按「这一刻这一档」生效：结论变了这条回执必须重新露出来。
