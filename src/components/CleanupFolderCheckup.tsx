@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 import { Activity, FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -31,6 +31,7 @@ import {
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
   type FolderVerdict,
+  type ReceiptStep,
   type RunNowPreview,
   type SchedulerHealth,
   type TargetVerdict,
@@ -88,6 +89,43 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   search_index: "tools.frTargetIndex",
   system_junk: "tools.frTargetJunk",
 };
+
+/**
+ * 一行要说的几句话 + 出口：**两族共用这一处渲染**。
+ *
+ * 此前目录行与固定目标行各写一遍（一个直接 `sayText`、一个再摊一层 `map` 加分隔），
+ * 两边很容易长歪：分隔符不一样、语气色不一样、出口位置不一样。现在两族都由后端
+ * 给同形状的 `trail`（`core::receipt_trail`），这里只负责摆成一行、把出口贴右端。
+ */
+function TrailLine({
+  kind,
+  steps,
+  exits,
+}: {
+  kind: "folder" | "target";
+  steps?: ReceiptStep[];
+  exits?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  if (!steps || steps.length === 0) return null;
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1.5 pl-2 text-caption"
+      data-trail={kind}
+      data-trail-count={steps.length}
+    >
+      {steps.map((step, i) => (
+        <Fragment key={`${step.key}-${i}`}>
+          {i > 0 && <span className="text-tertiary">·</span>}
+          <span className={`min-w-0 ${toneClass(step.tone)}`} data-trail-key={step.key}>
+            {sayText(step, t, { date: stampDate, bytes: formatBytes })}
+          </span>
+        </Fragment>
+      ))}
+      {exits && <span className="ml-auto flex shrink-0 items-center gap-1">{exits}</span>}
+    </div>
+  );
+}
 
 /** 一张表里的一行：目录或固定目标。`sev` 是后端算好的同一刻度（1 正常 → 5 没开）。 */
 type UnifiedRow =
@@ -955,15 +993,9 @@ export function CleanupFolderCheckup({
                     )}
                   </span>
                 </div>
-                {row.outcome ? (
-                  <div
-                    className={`pb-1.5 pl-2 text-caption ${toneClass(row.tone)}`}
-                  >
-                    {/* 句子由后端选（`core::say`）：三页同一档不再各拼一套模板，
-                        也不用在这里凑「没值就填 —」的补丁。 */}
-                    {sayText(row.receipt_say, t, { date: stampDate, bytes: formatBytes })}
-                  </div>
-                ) : null}
+                {/* 目录行与固定目标行同一种读法：结论列在行首，这一行说「这一次
+                    具体怎么了」。目录没有门槛，所以 trail 里只有回执一段。 */}
+                <TrailLine kind="folder" steps={row.trail} />
                 {renderDockSummary(row.docks, "folder", row.path, open)}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">
@@ -1195,22 +1227,13 @@ export function CleanupFolderCheckup({
                   </span>
                 </div>
                 {/* 一行一段说完：门槛结论 → 谨慎档 → 回执，顺序与去重都由后端给
-                    （`core::receipt_trail`）。此前是两段并排：同一件「量不到」被说
-                    两遍，同一行还用了两套颜色刻度。 */}
-                {(row.trail?.length ?? 0) > 0 && (
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1.5 pl-2 text-caption">
-                    {row.trail?.map((step, i) => (
-                      <Fragment key={`${step.key}-${i}`}>
-                        {i > 0 && <span className="text-tertiary">·</span>}
-                        <span className={`min-w-0 ${toneClass(step.tone)}`}>
-                          {sayText(step, t, { date: stampDate, bytes: formatBytes })}
-                        </span>
-                      </Fragment>
-                    ))}
-                    {/* 回执只说成没成，出口还得给：知道「没删到」却无处可点，
-                        用户只能自己去规则页猜一个门槛数字。 */}
-                    {(row.receipt_actions ?? []).length > 0 && (
-                      <span className="ml-auto flex shrink-0 items-center gap-1">
+                    （`core::receipt_trail`）。渲染只走一处 `TrailLine`，目录行同形状。 */}
+                <TrailLine
+                  kind="target"
+                  steps={row.trail}
+                  exits={
+                    (row.receipt_actions ?? []).length > 0 ? (
+                      <>
                         {row.receipt_actions?.includes("run_now") && (
                           <button
                             className="btn btn-secondary btn-sm"
@@ -1246,10 +1269,10 @@ export function CleanupFolderCheckup({
                             {t("tools.frReceiptOff")}
                           </button>
                         )}
-                      </span>
-                    )}
-                  </div>
-                )}
+                      </>
+                    ) : null
+                  }
+                />
                 {renderDockSummary(row.docks, "target", row.target, open)}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">

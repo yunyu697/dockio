@@ -2092,6 +2092,8 @@ export interface CleanupFolderCheckup {
   tone?: string;
   /** 回执那句话，后端选句、界面只翻译。 */
   receipt_say?: Say | null;
+  /** 这一行要说的话，与固定目标行同形状（目录没有门槛，只有回执一段）。 */
+  trail?: ReceiptStep[];
 }
 
 /**

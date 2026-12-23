@@ -88,6 +88,20 @@ pub fn target_trail(say: &threshold_say::ThresholdSay, receipt: Option<&Say>, ou
     trail
 }
 
+/// 目录行的话：目录没有门槛，所以只有一顿补充——处置回执。
+///
+/// 形状与固定目标行一样（`Vec<Step>`），这是重点：两族在表里混排，如果一族给
+/// 「一串句子」、另一族给「一句话」，前端就得写两套渲染，读法也会分叉。
+pub fn folder_trail(receipt: Option<&Say>, outcome: &str) -> Vec<Step> {
+    match receipt {
+        Some(receipt) => vec![Step::from_say(
+            receipt,
+            crate::core::receipt_tone::tone_of(outcome),
+        )],
+        None => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +232,50 @@ mod tests {
         println!("=== 组合 {lines} 行；重复句 {dup} 处；量不到重复 {blind_twice} 处 ===");
         assert_eq!(dup, 0, "同一行里出现了两句相同的话");
         assert_eq!(blind_twice, 0, "量不到被说了两遍，或回执不在最后");
+
+        // 目录行：同一形状，只有回执一段；没处置过就一句都没有。
+        println!("=== 目录行（只有回执一段）===");
+        let mut folder_bad = 0;
+        for outcome in receipts {
+            let receipt = crate::core::say::checkup_receipt(
+                outcome,
+                1_700_000_000,
+                1_700_003_600,
+                12_345,
+                1_700_259_200,
+            );
+            let trail = folder_trail(receipt.as_ref(), outcome);
+            let expect = usize::from(!outcome.is_empty());
+            if trail.len() != expect {
+                folder_bad += 1;
+            }
+            if let Some(step) = trail.first() {
+                if !step.key.starts_with("tools.frReceipt_") {
+                    folder_bad += 1;
+                }
+            }
+            println!(
+                "[folder × {outcome:10}] {:>2} 句  {}",
+                trail.len(),
+                trail.iter().map(|s| s.key.as_str()).collect::<Vec<_>>().join("  ·  ")
+            );
+        }
+        println!("=== 目录行不合形状：{folder_bad} 处 ===");
+        assert_eq!(folder_bad, 0, "目录行不是「只有回执一段」的形状");
+    }
+
+    /// 目录行：没处置过就一句都没有；处置过就只有那一段回执，语气照回执刻度。
+    #[test]
+    fn a_folder_row_only_has_the_receipt() {
+        assert!(folder_trail(None, "").is_empty());
+        let trail = folder_trail(Some(&receipt("fired_ok")), "fired_ok");
+        assert_eq!(trail.len(), 1);
+        assert_eq!(trail[0].key, "tools.frReceipt_fired_ok");
+        assert_eq!(trail[0].tone, TONE_OK);
+        // 与固定目标行走同一个 Step 形状：两族混排时才不需要两套渲染。
+        let target = target_trail(&threshold_say::say_of(900, 0, Some(500)), Some(&receipt("fired_ok")), "fired_ok");
+        assert_eq!(trail[0].key, target[1].key);
+        assert_eq!(trail[0].tone, target[1].tone);
     }
 
     /// 没有回执就一句话都不多给：不许凭空冒出「处置过」。

@@ -989,6 +989,10 @@ pub struct FolderCheckup {
     /// 名字避开 `say`——固定目标那一行已经用 `say` 说门槛（`ThresholdSay`）。
     #[serde(default)]
     pub receipt_say: Option<crate::core::say::Say>,
+    /// 这一行要说的话，与固定目标行同形状（`core::receipt_trail::Step`）：
+    /// 目录没有门槛，所以只有回执一段。两族混排才能用同一套渲染。
+    #[serde(default)]
+    pub trail: Vec<crate::core::receipt_trail::Step>,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -1109,6 +1113,8 @@ pub fn folder_checkup_at(
             row.first_bytes,
             now,
         );
+        row.trail =
+            crate::core::receipt_trail::folder_trail(row.receipt_say.as_ref(), &row.outcome);
     }
     // 有问题的排前面，同档里回收多的靠前：先看该处理的，再看干得好的。
     rows.sort_by(|a, b| {
