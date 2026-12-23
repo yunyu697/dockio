@@ -47,7 +47,7 @@ pub enum Credit {
 impl Credit {
     pub fn of(source: &str) -> Credit {
         match Source::of(source) {
-            Source::Plan | Source::Topup => Credit::Plan,
+            Source::Plan | Source::Topup | Source::Guard => Credit::Plan,
             Source::Rule => Credit::Rule,
             Source::Manual => Credit::Manual,
             Source::Cancelled => Credit::Plan,

@@ -2745,6 +2745,46 @@ export interface BreakScope {
 }
 
 /** 只补做断掉那一轮剩下的固定动作。范围在后端按台账重算，界面不传。 */
+/**
+ * 磁盘水位守卫的落盘配置。`last_*` 三栏由后端记账，界面保存时原样带回去。
+ */
+export interface DiskGuardConfig {
+  enabled: boolean;
+  root: string;
+  free_gb: number;
+  plan_id: string;
+  cooldown_min: number;
+  last_at: number | null;
+  last_try: number | null;
+  last_note: string;
+}
+
+/** 守卫此刻的处境，由后端一处判定。 */
+export type DiskGuardState = "off" | "no_plan" | "unknown" | "ok" | "short" | "cooling";
+
+export interface DiskGuardStatus extends DiskGuardConfig {
+  free_bytes: number | null;
+  total_bytes: number | null;
+  plan_exists: boolean;
+  plan_name: string;
+  plan_enabled: boolean;
+  state: DiskGuardState;
+  next_at: number | null;
+}
+
+export function diskGuardStatus(): Promise<DiskGuardStatus> {
+  return invoke<DiskGuardStatus>("disk_guard_status");
+}
+
+export function diskGuardSave(config: DiskGuardConfig): Promise<DiskGuardStatus> {
+  return invoke<DiskGuardStatus>("disk_guard_save", { config });
+}
+
+/** 「现在查一次」走的是后台同一个判据，不是另一条手动清一遍的捷径。 */
+export function diskGuardCheck(): Promise<DiskGuardStatus> {
+  return invoke<DiskGuardStatus>("disk_guard_check");
+}
+
 export function cleanupPlanRunLeft(id: string): Promise<CleanupRun> {
   return invoke<CleanupRun>("cleanup_plan_run_left", { id });
 }

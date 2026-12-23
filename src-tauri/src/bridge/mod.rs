@@ -26,6 +26,7 @@ use crate::modules::installed_programs::{self, InstalledProgram};
 use crate::modules::installed_updates::{self, InstalledUpdate};
 use crate::modules::graphics_adapters::{self, GraphicsAdapter};
 use crate::modules::disk_drives::{self, DiskDrive};
+use crate::modules::disk_guard;
 use crate::modules::memory_modules::{self, MemoryModule};
 use crate::modules::network_shares::{self, NetworkShare};
 use crate::modules::monitors::{self, Monitor};
@@ -1302,6 +1303,34 @@ pub async fn cleanup_plan_run_left(
     id: String,
 ) -> Result<cleanup_plan::CleanupRun, String> {
     run_blocking(move || cleanup_plan::run_left(&app, &id)).await
+}
+
+/// 磁盘水位守卫的现状：配置、这块盘此刻剩多少、由两者推出来的那档状态。
+///
+/// 派生状态（`off` / `no_plan` / `unknown` / `ok` / `short` / `cooling`）在后端定，
+/// 界面只查词表——门槛读的是哪一块盘、冷却还剩多久，这两件事前端算不出来。
+#[tauri::command]
+pub fn disk_guard_status(app: AppHandle) -> disk_guard::GuardStatus {
+    disk_guard::status(&app)
+}
+
+/// 存守卫配置。范围校验（门槛 1–500 GB、冷却 5–1440 分钟、计划必须存在）在后端做：
+/// 界面给的下拉和数字框都能被绕过，而这里存的是「盘见底就自己动手」的授权。
+#[tauri::command]
+pub fn disk_guard_save(
+    app: AppHandle,
+    config: disk_guard::GuardConfig,
+) -> Result<disk_guard::GuardStatus, String> {
+    disk_guard::set_config(&app, config)
+}
+
+/// 「现在查一次」：立刻按后台那套判据走一遍，返回走完之后的状态。
+///
+/// 走的是同一个 `tick`，不是另一条「手动清一遍」的捷径：手动按钮要是能跳过冷却和
+/// 门槛，用户就会以为守卫平时也是这么跑的。
+#[tauri::command]
+pub async fn disk_guard_check(app: AppHandle) -> Result<disk_guard::GuardStatus, String> {
+    run_blocking(move || Ok::<_, String>(disk_guard::check_now(&app))).await
 }
 
 /// 计划手动执行前的预览：系统占用那一档会删哪些项。

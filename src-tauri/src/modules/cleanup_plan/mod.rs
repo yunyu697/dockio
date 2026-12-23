@@ -2615,6 +2615,58 @@ pub fn run_left(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
     Ok(run)
 }
 
+/// 水位守卫见底时跑的那一轮：只跑用户点名的那条计划。
+///
+/// 与「立即执行」的差别只有三处：没人点头（谨慎项照旧按下来）、不覆盖 `last_key`
+/// （那是「按点触发」的记账，守卫不是按点）、记成 `guard` 来源（台账上分得清是
+/// 守卫动的还是时间到了）。其余全部交给 `run_plan_full`：试运行、回收量门槛、
+/// 目录复核窗口一项都不跳过——守卫只决定「什么时候跑」，不许扩大「跑什么」。
+///
+/// 还有一批目录在等确认时直接拒掉：再跑一遍只会把同一个目录堆成两个批次。
+pub fn run_guard(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
+    let mut file = load_file(app);
+    let idx = file
+        .plans
+        .iter()
+        .position(|plan| plan.id == id)
+        .ok_or_else(|| format!("没有这个计划：{id}"))?;
+    if !file.plans[idx].enabled {
+        return Err("这条计划是停用的".into());
+    }
+    if file.pending.iter().any(|batch| batch.plan_id == id) {
+        return Err("这条计划还有一批目录在等确认".into());
+    }
+    let source = file.plans[idx].clone();
+    let mark = cleanup_log::begin_run(
+        app,
+        Source::Guard,
+        &source.id,
+        &source.name,
+        &run_scope(&source.actions, &source.targets),
+    );
+    let (run, batch) = run_plan_full(&source, now_ms(), true);
+    if let Some(batch) = batch {
+        file.pending.push(batch);
+    }
+    file.plans[idx].last_run = Some(run.clone());
+    file.history.push(run.clone());
+    if file.history.len() > HISTORY_CAP {
+        let drop = file.history.len() - HISTORY_CAP;
+        file.history.drain(0..drop);
+    }
+    save_file(app, &file)?;
+    cleanup_log::record_run(
+        app,
+        Source::Guard,
+        &source.id,
+        &source.name,
+        &run,
+        Some(mark),
+    );
+    notify_plan(app, &source, &run);
+    Ok(run)
+}
+
 /// 把「剩下哪几项」翻成本轮真要跑的那份范围。
 ///
 /// 固定动作按 key 对上；目录目标只能从计划自己配的那几处里找——找不到就单列进第三项，

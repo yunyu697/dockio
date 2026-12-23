@@ -19,6 +19,7 @@ export const SOURCE_KEYS = [
   "rule",
   "manual",
   "cancelled",
+  "guard",
   "unknown",
 ] as const;
 

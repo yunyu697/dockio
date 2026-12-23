@@ -24,6 +24,11 @@ pub enum Source {
     Manual,
     /// 计划到点前排进复核窗口、又在窗口内被撤销的那一批（一个文件都没删）。
     Cancelled,
+    /// 磁盘水位守卫在盘见底时替用户跑的那一遍计划。
+    ///
+    /// 与 `Plan` 分开记：同一条计划，一个是「到点自己跑」，一个是「盘满了才跑」。
+    /// 合成一档的话，用户看见夜里多跑一轮会以为时间设错了。
+    Guard,
     /// 认不出来。老记录、手工改过的文件、将来新增还没接上词表的来源都落这里。
     ///
     /// 关键在于它**不是** `Manual`：来源不明说「来源不明」，不能替用户断言「你手动清的」。
@@ -38,6 +43,7 @@ impl Source {
             "rule" => Source::Rule,
             "manual" => Source::Manual,
             "cancelled" => Source::Cancelled,
+            "guard" => Source::Guard,
             _ => Source::Unknown,
         }
     }
@@ -50,6 +56,7 @@ impl Source {
             Source::Rule => "rule",
             Source::Manual => "manual",
             Source::Cancelled => "cancelled",
+            Source::Guard => "guard",
             Source::Unknown => "unknown",
         }
     }
@@ -62,6 +69,7 @@ impl Source {
             Source::Rule => "规则",
             Source::Manual => "手动",
             Source::Cancelled => "已撤销",
+            Source::Guard => "水位守卫",
             Source::Unknown => "来源不明",
         }
     }
@@ -126,24 +134,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn five_sources_get_five_words() {
-        // `cancelled` 是这次补上的第五档：它一直由计划页写进流水
-        // （`record_run(app, "cancelled", …)`），但词表里没有它，台账上一直显示
-        // 「来源不明」——明明知道是「复核窗口内撤销」，却说不出来。
-        let keys: Vec<&str> = ["plan", "topup", "rule", "manual", "cancelled"]
-            .iter()
-            .map(|raw| Source::of(raw).key())
-            .collect();
-        assert_eq!(keys, vec!["plan", "topup", "rule", "manual", "cancelled"]);
-        // 中文同样五档，不许两档撞成一个词。
-        let mut zh: Vec<&str> = ["plan", "topup", "rule", "manual", "cancelled"]
-            .iter()
-            .map(|raw| Source::of(raw).zh())
-            .collect();
+    fn every_source_gets_its_own_word() {
+        // 每加一档来源，词表都要跟上：`cancelled` 曾经一直由计划页写进流水
+        // （`record_run(app, "cancelled", …)`）却没有词，台账上显示成「来源不明」；
+        // `guard` 是这一档——水位守卫替用户跑的那一遍，不能并进「计划」。
+        const RAW: [&str; 6] = ["plan", "topup", "rule", "manual", "cancelled", "guard"];
+        let keys: Vec<&str> = RAW.iter().map(|raw| Source::of(raw).key()).collect();
+        assert_eq!(keys, vec!["plan", "topup", "rule", "manual", "cancelled", "guard"]);
+        // 中文同样六档，不许两档撞成一个词。
+        let mut zh: Vec<&str> = RAW.iter().map(|raw| Source::of(raw).zh()).collect();
         let n = zh.len();
         zh.sort_unstable();
         zh.dedup();
-        assert_eq!(zh.len(), n, "五个来源必须有五个不同的中文词");
+        assert_eq!(zh.len(), n, "六个来源必须有六个不同的中文词");
     }
 
     /// 这条是本次要修的那个洞：`rule` 曾经在仪表盘上显示成「手动」。

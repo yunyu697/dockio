@@ -13,7 +13,7 @@ import {
   type CleanupLogEntry,
   type CleanupLogSummary,
 } from "@/bridge/tauri";
-import { actionText, entrySourceText, entryStateText } from "@/lib/entryWord";
+import { SOURCE_KEYS, actionText, entrySourceText, entryStateText } from "@/lib/entryWord";
 
 const ACTION_KEYS = [
   "temp_files",
@@ -25,9 +25,10 @@ const ACTION_KEYS = [
 ] as const;
 const WINDOWS = [7, 30, 90] as const;
 
-// 五档来源 + 全部。`cancelled` 是计划页在复核窗口内撤销时写的来源，
-// 以前筛不出来，只能在「全部」里当来源不明看。
-type SourceFilter = "all" | "plan" | "topup" | "rule" | "manual" | "cancelled";
+// 全部 + 后端那套来源闭集。以前这里是手抄的一份数组：`cancelled` 加进闭集后
+// 这里没跟上，撤销的流水只能在「全部」里当来源不明看。现在只在一处定义（`SOURCE_KEYS`）。
+type SourceFilter = "all" | (typeof SOURCE_KEYS)[number];
+const SOURCE_FILTERS: SourceFilter[] = ["all", ...SOURCE_KEYS.filter((key) => key !== "unknown")];
 
 function stamp(unix: number): string {
   const d = new Date(unix * 1000);
@@ -219,7 +220,7 @@ export function CleanupLogView({
             ))}
           </div>
           <div className="flex items-center gap-1">
-            {(["all", "plan", "topup", "rule", "manual", "cancelled"] as SourceFilter[]).map((s) => (
+            {SOURCE_FILTERS.map((s) => (
               <button
                 key={s}
                 className={`btn ${source === s ? "btn-secondary" : "btn-ghost"}`}

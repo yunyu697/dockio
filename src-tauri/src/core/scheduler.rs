@@ -978,6 +978,11 @@ pub fn spawn_scheduler(app: AppHandle) {
                 if early > 0 {
                     eprintln!("dockio: cleanup plan ran {early}");
                 }
+                // 水位守卫紧跟着计划检查：盘见底时不等到点，按用户点名的那条计划
+                // 当场跑一遍（判据全在 `disk_guard::should_fire`）。
+                if crate::modules::disk_guard::tick(&app) > 0 {
+                    eprintln!("dockio: disk guard fired");
+                }
                 let pass = std::time::Instant::now();
                 let collected = collect_metrics();
                 let settings = settings::load_settings(&app);
@@ -1078,6 +1083,7 @@ pub fn spawn_scheduler(app: AppHandle) {
                     if ran > 0 {
                         eprintln!("dockio: cleanup plan ran {ran}");
                     }
+                    crate::modules::disk_guard::tick(&app);
                 }
             }
         });

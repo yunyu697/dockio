@@ -7,6 +7,7 @@ import { Switch } from "@/components/Switch";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
+import { DiskGuardCard } from "@/components/DiskGuardCard";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import { toneClass } from "@/lib/receiptTone";
 import { sayText } from "@/lib/say";
@@ -894,6 +895,9 @@ export function CleanupPlanView({
           <div className="text-tertiary text-caption">{t("tools.cpCatchup")}</div>
         </div>
       )}
+
+      {/* 配完计划的下一个念头就是「夜里关着机谁来清」，答案在这张卡里 */}
+      <DiskGuardCard plans={listed} />
 
       {failure && (
         <div className="card mb-3 whitespace-pre-wrap break-all border-danger/40 text-body text-primary">
