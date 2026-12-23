@@ -638,6 +638,8 @@ export const enUS: Messages = {
   crAsk: "Unexplained: the forecast said it could act, actual is 0, and nothing was skipped or failed.",
   crAskCount: "{count} round(s) need a look",
   crHint: "A shortfall must land on the skipped or failed item above; if it cannot, the criteria missed something.",
+  crUncovered:
+    "{count} more round(s) had no forecast (manual, rule, or a folder batch still waiting), so they are not compared above.",
   cpForecastDry: "Forecast {expect} → measured {real}",
   cpForecastBlind: "{count} uncertain",
   cpForecastShort: "{size} short",

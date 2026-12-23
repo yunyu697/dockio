@@ -622,6 +622,8 @@ export const zhCN = {
   crAsk: "待解释：预演说得动，实收是 0，账上又没有跳过或失败的项。",
   crAskCount: "{count} 轮要人看一眼",
   crHint: "短了的差额必须能落到上面那两项上；落不上就是判据漏了，不是「清过了」。",
+  crUncovered:
+    "另有 {count} 轮没有预演（手动、规则、含目录的待确认批次），不进上面的对比。",
   cpForecastDry: "预演 {expect} → 测算 {real}",
   cpForecastBlind: "其中 {count} 项量不准",
   cpForecastShort: "差 {size}",

@@ -1917,14 +1917,6 @@ fn collect_old_files(
 
 /// 清空一个目录里「够老」的文件。目录本身不删：它的存在就是用户的意图，
 /// 删掉目录下次执行会报「文件夹已经不存在了」。
-fn run_target(target: &PlanTarget, dry: bool) -> ActionOutcome {
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    run_target_at(target, dry, now_ms)
-}
-
 /// `now_ms` 由外部传进来，测试才能把「现在」挪到文件后面去，不必去改文件
 /// 时间戳（本机没有 filetime 依赖，改 mtime 要走 Win32）。
 fn run_target_at(target: &PlanTarget, dry: bool, now_ms: i64) -> ActionOutcome {
@@ -1932,15 +1924,50 @@ fn run_target_at(target: &PlanTarget, dry: bool, now_ms: i64) -> ActionOutcome {
     run_target_cutoff(target, dry, cutoff)
 }
 
-/// 按**给定**的年龄切点清一遍。复核批次要的就是这一条：确认发生在计划时刻之后，
-/// 但「够不够老」必须按建立批次那一刻算，否则等十分钟过去，阈值就往前滑了十分钟。
+/// 一轮里所有目录目标的预演合计。
+#[derive(Default)]
+struct TargetForecast {
+    /// 动手前数到的字节数。
+    planned_bytes: i64,
+    /// 数不出来的目标数（目录不存在 / 不可读）：这一轮的量只是下限。
+    blind: usize,
+}
+
+/// 一个目录目标这一趟的读数：动手前数到多少（预演）、真删掉多少（实收）。
+///
+/// 两个数出自**同一趟遍历**：`collect_old_files` 数出来的那份清单既是要删的清单，
+/// 也是动手前的预估。所以给目录目标补预演不必为对账再扫第二遍——以前「含目录的
+/// 轮次不做对账」省的是重复扫描，但那等于把最需要看的一类轮次整块留白。
+struct TargetPass {
+    outcome: ActionOutcome,
+    /// 遍历时数到的「够老」字节数。
+    planned_bytes: i64,
+    /// 数不出来（守卫没过）：这一轮的量不能拿去对账。
+    blind: bool,
+}
+
+/// 清空一个目录里「够老」的文件。目录本身不删：它的存在就是用户的意图，
+/// 删掉目录下次执行会报「文件夹已经不存在了」。
 fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutcome {
+    run_target_cutoff_full(target, dry, cutoff).outcome
+}
+
+fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> TargetPass {
     let note_prefix = std::path::Path::new(&target.path)
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| target.path.clone());
     if let Err(err) = target_guard(&target.path) {
-        return outcome(&folder_log_key(&target.path), 0, false, format!("{note_prefix}：{err}"));
+        return TargetPass {
+            outcome: outcome(
+                &folder_log_key(&target.path),
+                0,
+                false,
+                format!("{note_prefix}：{err}"),
+            ),
+            planned_bytes: 0,
+            blind: true,
+        };
     }
     let dir = std::path::PathBuf::from(&target.path);
     let days = target.days();
@@ -1959,15 +1986,19 @@ fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutco
         } else {
             String::new()
         };
-        return outcome(
-            &folder_log_key(&target.path),
-            walk.bytes as i64,
-            true,
-            format!(
-                "{note_prefix}：{} 个文件可删（{days} 天以上没动过，试运行未删{tail}）",
-                files.len()
+        return TargetPass {
+            outcome: outcome(
+                &folder_log_key(&target.path),
+                walk.bytes as i64,
+                true,
+                format!(
+                    "{note_prefix}：{} 个文件可删（{days} 天以上没动过，试运行未删{tail}）",
+                    files.len()
+                ),
             ),
-        );
+            planned_bytes: walk.bytes as i64,
+            blind: false,
+        };
     }
 
     let mut removed = 0u64;
@@ -2010,7 +2041,12 @@ fn run_target_cutoff(target: &PlanTarget, dry: bool, cutoff: i64) -> ActionOutco
     if walk.truncated {
         note.push_str(&format!("；超过 {TARGET_MAX_FILES} 个，余下的下一轮再走"));
     }
-    outcome(&folder_log_key(&target.path), freed as i64, failed == 0, note)
+    TargetPass {
+        outcome: outcome(&folder_log_key(&target.path), freed as i64, failed == 0, note),
+        // 这份量是动手前数的那一份，就是这一轮的预演。
+        planned_bytes: walk.bytes as i64,
+        blind: false,
+    }
 }
 
 /// 目录目标在流水里的键：`folder:<路径>`。
@@ -2342,6 +2378,22 @@ fn execute_with(
     junk: &crate::modules::system_junk::Grant,
     held: &JunkLeftover,
 ) -> CleanupRun {
+    execute_with_plan(actions, targets, dry_run, junk, held, now_ms()).0
+}
+
+/// 同上，并把目录目标动手前的读数一起带回来（对账要用）。
+///
+/// `now` 由调用方给：到点那一轮用它算年龄切点，也让预演与记账落在同一个时刻上
+/// （`CleanupRun.at` 就是它），不会出现「预演按这一刻、记录写下一刻」的错位。
+fn execute_with_plan(
+    actions: &CleanupActions,
+    targets: &[PlanTarget],
+    dry_run: bool,
+    junk: &crate::modules::system_junk::Grant,
+    held: &JunkLeftover,
+    now: i64,
+) -> (CleanupRun, TargetForecast) {
+    let mut forecast = TargetForecast::default();
     let mut outcomes = Vec::new();
     let mut leftover = JunkLeftover::default();
     if actions.temp_files {
@@ -2364,10 +2416,16 @@ fn execute_with(
     // 目录目标放在最后：固定动作都是有界的，用户点的目录可能是最慢的那一个，
     // 把它排在后面，前面的结果不会因为后面卡住而丢掉。
     for target in targets {
-        outcomes.push(run_target(target, dry_run));
+        let cutoff = now - target.days() as i64 * 24 * 60 * 60 * 1000;
+        let pass = run_target_cutoff_full(target, dry_run, cutoff);
+        if pass.blind {
+            forecast.blind += 1;
+        }
+        forecast.planned_bytes = forecast.planned_bytes.saturating_add(pass.planned_bytes);
+        outcomes.push(pass.outcome);
     }
     let freed_bytes = outcomes.iter().map(|o| o.bytes).sum();
-    CleanupRun {
+    let run = CleanupRun {
         at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -2382,7 +2440,8 @@ fn execute_with(
         forecast_bytes: 0,
         forecast_blind: 0,
         forecast_ok: false,
-    }
+    };
+    (run, forecast)
 }
 
 /// 这条计划这一轮到底按哪份授权清，以及有多少谨慎项被按下没动。
@@ -2469,27 +2528,41 @@ fn run_plan_full(plan: &CleanupPlan, now_ms: i64, unattended: bool) -> (CleanupR
     let (junk, held) = plan_junk_job(plan, unattended);
     // 预演与门槛共用这一份读数，也共用这一把授权。
     let (estimated, unknown) = gauge_cached(&plan.actions, &junk);
-    let forecast_ok = plan.actions.measurable() && plan.targets.is_empty();
-    let stamped = |mut run: CleanupRun| {
+    // 有预演 = 至少有一项量得出来。目录目标现在也算：删目录那趟遍历本来就要数
+    // 文件，数出来的就是动手前的量，不必为对账再扫第二遍。
+    let countable = plan.actions.measurable() || !plan.targets.is_empty();
+    let stamped = |mut run: CleanupRun, target: TargetForecast| {
         run.at = now_ms / 1000;
-        run.forecast_ok = forecast_ok;
-        if forecast_ok {
-            run.forecast_bytes = estimated;
-            run.forecast_blind = unknown;
+        run.forecast_ok = countable;
+        if countable {
+            run.forecast_bytes = estimated.saturating_add(target.planned_bytes);
+            run.forecast_blind = unknown + target.blind;
         }
         run
     };
     if let Some(run) = gate_run(plan, estimated, unknown) {
-        return (stamped(run), None);
+        // 门槛只在没有目录目标时生效，这一轮没有目录读数。
+        return (stamped(run, TargetForecast::default()), None);
     }
     let review = plan.review_minutes as i64 * 60;
     if plan.dry_run || plan.targets.is_empty() || review <= 0 {
         // 试运行、没有目录目标、或用户明确关掉复核：走原来那条一次做完的路。
-        let run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &junk, &held);
-        return (stamped(run), None);
+        let (run, target) = execute_with_plan(
+            &plan.actions,
+            &plan.targets,
+            plan.dry_run,
+            &junk,
+            &held,
+            now_ms,
+        );
+        return (stamped(run, target), None);
     }
-    let (batch, run) = stage_targets(plan, now_ms, review, &junk, &held);
-    (stamped(run), Some(batch))
+    let (batch, mut run) = stage_targets(plan, now_ms, review, &junk, &held);
+    // 这一轮目录一个都没删（在等确认），预演留给确认那一轮：现在标成有预演，
+    // 会把「等待确认」算成「预演说得动、实收 0」的待解释轮。
+    run.at = now_ms / 1000;
+    run.forecast_ok = false;
+    (run, Some(batch))
 }
 
 /// 建立批次：把「会删多少」量出来，切点冻结在这一刻。
@@ -3069,6 +3142,8 @@ fn execute_batch(batch: &PendingBatch) -> CleanupRun {
         outcomes.push(run_target_cutoff(target, false, cutoff));
     }
     let freed_bytes = outcomes.iter().map(|o| o.bytes).sum();
+    // 批次里一个目录都没有时不摆对账（没有量可对）。
+    let forecast_ok = !batch.targets.is_empty();
     CleanupRun {
         at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3080,9 +3155,11 @@ fn execute_batch(batch: &PendingBatch) -> CleanupRun {
         gated: false,
         reason: String::new(),
         leftover: JunkLeftover::default(),
-        forecast_bytes: 0,
+        // 预演就是建批次那一刻量下来的那份：确认发生在之后，但「够不够老」按
+        // 冻结的切点算，两次读的是同一批文件，差额只可能是这中间文件变了或删不掉。
+        forecast_bytes: if forecast_ok { batch.bytes as i64 } else { 0 },
         forecast_blind: 0,
-        forecast_ok: false,
+        forecast_ok,
     }
 }
 
@@ -4558,6 +4635,64 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// 含目录目标的一轮也要有预演：用的就是删除那趟遍历数出来的量。
+    ///
+    /// 以前这种轮次整块不进对账——因为「预演」被当成必须另扫一遍。其实遍历本来
+    /// 就要数一遍文件，数出来的既是删除清单也是动手前的量，省下的不是这一步。
+    #[test]
+    fn target_rounds_carry_a_forecast_from_the_same_walk() {
+        let dir = sandbox("target-forecast");
+        write_file(&dir, "a.bin", 1000);
+        write_file(&dir, "b.bin", 2000);
+        let mut plan = plan("03:00", vec![], true);
+        plan.actions = CleanupActions::default();
+        plan.dry_run = true;
+        plan.targets = vec![PlanTarget {
+            path: dir.to_string_lossy().to_string(),
+            older_days: 30,
+        }];
+
+        // 把「现在」挪到 31 天之后：刚写的文件才够老。
+        let later = now_ms() + 31 * 86_400_000;
+        let (run, batch) = run_plan_full(&plan, later, true);
+        assert!(batch.is_none(), "试运行不建批次");
+        assert!(run.forecast_ok, "含目录的一轮也要有预演");
+        assert_eq!(run.forecast_bytes, 3000, "预演 = 那趟遍历数出来的量");
+        assert_eq!(run.forecast_blind, 0);
+        assert_eq!(run.freed_bytes, 3000);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 确认那一轮拿建批次时量下的数当预演：两次读同一批文件，差额只可能是这中间变了。
+    #[test]
+    fn batch_confirmation_reconciles_against_the_staged_bytes() {
+        let dir = sandbox("batch-forecast");
+        write_file(&dir, "a.bin", 4000);
+        let staged = now_ms() + 2 * 86_400_000;
+        let batch = PendingBatch {
+            id: "batch-test".into(),
+            plan_id: "p1".into(),
+            plan_name: "测试".into(),
+            at: staged / 1000,
+            due_at: staged / 1000 + 600,
+            staged_ms: staged,
+            targets: vec![PlanTarget {
+                path: dir.to_string_lossy().to_string(),
+                older_days: 1,
+            }],
+            files: 1,
+            bytes: 4000,
+        };
+
+        let run = execute_batch(&batch);
+        assert!(run.forecast_ok, "确认那一轮用批次量当预演");
+        assert_eq!(run.forecast_bytes, 4000);
+        assert_eq!(run.freed_bytes, 4000, "文件真删了，实收应当等于预演");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// 预演只读：不改设置、不建批次、不删文件，只回答「这条年龄线能收到多少」，
     /// 且读数必须与真正执行时那次遍历同源。
     #[test]
@@ -4798,7 +4933,7 @@ mod tests {
             older_days: days,
         };
         let started = std::time::Instant::now();
-        let run = run_target(&target, true);
+        let run = run_target_at(&target, true, now_ms());
         println!(
             "dir={} days={} ok={} bytes={} ms={}",
             target.path,

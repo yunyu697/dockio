@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { cleanupLogReconcile, formatBytes, type RoundReconcile } from "@/bridge/tauri";
+import { cleanupLogReconcile, formatBytes, type ReconcileDeck } from "@/bridge/tauri";
 import { actionText, sourceText } from "@/lib/entryWord";
 
 function stamp(unix: number): string {
@@ -18,25 +18,26 @@ function stamp(unix: number): string {
  */
 export function CleanupReconcile({ days, tick }: { days: number; tick: number }) {
   const { t } = useTranslation();
-  const [rounds, setRounds] = useState<RoundReconcile[] | null>(null);
+  const [deck, setDeck] = useState<ReconcileDeck | null>(null);
 
   useEffect(() => {
     let alive = true;
     void cleanupLogReconcile(days)
-      .then((rows) => {
-        if (alive) setRounds(rows);
+      .then((data) => {
+        if (alive) setDeck(data);
       })
       .catch(() => {
         // 对账失败不该盖掉整本账：这只是一块补充视图。
-        if (alive) setRounds([]);
+        if (alive) setDeck({ rounds: [], uncovered: 0 });
       });
     return () => {
       alive = false;
     };
   }, [days, tick]);
 
-  if (rounds === null) return null;
+  if (deck === null) return null;
 
+  const rounds = deck.rounds;
   const asked = rounds.filter((round) => round.ask).length;
 
   return (
@@ -123,6 +124,11 @@ export function CleanupReconcile({ days, tick }: { days: number; tick: number })
             ))}
           </div>
           <div className="mt-2 text-caption text-tertiary">{t("tools.crHint")}</div>
+          {deck.uncovered > 0 && (
+            <div className="mt-1 text-caption text-tertiary" data-cl-uncovered={deck.uncovered}>
+              {t("tools.crUncovered", { count: deck.uncovered })}
+            </div>
+          )}
         </>
       )}
     </div>

@@ -2501,8 +2501,20 @@ fn round_verdict(forecast_ok: bool, gated: bool, dry_run: bool, delta: i64) -> &
     }
 }
 
+/// 台账页要的一整份对账：能并排比的轮次 + 对不上的轮次数。
+#[derive(Default, serde::Serialize)]
+pub struct ReconcileDeck {
+    /// 有预演、可以并排比的那些轮次，新的在前。
+    pub rounds: Vec<RoundReconcile>,
+    /// 同一个窗口里**没有预演**的轮次数（手动、规则、含目录的待确认轮、老记录）。
+    ///
+    /// 不写出来会造成一种错觉：卡片上九轮全绿，用户以为这三十天都在对账，
+    /// 其实还有十几轮连动手前的读数都没有。
+    pub uncovered: u32,
+}
+
 /// 按「计划 + 时刻」把流水合成一轮一轮，只留做过预演的轮次。
-pub fn reconcile_of(entries: &[LogEntry], days: u32) -> Vec<RoundReconcile> {
+pub fn reconcile_of(entries: &[LogEntry], days: u32) -> ReconcileDeck {
     let days = days.clamp(1, 365) as i64;
     let now = now_epoch();
     let oldest = now - days * 24 * 60 * 60;
@@ -2510,14 +2522,22 @@ pub fn reconcile_of(entries: &[LogEntry], days: u32) -> Vec<RoundReconcile> {
     let mut rounds: Vec<RoundReconcile> = Vec::new();
     let mut index: std::collections::HashMap<(i64, String, String), usize> =
         std::collections::HashMap::new();
+    // 没有预演的轮次进不了对比，但必须被数出来，否则卡片会让人误以为全都在对账。
+    let mut uncovered: std::collections::HashSet<(i64, String, String)> =
+        std::collections::HashSet::new();
+    // 有预演的那几轮：最后从 uncovered 里扣掉，同一轮里只要有一行带预演就算对过账。
+    let mut covered: std::collections::HashSet<(i64, String, String)> =
+        std::collections::HashSet::new();
     for entry in entries {
         if is_run_marker(&entry.run_state) || entry.at < oldest {
             continue;
         }
+        let key = (entry.at, entry.plan_id.clone(), entry.source.clone());
         if !entry.forecast_ok {
+            uncovered.insert(key);
             continue;
         }
-        let key = (entry.at, entry.plan_id.clone(), entry.source.clone());
+        covered.insert(key.clone());
         let slot = match index.get(&key) {
             Some(slot) => *slot,
             None => {
@@ -2551,12 +2571,7 @@ pub fn reconcile_of(entries: &[LogEntry], days: u32) -> Vec<RoundReconcile> {
     }
     for round in &mut rounds {
         round.delta = round.forecast_bytes - round.freed_bytes;
-        round.verdict = round_verdict(
-            true,
-            round.gated,
-            round.dry_run,
-            round.delta,
-        );
+        round.verdict = round_verdict(true, round.gated, round.dry_run, round.delta);
         // 短了、实收是 0、账上又找不到跳过/失败的解释——这一轮必须有人看一眼，
         // 否则用户只看到「预演说能动，结果什么都没发生」。
         round.ask = round.verdict == "short"
@@ -2565,11 +2580,15 @@ pub fn reconcile_of(entries: &[LogEntry], days: u32) -> Vec<RoundReconcile> {
             && round.failed.is_empty();
     }
     rounds.sort_by(|a, b| b.at.cmp(&a.at));
-    rounds
+    uncovered.retain(|key| !covered.contains(key));
+    ReconcileDeck {
+        rounds,
+        uncovered: uncovered.len() as u32,
+    }
 }
 
 /// 台账页用的对账：最近若干轮，新的在前。
-pub fn reconcile(app: &AppHandle, days: u32) -> Vec<RoundReconcile> {
+pub fn reconcile(app: &AppHandle, days: u32) -> ReconcileDeck {
     reconcile_of(&list(app, days, None, None), days)
 }
 
@@ -4041,18 +4060,21 @@ mod tests {
             ..Default::default()
         };
         // 预演 8 KB、实收 0、没有跳过也没有失败：账上解释不了，必须有人看。
-        let rows = reconcile_of(&[entry(false, true, 0, "temp_files")], 7);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].verdict, "short");
-        assert!(rows[0].ask);
+        let deck = reconcile_of(&[entry(false, true, 0, "temp_files")], 7);
+        assert_eq!(deck.rounds.len(), 1);
+        assert_eq!(deck.rounds[0].verdict, "short");
+        assert!(deck.rounds[0].ask);
+        assert_eq!(deck.uncovered, 0);
         // 同样是 0，但账上写着「被跳过」：解释有了，不再点名。
-        let rows = reconcile_of(&[entry(true, true, 0, "thumbnail_cache")], 7);
-        assert!(!rows[0].ask);
-        assert_eq!(rows[0].skipped, vec!["thumbnail_cache".to_string()]);
-        // 没预演的轮次不进这份对账。
+        let deck = reconcile_of(&[entry(true, true, 0, "thumbnail_cache")], 7);
+        assert!(!deck.rounds[0].ask);
+        assert_eq!(deck.rounds[0].skipped, vec!["thumbnail_cache".to_string()]);
+        // 没预演的轮次不进对比，但要被数进 uncovered：否则卡片让人以为全都在对账。
         let mut plain = entry(false, true, 100, "temp_files");
         plain.forecast_ok = false;
-        assert!(reconcile_of(&[plain], 7).is_empty());
+        let deck = reconcile_of(&[plain], 7);
+        assert!(deck.rounds.is_empty());
+        assert_eq!(deck.uncovered, 1);
     }
 
     #[test]

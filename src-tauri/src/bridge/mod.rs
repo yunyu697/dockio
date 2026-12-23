@@ -1450,7 +1450,7 @@ pub fn cleanup_log_summary(app: AppHandle, days: Option<u32>) -> cleanup_log::Lo
 pub fn cleanup_log_reconcile(
     app: AppHandle,
     days: Option<u32>,
-) -> Vec<cleanup_log::RoundReconcile> {
+) -> cleanup_log::ReconcileDeck {
     cleanup_log::reconcile(&app, days.unwrap_or(30))
 }
 

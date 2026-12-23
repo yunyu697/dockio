@@ -1978,8 +1978,19 @@ export interface RoundReconcile {
   ask: boolean;
 }
 
-export function cleanupLogReconcile(days = 30): Promise<RoundReconcile[]> {
-  return invoke<RoundReconcile[]>("cleanup_log_reconcile", { days });
+/** 一整份对账：能并排比的轮次 + 对不上的轮次数。 */
+export interface ReconcileDeck {
+  rounds: RoundReconcile[];
+  /**
+   * 同一个窗口里没有预演的轮次数（手动、规则、含目录的待确认轮、老记录）。
+   *
+   * 不摆出来会造成错觉：卡片上几轮全绿，人会以为这段时间都在对账。
+   */
+  uncovered: number;
+}
+
+export function cleanupLogReconcile(days = 30): Promise<ReconcileDeck> {
+  return invoke<ReconcileDeck>("cleanup_log_reconcile", { days });
 }
 
 /** 台账汇总：只算真实删除，试运行与跳过单列。 */
