@@ -1992,6 +1992,120 @@ fn ranked_skips(mut hits: Vec<SkipHit>) -> Vec<SkipHit> {
     hits
 }
 
+/// 一条规则在窗口里实际放过了多少。规则不会自己说话，得从流水里把它捞出来。
+#[derive(Debug, Clone, Serialize)]
+pub struct SkipAuditRow {
+    pub rule_id: String,
+    pub kind: String,
+    pub value: String,
+    pub files: u64,
+    pub bytes: i64,
+    /// 窗口里命中过它的轮数。
+    pub runs: u32,
+    /// 最后一次命中的时刻（unix 秒）；没命中为 0。
+    pub last_at: i64,
+    /// `stale` 放过的量已经大到该问一句「是不是写宽了」/ `active` 在用 /
+    /// `idle` 窗口里一次都没命中。
+    pub verdict: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SkipAudit {
+    pub days: u32,
+    pub rows: Vec<SkipAuditRow>,
+    pub files: u64,
+    pub bytes: i64,
+    /// 其中判成 `stale` 的条数。
+    pub stale: usize,
+    /// 判 `stale` 的量线（字节）：界面直接引用，别自己再写一个数。
+    pub limit_bytes: i64,
+}
+
+/// 「放过这么多还没清过，就该问一句」。1 GB 刻意选低：排除规则通常用来保住几份备份
+/// 或几个镜像，一条规则一个月放掉 1 GB 以上，要么它盖住了一个正在长的地方，要么
+/// 它盖住的东西早就不需要留了——两种都该让人看一眼。
+pub const SKIP_STALE_BYTES: i64 = 1 << 30;
+
+/// 从流水里统计每条规则实际放过了多少。
+///
+/// 纯函数：规则、流水、窗口、`now` 全部由调用方给。审计结论必须能在测试里用固定
+/// 数据复现，否则「这条规则是不是写宽了」就只能靠真机跑一个月才知道。
+pub fn audit_of(
+    rules: &[crate::modules::cleanup_skip::SkipRule],
+    runs: &[CleanupRun],
+    days: u32,
+    now: i64,
+) -> SkipAudit {
+    let days = days.clamp(1, 90);
+    let since = now - days as i64 * 24 * 60 * 60;
+    // rule_id -> (files, bytes, 命中轮数, 最后命中时刻)
+    let mut acc: std::collections::HashMap<&str, (u64, i64, u32, i64)> =
+        std::collections::HashMap::new();
+    for run in runs {
+        if run.at < since {
+            continue;
+        }
+        for hit in &run.skips {
+            let slot = acc.entry(hit.rule_id.as_str()).or_insert((0, 0, 0, 0));
+            slot.0 = slot.0.saturating_add(hit.files);
+            slot.1 = slot.1.saturating_add(hit.bytes as i64);
+            slot.2 += 1;
+            slot.3 = slot.3.max(run.at);
+        }
+    }
+    let mut rows: Vec<SkipAuditRow> = rules
+        .iter()
+        .map(|rule| {
+            let (files, bytes, runs, last_at) = acc
+                .get(rule.id.as_str())
+                .copied()
+                .unwrap_or((0, 0, 0, 0));
+            let verdict = if bytes >= SKIP_STALE_BYTES {
+                "stale"
+            } else if files > 0 {
+                "active"
+            } else {
+                "idle"
+            };
+            SkipAuditRow {
+                rule_id: rule.id.clone(),
+                kind: rule.kind.clone(),
+                value: rule.value.clone(),
+                files,
+                bytes,
+                runs,
+                last_at,
+                verdict: verdict.to_string(),
+            }
+        })
+        .collect();
+    // 先按「该被问一句」排前，再按放过量：用户先看到的应该是那条盖住大头的。
+    rows.sort_by(|a, b| {
+        (b.verdict == "stale")
+            .cmp(&(a.verdict == "stale"))
+            .then(b.bytes.cmp(&a.bytes))
+            .then(b.files.cmp(&a.files))
+            .then(a.value.cmp(&b.value))
+    });
+    SkipAudit {
+        days,
+        files: rows.iter().map(|r| r.files).sum(),
+        bytes: rows.iter().map(|r| r.bytes).sum(),
+        stale: rows.iter().filter(|r| r.verdict == "stale").count(),
+        limit_bytes: SKIP_STALE_BYTES,
+        rows,
+    }
+}
+
+/// 当前规则集合 × 最近这些天的计划流水。
+///
+/// 规则删掉以后不再出现在审计里：审计的对象是「现在还生效的规则」，不是历史清单。
+pub fn skip_audit(app: &AppHandle, days: u32) -> SkipAudit {
+    let rules = crate::modules::cleanup_skip::list(app);
+    let runs = history(app);
+    audit_of(&rules, &runs, days, now_secs())
+}
+
 /// 清空一个目录里「够老」的文件。目录本身不删：它的存在就是用户的意图，
 /// 删掉目录下次执行会报「文件夹已经不存在了」。
 /// `now_ms` 由外部传进来，测试才能把「现在」挪到文件后面去，不必去改文件
@@ -5715,5 +5829,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn skip_hit_of(rule: &str, kind: &str, value: &str, files: u64, bytes: u64) -> SkipHit {
+        SkipHit {
+            rule_id: rule.into(),
+            kind: kind.into(),
+            value: value.into(),
+            files,
+            bytes,
+            samples: Vec::new(),
+        }
+    }
+
+    fn skip_rule(id: &str, kind: &str, value: &str) -> crate::modules::cleanup_skip::SkipRule {
+        crate::modules::cleanup_skip::SkipRule {
+            id: id.into(),
+            kind: kind.into(),
+            value: value.into(),
+            note: String::new(),
+            at: 0,
+        }
+    }
+
+    /// 规则写宽了不会自己喊：把流水按规则聚合，「放过 1 GB 以上」的那条排最前。
+    #[test]
+    fn skip_audit_names_the_rule_that_lets_too_much_through() {
+        let now = 10_000_000i64;
+        let day = 24 * 60 * 60i64;
+        let rules = vec![
+            skip_rule("wide", "folder", r"C:\Users\Tyler Zhang\Downloads"),
+            skip_rule("small", "ext", ".iso"),
+            skip_rule("idle", "name", "backup"),
+        ];
+
+        let mut newest = run_at(now - 3600, false, false, Vec::new());
+        newest.skips = vec![skip_hit_of("wide", "folder", "Downloads", 40, 2 * SKIP_STALE_BYTES as u64)];
+        let mut older = run_at(now - 7200, false, false, Vec::new());
+        older.skips = vec![
+            skip_hit_of("wide", "folder", "Downloads", 10, 512),
+            skip_hit_of("small", "ext", ".iso", 3, 100),
+        ];
+        // 窗口外的一轮不算账：否则「最近 7 天」的名头就是假的。
+        let mut stale = run_at(now - 40 * day, false, false, Vec::new());
+        stale.skips = vec![
+            skip_hit_of("wide", "folder", "Downloads", 900, 40 * SKIP_STALE_BYTES as u64),
+            // 规则已删掉的那条不进结论：审计对象是「现在还生效的规则」。
+            skip_hit_of("gone", "ext", ".bak", 700, 7 * SKIP_STALE_BYTES as u64),
+        ];
+
+        let audit = audit_of(&rules, &[newest, older, stale], 7, now);
+
+        assert_eq!(audit.days, 7);
+        assert_eq!(audit.rows.len(), 3, "只剩三条还生效的规则");
+        assert!(!audit.rows.iter().any(|r| r.rule_id == "gone"), "删掉的规则不回溯");
+
+        let wide = &audit.rows[0];
+        assert_eq!(wide.rule_id, "wide", "放得最多的排最前");
+        assert_eq!(wide.verdict, "stale");
+        assert_eq!((wide.files, wide.bytes), (50, 2 * SKIP_STALE_BYTES + 512), "两轮相加，窗口外那轮不算");
+        assert_eq!(wide.runs, 2, "命中过两轮");
+        assert_eq!(wide.last_at, now - 3600, "最后一次命中时刻");
+
+        let small = audit.rows.iter().find(|r| r.rule_id == "small").unwrap();
+        assert_eq!(small.verdict, "active", "放得不多不算问题");
+        let idle = audit.rows.iter().find(|r| r.rule_id == "idle").unwrap();
+        assert_eq!(idle.verdict, "idle", "一次没命中：可能早就没用了");
+        assert_eq!((idle.files, idle.bytes, idle.last_at), (0, 0, 0));
+
+        assert_eq!(audit.stale, 1);
+        assert_eq!(audit.files, 53);
+        assert_eq!(audit.bytes, 2 * SKIP_STALE_BYTES + 612);
+        assert_eq!(audit.limit_bytes, SKIP_STALE_BYTES, "量线由后端给，界面不自己写数");
+
+        // 规则全删光时不该 panic，也不该报出任何一条。
+        let empty = audit_of(&[], &[], 7, now);
+        assert!(empty.rows.is_empty() && empty.stale == 0);
     }
 }

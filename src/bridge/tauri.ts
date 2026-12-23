@@ -1882,6 +1882,40 @@ export interface PreflightLine {
 }
 
 /**
+ * 一条排除规则在窗口里实际放过了多少：规则自己不会说话，得从流水里捞。
+ *
+ * `verdict` 由后端按量线算好（`stale` / `active` / `idle`），界面不要自己再判一次——
+ * 判漏一处就会出现「卡片说没事、流水里放掉几十 G」的矛盾。
+ */
+export interface SkipAuditRow {
+  rule_id: string;
+  /** `folder` / `ext` / `name`。 */
+  kind: string;
+  value: string;
+  files: number;
+  bytes: number;
+  /** 窗口里命中过它的轮数。 */
+  runs: number;
+  /** 最后一次命中的时刻（unix 秒）；没命中为 0。 */
+  last_at: number;
+  verdict: "stale" | "active" | "idle";
+}
+
+/**
+ * 排除规则的整体结论：`stale` 是「放过这么多还没清过，该问一句」的条数。
+ *
+ * `limit_bytes` 也由后端给，界面别自己写一个 1 GB 出来。
+ */
+export interface SkipAudit {
+  days: number;
+  rows: SkipAuditRow[];
+  files: number;
+  bytes: number;
+  stale: number;
+  limit_bytes: number;
+}
+
+/**
  * 这一轮的账单：动手之前先核对。
  *
  * `verdict` 是后端算好的结论键（`run` / `gated` / `dry` / `blind`），界面不要
@@ -2075,6 +2109,11 @@ export interface SkipRule {
   value: string;
   note: string;
   at: number;
+}
+
+/** 每条排除规则最近实际放过了多少；`days` 缺省 7 天。 */
+export function cleanupSkipAudit(days?: number) {
+  return invoke<SkipAudit>("cleanup_skip_audit", { days });
 }
 
 export function cleanupSkipList(): Promise<SkipRule[]> {

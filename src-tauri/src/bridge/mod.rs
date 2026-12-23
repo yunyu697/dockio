@@ -1478,6 +1478,17 @@ pub fn cleanup_skip_remove(app: AppHandle, id: String) -> Result<bool, String> {
     crate::modules::cleanup_skip::remove(&app, &id)
 }
 
+/// 每条排除规则最近实际放过了多少：规则自己会说话，不用等用户点开预演单。
+///
+/// `days` 缺省 7 天。审计只对「现在还生效的规则」出结论，已删的规则不再回溯。
+#[tauri::command]
+pub fn cleanup_skip_audit(
+    app: AppHandle,
+    days: Option<u32>,
+) -> crate::modules::cleanup_plan::SkipAudit {
+    crate::modules::cleanup_plan::skip_audit(&app, days.unwrap_or(7))
+}
+
 /// 台账里的一项转成排除规则（只有目录项说得清边界）。
 #[tauri::command]
 pub fn cleanup_skip_from_key(

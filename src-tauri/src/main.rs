@@ -269,6 +269,7 @@ fn main() {
     bridge::cleanup_skip_add,
     bridge::cleanup_skip_remove,
     bridge::cleanup_skip_from_key,
+    bridge::cleanup_skip_audit,
             bridge::cleanup_log_rule_receipts,
     bridge::rule_watches,
     bridge::cleanup_checkup_union,

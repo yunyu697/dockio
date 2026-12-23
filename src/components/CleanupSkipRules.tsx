@@ -3,12 +3,19 @@ import { useTranslation } from "react-i18next";
 import { Plus, Trash2 } from "lucide-react";
 import {
   cleanupSkipAdd,
+  cleanupSkipAudit,
   cleanupSkipList,
   cleanupSkipRemove,
+  formatBytes,
+  type SkipAudit,
+  type SkipAuditRow,
   type SkipRule,
 } from "@/bridge/tauri";
 
 const KINDS = ["folder", "ext", "name"] as const;
+
+/** 审计窗口固定 7 天：一周够看出「这条规则是不是写宽了」，也不会把上个月的事搬出来吓人。 */
+const AUDIT_DAYS = 7;
 
 /**
  * 排除清单：有些东西清了会立刻长回来，有些清了就是错的。
@@ -18,20 +25,27 @@ const KINDS = ["folder", "ext", "name"] as const;
  *
  * 只约束目录目标——固定动作（临时目录、回收站、缩略图、WSL、系统占用）没有「这一块」
  * 的边界，硬开一个开关等于把整个动作关掉，那不是排除。
+ *
+ * 每条规则都带上「最近 7 天实际放过了多少」：写宽了的规则不会自己喊，只能靠流水说话。
+ * 量线与结论（`stale` / `active` / `idle`）都由后端算，界面只负责把话讲出来。
  */
 export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
   const { t } = useTranslation();
   const [rules, setRules] = useState<SkipRule[] | null>(null);
+  const [audit, setAudit] = useState<SkipAudit | null>(null);
   const [kind, setKind] = useState<(typeof KINDS)[number]>("folder");
   const [value, setValue] = useState("");
   const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      setRules(await cleanupSkipList());
+      const [list, aud] = await Promise.all([cleanupSkipList(), cleanupSkipAudit(AUDIT_DAYS)]);
+      setRules(list);
+      setAudit(aud);
     } catch (err) {
       setNote(String(err));
       setRules([]);
+      setAudit(null);
     }
   }, []);
 
@@ -61,6 +75,22 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
     }
   };
 
+  const auditOf = (id: string): SkipAuditRow | undefined =>
+    audit?.rows.find((row) => row.rule_id === id);
+
+  // 该被问一句的排前面：写宽了的那条不该藏在列表底部。
+  const ordered: SkipRule[] = rules
+    ? audit
+      ? [...rules].sort((a, b) => {
+          const rank = (id: string) => {
+            const idx = audit.rows.findIndex((row) => row.rule_id === id);
+            return idx < 0 ? audit.rows.length : idx;
+          };
+          return rank(a.id) - rank(b.id);
+        })
+      : rules
+    : [];
+
   return (
     <div className="card mb-3" data-skips={rules?.length ?? 0}>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
@@ -68,29 +98,70 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
         <div className="text-footnote text-tertiary">{t("tools.skHint")}</div>
       </div>
 
+      {audit && audit.rows.length > 0 && (
+        <div
+          className={`mt-1 text-footnote ${audit.stale > 0 ? "text-warning" : "text-secondary"}`}
+          data-skips-audit-summary={audit.stale}
+        >
+          {audit.files > 0
+            ? t("tools.skAuditSummary", {
+                days: audit.days,
+                count: audit.rows.length,
+                files: audit.files,
+                size: formatBytes(audit.bytes),
+                stale: audit.stale,
+                limit: formatBytes(audit.limit_bytes),
+              })
+            : t("tools.skAuditNone", { days: audit.days })}
+        </div>
+      )}
+
       {rules && rules.length > 0 && (
         <div className="mt-2 flex flex-col">
-          {rules.map((rule) => (
-            <div
-              key={rule.id}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/60 py-2 last:border-b-0"
-              data-skip={rule.id}
-              data-skip-kind={rule.kind}
-            >
-              <span className="text-caption text-secondary">{t(`tools.skKind_${rule.kind}`)}</span>
-              <span className="min-w-0 flex-1 truncate font-mono text-body text-primary" title={rule.value}>
-                {rule.value}
-              </span>
-              <button
-                className="btn btn-ghost btn-sm"
-                data-skip-remove={rule.id}
-                onClick={() => void remove(rule.id)}
+          {ordered.map((rule) => {
+            const hit = auditOf(rule.id);
+            return (
+              <div
+                key={rule.id}
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border/60 py-2 last:border-b-0"
+                data-skip={rule.id}
+                data-skip-kind={rule.kind}
+                data-skip-audit={hit?.verdict ?? "unknown"}
               >
-                <Trash2 className="h-4 w-4" />
-                {t("tools.skRemove")}
-              </button>
-            </div>
-          ))}
+                <span className="text-caption text-secondary">{t(`tools.skKind_${rule.kind}`)}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-body text-primary" title={rule.value}>
+                  {rule.value}
+                </span>
+                {hit && (hit.verdict === "stale" || hit.verdict === "active") && (
+                  <span
+                    className={`text-caption ${hit.verdict === "stale" ? "text-warning" : "text-tertiary"}`}
+                  >
+                    {hit.verdict === "stale" ? t("tools.skVerdict_stale") : t("tools.skVerdict_active")}
+                    {" · "}
+                    {t("tools.skAuditRow", {
+                      days: audit?.days ?? AUDIT_DAYS,
+                      files: hit.files,
+                      size: formatBytes(hit.bytes),
+                      runs: hit.runs,
+                    })}
+                  </span>
+                )}
+                {hit && hit.verdict === "idle" && (
+                  <span className="text-caption text-tertiary">
+                    {t("tools.skAuditIdle", { days: audit?.days ?? AUDIT_DAYS })}
+                  </span>
+                )}
+                <button
+                  className="btn btn-ghost btn-sm"
+                  data-skip-remove={rule.id}
+                  onClick={() => void remove(rule.id)}
+                >
+                  <Trash2 className="h-4 w-4" />
+                  {t("tools.skRemove")}
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
       {rules && rules.length === 0 && (
