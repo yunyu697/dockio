@@ -61,6 +61,14 @@ pub fn sort_unique(actions: &[&'static str]) -> Vec<&'static str> {
         .collect()
 }
 
+/// 把一批字符串形状的动作收成规范名：旧名归一、去重、按 `all()` 排序。
+///
+/// 归口表要把各族存下来的出口摆进同一列，不能指望每个族都已经用新名。
+pub fn canonical(actions: &[String]) -> Vec<String> {
+    let names: Vec<&'static str> = actions.iter().filter_map(|a| normalize(a)).collect();
+    sort_unique(&names).into_iter().map(str::to_string).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -86,6 +94,22 @@ mod tests {
             vec![RUN_NOW, TUNE, EDIT, GO_LOG]
         );
         assert!(sort_unique(&[]).is_empty());
+    }
+
+    /// 收口一批存下来的动作：旧名归一、重复去掉、顺序按词汇表。
+    #[test]
+    fn canonical_folds_legacy_names_into_one_list() {
+        let stored = vec![
+            "lower_threshold".to_string(),
+            "suggest".to_string(),
+            "off".to_string(),
+            "retry".to_string(),
+        ];
+        assert_eq!(
+            canonical(&stored),
+            vec!["tune".to_string(), "off".to_string()]
+        );
+        assert!(canonical(&[]).is_empty());
     }
 
     /// 词汇表两两不重：否则 `sort_unique` 的 filter 会同时命中两次。

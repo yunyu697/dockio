@@ -1,11 +1,14 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { Activity, FolderSearch, Loader2 } from "lucide-react";
+import { Activity, FolderSearch, ListChecks, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
+  cleanupCheckupUnion,
   cleanupFolderCheckup,
   cleanupFolderHandoff,
   cleanupPlanFolderPreview,
   cleanupPlanFolderTune,
+  cleanupPlanRun,
+  cleanupPlanSetEnabled,
   cleanupRuleSetEnabled,
   cleanupSchedulerHealth,
   cleanupTargetActionSet,
@@ -20,6 +23,7 @@ import {
   formatBytes,
   getAutostart,
   setAutostart,
+  type CheckupUnionRow,
   type CleanupFolderCheckup as CheckupRow,
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
@@ -165,6 +169,8 @@ export function CleanupFolderCheckup({
   const [rows, setRows] = useState<CheckupRow[] | null>(null);
   /** 固定目标（回收站 / 缩略图 / 临时文件 / 搜索索引）的体检行。 */
   const [targets, setTargets] = useState<TargetRow[]>([]);
+  /** 规则与计划的归口行：处置过、还在等结果的那些，与本页目录行同一套结论词。 */
+  const [union, setUnion] = useState<CheckupUnionRow[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
   // 展开中的处置区（同一时间只开一行，避免多行按钮堆在一起）。
   const [openPath, setOpenPath] = useState<string | null>(null);
@@ -185,19 +191,24 @@ export function CleanupFolderCheckup({
     try {
       // 目录与固定目标一起取：一张表回答「我配的清理到底哪些在干活」，
       // 只列目录的话回收站/临时文件这些配了白配的目标就看不见。
-      const [folderRows, targetRows, health] = await Promise.all([
+      // 规则与计划也一起取：它们各自在别的页面，但「我配的这套到底哪处在干活」
+      // 只有一个答案，分三页看等于让用户自己去拼。
+      const [folderRows, targetRows, health, unionRows] = await Promise.all([
         cleanupFolderCheckup(days),
         cleanupTargetCheckup(days),
         cleanupSchedulerHealth(),
+        cleanupCheckupUnion().catch(() => [] as CheckupUnionRow[]),
       ]);
       setRows(folderRows);
       setTargets(targetRows);
       setBeat(health);
+      setUnion(unionRows);
       setFailure(null);
     } catch (err) {
       setFailure(String(err));
       setRows([]);
       setTargets([]);
+      setUnion([]);
     }
   }, [days]);
 
@@ -569,6 +580,52 @@ export function CleanupFolderCheckup({
             plans: done.plans_tuned,
           }),
         );
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, refreshSettings, t],
+  );
+
+  /** 归口行「现在跑一次」：只有计划族会给这个出口，跑的是它自己的到点逻辑。 */
+  const unionRun = useCallback(
+    async (row: CheckupUnionRow) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        const run = await cleanupPlanRun(row.id, false);
+        setNote(
+          t("tools.unRan", {
+            name: row.label,
+            size: formatBytes(run.freed_bytes ?? 0),
+          }),
+        );
+        await load();
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
+  /** 归口行「关掉」：就地停用，不跳页——这一行的结论已经说完，剩的只是别再让它动。 */
+  const unionOff = useCallback(
+    async (row: CheckupUnionRow) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        if (row.kind === "rule") {
+          await cleanupRuleSetEnabled(row.id, false);
+        } else {
+          await cleanupPlanSetEnabled(row.id, false);
+        }
+        await refreshSettings();
+        await load();
+        setNote(t("tools.unOffDone", { name: row.label }));
       } catch (err) {
         setFailure(String(err));
       } finally {
@@ -1195,6 +1252,109 @@ export function CleanupFolderCheckup({
             </div>
           )}
         </>
+      )}
+      {/* 规则与计划：这两族的结论原本只在各自页面，体检页只认目录与固定目标。
+          放在这里是为了让「哪几处配了白配」一个屏幕说得完。顺序由后端给。 */}
+      {union.length > 0 && (
+        <div className="mt-3 border-t border-border pt-2">
+          <div className="mb-1.5 flex flex-wrap items-center gap-2">
+            <ListChecks className="h-4 w-4 text-secondary" />
+            <span className="text-subhead text-primary">{t("tools.unTitle")}</span>
+            <span className="text-footnote text-tertiary">{t("tools.unSubtitle")}</span>
+            <span className="ml-auto text-footnote text-tertiary">
+              {t("tools.unSummary", { count: union.length })}
+            </span>
+          </div>
+          {union.map((row) => (
+            <div
+              key={`${row.kind}:${row.id}`}
+              className="border-t border-border py-2 first:border-t-0"
+            >
+              <div className="flex flex-wrap items-baseline gap-2">
+                <span className="badge">
+                  {row.kind === "rule" ? t("tools.unKindRule") : t("tools.unKindPlan")}
+                </span>
+                <span
+                  className="min-w-0 flex-1 truncate text-body text-primary"
+                  title={row.label}
+                >
+                  {row.kind === "rule"
+                    ? t(TARGET_LABEL[row.target] ?? row.target, { defaultValue: row.label })
+                    : row.label}
+                </span>
+                {!row.enabled && (
+                  <span className="text-caption text-tertiary">{t("tools.unDisabled")}</span>
+                )}
+                <span className={`text-footnote ${RECEIPT_COLOR[row.outcome] ?? "text-tertiary"}`}>
+                  {t(`tools.unOut_${row.outcome || "none"}`)}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-tertiary">
+                {row.since > 0 && <span>{t("tools.unSince", { when: stampDate(row.since) })}</span>}
+                {row.bytes > 0 && (
+                  <span>{t("tools.unFreed", { size: formatBytes(row.bytes) })}</span>
+                )}
+                {row.verdict && <span>{t("tools.unVerdict", { verdict: row.verdict })}</span>}
+                {row.note && (
+                  <span className="min-w-0 truncate" title={row.note}>
+                    {row.note}
+                  </span>
+                )}
+                <div className="ml-auto flex flex-wrap gap-1.5">
+                  {row.actions.includes("run_now") && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy}
+                      onClick={() => void unionRun(row)}
+                    >
+                      {t("tools.frReceiptRun")}
+                    </button>
+                  )}
+                  {row.actions.includes("tune") && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy || !onGoRule}
+                      onClick={() => onGoRule?.(row.id)}
+                    >
+                      {t("tools.unTune")}
+                    </button>
+                  )}
+                  {row.actions.includes("edit") && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      disabled={busy}
+                      onClick={() =>
+                        row.kind === "rule" ? onGoRule?.(row.id) : onGoPlans?.()
+                      }
+                    >
+                      {t("tools.unEdit")}
+                    </button>
+                  )}
+                  {row.actions.includes("go_log") && (
+                    <button
+                      className="btn-ghost btn-sm"
+                      disabled={busy}
+                      onClick={() =>
+                        row.kind === "rule" ? onGoRule?.(row.id) : onGoPlans?.()
+                      }
+                    >
+                      {t("tools.unLog")}
+                    </button>
+                  )}
+                  {row.actions.includes("off") && (
+                    <button
+                      className="btn-ghost btn-sm text-danger"
+                      disabled={busy}
+                      onClick={() => void unionOff(row)}
+                    >
+                      {t("tools.frReceiptOff")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
       )}
       {junkConfirm && (
         <JunkRunConfirmDialog

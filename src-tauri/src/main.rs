@@ -247,6 +247,7 @@ fn main() {
             bridge::cleanup_log_summary,
             bridge::cleanup_log_rule_receipts,
     bridge::rule_watches,
+    bridge::cleanup_checkup_union,
             bridge::rule_fire_states,
             bridge::cleanup_log_trend,
             bridge::cleanup_log_folder_history,

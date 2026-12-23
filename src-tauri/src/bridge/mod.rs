@@ -1,5 +1,6 @@
 use serde::Serialize;
 use tauri::AppHandle;
+use crate::core::checkup_union;
 use crate::core::config::AppSettings;
 use crate::core::metrics::{self, MetricSample};
 use crate::core::settings;
@@ -998,6 +999,36 @@ pub fn cleanup_plan_set_enabled(
 #[tauri::command]
 pub fn rule_watches(app: AppHandle) -> Vec<cleanup_log::RuleWatch> {
     rule_watches_of(&app)
+}
+
+/// 体检页「一处看全」：把处置过的规则行与计划行摆进同一张表。
+///
+/// 判定不在这一层：规则侧用 `rule_watches_of`、计划侧用 `cleanup_plan::watches`，
+/// 两族各算各的结论与出口；这里只补名字（规则的目标 / 计划名）、按「谁最需要人管」
+/// 排序。名字查不到时退回 id——宁可难看，也不能让一行没有名字。
+#[tauri::command]
+pub fn cleanup_checkup_union(app: AppHandle) -> Vec<checkup_union::UnionRow> {
+    let settings = settings::load_settings(&app);
+    let mut rows = Vec::new();
+    for watch in rule_watches_of(&app) {
+        let cfg = settings.rules.iter().find(|r| r.id == watch.rule_id);
+        rows.push(checkup_union::rule_row(
+            &watch,
+            cfg.map(|c| c.target.as_str()).unwrap_or(""),
+            cfg.map(|c| c.target.as_str()).unwrap_or(""),
+            cfg.map(|c| c.enabled).unwrap_or(false),
+        ));
+    }
+    let plans = cleanup_plan::list(&app);
+    for watch in cleanup_plan::watches(&app) {
+        let plan = plans.iter().find(|p| p.id == watch.plan_id);
+        rows.push(checkup_union::plan_row(
+            &watch,
+            plan.map(|p| p.name.as_str()).unwrap_or(""),
+            plan.map(|p| p.enabled).unwrap_or(false),
+        ));
+    }
+    checkup_union::union(rows)
 }
 
 /// 上面那个命令的本体。体检表也要按规则认账：同一次处置在规则页和体检页

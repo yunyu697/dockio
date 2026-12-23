@@ -1,3 +1,4 @@
+pub mod checkup_union;
 pub mod config;
 pub mod exit_action;
 pub mod heartbeat;

@@ -2598,6 +2598,41 @@ export function cleanupPlanWatches(): Promise<PlanWatch[]> {
   return invoke<PlanWatch[]>("cleanup_plan_watches");
 }
 
+/** 归口表里一行属于哪一族。 */
+export type UnionKind = "rule" | "plan";
+
+/**
+ * 体检页「一处看全」的一行：处置过的规则或计划。
+ *
+ * 结论与出口由后端各族自己判定，这里只按后端给的顺序渲染——顺序就是
+ * 「谁最需要人管」，界面不再自己排。
+ */
+export interface CheckupUnionRow {
+  kind: UnionKind;
+  /** 规则 id / 计划 id，用来跳回对应页定位。 */
+  id: string;
+  /** 显示名：规则是目标名（目录就是路径），计划是计划名。 */
+  label: string;
+  /** 规则盯的目标 / 目录；计划为空。 */
+  target: string;
+  enabled: boolean;
+  since: number;
+  /** 处置后第一次真动手的时刻（0 = 还没动过）。 */
+  at: number;
+  bytes: number;
+  /** `fired_ok` / `fired_fail` / `waiting` / `pending` / `blind` / `expired`。 */
+  outcome: string;
+  /** 规则侧最近一次评估的档位原话；计划为空。 */
+  verdict: string;
+  /** 计划侧第一轮的结论原话；规则为空。 */
+  note: string;
+  actions: string[];
+}
+
+export function cleanupCheckupUnion(): Promise<CheckupUnionRow[]> {
+  return invoke<CheckupUnionRow[]>("cleanup_checkup_union");
+}
+
 /** 按建议写回计划：去掉若干动作、设一个新门槛。 */
 export function cleanupPlanTune(
   id: string,
