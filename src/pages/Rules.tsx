@@ -22,6 +22,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JUNK_LABEL } from "@/lib/junkLabels";
+import { toneClass } from "@/lib/receiptTone";
 import { Switch } from "@/components/Switch";
 import {
   AUTO_EXEC_RULE_TARGETS,
@@ -341,12 +342,8 @@ function RuleWatchLine({
 
   const now = watch.metric >= 0 ? formatBytes(watch.metric) : "";
   const threshold = watch.threshold > 0 ? formatBytes(watch.threshold) : "";
-  const tone =
-    watch.outcome === "fired_ok"
-      ? "text-secondary"
-      : watch.outcome === "fired_fail" || watch.outcome === "expired" || watch.outcome === "blind"
-        ? "text-warning"
-        : "text-tertiary";
+  // 语气由后端按回执刻度给，规则页不再自己判「哪档算坏」。
+  const tone = toneClass(watch.tone);
 
   const line = (() => {
     switch (watch.outcome) {

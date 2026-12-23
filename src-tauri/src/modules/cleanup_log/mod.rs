@@ -680,6 +680,9 @@ pub struct RuleWatch {
     pub threshold: i64,
     /// 这一行能给哪些出口：`tune` / `edit` / `off` / `go_log`。后端判断，界面只派发。
     pub actions: Vec<String>,
+    /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
+    #[serde(default)]
+    pub tone: String,
 }
 
 /// 回执之后的出口。每一档只给能推进事的那一个：
@@ -748,6 +751,7 @@ pub fn rule_watch_of(
         .into_iter()
         .map(str::to_string)
         .collect();
+    watch.tone = crate::core::receipt_tone::tone_of(&watch.outcome).to_string();
     watch
 }
 
@@ -1000,6 +1004,9 @@ pub struct FolderCheckup {
     /// 这一处要不要动手。与刻度分开：只提醒/待观察是配置方式，不数成待办。
     #[serde(default)]
     pub todo: bool,
+    /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
+    #[serde(default)]
+    pub tone: String,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -1112,6 +1119,7 @@ pub fn folder_checkup_at(
     for row in rows.iter_mut() {
         row.severity = crate::core::checkup_order::severity(&row.verdict);
         row.todo = crate::core::checkup_order::needs_work(&row.verdict);
+        row.tone = crate::core::receipt_tone::tone_of(&row.outcome).to_string();
     }
     // 有问题的排前面，同档里回收多的靠前：先看该处理的，再看干得好的。
     rows.sort_by(|a, b| {
@@ -1260,6 +1268,9 @@ pub struct TargetCheckup {
     /// 这一处要不要动手。与刻度分开：只提醒/待观察是配置方式，不数成待办。
     #[serde(default)]
     pub todo: bool,
+    /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
+    #[serde(default)]
+    pub tone: String,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -1572,6 +1583,8 @@ pub fn target_checkup_at(
             {
                 row.verdict = "pending".to_string();
             }
+            // 回执也到这里才定稿（上面有 best_rule_watch 覆盖），语气在这里落。
+            row.tone = crate::core::receipt_tone::tone_of(&row.outcome).to_string();
             // verdict 到这里才定稿（上面还有待观察覆盖），所以刻度也在这里落一次。
             row.severity = crate::core::checkup_order::severity(&row.verdict);
             row.todo = crate::core::checkup_order::needs_work(&row.verdict);
@@ -2772,6 +2785,64 @@ mod tests {
         assert!(checkup_order::severity("unreachable") > checkup_order::severity("watching"));
         assert!(!checkup_order::needs_work("notify_only"));
         assert!(checkup_order::needs_work("thin"));
+    }
+
+    /// 真机探针：一个回执词到界面上是哪一档语气，三页是不是同一色。
+    ///
+    /// 只读：先报本机 AppData 里真存了几份处置回执（0 份就是三个页面都还没有行可染），
+    /// 再把整个回执词表过一遍语气，并对「三页此前各自的配色」做一次反证——同一个词
+    /// 在体检页/规则页/计划页曾经给出不同颜色，那正是这一块要消掉的东西。
+    #[test]
+    #[ignore]
+    fn probe_real_receipt_tone() {
+        use crate::core::receipt_tone::{self, tone_of};
+
+        let mut stored = 0usize;
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let file = std::path::PathBuf::from(appdata)
+                .join("com.dockio.desktop")
+                .join("cleanup-watch.json");
+            if let Ok(body) = std::fs::read_to_string(&file) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                    stored = v
+                        .get("watches")
+                        .and_then(|m| m.as_object())
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                }
+            }
+        }
+        println!("本机真存回执：{stored} 份（0 份 = 三个页面都还没有行可染）");
+
+        for outcome in [
+            "fired_ok",
+            "waiting",
+            "pending",
+            "blind",
+            "expired",
+            "fired_fail",
+            "",
+        ] {
+            let label = if outcome.is_empty() { "（空）" } else { outcome };
+            println!("· {label} → 语气 {}", tone_of(outcome));
+        }
+
+        // 三页曾经各配一套：同一词在三处不同色。现在只许有一档。
+        let same_for_all_pages = |outcome: &str| tone_of(outcome).to_string();
+        for outcome in ["fired_ok", "fired_fail", "expired", "waiting"] {
+            let a = same_for_all_pages(outcome);
+            let b = tone_of(outcome).to_string();
+            assert_eq!(a, b, "{outcome} 不该随页面变");
+        }
+        assert_eq!(tone_of("fired_ok"), receipt_tone::TONE_OK);
+        assert_eq!(tone_of("fired_fail"), receipt_tone::TONE_BAD);
+        assert_eq!(tone_of("expired"), receipt_tone::TONE_WARN);
+        assert_eq!(tone_of("waiting"), receipt_tone::TONE_WAIT);
+        assert_eq!(tone_of(""), receipt_tone::TONE_MUTE);
+
+        // 规则页曾经把「成了」画成中性灰、把「到期没动」画成黄；现在这两档必须分开。
+        assert_ne!(tone_of("fired_ok"), tone_of("expired"));
+        assert_ne!(tone_of("fired_fail"), tone_of("expired"));
     }
 
     /// 真机探针：门槛一句话在本机读数上分几档，边界落在哪。

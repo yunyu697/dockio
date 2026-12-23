@@ -31,7 +31,6 @@ import {
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
   type FolderVerdict,
-  type ReceiptOutcome,
   type RunNowPreview,
   type SchedulerHealth,
   type TargetVerdict,
@@ -39,6 +38,7 @@ import {
 import { useAppStore } from "@/stores/app.store";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
+import { toneClass } from "@/lib/receiptTone";
 
 function stampDate(unix: number): string {
   if (unix <= 0) return "—";
@@ -93,16 +93,6 @@ const SAY_COLOR: Record<string, string> = {
   empty: "text-tertiary",
   no_threshold: "text-tertiary",
   unknown: "text-warning",
-};
-
-const RECEIPT_COLOR: Record<string, string> = {
-  waiting: "text-tertiary",
-  pending: "text-tertiary",
-  fired_ok: "text-success",
-  fired_fail: "text-warning",
-  // 量不到不是「没删到」，但它同属要动手的一类，用提醒色而不是危险色。
-  blind: "text-warning",
-  expired: "text-danger",
 };
 
 /** 固定目标的短名。规则页那套名字带「自动」，放体检表里太长。 */const TARGET_LABEL: Record<string, string> = {
@@ -780,7 +770,7 @@ export function CleanupFolderCheckup({
               {dock.label}
             </span>
             <span
-              className={`text-caption ${RECEIPT_COLOR[dock.outcome] ?? "text-tertiary"}`}
+              className={`text-caption ${toneClass(dock.tone)}`}
             >
               {t(`tools.unOut_${dock.outcome || "none"}`)}
               {dock.snoozed &&
@@ -883,7 +873,7 @@ export function CleanupFolderCheckup({
       <div className="flex flex-wrap items-baseline gap-2 pb-1 pl-2 text-caption text-tertiary">
         <span>{t("tools.dkLine", { n: docks.length })}</span>
         {leadSeverity > 0 && (
-          <span className={RECEIPT_COLOR[lead.outcome as ReceiptOutcome] ?? "text-tertiary"}>
+          <span className={toneClass(lead.tone)}>
             {t("tools.dkWorst", {
               label: lead.label,
               out: t(`tools.unOut_${lead.outcome || "none"}`),
@@ -981,7 +971,7 @@ export function CleanupFolderCheckup({
                 </div>
                 {row.outcome ? (
                   <div
-                    className={`pb-1.5 pl-2 text-caption ${RECEIPT_COLOR[row.outcome as ReceiptOutcome] ?? "text-tertiary"}`}
+                    className={`pb-1.5 pl-2 text-caption ${toneClass(row.tone)}`}
                   >
                     {t(`tools.frReceipt_${row.outcome}`, {
                       when: row.since ? stampDate(row.since) : "—",
@@ -1246,7 +1236,7 @@ export function CleanupFolderCheckup({
                 {row.outcome ? (
                   <div className="flex items-center gap-2 pb-1.5 pl-2 text-caption">
                     <span
-                      className={`min-w-0 flex-1 ${RECEIPT_COLOR[row.outcome as ReceiptOutcome] ?? "text-tertiary"}`}
+                      className={`min-w-0 flex-1 ${toneClass(row.tone)}`}
                     >
                       {t(`tools.frReceipt_${row.outcome}`, {
                         when: row.since ? stampDate(row.since) : "—",

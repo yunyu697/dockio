@@ -8,6 +8,7 @@ import { JunkGrantField } from "@/components/JunkGrantField";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JUNK_LABEL } from "@/lib/junkLabels";
+import { toneClass } from "@/lib/receiptTone";
 import {
   cleanupFolderRollup,
   cleanupPlanDelete,
@@ -258,14 +259,8 @@ function PlanWatchLine({
   onOff: () => void;
   onGoLog?: () => void;
 }) {
-  const tone =
-    watch.outcome === "fired_ok"
-      ? "text-success"
-      : watch.outcome === "fired_fail"
-        ? "text-warning"
-        : watch.outcome === "expired"
-          ? "text-danger"
-          : "text-tertiary";
+  // 语气由后端按回执刻度给，计划页不再自己配色。
+  const tone = toneClass(watch.tone);
   const head =
     watch.outcome === "fired_ok"
       ? t("tools.cpWatchOk", { at: dayStamp(watch.at), size: formatBytes(watch.freed_bytes) })

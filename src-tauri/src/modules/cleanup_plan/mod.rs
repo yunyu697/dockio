@@ -692,6 +692,9 @@ pub struct PlanWatch {
     pub freed_bytes: i64,
     /// 这一行能给哪些出口：`run_now` / `edit` / `off` / `go_log`。后端判断，界面只派发。
     pub actions: Vec<String>,
+    /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
+    #[serde(default)]
+    pub tone: String,
 }
 
 /// 回执多久算「还没到点」。
@@ -773,6 +776,7 @@ pub fn watch_of(
         .into_iter()
         .map(str::to_string)
         .collect();
+    watch.tone = crate::core::receipt_tone::tone_of(&watch.outcome).to_string();
     watch
 }
 

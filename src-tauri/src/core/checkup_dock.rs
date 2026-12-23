@@ -44,6 +44,9 @@ pub struct Dock {
     /// 挑谁是判断，所以在这里算，界面只比大小，不自己拿 outcome 拍序。
     #[serde(default)]
     pub severity: u8,
+    /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
+    #[serde(default)]
+    pub tone: String,
 }
 
 /// 回执刻度：被放着（用户已认领）与已经清成功，都不用再看。
@@ -105,6 +108,12 @@ pub fn mark_snoozed(docks: &mut [Dock], claims: &ClaimMap, now: i64) {
             SEV_SETTLED
         } else {
             outcome_severity(&dock.outcome)
+        };
+        // 被放着的这条也不该再染成待办：语气跟着刻度一起压掉。
+        dock.tone = if dock.snoozed {
+            crate::core::receipt_tone::TONE_MUTE.to_string()
+        } else {
+            crate::core::receipt_tone::tone_of(&dock.outcome).to_string()
         };
     }
 }

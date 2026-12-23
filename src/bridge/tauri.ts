@@ -1966,6 +1966,8 @@ export interface RuleWatch {
   threshold: number;
   /** 这一行能给哪些出口，后端判断。 */
   actions: string[];
+  /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
+  tone?: string;
 }
 
 export function ruleWatches(): Promise<RuleWatch[]> {
@@ -2063,6 +2065,8 @@ export interface CleanupFolderCheckup {
   severity?: number;
   /** 这一处要不要动手（只提醒/待观察不算）。 */
   todo?: boolean;
+  /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
+  tone?: string;
 }
 
 /**
@@ -2084,6 +2088,8 @@ export interface CleanupDock {
   snooze_until: number;
   /** 这条回执该不该先看（0 不用看 → 4 承诺动手却失败）。 */
   severity?: number;
+  /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
+  tone?: string;
 }
 
 /** 「目录归口」的结果：这处目录只留一种配置，另一种被收走。 */
@@ -2213,6 +2219,8 @@ export interface CleanupTargetCheckup {
   severity?: number;
   /** 这一处要不要动手（只提醒/待观察不算）。 */
   todo?: boolean;
+  /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
+  tone?: string;
 }
 
 /**
@@ -2643,6 +2651,8 @@ export interface PlanWatch {
   freed_bytes: number;
   /** 这一行能给哪些出口，后端判断。 */
   actions: string[];
+  /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
+  tone?: string;
 }
 
 export function cleanupPlanWatches(): Promise<PlanWatch[]> {
