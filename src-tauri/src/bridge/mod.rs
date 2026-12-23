@@ -1292,6 +1292,18 @@ pub async fn cleanup_plan_run(
     run_blocking(move || cleanup_plan::run_now(&app, &id, dry_run, confirm)).await
 }
 
+/// 只补做断掉那一轮剩下的固定动作（半场被打断的收尾）。
+///
+/// 范围由后端按台账里最近一次中断轮的 `planned - done` 重算，不接受界面传范围：
+/// 前端给什么就清什么，等于把「补做」变成第二条授权通道。
+#[tauri::command]
+pub async fn cleanup_plan_run_left(
+    app: AppHandle,
+    id: String,
+) -> Result<cleanup_plan::CleanupRun, String> {
+    run_blocking(move || cleanup_plan::run_left(&app, &id)).await
+}
+
 /// 计划手动执行前的预览：系统占用那一档会删哪些项。
 ///
 /// 无人值守时这些谨慎项本来就按着不动（调度线程只清安全档），只有在场按下

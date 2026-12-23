@@ -2534,6 +2534,89 @@ pub fn run_now(
     Ok(run)
 }
 
+/// 只补做断掉那一轮剩下的固定动作。
+///
+/// 「还剩 2 项没动」不该只是一句只能读的话：按最近一次中断轮的 `planned - done` 重算一份
+/// 范围，**只在计划自己配的授权里**跑（无人值守那一档：谨慎项照旧按下来，要动它们得走
+/// 「立即执行」那条点名确认的路），记成 `topup` 续跑流水。不覆盖 `last_run`：那是一整轮的
+/// 结果，补做只是它的尾巴。
+///
+/// 目录目标不从这个入口走：删用户点的目录先进复核窗口，绕过去等于把最危险的一步变成
+/// 一次点击。剩下的只有目录时直接说清楚，让用户走「立即执行」。
+pub fn run_left(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
+    let plan = list(app)
+        .into_iter()
+        .find(|plan| plan.id == id)
+        .ok_or_else(|| format!("没有这个计划：{id}"))?;
+    let entries = cleanup_log::list(app, 365, Some("plan"), None);
+    let scope = cleanup_log::break_scope_of(&entries, &plan.id)
+        .ok_or_else(|| "这条计划没有断在半路的轮次".to_string())?;
+    if scope.left.is_empty() {
+        return Err("最近那次中断没留下没做完的项".into());
+    }
+    let (actions, targets, folder_left) = left_scope(&plan, &scope.left);
+    if !actions.any() {
+        return Err(if folder_left.is_empty() {
+            "剩下的项已经不在计划里了，没有可补做的".to_string()
+        } else {
+            "剩下的是目录目标：走「立即执行」，它会先进复核窗口".to_string()
+        });
+    }
+    let (grant, held) = plan_junk_job(&plan, true);
+    let planned = run_scope(&actions, &targets);
+    let mark = cleanup_log::begin_run(app, Source::Topup, &plan.id, &plan.name, &planned);
+    let run = execute_with(&actions, &targets, false, &grant, &held);
+    cleanup_log::record_run(
+        app,
+        Source::Topup,
+        &plan.id,
+        &plan.name,
+        &run,
+        Some(mark),
+    );
+    Ok(run)
+}
+
+/// 把「剩下哪几项」翻成本轮真要跑的那份范围。
+///
+/// 固定动作按 key 对上；目录目标只能从计划自己配的那几处里找——找不到就单列进第三项，
+/// 由调用方拒掉（绝不按 key 造路径）。返回的目录目标已经校验过同源，可以直接跑。
+fn left_scope(
+    plan: &CleanupPlan,
+    left: &[String],
+) -> (CleanupActions, Vec<PlanTarget>, Vec<String>) {
+    let mut actions = CleanupActions::default();
+    let mut targets: Vec<PlanTarget> = Vec::new();
+    let mut folder_left: Vec<String> = Vec::new();
+    for key in left {
+        match key.as_str() {
+            "temp_files" => actions.temp_files = true,
+            "recycle_bin" => actions.recycle_bin = true,
+            "thumbnail_cache" => actions.thumbnail_cache = true,
+            "wsl_compact" => actions.wsl_compact = true,
+            "system_junk" => actions.system_junk = true,
+            other => match plan
+                .targets
+                .iter()
+                .find(|target| folder_log_key(&target.path) == *other)
+            {
+                Some(target) => targets.push(target.clone()),
+                None => folder_left.push(other.to_string()),
+            },
+        }
+    }
+    // 中断那份清单是**当时**的范围：这中间用户可能已经把某一项关掉了。关掉是「不再做」，
+    // 补做不能把它偷偷打开，所以还要和计划现在的配置取一次交集。
+    let actions = CleanupActions {
+        temp_files: actions.temp_files && plan.actions.temp_files,
+        recycle_bin: actions.recycle_bin && plan.actions.recycle_bin,
+        thumbnail_cache: actions.thumbnail_cache && plan.actions.thumbnail_cache,
+        wsl_compact: actions.wsl_compact && plan.actions.wsl_compact,
+        system_junk: actions.system_junk && plan.actions.system_junk,
+    };
+    (actions, targets, folder_left)
+}
+
 /// 调度线程每轮调一次：先处理到点的待确认批次，再让到点的计划就地执行。
 /// 返回本轮真跑了几条（含被门槛跳过、记了历史的），供日志使用。
 pub fn tick(app: &AppHandle) -> usize {
@@ -3246,6 +3329,33 @@ mod tests {
         assert_eq!(w.outcome, "fired_broken");
         assert_eq!(w.at, 1500);
         assert!(w.freed_bytes == 0);
+    }
+
+    /// 「剩哪几项」翻成范围：固定动作按 key 对上，目录只认计划里真配着的那几处。
+    #[test]
+    fn the_leftover_scope_only_takes_what_the_plan_owns() {
+        let plan = plan_from(serde_json::json!({
+            "id": "p1",
+            "name": "每天",
+            "time": "03:00",
+            "actions": { "temp_files": true },
+            "targets": [{ "path": "D:\\cache", "older_days": 7 }],
+        }));
+        let (actions, targets, unknown) = left_scope(
+            &plan,
+            &[
+                "temp_files".to_string(),
+                "recycle_bin".to_string(),
+                "folder:D:\\cache".to_string(),
+                "folder:D:\\gone".to_string(),
+            ],
+        );
+        assert!(actions.temp_files, "剩下的固定动作要补做");
+        assert!(!actions.recycle_bin, "计划没配的动作不因为剩余清单里有就打开");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].path, "D:\\cache");
+        // 计划里已经没有那处目录：单列出来，由调用方拒掉，不按 key 造路径。
+        assert_eq!(unknown, vec!["folder:D:\\gone".to_string()]);
     }
 
     /// 断之前已经落账的项算做完了：剩余清单只列没动的，字节只算真清掉的。

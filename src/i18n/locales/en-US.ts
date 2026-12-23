@@ -627,6 +627,8 @@ export const enUS: Messages = {
     clInterruptedCount: "{count} interrupted",
   cpRcBrokenRepeat: "Started {times} runs in a row and never finished — usually shutting down mid-run",
   cpRcBreakLeft: "Last run cut off {at}: {done}/{planned} done, {left} left",
+  cpRcRunLeft: "Finish the {n} left",
+  cpRunLeftDone: "\"{name}\" finished what it left: {size} cleared",
   cpRcInterrupted: "{n} interrupted",
   clFailCount: "{count} failed",
     clSource_all: "All sources",

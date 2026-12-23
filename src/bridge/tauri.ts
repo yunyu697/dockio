@@ -2719,6 +2719,11 @@ export interface BreakScope {
   bytes: number;
 }
 
+/** 只补做断掉那一轮剩下的固定动作。范围在后端按台账重算，界面不传。 */
+export function cleanupPlanRunLeft(id: string): Promise<CleanupRun> {
+  return invoke<CleanupRun>("cleanup_plan_run_left", { id });
+}
+
 export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {
   return invoke<PlanReceipt[]>("cleanup_plan_receipts", { days });
 }

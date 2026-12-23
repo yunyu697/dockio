@@ -25,6 +25,7 @@ import {
   type PlanWatch,
   cleanupPlanList,
   cleanupPlanRun,
+  cleanupPlanRunLeft,
   cleanupPlanRunPreview,
   cleanupPlanTopupAdmin,
   cleanupPlanSave,
@@ -178,12 +179,14 @@ function PlanReceiptLine({
   formatBytes,
   onTune,
   onGoLog,
+  onRunLeft,
 }: {
   receipt: PlanReceipt;
   t: (key: string, vars?: Record<string, unknown>) => string;
   formatBytes: (bytes: number) => string;
   onTune: () => void;
   onGoLog?: () => void;
+  onRunLeft?: () => void;
 }) {
   const head = receipt.covered
     ? t("tools.cpRcRounds", { days: receipt.days, n: receipt.rounds })
@@ -247,6 +250,22 @@ function PlanReceiptLine({
               left: receipt.last_break.left.length,
             })}
           </span>
+        )}
+      {onRunLeft &&
+        receipt.last_break &&
+        receipt.last_break.left.some((key) => !key.startsWith("folder:")) && (
+          // 只剩固定动作时才给这个出口：目录目标那部分要走复核窗口，不能从这儿绕过去。
+          <button
+            className="btn-ghost btn-sm"
+            onClick={onRunLeft}
+            data-plan-receipt-left-run={
+              receipt.last_break.left.filter((key) => !key.startsWith("folder:")).length
+            }
+          >
+            {t("tools.cpRcRunLeft", {
+              n: receipt.last_break.left.filter((key) => !key.startsWith("folder:")).length,
+            })}
+          </button>
         )}
       {receipt.failed > 0 && (
         <span className="text-danger" data-plan-receipt-failed={receipt.failed}>
@@ -602,6 +621,32 @@ export function CleanupPlanView({
               name: plan.name,
               size: formatBytes(result.freed_bytes),
             }),
+      );
+      setExpanded(plan.id);
+      await load();
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /**
+   * 补做断掉那一轮剩下的固定动作。
+   *
+   * 范围由后端按台账里那次中断的「计划过 - 已经做完」重算，界面不传范围：手动执行
+   * 那条路要过复核窗口，这条只跑计划自己配着的固定动作，谨慎项照旧按下来。
+   */
+  const runLeft = async (plan: CleanupPlan) => {
+    setBusy(`left:${plan.id}`);
+    setFailure(null);
+    try {
+      const result = await cleanupPlanRunLeft(plan.id);
+      setMessage(
+        t("tools.cpRunLeftDone", {
+          name: plan.name,
+          size: formatBytes(result.freed_bytes),
+        }),
       );
       setExpanded(plan.id);
       await load();
@@ -1132,6 +1177,7 @@ export function CleanupPlanView({
                             setFailure(null);
                           }}
                           onGoLog={onGoLog}
+                          onRunLeft={() => void runLeft(plan)}
                         />
                       )}
                       {watches[plan.id] && (

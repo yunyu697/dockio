@@ -240,6 +240,7 @@ fn main() {
             bridge::cleanup_plan_delete,
             bridge::cleanup_plan_set_enabled,
             bridge::cleanup_plan_run,
+            bridge::cleanup_plan_run_left,
             bridge::cleanup_plan_run_preview,
             bridge::cleanup_plan_stats,
             bridge::cleanup_plan_advice,

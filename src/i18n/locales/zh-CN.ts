@@ -611,6 +611,8 @@ export const zhCN = {
     clInterruptedCount: "中断 {count} 次",
   cpRcBrokenRepeat: "最近连着 {times} 轮开了头没跑完 — 多半是清理那会儿关机或退出了",
   cpRcBreakLeft: "上次断在 {at}：动了 {done}/{planned} 项，还差 {left} 项",
+  cpRcRunLeft: "补做剩下 {n} 项",
+  cpRunLeftDone: "「{name}」上次没做完的补上了，这次清了 {size}",
   cpRcInterrupted: "中断 {n} 次",
   clFailCount: "失败 {count} 次",
     clSource_all: "全部来源",
