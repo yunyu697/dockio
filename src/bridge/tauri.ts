@@ -1941,6 +1941,29 @@ export function cleanupLogRuleReceipts(): Promise<RuleReceipt[]> {
   return invoke<RuleReceipt[]>("cleanup_log_rule_receipts");
 }
 
+/**
+ * 一条规则此刻「到点到底会不会动」。结论由后端一处判定，界面只负责说人话——
+ * 门槛、平静期、批次闸、量不量得到，这些事各算一遍必然各说一套。
+ */
+export interface RuleFireState {
+  id: string;
+  /** off / blind / under / cooling / waiting / notify / live */
+  fires_as: "off" | "blind" | "under" | "cooling" | "waiting" | "notify" | "live";
+  /** 这一轮量到的占用；-1 = 量不到。 */
+  metric: number;
+  threshold: number | null;
+  /** 量不到的原因键：no_path / guarded / missing / unreadable。 */
+  why: string;
+  /** 平静期还剩多少秒；不在平静期里就是 0。 */
+  cooling_secs: number;
+  /** 上次真的触发过的时刻（unix 秒）；进程内记忆，重启后重新计。 */
+  last_fire_at: number | null;
+}
+
+export function ruleFireStates(): Promise<RuleFireState[]> {
+  return invoke<RuleFireState[]>("rule_fire_states");
+}
+
 /** 一个目录这一段时间被清了几次、回收多少、最后一次是什么时候。 */
 export interface CleanupFolderHistory {
   path: string;

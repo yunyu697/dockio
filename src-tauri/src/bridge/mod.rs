@@ -1087,6 +1087,76 @@ pub fn cleanup_log_summary(app: AppHandle, days: Option<u32>) -> cleanup_log::Lo
     cleanup_log::summary(&app, days.unwrap_or(30))
 }
 
+/// 一条规则此刻「到点到底会不会动」，以及支撑这个结论的现场事实。
+///
+/// 规则列表上原来只有「自动执行 / 只提醒」和一行阈值，用户得自己拼：现在多少、
+/// 过没过门槛、上次什么时候动过、是不是还在平静期里、目录还量不量得到。任何一环
+/// 拼错，就会以为规则在干活（或以为它坏了）。所以结论由后端一处给，前端只把它
+/// 说成人话——与清理计划的 `runs_as` 是同一套做法。
+#[derive(Debug, serde::Serialize)]
+pub struct RuleFireState {
+    pub id: String,
+    /// off / blind / under / cooling / waiting / notify / live
+    pub fires_as: String,
+    /// 这一轮量到的占用；`-1` = 量不到。
+    pub metric: i64,
+    pub threshold: Option<i64>,
+    /// 量不到的原因键：no_path / guarded / missing / unreadable。
+    pub why: String,
+    /// 平静期还剩多少秒；不在平静期里就是 0。
+    pub cooling_secs: i64,
+    /// 上次真的触发过的时刻（unix 秒）。进程内记忆，重启后重新计。
+    pub last_fire_at: Option<i64>,
+}
+
+/// 逐条规则算一遍「会不会动」。会现场量读数（目录与系统占用都带缓存），
+/// 所以是 async + 阻塞池；规则页进页面时读一次，规则真动手时收到事件再读。
+#[tauri::command]
+pub async fn rule_fire_states(app: AppHandle) -> Result<Vec<RuleFireState>, String> {
+    run_blocking(move || {
+        let rules = settings::load_settings(&app).rules;
+        let rearm_ms = crate::core::scheduler::rearm_ms();
+        let now = crate::core::scheduler::now_ms();
+        let probes = crate::core::scheduler::probe_all(&rules);
+        let out = rules
+            .into_iter()
+            .zip(probes)
+            .map(|(rule, (metric, why))| {
+                let last_ms = crate::core::rule_state::last_fire(&rule.id);
+                let waiting = rule.target == "folder"
+                    && rule
+                        .path
+                        .as_deref()
+                        .map(|path| crate::core::scheduler::folder_waiting_for(&app, path))
+                        .unwrap_or(false);
+                let verdict = crate::core::rule_state::verdict_of(
+                    &rule,
+                    &crate::core::rule_state::Facts {
+                        metric,
+                        now_ms: now,
+                        last_ms,
+                        rearm_ms,
+                        waiting,
+                        auto_ok: rule.action == "auto_execute"
+                            && crate::core::scheduler::supports_auto(&rule.target),
+                    },
+                );
+                RuleFireState {
+                    id: rule.id.clone(),
+                    fires_as: verdict.as_str().to_string(),
+                    metric,
+                    threshold: rule.threshold_bytes,
+                    why: why.to_string(),
+                    cooling_secs: crate::core::rule_state::cooling_left(now, last_ms, rearm_ms) / 1000,
+                    last_fire_at: last_ms.map(|ms| ms / 1000),
+                }
+            })
+            .collect();
+        Ok(out)
+    })
+    .await
+}
+
 /// 每条规则最近一次动手的结果：什么时候跑的、清了几项、回收多少、按下了几项
 /// 谨慎项。规则页靠它把「自动执行」这个徽标背后的实情摆出来——尤其是
 /// 「配了宽范围但只清了安全档」这件事，界面必须能指到出口。

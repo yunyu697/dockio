@@ -6,7 +6,6 @@
 // blocking thread pool via `spawn_blocking`, so they never stall an async
 // worker. Settings/rules are still loaded from the persisted store each pass.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -14,7 +13,6 @@ use tauri::{AppHandle, Emitter};
 
 use crate::core::config::RuleConfig;
 use crate::core::metrics;
-use crate::core::rule_engine::{evaluate_size_rule, RuleVerdict};
 use crate::core::settings;
 use crate::modules::{
     namespace_icons, recycle_bin, search_index, system, temp_files, thumbnail_cache,
@@ -83,26 +81,39 @@ pub(crate) fn current_metric(target: &str) -> i64 {
 
 /// 目录规则的读数：现场量一遍（带 30 分钟缓存）。拿不到就是 `-1`，
 /// 让上层按「这次不知道」跳过，而不是当成 0 字节去比对阈值。
-fn folder_metric(rule: &RuleConfig) -> i64 {
+///
+/// 第二个返回值是「量不到的原因」：界面要说清是目录没填、被守卫挡了、目录
+/// 已经不在了，还是扫盘失败——四种原因的处置完全不同（改配置 / 换目录 /
+/// 等权限），合并成一句「量不到」等于让人自己猜。
+fn folder_probe(rule: &RuleConfig) -> (i64, &'static str) {
     let Some(path) = rule
         .path
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty())
     else {
-        return -1;
+        return (-1, "no_path");
     };
     if crate::modules::cleanup_plan::target_guard(path).is_err() {
-        return -1;
+        return (-1, "guarded");
+    }
+    // 目录不在了与扫不出来是两件事：前者要改配置，后者是权限或占用。
+    if !std::path::Path::new(path).is_dir() {
+        return (-1, "missing");
     }
     let usage = crate::modules::folder_usage::measure_cached(
         path,
         Duration::from_secs(crate::modules::folder_usage::CACHE_TTL_SECS),
     );
     if !usage.ok() {
-        return -1;
+        return (-1, "unreadable");
     }
-    usage.bytes.min(i64::MAX as u64) as i64
+    (usage.bytes.min(i64::MAX as u64) as i64, "")
+}
+
+#[cfg(test)]
+fn folder_metric(rule: &RuleConfig) -> i64 {
+    folder_probe(rule).0
 }
 
 /// 每一步的耗时写一行到 `logs\sched.log`。真机上出现「隐藏启动后常驻烧两核、
@@ -204,6 +215,37 @@ pub(crate) fn junk_metric(rule: &RuleConfig) -> i64 {
     let scan = crate::modules::system_junk::scan_cached(crate::bridge::is_elevated());
     let (bytes, _unknown) = grant.estimate(&scan);
     bytes.min(i64::MAX as u64) as i64
+}
+
+/// 一条规则这一轮的读数，外加量不到时的原因键。后台每轮复用同一份轻量读数，
+/// 规则页则现量一份——两处走同一个函数，界面上的「现在多少」与后台判门槛用的
+/// 就是同一个数。
+fn probe_with(rule: &RuleConfig, light: &Metrics) -> (i64, &'static str) {
+    let (bytes, why) = match rule.target.as_str() {
+        "folder" => folder_probe(rule),
+        "system_junk" => (junk_metric(rule), ""),
+        other => (metric_for(light, other), ""),
+    };
+    if bytes < 0 && why.is_empty() {
+        (-1, "unreadable")
+    } else {
+        (bytes, why)
+    }
+}
+
+/// 现量一条规则的读数（真机探针用）。整页读取走下面的 `probe_all`，别一条一条采。
+#[cfg(test)]
+pub(crate) fn rule_probe(rule: &RuleConfig) -> (i64, &'static str) {
+    probe_with(rule, &collect_metrics())
+}
+
+/// 一次量一批规则的读数（规则页整页用）。
+///
+/// 必须批量：轻量读数里磁盘缩略图扫描与回收站聚合都不便宜，一条规则采一遍，
+/// 五条规则就是五遍——页面卡在加载上，用户只会觉得「规则页打不开」。
+pub(crate) fn probe_all(rules: &[RuleConfig]) -> Vec<(i64, &'static str)> {
+    let light = collect_metrics();
+    rules.iter().map(|rule| probe_with(rule, &light)).collect()
 }
 
 /// 规则在后台动手的结果，外加「该记一条台账」的信息。
@@ -399,14 +441,10 @@ fn short_dir(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// 一条规则上次真的触发过的时间。存在内存里就够：它只用来压住「同一件事
-/// 一天之内反复来」，进程重启后最多多发一次，不值得为它落盘。
-#[derive(Debug, Clone, Copy)]
-struct FireState {
-    at_ms: i64,
-}
-
-fn now_ms() -> i64 {
+/// 一条规则上次真的触发过的时间现在放在 `core::rule_state` 里：调度线程写、
+/// 规则页读。**不能再有一份本地副本**——那样界面上的「还要等几小时」和后台
+/// 真正的平静期会各走一套时钟，第一轮就对不上。
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -423,21 +461,17 @@ fn rearm_secs() -> i64 {
         .unwrap_or(REARM_SECS)
 }
 
-/// 这一刻能不能触发：没触发过 → 可以；触发过 → 必须过了平静期。
-///
-/// 单拎出来是为了能只测这一跳，不必起 app、不必造目录。
-fn may_fire(now: i64, last: Option<&FireState>, rearm_ms: i64) -> bool {
-    match last {
-        None => true,
-        Some(state) => now.saturating_sub(state.at_ms) >= rearm_ms,
-    }
+/// 平静期的毫秒值。规则页要算「还要等多久」，必须跟后台判的是同一个数
+/// （含 `DOCKIO_REARM_SECS` 的诊断覆盖），不能各算一份。
+pub(crate) fn rearm_ms() -> i64 {
+    rearm_secs() * 1000
 }
 
 /// 这个目录是不是已经有一批在等确认了（规则自己的批次或某条计划的批次）。
 ///
 /// 目录规则和清理计划可以盯同一个目录：计划到点备了批，规则巡检又备一批，
 /// 用户会在待确认条里看到两遍同一件事，删的却是同一批文件。
-fn folder_waiting(app: &AppHandle, path: &str) -> bool {
+pub(crate) fn folder_waiting_for(app: &AppHandle, path: &str) -> bool {
     let key = crate::core::config::resolve_folder(path);
     crate::modules::cleanup_plan::pending_list(app)
         .iter()
@@ -451,6 +485,7 @@ fn folder_waiting(app: &AppHandle, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::rule_engine::{evaluate_size_rule, RuleVerdict};
 
     fn folder_rule(path: Option<&str>, threshold: i64) -> RuleConfig {
         RuleConfig {
@@ -506,21 +541,6 @@ mod tests {
             folder_metric(&folder_rule(Some("C:\\definitely-not-here-dockio"), 1)),
             -1
         );
-    }
-
-    #[test]
-    fn a_rule_fires_again_only_after_the_quiet_period() {
-        let day = REARM_SECS * 1000;
-        let fired_at = FireState { at_ms: 1_000_000 };
-        // 从没触发过：第一次越线立刻响。
-        assert!(may_fire(fired_at.at_ms, None, day));
-        // 刚响过：平静期里不再响。
-        assert!(!may_fire(fired_at.at_ms + 300_000, Some(&fired_at), day));
-        assert!(!may_fire(fired_at.at_ms + day - 1, Some(&fired_at), day));
-        // 满 24 小时：重新武装，指标还高着也要再说一次。
-        assert!(may_fire(fired_at.at_ms + day, Some(&fired_at), day));
-        // 诊断用 0 秒平静期：每轮都允许。
-        assert!(may_fire(fired_at.at_ms, Some(&fired_at), 0));
     }
 
     #[test]
@@ -631,6 +651,64 @@ mod tests {
         assert_eq!(evaluate_size_rule(&rule, -1), RuleVerdict::Idle);
         assert_eq!(evaluate_size_rule(&rule, 1023), RuleVerdict::Idle);
         assert_eq!(evaluate_size_rule(&rule, 1024), RuleVerdict::Triggered);
+    }
+
+    /// 真机探针：拿本机**真实读数**走一遍七档判定，看规则页那句结论会不会
+    /// 说错。只读，不动任何文件。
+    ///
+    /// 本机的三条默认规则全是停用状态，所以这些状态用真读数现场构造：回收站
+    /// 真有多大就按它判，门槛高低换着看。这样报出来的不是「设计上应该如此」，
+    /// 而是这台机器上的实际结论。
+    #[test]
+    #[ignore]
+    fn probe_real_rule_verdicts() {
+        use crate::core::rule_state::{verdict_of, Facts};
+
+        let now = now_ms();
+        let day = REARM_SECS * 1000;
+        let mut rule = RuleConfig {
+            id: "probe-bin".into(),
+            enabled: true,
+            target: "recycle_bin".into(),
+            threshold_bytes: Some(0),
+            schedule: None,
+            action: "auto_execute".into(),
+            path: None,
+            older_days: None,
+            junk_scope: None,
+            junk_exclude: None,
+        };
+        let (metric, why) = rule_probe(&rule);
+        println!("回收站真实读数 = {metric} bytes（原因键 \"{why}\"）");
+
+        let cases: Vec<(&str, bool, i64, i64, Option<i64>, bool, bool)> = vec![
+            ("停用", false, metric, 0, None, false, true),
+            ("量不到", true, -1, 0, None, false, true),
+            ("没到门槛", true, metric, metric.saturating_add(1), None, false, true),
+            ("刚动过手", true, metric, 0, Some(now - 3 * 3600 * 1000), false, true),
+            ("等确认批次", true, metric, 0, None, true, true),
+            ("只提醒", true, metric, 0, None, false, false),
+            ("会动手", true, metric, 0, None, false, true),
+        ];
+        for (label, enabled, m, threshold, last, waiting, auto_ok) in cases {
+            rule.enabled = enabled;
+            rule.threshold_bytes = Some(threshold);
+            let v = verdict_of(
+                &rule,
+                &Facts {
+                    metric: m,
+                    now_ms: now,
+                    last_ms: last,
+                    rearm_ms: day,
+                    waiting,
+                    auto_ok,
+                },
+            );
+            println!("  {label:>10} → {}", v.as_str());
+        }
+
+        // 本机设置里真实存在的那几条规则，各自落在哪一档。
+        println!("（真实规则状态需要 AppHandle，界面接口里由 rule_fire_states 给出）");
     }
 
     /// 真机探针：系统占用作为规则目标时，两个范围各读到多少、按各档阈值会怎么判。
@@ -768,7 +846,6 @@ pub fn spawn_scheduler(app: AppHandle) {
             trace_step("thread-up", Duration::from_millis(0));
             crate::core::heartbeat::mark_started(&app, interval);
             std::thread::sleep(Duration::from_secs(STARTUP_DELAY_SECS));
-            let mut fired: HashMap<String, FireState> = HashMap::new();
             trace_tid("scheduler");
 
             loop {
@@ -803,37 +880,39 @@ pub fn spawn_scheduler(app: AppHandle) {
                     }
                     // 目录与系统占用都没有常驻读数：要么现场量（带缓存），要么
                     // 这条规则无效。系统占用按规则自己的范围量，与清理范围同一把尺子。
-                    let metric = match rule.target.as_str() {
-                        "folder" => folder_metric(rule),
-                        "system_junk" => junk_metric(rule),
-                        _ => metric_for(&collected, &rule.target),
-                    };
-                    if metric < 0 {
-                        continue;
-                    }
-
-                    let triggered = evaluate_size_rule(rule, metric) == RuleVerdict::Triggered;
-                    if !triggered {
+                    let (metric, _why) = probe_with(rule, &collected);
+                    let waiting = rule.target == "folder"
+                        && rule
+                            .path
+                            .as_deref()
+                            .map(|path| folder_waiting_for(&app, path))
+                            .unwrap_or(false);
+                    let now = now_ms();
+                    let verdict = crate::core::rule_state::verdict_of(
+                        rule,
+                        &crate::core::rule_state::Facts {
+                            metric,
+                            now_ms: now,
+                            last_ms: crate::core::rule_state::last_fire(&rule.id),
+                            rearm_ms: rearm_secs() * 1000,
+                            waiting,
+                            auto_ok: rule.action == "auto_execute" && supports_auto(&rule.target),
+                        },
+                    );
+                    match verdict {
                         // 掉回阈值以下就清掉状态：下一次越线要能立刻响，不能被
                         // 上一次的平静期压住。
-                        fired.remove(&rule.id);
-                        continue;
-                    }
-
-                    let rearm_ms = rearm_secs() * 1000;
-                    if !may_fire(now_ms(), fired.get(&rule.id), rearm_ms) {
-                        continue;
-                    }
-                    // 目录规则：已经在等确认的那批还没结掉，就别再备一份。
-                    if rule.target == "folder" {
-                        if let Some(path) = rule.path.as_deref() {
-                            if folder_waiting(&app, path) {
-                                continue;
-                            }
+                        crate::core::rule_state::FireVerdict::Under => {
+                            crate::core::rule_state::forget(&rule.id);
+                            continue;
                         }
+                        crate::core::rule_state::FireVerdict::Live
+                        | crate::core::rule_state::FireVerdict::Notify => {}
+                        // 停用 / 量不到 / 平静期 / 已有一批在等确认：这一轮不动。
+                        _ => continue,
                     }
                     handle_fire(&app, rule, metric);
-                    fired.insert(rule.id.clone(), FireState { at_ms: now_ms() });
+                    crate::core::rule_state::note_fire(&rule.id, now);
                 }
 
                 trace_step("pass-total", pass.elapsed());

@@ -32,10 +32,12 @@ import {
   folderUsage,
   formatBytes,
   onRuleFired,
+  ruleFireStates,
   type CleanupFolderHistory,
   type CleanupPlan,
   type FolderUsage,
   type RuleConfig,
+  type RuleFireState,
   type RuleReceipt,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
@@ -186,6 +188,101 @@ function RuleReceiptLine({
   );
 }
 
+/** 时间说人话：平静期还剩几小时几分。后端给秒，这里只做进位。 */
+function waitText(secs: number, hourUnit: string, minuteUnit: string): string {
+  const total = Math.max(0, Math.ceil(secs / 60));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  if (h > 0 && m > 0) return `${h} ${hourUnit} ${m} ${minuteUnit}`;
+  if (h > 0) return `${h} ${hourUnit}`;
+  return `${m} ${minuteUnit}`;
+}
+
+/**
+ * 「这条规则到点到底会不会动」——一句结论，加一句为什么。
+ *
+ * 结论由后端一处判定（`rule_fire_states`），这里只做文案映射：门槛、平静期、
+ * 批次闸、量不量得到，任何一项各算一遍都会和后台说成两回事。
+ *
+ * 结论说到哪，出口跟到哪：
+ * - `under`（永远够不着门槛）→ 就地按现在的占用改门槛，否则这条规则等于没配；
+ * - `waiting`（有一批在等确认）→ 去计划页结掉那批；
+ * - `blind`（量不到）→ 编辑里的目录要改，出口就是旁边那支铅笔；
+ * - `off` → 右边就是开关。
+ */
+function RuleFiresLine({
+  state,
+  rule,
+  onFitThreshold,
+  onGotoPending,
+  busy,
+}: {
+  state: RuleFireState | undefined;
+  rule: RuleConfig;
+  onFitThreshold: () => void;
+  onGotoPending: () => void;
+  busy: boolean;
+}) {
+  const { t } = useTranslation();
+  if (!state) return null;
+
+  const now = state.metric >= 0 ? formatBytes(state.metric) : "";
+  const threshold = state.threshold != null ? formatBytes(state.threshold) : "";
+  const tone =
+    state.fires_as === "live"
+      ? "text-secondary"
+      : state.fires_as === "blind" || state.fires_as === "under" || state.fires_as === "cooling"
+        ? "text-warning"
+        : "text-tertiary";
+
+  const line = (() => {
+    switch (state.fires_as) {
+      case "off":
+        return t("rules.firesOff");
+      case "blind":
+        return t(`rules.firesBlind.${state.why || "unreadable"}`);
+      case "under":
+        return t("rules.firesUnder", { now, threshold });
+      case "cooling":
+        return t("rules.firesCooling", {
+          wait: waitText(state.cooling_secs, t("rules.firesHour"), t("rules.firesMinute")),
+        });
+      case "waiting":
+        return t("rules.firesWaiting");
+      case "notify":
+        return t("rules.firesNotify");
+      default:
+        return rule.target === "folder" ? t("rules.firesLiveFolder") : t("rules.firesLive");
+    }
+  })();
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption"
+      data-rule-fires-as={state.fires_as}
+    >
+      <span className={tone} data-rule-fires-now={state.metric}>
+        {line}
+      </span>
+      {state.fires_as === "under" && state.metric >= 0 && (
+        <button
+          className="btn-ghost btn-sm"
+          onClick={onFitThreshold}
+          disabled={busy}
+          data-rule-fires-fit
+        >
+          {t("rules.firesFit")}
+        </button>
+      )}
+      {state.fires_as === "waiting" && (
+        <button className="btn-ghost btn-sm" onClick={onGotoPending} data-rule-fires-pending>
+          {t("rules.firesGotoPending")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function Rules() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -209,6 +306,8 @@ export function Rules() {
   const [histories, setHistories] = useState<Record<string, CleanupFolderHistory>>({});
   /** 每条规则最近一次真动手的回执，键是规则 id。 */
   const [receipts, setReceipts] = useState<Record<string, RuleReceipt>>({});
+  /** 每条规则「到点到底会不会动」的结论，键是规则 id。 */
+  const [fires, setFires] = useState<Record<string, RuleFireState>>({});
 
   const measurePath = async (path: string) => {
     const trimmed = path.trim();
@@ -250,11 +349,30 @@ export function Rules() {
       });
   }, []);
 
+  // 「到点会不会动」比回执更要紧：回执说的是上一次，结论说的是下一次。
+  // 会现场量读数（目录与系统占用走缓存），所以只在进页面、规则改了、规则真
+  // 动手之后各读一次，不在渲染里算。
+  const refreshFires = useCallback(() => {
+    ruleFireStates()
+      .then((list) => {
+        const map: Record<string, RuleFireState> = {};
+        for (const state of list) map[state.id] = state;
+        setFires(map);
+      })
+      .catch(() => {
+        // 量不出来就整行不显示，不猜一个「大概会动」。
+      });
+  }, []);
+
   useEffect(() => {
     refreshReceipts();
+    refreshFires();
     let unlisten: (() => void) | null = null;
     let alive = true;
-    onRuleFired(() => refreshReceipts())
+    onRuleFired(() => {
+      refreshReceipts();
+      refreshFires();
+    })
       .then((fn) => {
         if (alive) unlisten = fn;
         else fn();
@@ -264,7 +382,7 @@ export function Rules() {
       alive = false;
       unlisten?.();
     };
-  }, [refreshReceipts]);
+  }, [refreshReceipts, refreshFires]);
 
   const persistRules = useCallback(
     async (rules: RuleConfig[]) => {
@@ -272,16 +390,39 @@ export function Rules() {
       try {
         await updateRules(rules);
         setError(null);
+        // 门槛、开关、目录、动作任何一项变了，「会不会动」的结论就得重算——
+        // 写盘之后立刻重读一次，别让同一张卡片上写着旧结论。
+        refreshFires();
       } catch (e) {
         setError(String(e));
       } finally {
         setBusy(false);
       }
     },
-    [updateRules],
+    [updateRules, refreshFires],
   );
 
   const rules = settings?.rules ?? [];
+
+  /**
+   * 「门槛永远够不着」的就地处置：把门槛按现在的占用重设到**略高于**当前读数。
+   *
+   * 为什么不设成当前读数：门槛是「达到即触发」，设成读数等于让这条规则在下一
+   * 轮立刻动手——用户点的是「让门槛贴合现实」，不是「现在就把回收站清了」。
+   * 留 10% 的余量，意思就是「涨一点就动」。
+   */
+  const fitThreshold = useCallback(
+    (rule: RuleConfig, metric: number) => {
+      if (metric <= 0) return;
+      const step = 1024 * 1024;
+      const next = Math.max(step, Math.ceil((metric * 1.1) / step) * step);
+      const updated = rules.map((r) =>
+        r.id === rule.id ? { ...r, threshold_bytes: next } : r,
+      );
+      void persistRules(updated);
+    },
+    [rules, persistRules],
+  );
 
   // 计划页那边也在清目录。规则表单要能说一句「这个目录已经有计划在管了」，
   // 否则用户会在两处各配一遍。
@@ -875,6 +1016,15 @@ export function Rules() {
                   </div>
                   <div className="flex-1 text-footnote text-secondary">
                     {thresholdText(rule)}
+                    {/* 「会不会动」是这一次的结论，「上次跑没跑」是上一次的事实。
+                        两件事都要说，但顺序固定：先说下一次，再说上一次。 */}
+                    <RuleFiresLine
+                      state={fires[rule.id]}
+                      rule={rule}
+                      busy={busy}
+                      onFitThreshold={() => fitThreshold(rule, fires[rule.id]?.metric ?? -1)}
+                      onGotoPending={() => navigate("/tools", { state: { view: "cleanupPlan" } })}
+                    />
                     {/* 「自动执行」是个承诺，不是事实。上次到底跑没跑、清了什么、
                         有没有按下的东西，只有台账知道——所以在这里说出来，并且
                         有按下的项就给出口，而不是让用户去台账里翻。 */}
