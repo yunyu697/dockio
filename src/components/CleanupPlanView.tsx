@@ -272,6 +272,19 @@ function PlanReceiptLine({
           {t("tools.cpRcRunLeft", { n: brkFixable.length })}
         </button>
       )}
+      {receipt.topup_runs > 0 && (
+        // 补做不是「到点跑成」：单列一档，免得「到点跑成 5 次」被补做凑数。
+        <span
+          className="text-tertiary"
+          data-plan-receipt-topup={receipt.topup_runs}
+          title={t("tools.cpRcTopupHint")}
+        >
+          {t("tools.cpRcTopup", {
+            n: receipt.topup_runs,
+            size: formatBytes(receipt.topup_bytes),
+          })}
+        </span>
+      )}
       {receipt.failed > 0 && (
         <span className="text-danger" data-plan-receipt-failed={receipt.failed}>
           {t("tools.cpRcFailed", { n: receipt.failed })}

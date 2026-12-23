@@ -27,7 +27,7 @@ const WINDOWS = [7, 30, 90] as const;
 
 // 五档来源 + 全部。`cancelled` 是计划页在复核窗口内撤销时写的来源，
 // 以前筛不出来，只能在「全部」里当来源不明看。
-type SourceFilter = "all" | "plan" | "rule" | "manual" | "cancelled";
+type SourceFilter = "all" | "plan" | "topup" | "rule" | "manual" | "cancelled";
 
 function stamp(unix: number): string {
   const d = new Date(unix * 1000);
@@ -219,7 +219,7 @@ export function CleanupLogView({
             ))}
           </div>
           <div className="flex items-center gap-1">
-            {(["all", "plan", "rule", "manual", "cancelled"] as SourceFilter[]).map((s) => (
+            {(["all", "plan", "topup", "rule", "manual", "cancelled"] as SourceFilter[]).map((s) => (
               <button
                 key={s}
                 className={`btn ${source === s ? "btn-secondary" : "btn-ghost"}`}

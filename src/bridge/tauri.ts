@@ -1923,6 +1923,9 @@ export interface CleanupLogSummary {
   unknown_entries: number;
   /** 开始过、但没等到收尾的轮次（进程被结束、断电）。不算失败也不算跳过。 */
   interrupted_runs: number;
+  /** 其中续跑（补做断掉那轮的余量）的条数与字节，已含在 `plan_*` 里。 */
+  topup_entries: number;
+  topup_bytes: number;
 }
 
 /** 台账流水，按时间倒序；`source`/`key` 传 undefined 表示不筛。 */
@@ -2695,7 +2698,11 @@ export interface PlanReceipt {
   interrupt_verdict: string;
   /** 最近一次中断断在哪儿（没有中断轮、或老记录没记范围时为空）。 */
   last_break?: BreakScope | null;
+  /** 真实回收字节。只算到点那几轮，补做的那笔在 `topup_bytes`。 */
   freed_bytes: number;
+  /** 窗口内补做（续跑）的轮数与字节。补做不算「到点跑成」，但成效要认。 */
+  topup_runs: number;
+  topup_bytes: number;
   last_at: number | null;
   /** 最近一轮没动手的原话；成功那轮为空。 */
   last_note: string;

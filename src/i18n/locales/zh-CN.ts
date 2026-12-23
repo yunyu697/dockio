@@ -613,6 +613,8 @@ export const zhCN = {
   cpRcBreakLeft: "上次断在 {at}：动了 {done}/{planned} 项，还差 {left} 项",
   cpRcRunLeft: "补做剩下 {n} 项",
   cpRcBreakSettled: "上次断在 {at}：没动的 {n} 项已于 {when} 补完",
+  cpRcTopup: "续跑 {n} 次 · {size}",
+  cpRcTopupHint: "续跑是把断掉那轮没做完的补上，不算「到点跑成」，但清掉的量算数",
   frBrokenFixHint: "「{plan}」上次断在半路，还差 {n} 项：点这里补做完",
   frBrokenFixed: "「{name}」上次没做完的补上了，这次清了 {size}",
   cpRunLeftDone: "「{name}」上次没做完的补上了，这次清了 {size}",

@@ -163,6 +163,9 @@ pub struct LogSummary {
     /// 失败条数。
     pub failed: usize,
     /// 其中来自计划 / 规则 / 手动 / 来源不明的回收量。四档互斥且合计等于 `bytes`。
+    ///
+    /// 计划这一档含续跑（`topup`）：补做是同一轮的尾巴，钱算同一笔。另外单列一份，
+    /// 只为让界面说得清「这里面有 X 是补做补回来的」。
     pub plan_bytes: i64,
     pub rule_bytes: i64,
     pub manual_bytes: i64,
@@ -174,6 +177,9 @@ pub struct LogSummary {
     pub interrupted_runs: usize,
     pub manual_entries: usize,
     pub unknown_entries: usize,
+    /// 其中续跑（补做断掉那轮的余量）的条数与字节，已含在 `plan_*` 里。
+    pub topup_entries: usize,
+    pub topup_bytes: i64,
 }
 
 fn now_epoch() -> i64 {
@@ -2067,6 +2073,12 @@ pub fn summary_of(entries: &[LogEntry], days: u32) -> LogSummary {
         }
         sum.entries += 1;
         sum.bytes += entry.bytes;
+        // 续跑单列一份：它记在计划头上（同一笔账），但界面要说得出「其中 X 是补做」。
+        if crate::core::entry_word::Source::of(&entry.source) == crate::core::entry_word::Source::Topup
+        {
+            sum.topup_entries += 1;
+            sum.topup_bytes += entry.bytes;
+        }
         // 记谁头上只问 `core::tally`：补清算计划那一轮的续，认不出的来源单列
         // 一档——不再由这四处各自 match 一遍。
         match Credit::of(&entry.source) {

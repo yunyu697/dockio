@@ -629,6 +629,8 @@ export const enUS: Messages = {
   cpRcBreakLeft: "Last run cut off {at}: {done}/{planned} done, {left} left",
   cpRcRunLeft: "Finish the {n} left",
   cpRcBreakSettled: "Cut off {at}: the {n} left finished {when}",
+  cpRcTopup: "finished {n} runs · {size}",
+  cpRcTopupHint: "Finishing a cut-off run is not an on-time round, but the bytes cleared count",
   frBrokenFixHint: "\"{plan}\" was cut off, {n} still owed — click to finish",
   frBrokenFixed: "\"{name}\" finished what it left: {size} cleared",
   cpRunLeftDone: "\"{name}\" finished what it left: {size} cleared",

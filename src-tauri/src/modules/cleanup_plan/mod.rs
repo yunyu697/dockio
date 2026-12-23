@@ -886,8 +886,14 @@ pub struct PlanReceipt {
     /// 只在窗口内有中断轮时有值；老记录没记范围，`left` 会空着——那时只能说「断了」。
     #[serde(default)]
     pub last_break: Option<crate::modules::cleanup_log::BreakScope>,
-    /// 真实回收字节。
+    /// 真实回收字节。**只算到点那几轮**，补做的那笔在 `topup_bytes`。
     pub freed_bytes: i64,
+    /// 窗口内补做（续跑）的轮数与字节。
+    ///
+    /// 补做不是「到点跑成」：它不进 `rounds`/`live`，否则「过去 30 天到点跑成 5 次」
+    /// 会被补做凑数。但它清的字节是真清掉的，成效要认——两件事分开摆。
+    pub topup_runs: usize,
+    pub topup_bytes: i64,
     pub last_at: Option<i64>,
     /// 最近一轮没动手的原话（多为「可回收约 X，低于门槛 Y」）；没有就空。
     pub last_note: String,
@@ -938,6 +944,33 @@ pub fn receipt_of(
         crate::core::run_break::verdict_of(receipt.interrupt_streak).to_string();
     receipt.last_break = crate::modules::cleanup_log::break_scope_of(entries, plan_id)
         .filter(|scope| scope.at >= window_start);
+
+    // 续跑按 `at` 归并成轮：同一次补做会落好几条动作流水。
+    let mut topup_ats: Vec<i64> = entries
+        .iter()
+        .filter(|e| {
+            e.plan_id == plan_id
+            && e.source == "topup"
+            && !crate::core::tally::is_run_marker(&e.run_state)
+            && crate::core::tally::counts_as_reclaim(e.ok, e.skipped, e.dry_run)
+            && e.at >= window_start
+        })
+        .map(|e| e.at)
+        .collect();
+    topup_ats.sort_unstable();
+    topup_ats.dedup();
+    receipt.topup_runs = topup_ats.len();
+    receipt.topup_bytes = entries
+        .iter()
+        .filter(|e| {
+            e.plan_id == plan_id
+            && e.source == "topup"
+            && !crate::core::tally::is_run_marker(&e.run_state)
+            && crate::core::tally::counts_as_reclaim(e.ok, e.skipped, e.dry_run)
+            && e.at >= window_start
+        })
+        .map(|e| e.bytes)
+        .sum();
 
     receipt.since = earliest;
     receipt.covered = earliest.map_or(false, |e| e <= window_start);
@@ -3334,6 +3367,33 @@ mod tests {
         assert_eq!(w.outcome, "fired_broken");
         assert_eq!(w.at, 1500);
         assert!(w.freed_bytes == 0);
+    }
+
+    /// 补做不清零「到点跑成几轮」，但它清的字节要认——两件事分开摆。
+    #[test]
+    fn a_topup_finishes_the_tail_without_faking_the_nightly_round() {
+        // 续跑那几条流水按 `at` 归并：同一时刻两条动作只算一轮。
+        let topup = |key: &str, bytes: i64| LogEntry {
+            at: 2000,
+            source: "topup".into(),
+            plan_id: "p1".into(),
+            key: key.into(),
+            bytes,
+            ok: true,
+            ..Default::default()
+        };
+        let mut entries = plan_entries(
+            "p1",
+            vec![(1000, false, false, vec![outcome("temp_files", 4096, true, "")])],
+        );
+        entries.push(topup("recycle_bin", 2048));
+        entries.push(topup("temp_files", 1024));
+        let receipt = receipt_of("p1", &entries, 30, 3000);
+        assert_eq!(receipt.rounds, 1, "续跑不是到点那一轮");
+        assert_eq!(receipt.live, 1);
+        assert_eq!(receipt.freed_bytes, 4096, "到点那轮的字节只算它自己的");
+        assert_eq!(receipt.topup_runs, 1, "同一时刻的几条流水归成一轮");
+        assert_eq!(receipt.topup_bytes, 3072);
     }
 
     /// 「剩哪几项」翻成范围：固定动作按 key 对上，目录只认计划里真配着的那几处。
