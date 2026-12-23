@@ -5,8 +5,12 @@ import {
   cleanupSkipAdd,
   cleanupSkipAudit,
   cleanupSkipList,
+  cleanupSkipNarrow,
+  cleanupSkipNarrowRollback,
+  cleanupSkipNarrowState,
   cleanupSkipRemove,
   formatBytes,
+  type NarrowOutcome,
   type SkipAudit,
   type SkipAuditRow,
   type SkipNarrow,
@@ -35,19 +39,26 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
   const { t } = useTranslation();
   const [rules, setRules] = useState<SkipRule[] | null>(null);
   const [audit, setAudit] = useState<SkipAudit | null>(null);
+  const [narrows, setNarrows] = useState<NarrowOutcome[]>([]);
   const [kind, setKind] = useState<(typeof KINDS)[number]>("folder");
   const [value, setValue] = useState("");
   const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [list, aud] = await Promise.all([cleanupSkipList(), cleanupSkipAudit(AUDIT_DAYS)]);
+      const [list, aud, trials] = await Promise.all([
+        cleanupSkipList(),
+        cleanupSkipAudit(AUDIT_DAYS),
+        cleanupSkipNarrowState(),
+      ]);
       setRules(list);
       setAudit(aud);
+      setNarrows(trials);
     } catch (err) {
       setNote(String(err));
       setRules([]);
       setAudit(null);
+      setNarrows([]);
     }
   }, []);
 
@@ -77,18 +88,32 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
     }
   };
 
-  /** 按建议换成更窄的一条：先删旧规则再加新的，两步都过了才重新算审计。 */
+  /** 按建议换成更窄的一条：后端一次做完「加新的 + 删旧的 + 记账」。 */
   const applyNarrow = async (rule: SkipRule, narrow: SkipNarrow) => {
     setNote(null);
     try {
-      await cleanupSkipRemove(rule.id);
-      await cleanupSkipAdd(narrow.kind, narrow.value, "");
+      await cleanupSkipNarrow(rule.id, narrow.kind, narrow.value);
       await load();
       setNote(t("tools.skNarrowDone", { value: narrow.value }));
     } catch (err) {
       setNote(String(err));
     }
   };
+
+  /** 换窄之后反而更糟：撤掉新规则、把旧规则加回来。 */
+  const rollback = async (trialId: string, oldValue: string) => {
+    setNote(null);
+    try {
+      await cleanupSkipNarrowRollback(trialId);
+      await load();
+      setNote(t("tools.skNarrowRolledBack", { value: oldValue }));
+    } catch (err) {
+      setNote(String(err));
+    }
+  };
+
+  const outcomeOf = (ruleId: string): NarrowOutcome | undefined =>
+    narrows.find((row) => row.new_rule_id === ruleId && row.active);
 
   const auditOf = (id: string): SkipAuditRow | undefined =>
     audit?.rows.find((row) => row.rule_id === id);
@@ -135,6 +160,7 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
         <div className="mt-2 flex flex-col">
           {ordered.map((rule) => {
             const hit = auditOf(rule.id);
+            const done = outcomeOf(rule.id);
             return (
               <div
                 key={rule.id}
@@ -191,6 +217,38 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
                     >
                       {t("tools.skNarrowApply")}
                     </button>
+                  </div>
+                )}
+                {done && (
+                  <div
+                    className="flex w-full flex-wrap items-center gap-2"
+                    data-skip-narrow-result={done.verdict}
+                  >
+                    <span
+                      className={`text-caption ${
+                        done.verdict === "worse"
+                          ? "text-danger"
+                          : done.verdict === "better"
+                            ? "text-success"
+                            : "text-tertiary"
+                      }`}
+                    >
+                      {t(`tools.skNarrowNow_${done.verdict}`, {
+                        before: formatBytes(done.old_bytes),
+                        after: formatBytes(done.new_bytes),
+                        runs: done.runs,
+                        freed: formatBytes(done.freed_bytes),
+                      })}
+                    </span>
+                    {done.verdict === "worse" && (
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        data-skip-narrow-rollback={done.trial_id}
+                        onClick={() => void rollback(done.trial_id, done.old_value)}
+                      >
+                        {t("tools.skNarrowRollback")}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

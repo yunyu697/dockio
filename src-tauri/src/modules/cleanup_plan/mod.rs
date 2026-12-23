@@ -285,6 +285,11 @@ struct PlanFile {
     /// 等确认的目录清理；超时由调度线程执行。
     #[serde(default)]
     pending: Vec<PendingBatch>,
+    /// 「改成这样」的账：谁把哪条规则换成了哪条、换之前它放过了多少。
+    ///
+    /// 只留最近 20 次：这是核对用的短期账，不是历史档案（历史在清理台账里）。
+    #[serde(default)]
+    narrow_trials: Vec<NarrowTrial>,
 }
 
 // ------------------------------------------------------------------ 时间
@@ -2040,6 +2045,203 @@ pub struct SkipAudit {
 /// 或几个镜像，一条规则一个月放掉 1 GB 以上，要么它盖住了一个正在长的地方，要么
 /// 它盖住的东西早就不需要留了——两种都该让人看一眼。
 pub const SKIP_STALE_BYTES: i64 = 1 << 30;
+
+/// 一次「改成这样」：旧规则换成新规则的那一刻，以及旧规则当时放过了多少。
+///
+/// 为什么不只记时间戳：换窄之后要能回答「有没有变好」，必须有基线；基线只能在换的
+/// 那一刻取——事后旧规则已经删了，读数再也拿不到。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NarrowTrial {
+    pub id: String,
+    pub at: i64,
+    pub old_kind: String,
+    pub old_value: String,
+    pub new_kind: String,
+    pub new_value: String,
+    pub new_rule_id: String,
+    pub old_files: u64,
+    pub old_bytes: i64,
+    pub old_days: u32,
+}
+
+/// 换规则之后的回执：新规则在接下来的轮次里放过了多少，这几轮一共清掉了多少。
+#[derive(Debug, Clone, Serialize)]
+pub struct NarrowOutcome {
+    pub trial_id: String,
+    pub new_rule_id: String,
+    pub old_kind: String,
+    pub old_value: String,
+    pub new_kind: String,
+    pub new_value: String,
+    pub old_files: u64,
+    pub old_bytes: i64,
+    pub new_files: u64,
+    pub new_bytes: i64,
+    /// 换过之后跑过的轮数（新规则实际命中过的轮数）。
+    pub runs: u32,
+    /// 这几轮执行一共回收了多少（整轮的数，不是单条规则的）。
+    pub freed_bytes: i64,
+    /// `pending` 还没跑过 / `better` 放过量降到四分之一以下 /
+    /// `steady` 有降但不多 / `worse` 反而放过更多。
+    pub verdict: String,
+    /// 新规则是否还在：被删掉的试验不再给回滚（回滚会把旧规则凭空加回来）。
+    pub active: bool,
+}
+
+/// 换规则之后的结论：只看「换完之后」的轮次，且只认那条新规则自己的命中。
+///
+/// 纯函数，`live` 是当前还存在的规则 id：结论必须能在测试里用固定数据复现，
+/// 否则「换窄有没有用」就只能靠用户自己盯着看几轮。
+pub fn narrow_outcomes_of(
+    trials: &[NarrowTrial],
+    runs: &[CleanupRun],
+    live: &[String],
+) -> Vec<NarrowOutcome> {
+    trials
+        .iter()
+        .map(|trial| {
+            let mut new_files = 0u64;
+            let mut new_bytes = 0i64;
+            let mut hit_runs = 0u32;
+            let mut freed = 0i64;
+            for run in runs {
+                if run.at < trial.at {
+                    continue;
+                }
+                freed = freed.saturating_add(run.freed_bytes);
+                for hit in &run.skips {
+                    if hit.rule_id == trial.new_rule_id {
+                        new_files = new_files.saturating_add(hit.files);
+                        new_bytes = new_bytes.saturating_add(hit.bytes as i64);
+                        hit_runs += 1;
+                    }
+                }
+            }
+            let verdict = if hit_runs == 0 {
+                "pending"
+            } else if trial.old_bytes > 0 && new_bytes > trial.old_bytes {
+                "worse"
+            } else if trial.old_bytes > 0 && new_bytes.saturating_mul(4) <= trial.old_bytes {
+                "better"
+            } else {
+                "steady"
+            };
+            NarrowOutcome {
+                trial_id: trial.id.clone(),
+                new_rule_id: trial.new_rule_id.clone(),
+                old_kind: trial.old_kind.clone(),
+                old_value: trial.old_value.clone(),
+                new_kind: trial.new_kind.clone(),
+                new_value: trial.new_value.clone(),
+                old_files: trial.old_files,
+                old_bytes: trial.old_bytes,
+                new_files,
+                new_bytes,
+                runs: hit_runs,
+                freed_bytes: freed,
+                verdict: verdict.to_string(),
+                active: live.iter().any(|id| id == &trial.new_rule_id),
+            }
+        })
+        .collect()
+}
+
+/// 换等价于「删旧的 + 加新的 + 记一笔账」的一次事务。
+///
+/// 顺序是**先加新的、再删旧的**：反过来的话，新规则要是加不进去（值不合法、磁盘满），
+/// 用户原来的规则就白白丢了。删旧失败时把新的撤回，绝不留两条同时生效。
+pub fn begin_narrow(
+    app: &AppHandle,
+    rule_id: &str,
+    kind: &str,
+    value: &str,
+) -> Result<NarrowOutcome, String> {
+    let rules = crate::modules::cleanup_skip::list(app);
+    let old = rules
+        .iter()
+        .find(|r| r.id == rule_id)
+        .cloned()
+        .ok_or_else(|| format!("没有这条规则：{rule_id}"))?;
+    if old.kind == kind && old.value.eq_ignore_ascii_case(value) {
+        return Err("新旧规则一样宽，那就不算收窄了".into());
+    }
+    // 基线在换的这一刻取：旧规则一删，它的放过量就再也查不到了。
+    let audit = skip_audit(app, 7);
+    let (old_files, old_bytes) = audit
+        .rows
+        .iter()
+        .find(|r| r.rule_id == rule_id)
+        .map(|r| (r.files, r.bytes))
+        .unwrap_or((0, 0));
+    let old_days = audit.days;
+
+    let fresh = crate::modules::cleanup_skip::add(app, kind, value, "")?;
+    if let Err(err) = crate::modules::cleanup_skip::remove(app, rule_id) {
+        let _ = crate::modules::cleanup_skip::remove(app, &fresh.id);
+        return Err(err);
+    }
+
+    let trial = NarrowTrial {
+        id: format!("narrow-{}", rand_suffix()),
+        at: now_secs(),
+        old_kind: old.kind,
+        old_value: old.value,
+        new_kind: fresh.kind.clone(),
+        new_value: fresh.value.clone(),
+        new_rule_id: fresh.id.clone(),
+        old_files,
+        old_bytes,
+        old_days,
+    };
+    let mut file = load_file(app);
+    file.narrow_trials.push(trial.clone());
+    if file.narrow_trials.len() > 20 {
+        let cut = file.narrow_trials.len() - 20;
+        file.narrow_trials.drain(..cut);
+    }
+    save_file(app, &file)?;
+
+    let live: Vec<String> = crate::modules::cleanup_skip::list(app)
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    narrow_outcomes_of(&[trial], &file.history, &live)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "换规则后没能算出结论".to_string())
+}
+
+/// 所有还没有结论的换规则记录（含已经有结论的）：界面按 `new_rule_id` 挂到规则行上。
+pub fn narrow_outcomes(app: &AppHandle) -> Vec<NarrowOutcome> {
+    let file = load_file(app);
+    let live: Vec<String> = crate::modules::cleanup_skip::list(app)
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    narrow_outcomes_of(&file.narrow_trials, &file.history, &live)
+}
+
+/// 回滚：撤掉新规则、把旧规则加回来、账本里删掉这一笔。
+///
+/// 任一步失败都不动账本，留着记录下次还能再试——半途失败还抹掉记录，用户就再也不知道
+/// 自己换过什么了。
+pub fn rollback_narrow(app: &AppHandle, trial_id: &str) -> Result<bool, String> {
+    let mut file = load_file(app);
+    let trial = file
+        .narrow_trials
+        .iter()
+        .find(|t| t.id == trial_id)
+        .cloned()
+        .ok_or_else(|| format!("没有这次换规则：{trial_id}"))?;
+    let live = crate::modules::cleanup_skip::list(app);
+    if live.iter().any(|r| r.id == trial.new_rule_id) {
+        crate::modules::cleanup_skip::remove(app, &trial.new_rule_id)?;
+    }
+    crate::modules::cleanup_skip::add(app, &trial.old_kind, &trial.old_value, "")?;
+    file.narrow_trials.retain(|t| t.id != trial_id);
+    save_file(app, &file)?;
+    Ok(true)
+}
 
 /// 从样例里找出「更窄的一条」。
 ///
@@ -6043,5 +6245,62 @@ mod tests {
         assert!(narrow_of("ext", ".iso", &mixed_ext).is_none());
         // 一条样例不够下结论。
         assert!(narrow_of("folder", folder, &mixed_ext[..1]).is_none());
+    }
+
+    fn narrow_trial(old_bytes: i64) -> NarrowTrial {
+        NarrowTrial {
+            id: "narrow-1".into(),
+            at: 1000,
+            old_kind: "folder".into(),
+            old_value: r"C:\Users\Tyler Zhang\Downloads".into(),
+            new_kind: "ext".into(),
+            new_value: ".iso".into(),
+            new_rule_id: "skip-narrow".into(),
+            old_files: 40,
+            old_bytes,
+            old_days: 7,
+        }
+    }
+
+    /// 换窄之后有没有用，只看「换完之后」的轮次，且只认那条新规则自己的命中。
+    #[test]
+    fn narrow_outcome_judges_by_the_rounds_after_the_switch() {
+        let trial = narrow_trial(SKIP_STALE_BYTES * 4);
+        let mut before = run_at(500, false, false, vec![]);
+        before.freed_bytes = 9_999;
+        before.skips = vec![skip_hit_of("skip-narrow", "ext", ".iso", 9, 9 * SKIP_STALE_BYTES as u64)];
+
+        let mut after = run_at(2000, false, false, vec![]);
+        after.freed_bytes = 1234;
+        after.skips = vec![skip_hit_of("skip-narrow", "ext", ".iso", 2, 512)];
+
+        let live = vec!["skip-narrow".to_string()];
+        let got = narrow_outcomes_of(&[trial.clone()], &[before.clone(), after.clone()], &live);
+        let row = &got[0];
+        assert_eq!(row.verdict, "better", "放过量降到四分之一以下算变好");
+        assert_eq!((row.new_files, row.new_bytes), (2, 512), "换之前那轮不算账");
+        assert_eq!(row.runs, 1);
+        assert_eq!(row.freed_bytes, 1234, "只加换完之后那几轮回收的量");
+        assert!(row.active);
+
+        // 没跑过：不给结论，也不许把旧账当新账。
+        let pending = narrow_outcomes_of(&[trial.clone()], &[before.clone()], &live);
+        assert_eq!(pending[0].verdict, "pending");
+
+        // 反而放过更多：必须说 worse，否则用户不知道要回滚。
+        let mut worse_run = run_at(3000, false, false, vec![]);
+        worse_run.skips = vec![skip_hit_of("skip-narrow", "ext", ".iso", 90, 6 * SKIP_STALE_BYTES as u64)];
+        let worse = narrow_outcomes_of(&[trial.clone()], &[worse_run], &live);
+        assert_eq!(worse[0].verdict, "worse");
+
+        // 有降但不多：steady，不吹成变好。
+        let mut mid_run = run_at(3000, false, false, vec![]);
+        mid_run.skips = vec![skip_hit_of("skip-narrow", "ext", ".iso", 30, 2 * SKIP_STALE_BYTES as u64)];
+        let steady = narrow_outcomes_of(&[trial.clone()], &[mid_run], &live);
+        assert_eq!(steady[0].verdict, "steady");
+
+        // 新规则已经被人删掉：不再算「在追」，界面不该给它回滚。
+        let gone = narrow_outcomes_of(&[trial], &[after], &[]);
+        assert!(!gone[0].active);
     }
 }

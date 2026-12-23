@@ -1918,6 +1918,32 @@ export interface SkipNarrow {
 }
 
 /**
+ * 换规则之后的回执：新规则在接下来的轮次里放过了多少、这几轮一共清掉多少。
+ *
+ * `verdict` 由后端算（`pending` / `better` / `steady` / `worse`），界面不要自己再判一次；
+ * 「有没有变好」的刻度在一条线上，判漏一处就会出现「卡片说变好、流水里放得更多」。
+ */
+export interface NarrowOutcome {
+  trial_id: string;
+  new_rule_id: string;
+  old_kind: string;
+  old_value: string;
+  new_kind: string;
+  new_value: string;
+  old_files: number;
+  old_bytes: number;
+  new_files: number;
+  new_bytes: number;
+  /** 换过之后新规则实际命中过的轮数。 */
+  runs: number;
+  /** 这几轮执行一共回收了多少（整轮的数，不是单条规则的）。 */
+  freed_bytes: number;
+  verdict: "pending" | "better" | "steady" | "worse";
+  /** 新规则是否还在：被删掉的试验不给回滚。 */
+  active: boolean;
+}
+
+/**
  * 排除规则的整体结论：`stale` 是「放过这么多还没清过，该问一句」的条数。
  *
  * `limit_bytes` 也由后端给，界面别自己写一个 1 GB 出来。
@@ -2125,6 +2151,21 @@ export interface SkipRule {
   value: string;
   note: string;
   at: number;
+}
+
+/** 把一条规则换成更窄的一条：加新的、删旧的、记一笔账，后端一次做完。 */
+export function cleanupSkipNarrow(ruleId: string, kind: string, value: string) {
+  return invoke<NarrowOutcome>("cleanup_skip_narrow", { ruleId, kind, value });
+}
+
+/** 换规则之后的回执：新规则接下去放过了多少。 */
+export function cleanupSkipNarrowState() {
+  return invoke<NarrowOutcome[]>("cleanup_skip_narrow_state");
+}
+
+/** 换窄之后反而更糟时的回滚：撤新规则、把旧规则加回来。 */
+export function cleanupSkipNarrowRollback(trialId: string) {
+  return invoke<boolean>("cleanup_skip_narrow_rollback", { trialId });
 }
 
 /** 每条排除规则最近实际放过了多少；`days` 缺省 7 天。 */

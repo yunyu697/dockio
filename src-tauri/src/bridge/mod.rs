@@ -1489,6 +1489,31 @@ pub fn cleanup_skip_audit(
     crate::modules::cleanup_plan::skip_audit(&app, days.unwrap_or(7))
 }
 
+/// 把一条规则换成更窄的一条：加新的、删旧的、记一笔账，一次做完。
+#[tauri::command]
+pub fn cleanup_skip_narrow(
+    app: AppHandle,
+    rule_id: String,
+    kind: String,
+    value: String,
+) -> Result<crate::modules::cleanup_plan::NarrowOutcome, String> {
+    crate::modules::cleanup_plan::begin_narrow(&app, &rule_id, &kind, &value)
+}
+
+/// 换规则之后的回执：新规则接下去放过了多少、这几轮一共清掉多少。
+#[tauri::command]
+pub fn cleanup_skip_narrow_state(
+    app: AppHandle,
+) -> Vec<crate::modules::cleanup_plan::NarrowOutcome> {
+    crate::modules::cleanup_plan::narrow_outcomes(&app)
+}
+
+/// 换窄之后反而更糟时的回滚：撤新规则、把旧规则加回来。
+#[tauri::command]
+pub fn cleanup_skip_narrow_rollback(app: AppHandle, trial_id: String) -> Result<bool, String> {
+    crate::modules::cleanup_plan::rollback_narrow(&app, &trial_id)
+}
+
 /// 台账里的一项转成排除规则（只有目录项说得清边界）。
 #[tauri::command]
 pub fn cleanup_skip_from_key(
