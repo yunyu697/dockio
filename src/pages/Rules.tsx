@@ -19,6 +19,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
+import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import { Switch } from "@/components/Switch";
@@ -859,6 +860,18 @@ export function Rules() {
                         )}
                       </div>
                     )}
+                    {/* 「自动触发只清安全档」是个结论，不是出口。结论说到哪，出口就
+                        得跟到哪：这里给同一批一次清掉，清完回执重新取，按下的项变了
+                        没有由回执行自己说。规则没配自动执行时不给——那种规则本来
+                        就要人看着点，出口在系统占用页。 */}
+                    {rule.target === "system_junk" &&
+                      rule.action === "auto_execute" &&
+                      canAutoExecute(rule.target) &&
+                      rule.junk_scope === "safe_careful" && (
+                        <div className="mt-1">
+                          <CarefulBatchAction target="system_junk" onDone={refreshReceipts} />
+                        </div>
+                      )}
                   </div>
                   <div className="flex-1 text-footnote text-secondary">
                     {thresholdText(rule)}

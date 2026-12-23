@@ -1873,6 +1873,88 @@ mod tests {
             );
         }
     }
+    /// 真机：规则页给的那个「一次清掉谨慎项」，与体检行清的是不是同一批。
+    ///
+    /// 两处都摆按钮，最容易出的错是各算一份：规则用自己的 scope 与排除项，
+    /// 体检用最宽授权，两边的「会删 N 项」就会不一样，用户点哪个都心里没底。
+    /// 这里按真配置逐条算一遍，并把差异摆出来。
+    #[test]
+    #[ignore]
+    fn probe_real_rule_junk_exit() {
+        use crate::modules::system_junk::{self, careful_batch, Grant, SCOPE_SAFE_CAREFUL};
+        let elevated = crate::bridge::is_elevated();
+        let scan = system_junk::scan_cached(elevated);
+
+        let mut rules: Vec<(String, String, Vec<String>)> = Vec::new();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let path = std::path::PathBuf::from(appdata)
+                .join("com.dockio.desktop")
+                .join("settings.json");
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    for r in v
+                        .get("rules")
+                        .and_then(|r| r.as_array())
+                        .map(|a| a.as_slice())
+                        .unwrap_or(&[])
+                    {
+                        if r.get("target").and_then(|t| t.as_str()) == Some("system_junk") {
+                            rules.push((
+                                r.get("junk_scope")
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or("safe")
+                                    .to_string(),
+                                r.get("action").and_then(|a| a.as_str()).unwrap_or("-").to_string(),
+                                r.get("junk_exclude")
+                                    .and_then(|e| e.as_array())
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(|x| x.as_str().map(str::to_string))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        println!("真配置里 system_junk 规则 {} 条", rules.len());
+
+        let widest = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        let base = careful_batch(&scan, &widest);
+        println!(
+            "体检行那一批：{} 项 / {} bytes / 需管理员 {} 项",
+            base.ids.len(),
+            base.bytes,
+            base.needs_admin.len()
+        );
+
+        if rules.is_empty() {
+            // 没配规则就没有规则页那一行，出口只存在于体检行——如实说，不编一条出来。
+            println!("本机没配系统占用规则，规则页不会出现这个出口");
+        }
+        for (scope, action, exclude) in &rules {
+            let grant = Grant::new(Some(scope), Some(exclude));
+            let batch = careful_batch(&scan, &grant);
+            println!(
+                "规则（scope={scope} / action={action} / 排除 {} 项）→ 出口会给 {} 项 / {} bytes",
+                exclude.len(),
+                batch.ids.len(),
+                batch.bytes
+            );
+            // 只有「范围与排除项都与体检行一致」时，两处才必须给出同一个批次。
+            if scope == SCOPE_SAFE_CAREFUL && exclude.is_empty() {
+                assert_eq!(batch.ids, base.ids, "规则页与体检行的待删项必须一致");
+                assert_eq!(batch.bytes, base.bytes, "两处报的能腾字节必须一致");
+            } else {
+                assert!(
+                    batch.ids.len() <= base.ids.len(),
+                    "规则排除了项，给出的批次不应比体检行更多"
+                );
+            }
+        }
+    }
     /// 「谨慎档上次清了什么」只能认真清了东西的那条。
     ///
     /// 失败的、清 0 字节的都不算认账——否则体检行会报「上次清了 0 B」，

@@ -2,8 +2,6 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { Activity, FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
-  cleanupCarefulBatch,
-  cleanupCarefulBatchAdmin,
   cleanupFolderCheckup,
   cleanupFolderHandoff,
   cleanupPlanFolderPreview,
@@ -22,8 +20,6 @@ import {
   formatBytes,
   getAutostart,
   setAutostart,
-  systemJunkDelete,
-  type CarefulBatch,
   type CleanupFolderCheckup as CheckupRow,
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
@@ -34,6 +30,7 @@ import {
   type TargetVerdict,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
+import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 
 function stampDate(unix: number): string {
@@ -174,15 +171,6 @@ export function CleanupFolderCheckup({
   const [logon, setLogon] = useState<boolean | null>(null);
   /** 系统占用「现在清一次」的确认：非空就是这一档带谨慎项，得先点头。 */
   const [junkConfirm, setJunkConfirm] = useState<RunNowPreview | null>(null);
-  /**
-   * 「一次清掉谨慎项」的待确认批次：非空就是这一下要删哪些、能腾多少已经算好，
-   * 等用户点头。以前这里只是个跳转，跳过去还得自己找自己勾九项。
-   */
-  const [carefulAsk, setCarefulAsk] = useState<{
-    target: string;
-    batch: CarefulBatch;
-  } | null>(null);
-
   const load = useCallback(async () => {
     try {
       // 目录与固定目标一起取：一张表回答「我配的清理到底哪些在干活」，
@@ -453,79 +441,6 @@ export function CleanupFolderCheckup({
     },
     [load, t, junkConfirmGate],
   );
-
-  /**
-   * 「一次清掉谨慎项」第一步：把这一批算出来摆给人看。
-   *
-   * 只算不删。本机一项可清的都没有时说清楚，不给一个点了没反应的按钮。
-   */
-  const askCareful = useCallback(
-    async (target: string) => {
-      setBusy(true);
-      setFailure(null);
-      setNote(null);
-      try {
-        const batch = await cleanupCarefulBatch(target);
-        if (batch.ids.length === 0) {
-          setCarefulAsk(null);
-          setNote(t("tools.frCarefulNone"));
-          return;
-        }
-        setCarefulAsk({ target, batch });
-      } catch (err) {
-        setFailure(String(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [t],
-  );
-
-  /** 第二步：真删。删完当场重取体检行——「还剩多少」与「上次清了什么」一起变。 */
-  const runCareful = useCallback(async () => {
-    if (!carefulAsk) return;
-    setBusy(true);
-    setFailure(null);
-    setNote(null);
-    try {
-      const res = await systemJunkDelete(carefulAsk.batch.ids);
-      setCarefulAsk(null);
-      await load();
-      setNote(
-        t("tools.frCarefulDone", {
-          count: res.outcomes.length,
-          size: formatBytes(res.freed),
-          admin:
-            res.skipped_admin.length > 0
-              ? t("tools.frCarefulDoneAdmin", { count: res.skipped_admin.length })
-              : "",
-        }),
-      );
-    } catch (err) {
-      setFailure(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [carefulAsk, load, t]);
-
-  /**
-   * 全都要管理员时那一下：不改路径，只是换一个管理员进程去删同一批。
-   *
-   * 提权真起来了，这个窗口会退出——所以这里不写「删完了」的结论，只说正在交接。
-   */
-  const runCarefulElevated = useCallback(async () => {
-    setBusy(true);
-    setFailure(null);
-    setNote(null);
-    try {
-      const res = await cleanupCarefulBatchAdmin();
-      if (!res.elevated) setNote(t("tools.frCarefulElevateOff"));
-    } catch (err) {
-      setFailure(String(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [t]);
 
   /**
    * 回执行「降门槛」：把门槛压到当前占用之下。
@@ -1105,16 +1020,6 @@ export function CleanupFolderCheckup({
                             auto: formatBytes(row.used_bytes ?? 0),
                           })}
                         </span>
-                        {/* 主出口：一次把这一批清掉，删什么、能腾多少先说清。
-                            次要出口（`onGoJunk`）留着去系统占用页自己挑。 */}
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          disabled={busy}
-                          onClick={() => void askCareful(row.target)}
-                          data-careful-ask={row.target}
-                        >
-                          {t("tools.frCarefulAsk")}
-                        </button>
                         {onGoJunk && (
                           <button className="btn-ghost btn-sm" onClick={onGoJunk}>
                             {t("tools.frTargetHeldGo")}
@@ -1122,63 +1027,9 @@ export function CleanupFolderCheckup({
                         )}
                       </div>
                     )}
-                    {/* 确认条：真删之前把这一批摆在桌面上。这是不可逆删除，
-                        不能只靠「点了就知道」。 */}
-                    {carefulAsk?.target === row.target && (
-                      <div
-                        className="rounded-md border border-border bg-inset px-3 py-2"
-                        data-careful-confirm={carefulAsk.batch.ids.length}
-                      >
-                        <div className="text-caption text-secondary">
-                          {t("tools.frCarefulConfirm", {
-                            count: carefulAsk.batch.ids.length,
-                            size: formatBytes(carefulAsk.batch.bytes),
-                          })}
-                        </div>
-                        {carefulAsk.batch.needs_admin.length > 0 && (
-                          <div className="mt-1 text-caption text-warning">
-                            {t("tools.frCarefulNeedsAdmin", {
-                              count: carefulAsk.batch.needs_admin.length,
-                            })}
-                          </div>
-                        )}
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          {/* 这一批全都要管理员时，红色删除按钮点了只会一项项跳过——
-                              「说有 446 MB，结果删了 0 字节」。那种情况下按钮就改成
-                              提权那条路，别给一个注定空转的动作。 */}
-                          {carefulAsk.batch.needs_admin.length ===
-                            carefulAsk.batch.ids.length &&
-                          !carefulAsk.batch.elevated ? (
-                            <button
-                              className="btn btn-danger btn-sm"
-                              disabled={busy}
-                              onClick={() => void runCarefulElevated()}
-                              data-careful-elevate={carefulAsk.batch.ids.length}
-                            >
-                              {t("tools.frCarefulElevate", {
-                                size: formatBytes(carefulAsk.batch.bytes),
-                              })}
-                            </button>
-                          ) : (
-                            <button
-                              className="btn btn-danger btn-sm"
-                              disabled={busy}
-                              onClick={() => void runCareful()}
-                            >
-                              {t("tools.frCarefulGo", {
-                                size: formatBytes(carefulAsk.batch.bytes),
-                              })}
-                            </button>
-                          )}
-                          <button
-                            className="btn-ghost btn-sm"
-                            onClick={() => setCarefulAsk(null)}
-                          >
-                            {t("common.cancel")}
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                    {/* 主出口：一次把这一批清掉，删什么、能腾多少先说清，
+                        与规则页共用同一个组件——两处各写一套迟早对不上。 */}
+                    <CarefulBatchAction target={row.target} onDone={load} />
                     {/* 出口给了就得回来说这一下去哪了：只说「还剩多少」，
                         用户清完回来分不清「清掉了」和「本来就没那么多」。 */}
                     {(row.held_bytes ?? 0) > 0 || (row.held_cleared_at ?? 0) > 0 ? (
