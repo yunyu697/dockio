@@ -30,6 +30,16 @@ const FIRE_CAP: usize = 24;
 /// 冷却允许的范围：5 分钟到 24 小时。
 const MIN_COOLDOWN_MIN: u32 = 5;
 const MAX_COOLDOWN_MIN: u32 = 1440;
+/// 见底持续多久算「跨日」。到了这个点还清不出量，就换一条计划接手——
+/// 同一条计划反复跑同一批目录，第二天还是那点量。
+const SPELL_SWITCH_SECS: i64 = 24 * 60 * 60;
+/// 两笔自动动手隔这么久以上，就当是「另一场见底」：中间盘回落过，或者守卫被关过。
+///
+/// 比退避封顶（24 小时）再宽 2 小时：退避到封顶之后实际间隔会略超一天，
+/// 门限若正好压在 24 小时，每一笔都会被判成「新的一场」，换手就永远轮不到。
+const SPELL_GAP_SECS: i64 = MAX_COOLDOWN_MIN as i64 * 60 + 2 * 60 * 60;
+/// 接力队列最多给界面几条。
+const HAND_CAP: usize = 4;
 
 fn default_root() -> String {
     let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
@@ -54,11 +64,17 @@ pub struct GuardFire {
     pub at: i64,
     pub root: String,
     pub free_bytes: u64,
+    /// 跑的是哪条计划。换手之后可能不是用户点名的那条，所以只认这份流水。
+    #[serde(default)]
+    pub plan_id: String,
     pub plan_name: String,
     pub freed_bytes: i64,
     /// 这一轮是不是被计划自己的门槛挡下了（挡下也是「动过手」，只是没清到）。
     #[serde(default)]
     pub gated: bool,
+    /// 这一轮是换手跑的另一条计划（见底跨日之后的接力），不是点名的那条。
+    #[serde(default)]
+    pub escalated: bool,
 }
 
 /// 守卫的配置。字段都带缺省值：老版本升级上来、手改坏了其中一栏，
@@ -240,6 +256,102 @@ fn save(app: &AppHandle, cfg: &GuardConfig) -> Result<(), String> {
     store.save().map_err(|err| err.to_string())
 }
 
+/// 一条可以接手的计划。换手时不看用户点没点它，只看它现在能清出多少。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Hand {
+    pub id: String,
+    pub name: String,
+    /// 现在估算能清出多少；量不出来就是 0。
+    pub bytes: i64,
+    /// 量不准（有目录目标，只能走一遍才知道），排序时排在确知量之后。
+    #[serde(default)]
+    pub guess: bool,
+}
+
+/// 一场「见底」：从最后一段连续的自动动手算起，中间没有回落过。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spell {
+    /// 这一场的第一笔自动动手发生在什么时候。
+    pub since: i64,
+    /// 到此刻已经持续多少秒。
+    pub span_secs: i64,
+    pub fires: usize,
+    pub freed_bytes: i64,
+    /// 这一场里已经试过哪几条计划（按出场顺序，去重）。
+    pub tried: Vec<String>,
+}
+
+/// 这一场见底从什么时候开始。盘已经回到线上、或从没动过手，就没有「这一场」。
+///
+/// 判「连着」看的是两笔之间的间隔而不是绝对时刻：守卫一天最多动几笔，
+/// 中间隔了 12 小时仍然算同一场——那 12 小时里盘一直没回到线上，只是没到点。
+pub fn spell_of(fires: &[GuardFire], now: i64, settled: bool) -> Option<Spell> {
+    if settled || fires.is_empty() {
+        return None;
+    }
+    let mut picked: Vec<&GuardFire> = Vec::new();
+    let mut cursor = now;
+    for fire in fires.iter().rev() {
+        if cursor.saturating_sub(fire.at) > SPELL_GAP_SECS {
+            break;
+        }
+        picked.push(fire);
+        cursor = fire.at;
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    picked.reverse();
+    let since = picked[0].at;
+    let mut tried: Vec<String> = Vec::new();
+    for fire in &picked {
+        if !fire.plan_id.is_empty() && !tried.iter().any(|id| id == &fire.plan_id) {
+            tried.push(fire.plan_id.clone());
+        }
+    }
+    Some(Spell {
+        since,
+        span_secs: now.saturating_sub(since),
+        fires: picked.len(),
+        freed_bytes: picked.iter().map(|fire| fire.freed_bytes).sum(),
+        tried,
+    })
+}
+
+/// 这一场见底里还排得上号的计划，按「能清出多少」从大到小。
+///
+/// 三条排除：用户点名的那条（它就是刚刚没清出量的那条）、这一场里试过的、
+/// 量不出来又没有目录目标的（碰了也是白碰）。确知量排在「只能猜」的前面——
+/// 猜的那条万一更小，换手等于把一轮动手换成一条空手流水。
+pub fn queue_of(spell: Option<&Spell>, hands: &[Hand], exclude_id: &str) -> Vec<Hand> {
+    let Some(spell) = spell else {
+        return Vec::new();
+    };
+    if spell.span_secs < SPELL_SWITCH_SECS {
+        return Vec::new();
+    }
+    let mut pool: Vec<Hand> = hands
+        .iter()
+        .filter(|hand| hand.id != exclude_id)
+        .filter(|hand| !spell.tried.iter().any(|id| id == &hand.id))
+        .filter(|hand| hand.bytes > 0 || hand.guess)
+        .cloned()
+        .collect();
+    pool.sort_by(|a, b| {
+        let rank = |hand: &Hand| if hand.guess { 0 } else { 1 };
+        rank(b)
+            .cmp(&rank(a))
+            .then(b.bytes.cmp(&a.bytes))
+            .then(a.name.cmp(&b.name))
+    });
+    pool
+}
+
+/// 下一个接手的计划；没人接手就是 `None`（该让用户改配置了）。
+pub fn hand_over(spell: Option<&Spell>, hands: &[Hand], exclude_id: &str) -> Option<Hand> {
+    queue_of(spell, hands, exclude_id).into_iter().next()
+}
+
 /// 一周里守卫动了什么：几次、最紧的那次是哪块盘、盘回没回到线上。
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct GuardReport {
@@ -257,10 +369,24 @@ pub struct GuardReport {
     pub empty: usize,
     /// 连着空手几次（当前的退避档位）。
     pub empty_streak: u32,
+    /// 这一场见底已经持续多少秒（盘回到线上就是 0）。
+    pub spell_secs: i64,
+    /// 这一场见底里一共清出多少。
+    pub spell_freed: i64,
+    /// 这一场里动过手的每一笔（新的在后），给界面列「试过谁、各清出多少」。
+    pub tried: Vec<GuardFire>,
+    /// 见底跨日、手上又没有能接手的计划了：该让用户改配置，而不是继续空跑。
+    pub stuck: bool,
 }
 
 /// 算这份报告。纯函数：只吃流水、此刻余量和窗口，不碰盘也不碰 store。
-pub fn report_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64, days: u32) -> GuardReport {
+pub fn report_of(
+    cfg: &GuardConfig,
+    free_bytes: Option<u64>,
+    now: i64,
+    days: u32,
+    hands: &[Hand],
+) -> GuardReport {
     let since = now - days as i64 * 24 * 60 * 60;
     let window: Vec<&GuardFire> = cfg
         .fires
@@ -281,6 +407,8 @@ pub fn report_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64, days: u32
         (Some(_), Some(free)) => !is_short(free, cfg.free_gb),
         _ => false,
     };
+    let spell = spell_of(&cfg.fires, now, settled);
+    let queue = queue_of(spell.as_ref(), hands, &cfg.plan_id);
     GuardReport {
         fires: window.len(),
         freed_bytes: window.iter().map(|fire| fire.freed_bytes).sum(),
@@ -292,6 +420,21 @@ pub fn report_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64, days: u32
             .filter(|fire| empty_of(fire.gated, fire.freed_bytes))
             .count(),
         empty_streak: cfg.empty_streak,
+        spell_secs: spell.as_ref().map(|spell| spell.span_secs).unwrap_or(0),
+        spell_freed: spell.as_ref().map(|spell| spell.freed_bytes).unwrap_or(0),
+        tried: match &spell {
+            Some(spell) => cfg
+                .fires
+                .iter()
+                .filter(|fire| fire.at >= spell.since)
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        },
+        stuck: spell
+            .as_ref()
+            .map(|spell| spell.span_secs >= SPELL_SWITCH_SECS && queue.is_empty())
+            .unwrap_or(false),
     }
 }
 
@@ -315,6 +458,8 @@ pub struct GuardStatus {
     pub report: GuardReport,
     /// 现在的实际间隔（连续空手会被拉长；用户写的 `cooldown_min` 不变）。
     pub cooldown_now: u32,
+    /// 接力队列：见底跨日之后接下来会依次交给谁（最多 [`HAND_CAP`] 条）。
+    pub hands: Vec<Hand>,
 }
 
 pub fn status(app: &AppHandle) -> GuardStatus {
@@ -323,6 +468,9 @@ pub fn status(app: &AppHandle) -> GuardStatus {
     let now = now_secs();
     let plans = crate::modules::cleanup_plan::list(app);
     let plan = plans.iter().find(|plan| plan.id == cfg.plan_id);
+    let hands = crate::modules::cleanup_plan::guard_hands(app);
+    let mut listed = hands.clone();
+    listed.truncate(HAND_CAP);
     GuardStatus {
         free_bytes: reading.as_ref().map(|reading| reading.free_bytes),
         total_bytes: reading.as_ref().map(|reading| reading.total_bytes),
@@ -336,8 +484,10 @@ pub fn status(app: &AppHandle) -> GuardStatus {
             reading.as_ref().map(|reading| reading.free_bytes),
             now,
             7,
+            &hands,
         ),
         cooldown_now: cooldown_of(&cfg),
+        hands: listed,
         config: cfg,
     }
 }
@@ -393,37 +543,71 @@ pub fn tick(app: &AppHandle) -> usize {
     if !should_fire(&cfg, reading.free_bytes, now) {
         return 0;
     }
-    match crate::modules::cleanup_plan::run_guard(app, &cfg.plan_id) {
+    // 见底跨日就别再拿同一条计划反复跑同一批目录：这一场里试过谁、还有谁能接。
+    let spell = spell_of(&cfg.fires, now, false);
+    let crossed = spell
+        .as_ref()
+        .map(|spell| spell.span_secs >= SPELL_SWITCH_SECS)
+        .unwrap_or(false);
+    let hands = crate::modules::cleanup_plan::guard_hands(app);
+    let queue = queue_of(spell.as_ref(), &hands, &cfg.plan_id);
+    if crossed && queue.is_empty() {
+        // 手上没有能接手的计划：再跑一遍只会多一条一模一样的空手流水。
+        // 记下 last_try 把间隔推走，状态句里说清「等改配置」。
+        let mut gave_up = cfg;
+        gave_up.last_try = Some(now);
+        gave_up.last_note = format!(
+            "{} 只剩 {}，见底已 {} 小时：手上的计划都试过了，等改配置",
+            gave_up.root,
+            crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
+            spell.as_ref().map(|spell| spell.span_secs).unwrap_or(0) / 3600
+        );
+        let _ = save(app, &gave_up);
+        return 0;
+    }
+    // 队列非空就换手：交给排第一的那条，原来的计划留着不动（它没被改过任何配置）。
+    let (plan_id, escalated) = match hand_over(spell.as_ref(), &hands, &cfg.plan_id) {
+        Some(hand) => (hand.id, true),
+        None => (cfg.plan_id.clone(), false),
+    };
+    match crate::modules::cleanup_plan::run_guard(app, &plan_id) {
         Ok(run) => {
             let mut cfg = cfg;
             let plan_name = crate::modules::cleanup_plan::list(app)
                 .iter()
-                .find(|plan| plan.id == cfg.plan_id)
+                .find(|plan| plan.id == plan_id)
                 .map(|plan| plan.name.clone())
                 .unwrap_or_default();
             cfg.last_at = Some(now);
             cfg.last_try = Some(now);
-            cfg.last_note = if empty_of(run.gated, run.freed_bytes) {
+            let head = if crossed {
+                format!(
+                    "见底已 {} 小时，换「{}」接手",
+                    spell.as_ref().map(|spell| spell.span_secs).unwrap_or(0) / 3600,
+                    plan_name
+                )
+            } else {
+                format!(
+                    "{} 剩 {}，自动跑了「{}」",
+                    cfg.root,
+                    crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
+                    plan_name
+                )
+            };
+            let tail = if empty_of(run.gated, run.freed_bytes) {
                 let why = if run.gated {
                     run.reason.clone()
                 } else {
                     "清出 0 字节".to_string()
                 };
-                format!(
-                    "{} 剩 {}，自动跑了「{}」但空手：{why}",
-                    cfg.root,
-                    crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
-                    plan_name
-                )
+                format!("但空手：{why}")
             } else {
                 format!(
-                    "{} 剩 {}，自动跑了「{}」：清了 {}",
-                    cfg.root,
-                    crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
-                    plan_name,
+                    "清了 {}",
                     crate::modules::cleanup_plan::human_bytes(run.freed_bytes)
                 )
             };
+            cfg.last_note = format!("{head}，{tail}");
             let empty = empty_of(run.gated, run.freed_bytes);
             cfg.empty_streak = if empty {
                 cfg.empty_streak.saturating_add(1)
@@ -434,9 +618,11 @@ pub fn tick(app: &AppHandle) -> usize {
                 at: now,
                 root: cfg.root.clone(),
                 free_bytes: reading.free_bytes,
+                plan_id,
                 plan_name,
                 freed_bytes: run.freed_bytes,
                 gated: run.gated,
+                escalated,
             });
             if cfg.fires.len() > FIRE_CAP {
                 let drop = cfg.fires.len() - FIRE_CAP;
@@ -529,9 +715,20 @@ mod tests {
             at,
             root: "C:".into(),
             free_bytes: free_gb as u64 * GIB as u64,
+            plan_id: "p1".into(),
             plan_name: "夜间清理".into(),
             freed_bytes: freed,
             gated: false,
+            escalated: false,
+        }
+    }
+
+    fn hand(id: &str, name: &str, gb: i64) -> Hand {
+        Hand {
+            id: id.into(),
+            name: name.into(),
+            bytes: gb * GIB,
+            guess: false,
         }
     }
 
@@ -544,14 +741,14 @@ mod tests {
             fire(now - 2 * 24 * 3600, 6, 200),
             fire(now - 3600, 3, 300),
         ];
-        let report = report_of(&seen, Some(50 * GIB as u64), now, 7);
+        let report = report_of(&seen, Some(50 * GIB as u64), now, 7, &[]);
         assert_eq!(report.fires, 2, "只算最近 7 天");
         assert_eq!(report.freed_bytes, 500);
         assert_eq!(report.tightest.map(|f| f.free_bytes), Some(3 * GIB as u64));
         assert_eq!(report.last.map(|f| f.free_bytes), Some(3 * GIB as u64));
         assert!(report.settled, "盘已经回到线上，该说「已回落」");
         // 仍在线上之下：不许说回落。
-        assert!(!report_of(&seen, Some(2 * GIB as u64), now, 7).settled);
+        assert!(!report_of(&seen, Some(2 * GIB as u64), now, 7, &[]).settled);
     }
 
     #[test]
@@ -559,7 +756,7 @@ mod tests {
         let now = 40 * 24 * 3600;
         let mut seen = cfg(10);
         seen.fires = vec![fire(now - 20 * 24 * 3600, 4, 100)];
-        let report = report_of(&seen, Some(50 * GIB as u64), now, 7);
+        let report = report_of(&seen, Some(50 * GIB as u64), now, 7, &[]);
         assert_eq!(report.fires, 0);
         assert_eq!(report.freed_bytes, 0);
         assert!(report.tightest.is_none(), "窗口内没动过手就不报「拦在最前面」");
@@ -596,7 +793,7 @@ mod tests {
         gated.gated = true;
         seen.fires = vec![fire(now - 3 * 24 * 3600, 6, 900), gated, fire(now - 60, 2, 0)];
         seen.empty_streak = 2;
-        let report = report_of(&seen, Some(2 * GIB as u64), now, 7);
+        let report = report_of(&seen, Some(2 * GIB as u64), now, 7, &[]);
         assert_eq!(report.fires, 3);
         assert_eq!(report.empty, 2, "被门槛挡下与 0 字节都算空手");
         assert_eq!(report.empty_streak, 2);
@@ -620,5 +817,157 @@ mod tests {
         let mut cooling = cfg(10);
         cooling.last_try = Some(now - 60);
         assert_eq!(state_of(&cooling, Some(2 * GIB as u64), now), "cooling");
+    }
+
+    #[test]
+    fn within_the_first_day_the_same_plan_keeps_the_job() {
+        let now = 10 * 24 * 3600;
+        let mut seen = cfg(10);
+        // 这一场才过了 3 小时：还没跨日，不许换手。
+        seen.fires = vec![fire(now - 3 * 3600, 3, 0), fire(now - 3600, 3, 0)];
+        let spell = spell_of(&seen.fires, now, false).expect("还在见底");
+        assert_eq!(spell.span_secs, 3 * 3600);
+        assert_eq!(spell.tried, vec!["p1".to_string()]);
+        assert!(
+            queue_of(Some(&spell), &[hand("p2", "大扫除", 20)], "p1").is_empty(),
+            "头一天不换手：还是那条计划自己的事"
+        );
+        let report = report_of(
+            &seen,
+            Some(2 * GIB as u64),
+            now,
+            7,
+            &[hand("p2", "大扫除", 20)],
+        );
+        assert_eq!(report.spell_secs, 3 * 3600);
+        assert!(!report.stuck, "没跨日，谈不上卡住");
+    }
+
+    #[test]
+    fn a_spell_that_outlives_a_day_hands_over_to_the_biggest_untried_plan() {
+        let now = 10 * 24 * 3600;
+        let mut seen = cfg(10);
+        seen.fires = vec![
+            fire(now - 30 * 3600, 2, 0),
+            fire(now - 20 * 3600, 2, 0),
+            fire(now - 2 * 3600, 2, 0),
+        ];
+        let spell = spell_of(&seen.fires, now, false).expect("横跨一天的见底");
+        assert!(spell.span_secs >= SPELL_SWITCH_SECS);
+        assert_eq!(spell.fires, 3);
+        let hands = [
+            hand("p1", "夜间清理", 1),
+            hand("p2", "大扫除", 20),
+            hand("p3", "小清理", 5),
+        ];
+        let pick = hand_over(Some(&spell), &hands, "p1").expect("该换手了");
+        assert_eq!(pick.id, "p2", "换给能清出最多的那条");
+        // 这一场里已经试过的 p2 不再排队，下一个是 p3。
+        let mut tried = fire(now - 2 * 3600, 2, 0);
+        tried.plan_id = "p2".into();
+        tried.escalated = true;
+        let mut again = seen.clone();
+        again.fires.push(tried);
+        let spell = spell_of(&again.fires, now, false).unwrap();
+        assert_eq!(
+            hand_over(Some(&spell), &hands, "p1").map(|hand| hand.id),
+            Some("p3".to_string())
+        );
+    }
+
+    #[test]
+    fn when_every_hand_is_spent_the_report_says_stuck() {
+        let now = 10 * 24 * 3600;
+        let mut seen = cfg(10);
+        let mut second = fire(now - 8 * 3600, 2, 0);
+        second.plan_id = "p2".into();
+        second.escalated = true;
+        seen.fires = vec![fire(now - 30 * 3600, 2, 0), second];
+        let report = report_of(
+            &seen,
+            Some(2 * GIB as u64),
+            now,
+            7,
+            &[hand("p1", "夜间清理", 1), hand("p2", "大扫除", 20)],
+        );
+        assert!(report.stuck, "跨日了、都试过了、还见底：该说卡住");
+        assert_eq!(report.tried.len(), 2, "这一场每一笔都要列出来");
+        assert_eq!(report.spell_freed, 0);
+        // 还有一条没试过的大扫除时时不许说卡住。
+        let report = report_of(
+            &seen,
+            Some(2 * GIB as u64),
+            now,
+            7,
+            &[
+                hand("p1", "夜间清理", 1),
+                hand("p2", "大扫除", 20),
+                hand("p3", "小清理", 5),
+            ],
+        );
+        assert!(!report.stuck);
+    }
+
+    #[test]
+    fn an_unmeasured_hand_waits_behind_the_ones_we_can_size() {
+        let now = 10 * 24 * 3600;
+        let mut seen = cfg(10);
+        seen.fires = vec![fire(now - 30 * 3600, 2, 0), fire(now - 8 * 3600, 2, 0)];
+        let spell = spell_of(&seen.fires, now, false).unwrap();
+        assert!(spell.span_secs >= SPELL_SWITCH_SECS);
+        let hands = [
+            Hand {
+                id: "p2".into(),
+                name: "目录大扫除".into(),
+                bytes: 0,
+                guess: true,
+            },
+            hand("p3", "回收站", 2),
+        ];
+        assert_eq!(
+            hand_over(Some(&spell), &hands, "p1").map(|hand| hand.id),
+            Some("p3".to_string()),
+            "量不准的排在有数的后面"
+        );
+        // 一条量的都没有时，也允许猜着试一次——总比干等着强。
+        let only_guess = [Hand {
+            id: "p2".into(),
+            name: "目录大扫除".into(),
+            bytes: 0,
+            guess: true,
+        }];
+        assert_eq!(
+            hand_over(Some(&spell), &only_guess, "p1").map(|hand| hand.id),
+            Some("p2".to_string())
+        );
+        // 既量不出来、也没有目录目标的，碰了也是白碰。
+        let nothing = [Hand {
+            id: "p4".into(),
+            name: "空计划".into(),
+            bytes: 0,
+            guess: false,
+        }];
+        assert!(hand_over(Some(&spell), &nothing, "p1").is_none());
+    }
+
+    #[test]
+    fn a_settled_drive_ends_the_spell_and_no_longer_hands_over() {
+        let now = 10 * 24 * 3600;
+        let mut seen = cfg(10);
+        seen.fires = vec![fire(now - 30 * 3600, 2, 100), fire(now - 8 * 3600, 2, 100)];
+        assert!(
+            spell_of(&seen.fires, now, true).is_none(),
+            "盘回落了，这一场就结束了"
+        );
+        let report = report_of(
+            &seen,
+            Some(80 * GIB as u64),
+            now,
+            7,
+            &[hand("p2", "大扫除", 20)],
+        );
+        assert_eq!(report.spell_secs, 0);
+        assert!(report.tried.is_empty());
+        assert!(!report.stuck);
     }
 }

@@ -2615,6 +2615,28 @@ pub fn run_left(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
     Ok(run)
 }
 
+/// 守卫换手时的候选清单：每条启用的计划「现在能清出多少」。
+///
+/// 量取自缓存快照（与门槛用的是同一把尺子），带目录目标的计划量不准——
+/// 那种标成 `guess`，排在确知量之后，只在没有别的选择时才试一次。
+pub fn guard_hands(app: &AppHandle) -> Vec<crate::modules::disk_guard::Hand> {
+    let mut hands = Vec::new();
+    for plan in list(app) {
+        if !plan.enabled {
+            continue;
+        }
+        let (junk, _) = plan_junk_job(&plan, true);
+        let (estimated, unknown) = gauge_cached(&plan.actions, &junk);
+        hands.push(crate::modules::disk_guard::Hand {
+            id: plan.id.clone(),
+            name: plan.name.clone(),
+            bytes: if unknown == 0 { estimated.max(0) } else { 0 },
+            guess: unknown > 0 || !plan.targets.is_empty(),
+        });
+    }
+    hands
+}
+
 /// 水位守卫见底时跑的那一轮：只跑用户点名的那条计划。
 ///
 /// 与「立即执行」的差别只有三处：没人点头（谨慎项照旧按下来）、不覆盖 `last_key`

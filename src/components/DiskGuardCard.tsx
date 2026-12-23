@@ -273,6 +273,52 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
             )}
           </div>
 
+          {status && status.report.spell_secs >= 86400 && (
+            <div className="mt-2" data-dg-spell={status.report.spell_secs}>
+              <div className="text-footnote text-warning">
+                {t("tools.dgSpell", {
+                  hours: Math.floor(status.report.spell_secs / 3600),
+                  n: status.report.tried.filter((fire) => fire.escalated).length,
+                  size: formatBytes(status.report.spell_freed),
+                })}
+              </div>
+              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-caption text-tertiary">
+                {status.report.tried.map((fire, index) => (
+                  <span key={`${fire.at}-${index}`}>
+                    {t("tools.dgSpellOne", {
+                      time: new Date(fire.at * 1000).toLocaleTimeString(),
+                      plan: fire.plan_name || t("tools.dgPlanNone"),
+                      got:
+                        fire.freed_bytes > 0
+                          ? formatBytes(fire.freed_bytes)
+                          : t("tools.dgSpellEmpty"),
+                    })}
+                  </span>
+                ))}
+              </div>
+              <div
+                className={`mt-1 text-footnote ${status.report.stuck ? "text-warning" : "text-secondary"}`}
+                data-dg-spell-next
+              >
+                {status.report.stuck
+                  ? t("tools.dgSpellStuck", {
+                      root: status.root,
+                      gap: formatBytes(
+                        Math.max(0, status.free_gb * 1024 ** 3 - (status.free_bytes ?? 0)),
+                      ),
+                      plan: status.plan_name || t("tools.dgPlanNone"),
+                    })
+                  : status.hands.length > 0
+                    ? t("tools.dgSpellNext", {
+                        plan: status.hands[0].name,
+                        size: status.hands[0].guess
+                          ? t("tools.dgSpellGuess")
+                          : formatBytes(status.hands[0].bytes),
+                      })
+                    : t("tools.dgSpellWait")}
+              </div>
+            </div>
+          )}
           {status && status.report.empty_streak >= 2 && (
             <div className="mt-2 text-footnote text-warning" data-dg-empty={status.report.empty_streak}>
               {t("tools.dgEmpty", {

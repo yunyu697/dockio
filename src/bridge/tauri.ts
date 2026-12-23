@@ -2767,10 +2767,24 @@ export interface GuardFire {
   at: number;
   root: string;
   free_bytes: number;
+  /** 跑的是哪条计划：换手之后可能不是用户点名的那条。 */
+  plan_id: string;
   plan_name: string;
   freed_bytes: number;
   /** 这一轮被计划自己的门槛挡下了（算动过手，只是没清到）。 */
   gated: boolean;
+  /** 这一轮是见底跨日之后换手跑的，不是点名的那条。 */
+  escalated: boolean;
+}
+
+/** 换手时的候选：这条计划现在能清出多少。 */
+export interface GuardHand {
+  id: string;
+  name: string;
+  /** 估算能清出多少；量不出来是 0。 */
+  bytes: number;
+  /** 量不准（有目录目标），排在确知量之后。 */
+  guess: boolean;
 }
 
 /** 最近 7 天守卫的战绩，后端算好再给。 */
@@ -2784,6 +2798,14 @@ export interface GuardReport {
   empty: number;
   /** 连着空手几次：它决定间隔翻几倍。 */
   empty_streak: number;
+  /** 这一场见底已经持续多少秒（盘回到线上就是 0）。 */
+  spell_secs: number;
+  /** 这一场见底里一共清出多少。 */
+  spell_freed: number;
+  /** 这一场里动过手的每一笔（新的在后）。 */
+  tried: GuardFire[];
+  /** 跨日了、手上的计划都试过了，还见底：该改配置而不是继续空跑。 */
+  stuck: boolean;
 }
 
 export interface DiskGuardStatus extends DiskGuardConfig {
@@ -2797,6 +2819,8 @@ export interface DiskGuardStatus extends DiskGuardConfig {
   report: GuardReport;
   /** 现在的实际间隔（连续空手会被拉长，用户填的值不变）。 */
   cooldown_now: number;
+  /** 接力队列：跨日之后接下来会依次交给谁。 */
+  hands: GuardHand[];
 }
 
 export function diskGuardStatus(): Promise<DiskGuardStatus> {

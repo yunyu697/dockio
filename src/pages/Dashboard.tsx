@@ -600,6 +600,11 @@ export function Dashboard() {
                 {guard.report.empty >= 2
                   ? ` · ${t("dashboard.cleanupGuardEmpty", { n: guard.report.empty })}`
                   : ""}
+                {guard.report.spell_secs >= 86400
+                  ? ` · ${t("dashboard.cleanupGuardSpell", {
+                      hours: Math.floor(guard.report.spell_secs / 3600),
+                    })}`
+                  : ""}
                 {guard.report.settled ? (
                   <span className="ml-1 text-success">{t("dashboard.cleanupGuardSettled")}</span>
                 ) : null}
