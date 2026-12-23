@@ -2007,6 +2007,21 @@ pub struct SkipAuditRow {
     /// `stale` 放过的量已经大到该问一句「是不是写宽了」/ `active` 在用 /
     /// `idle` 窗口里一次都没命中。
     pub verdict: String,
+    /// 窗口里捞到的几条具体路径（去重、最多 5 条）：收窄建议只能从实物长出来。
+    pub samples: Vec<String>,
+    /// 能说出「收窄成哪一条」时给一条具体建议；说不出来就是 `None`，别硬凑。
+    pub narrow: Option<SkipNarrow>,
+}
+
+/// 一条更窄的规则：`kind` / `value` 直接能喂给 `cleanup_skip::add`。
+///
+/// `why` 是理由键（`ext` 样例多数是同一个扩展名 / `parent` 样例都在同一个子目录），
+/// 界面按语言包翻译，不要在结构里塞中文句子。
+#[derive(Debug, Clone, Serialize)]
+pub struct SkipNarrow {
+    pub kind: String,
+    pub value: String,
+    pub why: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -2026,6 +2041,73 @@ pub struct SkipAudit {
 /// 它盖住的东西早就不需要留了——两种都该让人看一眼。
 pub const SKIP_STALE_BYTES: i64 = 1 << 30;
 
+/// 从样例里找出「更窄的一条」。
+///
+/// 两条判据，按优先级：先看扩展名（样例三分之二以上是同一个扩展名 → 换成 ext 规则），
+/// 再看共同的父目录（样例都在同一个子目录里 → 把规则收到那个子目录）。都不成立就返回
+/// `None`——说不出比原规则更窄的一条时，宁可不说，也不要给一条其实一样宽的规则。
+pub fn narrow_of(kind: &str, value: &str, samples: &[String]) -> Option<SkipNarrow> {
+    // 扩展名 / 名字片段本来就窄；只有整目录规则会宽。
+    if kind != "folder" || samples.len() < 2 {
+        return None;
+    }
+    let trim = |s: &str| s.trim_end_matches(['\\', '/']).to_string();
+    let rule_dir = trim(value).to_lowercase();
+
+    // 一、扩展名占多数。
+    let mut exts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for sample in samples {
+        if let Some(ext) = std::path::Path::new(sample).extension() {
+            let key = format!(".{}", ext.to_string_lossy().to_lowercase());
+            *exts.entry(key).or_insert(0) += 1;
+        }
+    }
+    if let Some((ext, count)) = exts.into_iter().max_by_key(|(_, n)| *n) {
+        // 2/3 以上算「多数」：3 条里 2 条、5 条里 4 条都过，2 条里 1 条不过。
+        if count >= 2 && count * 3 >= samples.len() * 2 {
+            return Some(SkipNarrow {
+                kind: "ext".into(),
+                value: ext,
+                why: "ext".into(),
+            });
+        }
+    }
+
+    // 二、共同的父目录。
+    let mut parents: Vec<String> = Vec::new();
+    for sample in samples {
+        let parent = std::path::Path::new(sample)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if parent.is_empty() {
+            return None;
+        }
+        let lower = trim(&parent).to_lowercase();
+        if !parents.iter().any(|p| p == &lower) {
+            parents.push(lower);
+        }
+    }
+    if parents.len() == 1 {
+        let only = &parents[0];
+        // 父目录就是规则本身 → 没有更窄，别把「同一条」包装成建议。
+        if only != &rule_dir {
+            // 用原样大小写的那一条（样例里的写法），不要回吐全小写路径。
+            let shown = samples
+                .iter()
+                .filter_map(|s| std::path::Path::new(s).parent())
+                .map(|p| p.to_string_lossy().to_string())
+                .find(|p| trim(p).to_lowercase() == *only)?;
+            return Some(SkipNarrow {
+                kind: "folder".into(),
+                value: shown,
+                why: "parent".into(),
+            });
+        }
+    }
+    None
+}
+
 /// 从流水里统计每条规则实际放过了多少。
 ///
 /// 纯函数：规则、流水、窗口、`now` 全部由调用方给。审计结论必须能在测试里用固定
@@ -2038,44 +2120,62 @@ pub fn audit_of(
 ) -> SkipAudit {
     let days = days.clamp(1, 90);
     let since = now - days as i64 * 24 * 60 * 60;
-    // rule_id -> (files, bytes, 命中轮数, 最后命中时刻)
-    let mut acc: std::collections::HashMap<&str, (u64, i64, u32, i64)> =
-        std::collections::HashMap::new();
+    #[derive(Default, Clone)]
+    struct Acc {
+        files: u64,
+        bytes: i64,
+        runs: u32,
+        last_at: i64,
+        samples: Vec<String>,
+    }
+    /// 收窄建议最多看几条样例：再多也只是重复同一件事，还会把界面撑宽。
+    const AUDIT_SAMPLES: usize = 5;
+    let mut acc: std::collections::HashMap<&str, Acc> = std::collections::HashMap::new();
     for run in runs {
         if run.at < since {
             continue;
         }
         for hit in &run.skips {
-            let slot = acc.entry(hit.rule_id.as_str()).or_insert((0, 0, 0, 0));
-            slot.0 = slot.0.saturating_add(hit.files);
-            slot.1 = slot.1.saturating_add(hit.bytes as i64);
-            slot.2 += 1;
-            slot.3 = slot.3.max(run.at);
+            let slot = acc.entry(hit.rule_id.as_str()).or_insert_with(Acc::default);
+            slot.files = slot.files.saturating_add(hit.files);
+            slot.bytes = slot.bytes.saturating_add(hit.bytes as i64);
+            slot.runs += 1;
+            slot.last_at = slot.last_at.max(run.at);
+            for sample in &hit.samples {
+                if slot.samples.len() < AUDIT_SAMPLES && !slot.samples.contains(sample) {
+                    slot.samples.push(sample.clone());
+                }
+            }
         }
     }
     let mut rows: Vec<SkipAuditRow> = rules
         .iter()
         .map(|rule| {
-            let (files, bytes, runs, last_at) = acc
-                .get(rule.id.as_str())
-                .copied()
-                .unwrap_or((0, 0, 0, 0));
-            let verdict = if bytes >= SKIP_STALE_BYTES {
+            let got = acc.get(rule.id.as_str()).cloned().unwrap_or_default();
+            let verdict = if got.bytes >= SKIP_STALE_BYTES {
                 "stale"
-            } else if files > 0 {
+            } else if got.files > 0 {
                 "active"
             } else {
                 "idle"
+            };
+            // 只在「该被问一句」的那几条上给建议：在用 / 没命中的规则收窄没有意义。
+            let narrow = if verdict == "stale" {
+                narrow_of(&rule.kind, &rule.value, &got.samples)
+            } else {
+                None
             };
             SkipAuditRow {
                 rule_id: rule.id.clone(),
                 kind: rule.kind.clone(),
                 value: rule.value.clone(),
-                files,
-                bytes,
-                runs,
-                last_at,
+                files: got.files,
+                bytes: got.bytes,
+                runs: got.runs,
+                last_at: got.last_at,
                 verdict: verdict.to_string(),
+                samples: got.samples,
+                narrow,
             }
         })
         .collect();
@@ -5864,7 +5964,13 @@ mod tests {
         ];
 
         let mut newest = run_at(now - 3600, false, false, Vec::new());
-        newest.skips = vec![skip_hit_of("wide", "folder", "Downloads", 40, 2 * SKIP_STALE_BYTES as u64)];
+        let mut wide_hit = skip_hit_of("wide", "folder", "Downloads", 40, 2 * SKIP_STALE_BYTES as u64);
+        wide_hit.samples = vec![
+            r"C:\Users\Tyler Zhang\Downloads\a.iso".into(),
+            r"C:\Users\Tyler Zhang\Downloads\b.iso".into(),
+            r"C:\Users\Tyler Zhang\Downloads\note.txt".into(),
+        ];
+        newest.skips = vec![wide_hit];
         let mut older = run_at(now - 7200, false, false, Vec::new());
         older.skips = vec![
             skip_hit_of("wide", "folder", "Downloads", 10, 512),
@@ -5887,6 +5993,9 @@ mod tests {
         let wide = &audit.rows[0];
         assert_eq!(wide.rule_id, "wide", "放得最多的排最前");
         assert_eq!(wide.verdict, "stale");
+        assert_eq!(wide.samples.len(), 3, "样例要跟着进审计行");
+        let narrow = wide.narrow.as_ref().expect("三条里两条 .iso，该给出更窄的一条");
+        assert_eq!((narrow.kind.as_str(), narrow.value.as_str(), narrow.why.as_str()), ("ext", ".iso", "ext"));
         assert_eq!((wide.files, wide.bytes), (50, 2 * SKIP_STALE_BYTES + 512), "两轮相加，窗口外那轮不算");
         assert_eq!(wide.runs, 2, "命中过两轮");
         assert_eq!(wide.last_at, now - 3600, "最后一次命中时刻");
@@ -5905,5 +6014,34 @@ mod tests {
         // 规则全删光时不该 panic，也不该报出任何一条。
         let empty = audit_of(&[], &[], 7, now);
         assert!(empty.rows.is_empty() && empty.stale == 0);
+    }
+
+    /// 收窄建议只能从样例长出来：扩展名占多数就换 ext，同子目录就收目录，说不准就不说。
+    #[test]
+    fn narrow_comes_from_the_samples_not_from_a_guess() {
+        let folder = r"C:\Users\Tyler Zhang\Downloads";
+        let mixed_ext = vec![
+            format!(r"{}\a.iso", folder),
+            format!(r"{}\setup.iso", folder),
+            format!(r"{}\note.txt", folder),
+        ];
+        let got = narrow_of("folder", folder, &mixed_ext).expect("三条里两条 iso，该给 ext 建议");
+        assert_eq!((got.kind.as_str(), got.value.as_str(), got.why.as_str()), ("ext", ".iso", "ext"));
+
+        let same_dir = vec![
+            format!(r"{}\backup\a.bin", folder),
+            format!(r"{}\backup\b.dat", folder),
+        ];
+        let got = narrow_of("folder", folder, &same_dir).expect("都在 backup 里，该收目录");
+        assert_eq!((got.kind.as_str(), got.why.as_str()), ("folder", "parent"));
+        assert!(got.value.ends_with("backup"), "收到更窄的子目录：{}", got.value);
+
+        // 样例就在规则本身那一层、扩展名还杂：没有更窄的一条，不许硬凑。
+        let flat = vec![format!(r"{}\a.txt", folder), format!(r"{}\b.bin", folder)];
+        assert!(narrow_of("folder", folder, &flat).is_none());
+        // ext / name 规则本来就窄。
+        assert!(narrow_of("ext", ".iso", &mixed_ext).is_none());
+        // 一条样例不够下结论。
+        assert!(narrow_of("folder", folder, &mixed_ext[..1]).is_none());
     }
 }

@@ -9,6 +9,7 @@ import {
   formatBytes,
   type SkipAudit,
   type SkipAuditRow,
+  type SkipNarrow,
   type SkipRule,
 } from "@/bridge/tauri";
 
@@ -27,7 +28,8 @@ const AUDIT_DAYS = 7;
  * 的边界，硬开一个开关等于把整个动作关掉，那不是排除。
  *
  * 每条规则都带上「最近 7 天实际放过了多少」：写宽了的规则不会自己喊，只能靠流水说话。
- * 量线与结论（`stale` / `active` / `idle`）都由后端算，界面只负责把话讲出来。
+ * 量线与结论（`stale` / `active` / `idle`）都由后端算；能说出更窄的一条时（`narrow`），
+ * 这里给一个「改成这样」的出口——一次点击换掉规则，不让人自己去拼路径。
  */
 export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
   const { t } = useTranslation();
@@ -70,6 +72,19 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
     try {
       await cleanupSkipRemove(id);
       await load();
+    } catch (err) {
+      setNote(String(err));
+    }
+  };
+
+  /** 按建议换成更窄的一条：先删旧规则再加新的，两步都过了才重新算审计。 */
+  const applyNarrow = async (rule: SkipRule, narrow: SkipNarrow) => {
+    setNote(null);
+    try {
+      await cleanupSkipRemove(rule.id);
+      await cleanupSkipAdd(narrow.kind, narrow.value, "");
+      await load();
+      setNote(t("tools.skNarrowDone", { value: narrow.value }));
     } catch (err) {
       setNote(String(err));
     }
@@ -133,9 +148,7 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
                   {rule.value}
                 </span>
                 {hit && (hit.verdict === "stale" || hit.verdict === "active") && (
-                  <span
-                    className={`text-caption ${hit.verdict === "stale" ? "text-warning" : "text-tertiary"}`}
-                  >
+                  <span className={`text-caption ${hit.verdict === "stale" ? "text-warning" : "text-tertiary"}`}>
                     {hit.verdict === "stale" ? t("tools.skVerdict_stale") : t("tools.skVerdict_active")}
                     {" · "}
                     {t("tools.skAuditRow", {
@@ -159,6 +172,27 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
                   <Trash2 className="h-4 w-4" />
                   {t("tools.skRemove")}
                 </button>
+                {hit?.narrow && (
+                  <div
+                    className="flex w-full flex-wrap items-center gap-2"
+                    data-skip-narrow={`${hit.narrow.kind}:${hit.narrow.value}`}
+                  >
+                    <span className="text-caption text-warning">
+                      {t("tools.skNarrowHint", {
+                        kind: t(`tools.skKind_${hit.narrow.kind}`),
+                        value: hit.narrow.value,
+                        why: t(`tools.skNarrowWhy_${hit.narrow.why}`),
+                      })}
+                    </span>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      data-skip-narrow-apply={hit.narrow.value}
+                      onClick={() => void applyNarrow(rule, hit.narrow!)}
+                    >
+                      {t("tools.skNarrowApply")}
+                    </button>
+                  </div>
+                )}
               </div>
             );
           })}

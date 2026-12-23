@@ -1899,6 +1899,22 @@ export interface SkipAuditRow {
   /** 最后一次命中的时刻（unix 秒）；没命中为 0。 */
   last_at: number;
   verdict: "stale" | "active" | "idle";
+  /** 窗口里捞到的几条具体路径（去重、最多 5 条）。 */
+  samples: string[];
+  /** 能说出「收窄成哪一条」时给一条具体建议；后端说不出来就是 null。 */
+  narrow: SkipNarrow | null;
+}
+
+/**
+ * 一条更窄的规则：`kind` / `value` 直接喂给 `cleanupSkipAdd` 就行。
+ *
+ * `why` 是理由键（`ext` 样例多数是同一个扩展名 / `parent` 样例都在同一个子目录），
+ * 界面按语言包翻，别自己拼中文句子。
+ */
+export interface SkipNarrow {
+  kind: string;
+  value: string;
+  why: string;
 }
 
 /**
