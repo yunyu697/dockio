@@ -1993,6 +1993,34 @@ export function cleanupLogReconcile(days = 30): Promise<ReconcileDeck> {
   return invoke<ReconcileDeck>("cleanup_log_reconcile", { days });
 }
 
+/** 一项「删不掉」：同一动作或同一目录在窗口里失败了几次。 */
+export interface FailureRow {
+  /** 动作键，或 `folder:<路径>`。 */
+  key: string;
+  count: number;
+  /** 最近一次失败的时刻（unix 秒）。 */
+  last_at: number;
+  /** 最近一次失败的原因，一句话。 */
+  note: string;
+  source_key: string;
+  /** 窗口内这一项最近一次成功的时刻；0 = 窗口里从来没成功过。 */
+  last_ok_at: number;
+}
+
+/** 最近这些天最常删不掉的那几项。 */
+export interface FailureTally {
+  /** 按次数从多到少，后端最多给 8 条。 */
+  rows: FailureRow[];
+  /** 窗口内失败总次数。 */
+  total: number;
+  /** 失败过的不同项数（`rows` 是截断过的）。 */
+  items: number;
+}
+
+export function cleanupLogFailures(days = 30): Promise<FailureTally> {
+  return invoke<FailureTally>("cleanup_log_failures", { days });
+}
+
 /** 台账汇总：只算真实删除，试运行与跳过单列。 */
 export interface CleanupLogSummary {
   days: number;

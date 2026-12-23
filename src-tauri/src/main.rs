@@ -257,6 +257,7 @@ fn main() {
             bridge::cleanup_log_list,
             bridge::cleanup_log_summary,
             bridge::cleanup_log_reconcile,
+    bridge::cleanup_log_failures,
             bridge::cleanup_log_rule_receipts,
     bridge::rule_watches,
     bridge::cleanup_checkup_union,

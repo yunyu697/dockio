@@ -1454,6 +1454,14 @@ pub fn cleanup_log_reconcile(
     cleanup_log::reconcile(&app, days.unwrap_or(30))
 }
 
+/// 最近这些天最常删不掉的是谁：按项聚合，带次数、最近原因、上次成功时间。
+///
+/// 对账回答「这一轮对不对」，这一条回答「这台机器一直在漏什么」。
+#[tauri::command]
+pub fn cleanup_log_failures(app: AppHandle, days: Option<u32>) -> cleanup_log::FailureTally {
+    cleanup_log::failure_tally(&app, days.unwrap_or(30))
+}
+
 /// 一条规则此刻「到点到底会不会动」，以及支撑这个结论的现场事实。
 ///
 /// 规则列表上原来只有「自动执行 / 只提醒」和一行阈值，用户得自己拼：现在多少、

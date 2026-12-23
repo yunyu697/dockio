@@ -2592,6 +2592,113 @@ pub fn reconcile(app: &AppHandle, days: u32) -> ReconcileDeck {
     reconcile_of(&list(app, days, None, None), days)
 }
 
+/// 一项「删不掉」的汇总：同一个动作 / 同一个目录在窗口里失败了几次。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FailureRow {
+    /// 动作键，或 `folder:<路径>`。
+    pub key: String,
+    /// 窗口内失败次数。
+    pub count: u32,
+    /// 最近一次失败的时刻（unix 秒）。
+    pub last_at: i64,
+    /// 最近一次失败的原因（一句话，界面一行显示）。
+    pub note: String,
+    /// 最近一次失败是哪条路发起的：plan / rule / manual …
+    pub source_key: &'static str,
+    /// 窗口内这一项最近一次成功的时刻；0 = 窗口里从来没成功过。
+    ///
+    /// 「反复失败」和「从来没成功过」是两件事：前者多半是文件正被占用，后者要先查
+    /// 权限或路径本身。混成一句「失败 N 次」，用户只能自己去猜是哪一种。
+    pub last_ok_at: i64,
+}
+
+/// 最近这些天最常删不掉的那几项。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FailureTally {
+    /// 按次数从多到少，最多 [`FAILURE_ROWS`] 条。
+    pub rows: Vec<FailureRow>,
+    /// 窗口内失败总次数。
+    pub total: u32,
+    /// 窗口内失败过的不同项数（`rows` 会截断，这个数不截）。
+    pub items: u32,
+}
+
+/// 最多列几条。再多就不是「最常删不掉的」而是第二本台账了。
+const FAILURE_ROWS: usize = 8;
+/// 原因只留一句：台账里的 note 可能很长（含目录尾名、路径、errno），
+/// 这里是汇总行，截在一行读得完的长度。
+const FAILURE_NOTE_CHARS: usize = 96;
+
+/// 最近这些天最常删不掉的是谁。
+///
+/// 只收「真去做了但没做成」的行：跳过的、试运行的、被门槛挡的都不是失败——
+/// 把它们算进来，「删不掉」的榜首会变成「本轮被门槛跳过」，用户照着去查权限，
+/// 查一天也查不出东西。
+pub fn failure_tally_of(entries: &[LogEntry], days: u32) -> FailureTally {
+    let days = days.clamp(1, 365) as i64;
+    let now = now_epoch();
+    let oldest = now - days * 24 * 60 * 60;
+    let mut rows: std::collections::HashMap<String, FailureRow> = std::collections::HashMap::new();
+    let mut last_ok: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    let mut total = 0u32;
+    for entry in entries {
+        if is_run_marker(&entry.run_state) || entry.at < oldest || entry.key.is_empty() {
+            continue;
+        }
+        if entry.ok && !entry.skipped {
+            let slot = last_ok.entry(entry.key.clone()).or_insert(0);
+            if entry.at > *slot {
+                *slot = entry.at;
+            }
+            continue;
+        }
+        if entry.skipped || entry.dry_run || entry.gated {
+            continue;
+        }
+        total += 1;
+        let row = rows.entry(entry.key.clone()).or_insert_with(|| FailureRow {
+            key: entry.key.clone(),
+            source_key: Source::of(entry.source.as_str()).key(),
+            ..Default::default()
+        });
+        row.count += 1;
+        if entry.at >= row.last_at {
+            row.last_at = entry.at;
+            row.note = short_note(&entry.note);
+            row.source_key = Source::of(entry.source.as_str()).key();
+        }
+    }
+    for (key, at) in &last_ok {
+        if let Some(row) = rows.get_mut(key) {
+            row.last_ok_at = *at;
+        }
+    }
+    let items = rows.len() as u32;
+    let mut rows: Vec<FailureRow> = rows.into_values().collect();
+    // 次数一样多的，最近发生的排前面：正在发生的问题比陈年旧账值得先看。
+    rows.sort_by(|a, b| b.count.cmp(&a.count).then(b.last_at.cmp(&a.last_at)));
+    rows.truncate(FAILURE_ROWS);
+    FailureTally {
+        rows,
+        total,
+        items,
+    }
+}
+
+fn short_note(note: &str) -> String {
+    let trimmed = note.trim();
+    let mut out: String = trimmed.chars().take(FAILURE_NOTE_CHARS).collect();
+    if trimmed.chars().count() > FAILURE_NOTE_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+/// 台账页用：最近若干天最常删不掉的那几项。
+pub fn failure_tally(app: &AppHandle, days: u32) -> FailureTally {
+    failure_tally_of(&list(app, days, None, None), days)
+}
+
 pub fn trend_of(entries: &[LogEntry], weeks: u32, now: i64) -> Trend {
     let weeks = weeks.clamp(4, 52);
     let mut trend = Trend {
@@ -4075,6 +4182,80 @@ mod tests {
         let deck = reconcile_of(&[plain], 7);
         assert!(deck.rounds.is_empty());
         assert_eq!(deck.uncovered, 1);
+    }
+
+    #[test]
+    fn failure_tally_ranks_by_how_often_it_failed() {
+        let at = now_epoch();
+        let fail = |at: i64, key: &str, note: &str| LogEntry {
+            at,
+            source: "plan".into(),
+            key: key.into(),
+            ok: false,
+            note: note.into(),
+            ..Default::default()
+        };
+        let ok = |at: i64, key: &str| LogEntry {
+            at,
+            source: "plan".into(),
+            key: key.into(),
+            ok: true,
+            ..Default::default()
+        };
+        let tally = failure_tally_of(
+            &[
+                fail(at - 300, "system_junk", "旧的原因"),
+                fail(at - 200, "system_junk", "提权被拒"),
+                fail(at - 100, "recycle_bin", "文件正被占用"),
+                fail(at - 50, "system_junk", "提权被拒"),
+                // 同一项早先成功过：这不是「从来没成功过」。
+                ok(at - 400, "system_junk"),
+                ok(at - 30, "temp_files"),
+            ],
+            7,
+        );
+        assert_eq!(tally.total, 4);
+        assert_eq!(tally.items, 2);
+        assert_eq!(tally.rows.len(), 2);
+        // 次数多的在前，用的是最近那条原因。
+        assert_eq!(tally.rows[0].key, "system_junk");
+        assert_eq!(tally.rows[0].count, 3);
+        assert_eq!(tally.rows[0].note, "提权被拒");
+        assert_eq!(tally.rows[0].last_ok_at, at - 400);
+        // 只失败过一次的那项没有成功记录：0 表示窗口里从未成功。
+        assert_eq!(tally.rows[1].key, "recycle_bin");
+        assert_eq!(tally.rows[1].last_ok_at, 0);
+    }
+
+    #[test]
+    fn failure_tally_ignores_skipped_dry_and_gated() {
+        let at = now_epoch();
+        let base = LogEntry {
+            at,
+            source: "plan".into(),
+            key: "temp_files".into(),
+            ..Default::default()
+        };
+        let tally = failure_tally_of(
+            &[
+                LogEntry {
+                    skipped: true,
+                    ..base.clone()
+                },
+                LogEntry {
+                    dry_run: true,
+                    ..base.clone()
+                },
+                LogEntry {
+                    gated: true,
+                    ..base.clone()
+                },
+            ],
+            7,
+        );
+        // 跳过、试运行、被门槛挡都不是失败：算进来「删不掉的榜首」会变成一句假话。
+        assert_eq!(tally.total, 0);
+        assert!(tally.rows.is_empty());
     }
 
     #[test]
