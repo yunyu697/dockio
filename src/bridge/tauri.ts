@@ -1838,6 +1838,40 @@ export function cleanupPlanRun(
  * 无人值守时谨慎项一律不动（调度线程只清安全档），所以在场按下「立即执行」
  * 才需要把会删的项点名一次。
  */
+/** 预演单里的一行：这一轮会动的一项。 */
+export interface PreflightLine {
+  /** `temp_files` / `recycle_bin` / `thumbnail_cache` / `wsl_compact` / `junk:<id>` / `folder:<path>`。 */
+  key: string;
+  bytes: number;
+  /** 只有目录目标有确数。 */
+  files: number | null;
+  /** `ready` 会动 / `unknown` 量不准 / `held` 要管理员会跳过 / `review` 先等确认。 */
+  state: "ready" | "unknown" | "held" | "review";
+  note: string;
+}
+
+/**
+ * 这一轮的账单：动手之前先核对。
+ *
+ * `verdict` 是后端算好的结论键（`run` / `gated` / `dry` / `blind`），界面不要
+ * 自己按门槛再判一次——门槛只对固定动作生效，判漏一处就会把「会被挡」写成「能动」。
+ */
+export interface Preflight {
+  plan_id: string;
+  plan_name: string;
+  at: number;
+  dry_run: boolean;
+  lines: PreflightLine[];
+  total_bytes: number;
+  gate_bytes: number;
+  gated: boolean;
+  verdict: "run" | "gated" | "dry" | "blind";
+}
+
+export function cleanupPlanPreflight(id: string): Promise<Preflight> {
+  return invoke<Preflight>("cleanup_plan_preflight", { id });
+}
+
 export function cleanupPlanRunPreview(id: string): Promise<RunNowPreview | null> {
   return invoke<RunNowPreview | null>("cleanup_plan_run_preview", { id });
 }

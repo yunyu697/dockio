@@ -8,6 +8,7 @@ import { JunkGrantField } from "@/components/JunkGrantField";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { DiskGuardCard } from "@/components/DiskGuardCard";
+import { PlanPreflightDialog } from "@/components/PlanPreflightDialog";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import { toneClass } from "@/lib/receiptTone";
 import { sayText } from "@/lib/say";
@@ -25,6 +26,7 @@ import {
   type PlanReceipt,
   type PlanWatch,
   cleanupPlanList,
+  cleanupPlanPreflight,
   cleanupPlanRun,
   cleanupPlanRunLeft,
   cleanupPlanRunPreview,
@@ -44,6 +46,7 @@ import {
   type CleanupPlanTarget,
   type CleanupRun,
   type JunkLeftover,
+  type Preflight,
   type RunNowPreview,
 } from "@/bridge/tauri";
 
@@ -419,6 +422,8 @@ export function CleanupPlanView({
   const [clock, setClock] = useState(() => Date.now());
   /** 系统占用含谨慎档时的手动执行确认：非空就是等用户点头。 */
   const [planConfirm, setPlanConfirm] = useState<{ plan: CleanupPlan; preview: RunNowPreview } | null>(null);
+  /** 这一轮的账单：非空就是单子摊开着，等用户核对完再决定跑不跑。 */
+  const [sheet, setSheet] = useState<{ plan: CleanupPlan; data: Preflight } | null>(null);
   /** 目录目标近 90 天的成效：配了计划却一直没回收到东西，要能一眼看见。 */
   const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
   /** 每条计划过去 30 天到点跑成了什么：配置说的是预期，这里说的是事实。 */
@@ -595,6 +600,24 @@ export function CleanupPlanView({
       await cleanupPlanDelete(plan.id);
       setMessage(t("tools.cpDeleted", { name: plan.name }));
       await load();
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /**
+   * 摊开这一轮的账单。只读读数：不动盘、不建批次、不记台账，也不占一轮。
+   *
+   * 用 busy 挂上是为了同一时间只出一张单子——两处同时点会把同一份读数取两遍。
+   */
+  const openPreflight = async (plan: CleanupPlan) => {
+    setFailure(null);
+    setBusy(`sheet:${plan.id}`);
+    try {
+      const data = await cleanupPlanPreflight(plan.id);
+      setSheet({ plan, data });
     } catch (err) {
       setFailure(String(err));
     } finally {
@@ -1274,6 +1297,17 @@ export function CleanupPlanView({
                         {last ? t("tools.cpLastRunToggle") : t("tools.cpNeverRun")}
                       </button>
                       <button
+                        className="btn btn-ghost"
+                        onClick={() => void openPreflight(plan)}
+                        disabled={busy !== null || !plan.enabled}
+                        data-plan-sheet={plan.id}
+                      >
+                        {busy === `sheet:${plan.id}` && (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        )}
+                        {t("tools.pfOpen")}
+                      </button>
+                      <button
                         className="btn btn-secondary"
                         onClick={() => void run(plan, true)}
                         disabled={busy !== null || !plan.enabled}
@@ -1450,6 +1484,19 @@ export function CleanupPlanView({
             const { plan, preview } = planConfirm;
             setPlanConfirm(null);
             void runConfirmed(plan, false, preview.scope, preview.excluded);
+          }}
+        />
+      )}
+      {sheet && (
+        <PlanPreflightDialog
+          sheet={sheet.data}
+          busy={busy !== null}
+          onCancel={() => setSheet(null)}
+          onRun={() => {
+            const { plan, data } = sheet;
+            setSheet(null);
+            // 试运行计划按「测算」走，真删计划才走真跑；这一格从后端来，界面不猜。
+            void run(plan, data.dry_run);
           }}
         />
       )}

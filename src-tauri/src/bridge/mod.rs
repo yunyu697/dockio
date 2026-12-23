@@ -1591,6 +1591,18 @@ pub fn cleanup_plan_folder_tune(
     Ok(changed)
 }
 
+/// 计划这一轮的预演单：会动哪几项、各自多少、哪几项量不准，动手之前先给账单。
+///
+/// 和「试运行」分工不同：试运行会真跑一遍并写台账，这张单子只读现有读数。
+/// 目录目标要遍历，放阻塞线程里跑。
+#[tauri::command]
+pub async fn cleanup_plan_preflight(
+    app: AppHandle,
+    id: String,
+) -> Result<cleanup_plan::Preflight, String> {
+    run_blocking(move || cleanup_plan::preflight(&app, &id)).await
+}
+
 /// 按年龄线预演一个目录：能收多少、收哪些、卡在哪。只读，不写盘也不建批次。
 /// 目录可能有几万文件，遍历放阻塞线程里跑，别卡住界面线程。
 #[tauri::command]

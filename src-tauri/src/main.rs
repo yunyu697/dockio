@@ -275,6 +275,7 @@ fn main() {
             bridge::cleanup_careful_batch,
             bridge::cleanup_careful_batch_admin,
             bridge::cleanup_plan_folder_tune,
+            bridge::cleanup_plan_preflight,
             bridge::cleanup_plan_folder_preview,
             bridge::cleanup_rule_set_enabled,
             bridge::cleanup_folder_handoff,

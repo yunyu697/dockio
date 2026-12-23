@@ -2028,6 +2028,219 @@ pub fn human_bytes(bytes: i64) -> String {
 /// 不重新扫盘：临时文件那一遍要两分多钟，为了判断「要不要跑」再扫一次，等于
 /// 把计划的执行时间翻倍。返回 `(估算字节, 取不到快照的动作数)`——有任何一项
 /// 取不到就不拿门槛做决定，否则会把「不知道」当成「没有」。
+/// 一轮**还没跑**之前的账单：会动哪几项、各自多少、哪几项量不准。
+///
+/// 与「试运行」不是一回事。试运行是真跑一遍、只是不删，会写台账、会占掉一轮、
+/// 也会把「到点」用掉；这份单子只读现有读数，不动盘、不记账，用户点下去之前
+/// 就能核对。所以它必须开得很快——临时文件、回收站、系统占用全走缓存读数，
+/// 只有目录目标要真走一遍树，而那正是「试运行」之前给的那份预演。
+#[derive(Debug, Clone, Serialize)]
+pub struct PreflightLine {
+    /// `temp_files` / `recycle_bin` / `thumbnail_cache` / `wsl_compact` /
+    /// `junk:<id>` / `folder:<path>`。界面按前缀分别出词。
+    pub key: String,
+    pub bytes: i64,
+    /// 只有目录目标有确数；固定动作只报量。
+    pub files: Option<u64>,
+    /// `ready` 这一轮会动 / `unknown` 量不出来 / `held` 要管理员、这一轮会跳过 /
+    /// `review` 先变成一批等确认。
+    pub state: String,
+    /// 面向用户的一句话；空串表示不用解释。
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Preflight {
+    pub plan_id: String,
+    pub plan_name: String,
+    pub at: i64,
+    pub dry_run: bool,
+    pub lines: Vec<PreflightLine>,
+    /// 这一轮量得到的总量；量不准的项不算进来，不拿假数安慰人。
+    pub total_bytes: i64,
+    /// 计划上配的回收量门槛；0 表示不设门槛。
+    pub gate_bytes: i64,
+    /// 这一轮会被门槛挡下。
+    pub gated: bool,
+    /// 结论键：`run` 照单子能动 / `gated` 会被门槛挡 / `dry` 只测算 /
+    /// `blind` 有项量不准（单子不全，别当它全）。
+    pub verdict: String,
+}
+
+/// 结论那一格：门槛挡下优先说，其次试运行，再次「有项量不准」。
+///
+/// 顺序不能换：门槛挡住时这一轮什么都发生不了，说「量不准」会让人以为还有
+/// 别的出口；试运行本来就不动，说「量不准」更是多余。
+fn verdict_of(gated: bool, dry_run: bool, blind: bool) -> &'static str {
+    if gated {
+        "gated"
+    } else if dry_run {
+        "dry"
+    } else if blind {
+        "blind"
+    } else {
+        "run"
+    }
+}
+
+/// 出一份预演单。只读读数：不写盘、不建批次、不记账、不动任何文件。
+pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
+    let plan = list(app)
+        .into_iter()
+        .find(|plan| plan.id == id)
+        .ok_or_else(|| format!("没有这个计划：{id}"))?;
+    let grant = plan.junk_grant();
+    let elevated = crate::bridge::is_elevated();
+    let mut lines: Vec<PreflightLine> = Vec::new();
+
+    if plan.actions.temp_files {
+        match crate::modules::temp_files::cached() {
+            Some(info) => lines.push(PreflightLine {
+                key: "temp_files".into(),
+                bytes: info.size_bytes,
+                files: None,
+                state: "ready".into(),
+                note: String::new(),
+            }),
+            None => lines.push(PreflightLine {
+                key: "temp_files".into(),
+                bytes: 0,
+                files: None,
+                state: "unknown".into(),
+                note: "还没量过这一项，真跑时现量".into(),
+            }),
+        }
+    }
+    if plan.actions.recycle_bin {
+        match crate::modules::recycle_bin::query_cached(false) {
+            Ok(info) => lines.push(PreflightLine {
+                key: "recycle_bin".into(),
+                bytes: info.size_bytes,
+                files: Some(info.item_count.max(0) as u64),
+                state: "ready".into(),
+                note: String::new(),
+            }),
+            Err(_) => lines.push(PreflightLine {
+                key: "recycle_bin".into(),
+                bytes: 0,
+                files: None,
+                state: "unknown".into(),
+                note: "回收站现在读不到".into(),
+            }),
+        }
+    }
+    if plan.actions.thumbnail_cache {
+        match crate::modules::thumbnail_cache::scan() {
+            Ok(info) => lines.push(PreflightLine {
+                key: "thumbnail_cache".into(),
+                bytes: info.size_bytes,
+                files: None,
+                state: "ready".into(),
+                note: String::new(),
+            }),
+            Err(_) => lines.push(PreflightLine {
+                key: "thumbnail_cache".into(),
+                bytes: 0,
+                files: None,
+                state: "unknown".into(),
+                note: "缩略图缓存现在读不到".into(),
+            }),
+        }
+    }
+    if plan.actions.wsl_compact {
+        lines.push(PreflightLine {
+            key: "wsl_compact".into(),
+            bytes: 0,
+            files: None,
+            state: "unknown".into(),
+            note: "压缩之后才知道省多少；有发行版在跑时这一条会整条跳过".into(),
+        });
+    }
+    if plan.actions.system_junk {
+        // 走缓存：调度每 5 分钟刷一次，出一张单子不该重扫 WER 目录。
+        let scan = crate::modules::system_junk::scan_cached(elevated);
+        let ids = grant.ids();
+        for row in &scan.rows {
+            if !row.present || !ids.iter().any(|id| *id == row.id) {
+                continue;
+            }
+            // 「要管理员」与「量不全」是两件事：前者这一轮注定跳过，后者会动，
+            // 但只会动到读得见的那些，读数只能当下限看。
+            let held = row.needs_admin && !elevated;
+            let blind = !held && (row.truncated || row.denied > 0);
+            lines.push(PreflightLine {
+                key: format!("junk:{}", row.id),
+                bytes: row.bytes as i64,
+                files: Some(row.files),
+                state: if held {
+                    "held"
+                } else if blind {
+                    "unknown"
+                } else {
+                    "ready"
+                }
+                .into(),
+                note: if held {
+                    "要管理员，这一轮会跳过".into()
+                } else if blind {
+                    "有读不了的子目录，读数只是下限".into()
+                } else {
+                    String::new()
+                },
+            });
+        }
+    }
+    for target in &plan.targets {
+        // 目录目标要真走一遍树：可能几万文件，但这是「会动什么」唯一说得准的来源。
+        match preview_target(&target.path, target.days()) {
+            Ok(preview) => lines.push(PreflightLine {
+                key: format!("folder:{}", preview.path),
+                bytes: preview.bytes,
+                files: Some(preview.files),
+                state: if !preview.ok {
+                    "unknown"
+                } else if plan.review_minutes > 0 && !plan.dry_run {
+                    "review"
+                } else {
+                    "ready"
+                }
+                .into(),
+                note: preview.note,
+            }),
+            Err(_) => lines.push(PreflightLine {
+                key: format!("folder:{}", target.path),
+                bytes: 0,
+                files: None,
+                state: "unknown".into(),
+                note: "这个目录现在读不到".into(),
+            }),
+        }
+    }
+
+    let (estimated, unknown) = gauge_cached(&plan.actions, &grant);
+    // 门槛只判「固定动作」那一轮；带目录目标的计划门槛不参与（和 gate_run 一致）。
+    let gated = plan.actions.measurable()
+        && plan.targets.is_empty()
+        && gate_blocks(plan.min_bytes, estimated, unknown);
+    let total_bytes: i64 = lines
+        .iter()
+        .filter(|line| line.state == "ready" || line.state == "review" || line.state == "unknown")
+        .map(|line| line.bytes)
+        .sum();
+    let blind = lines.iter().any(|line| line.state == "unknown");
+    Ok(Preflight {
+        plan_id: plan.id.clone(),
+        plan_name: plan.name.clone(),
+        at: now_ms(),
+        dry_run: plan.dry_run,
+        lines,
+        total_bytes,
+        gate_bytes: plan.min_bytes,
+        gated,
+        verdict: verdict_of(gated, plan.dry_run, blind).to_string(),
+    })
+}
+
 fn gauge_cached(actions: &CleanupActions, junk: &crate::modules::system_junk::Grant) -> (i64, usize) {
     let mut total = 0i64;
     let mut unknown = 0usize;
@@ -2951,6 +3164,16 @@ fn short_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdict_puts_the_gate_first() {
+        // 门槛挡住时这一轮什么都发生不了：不能被「量不准」或「试运行」盖掉。
+        assert_eq!(verdict_of(true, false, false), "gated");
+        assert_eq!(verdict_of(true, true, true), "gated");
+        assert_eq!(verdict_of(false, true, true), "dry");
+        assert_eq!(verdict_of(false, false, true), "blind");
+        assert_eq!(verdict_of(false, false, false), "run");
+    }
 
     fn plan_from(v: serde_json::Value) -> CleanupPlan {
         serde_json::from_value(v).expect("plan json")
