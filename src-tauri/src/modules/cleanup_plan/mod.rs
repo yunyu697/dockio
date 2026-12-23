@@ -146,6 +146,20 @@ pub struct CleanupRun {
     /// 缺省当「都清到了」——那时候也还没有这个概念。
     #[serde(default)]
     pub leftover: JunkLeftover,
+    /// 开跑前量到的「固定动作可回收量」，与门槛判据同源。
+    ///
+    /// 到点跑完只有实收：预演说能收 8 GB、实收 200 MB，到底是读数变了还是判据
+    /// 漏了，事后从实收一个数推不出来。开跑那一刻把预演钉在这里，两个数并排放，
+    /// 差额自己会说明问题。
+    #[serde(default)]
+    pub forecast_bytes: i64,
+    /// 预演里有几项量不准（读数只是下限）。
+    #[serde(default)]
+    pub forecast_blind: usize,
+    /// 这一轮做没做预演：要有可测的固定动作，且没有目录目标（目录不在预演内，
+    /// 拿「固定动作的预演」去比「含目录的实收」必然错账）。
+    #[serde(default)]
+    pub forecast_ok: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2364,6 +2378,10 @@ fn execute_with(
         gated: false,
         reason: String::new(),
         leftover,
+        // 预演由 run_plan_full 统一盖：只有它同时握着「授权」与「门槛读数」。
+        forecast_bytes: 0,
+        forecast_blind: 0,
+        forecast_ok: false,
     }
 }
 
@@ -2408,10 +2426,10 @@ pub(crate) fn plan_junk_job(plan: &CleanupPlan, unattended: bool) -> (crate::mod
 ///
 /// 带目录目标的计划不参与门槛：门槛靠缓存快照估算，目录的量只能走一遍才知道，
 /// 为了「判断要不要跑」先去扫一遍用户点的大目录，等于把最贵的一步提前做了。
-fn gate_run(plan: &CleanupPlan, unattended: bool) -> Option<CleanupRun> {
+/// 门槛判定。`estimated` / `unknown` 由调用方用**同一份授权**算好传进来：
+/// 判门槛与写预演各算一遍，两次读数之间用户可能刚清过临时文件，账就对不上了。
+fn gate_run(plan: &CleanupPlan, estimated: i64, unknown: usize) -> Option<CleanupRun> {
     if plan.actions.measurable() && plan.min_bytes > 0 && plan.targets.is_empty() {
-        let (junk, _) = plan_junk_job(plan, unattended);
-        let (estimated, unknown) = gauge_cached(&plan.actions, &junk);
         if gate_blocks(plan.min_bytes, estimated, unknown) {
             let reason = format!(
                 "可回收约 {}，低于门槛 {}，本轮未执行",
@@ -2448,21 +2466,30 @@ fn now_ms() -> i64 {
 /// 固定动作照旧立刻做；目录目标如果开了复核窗口，就只测算、进 pending，
 /// 由用户在窗口内撤销或立刻执行，超时由调度线程替用户按下确认。
 fn run_plan_full(plan: &CleanupPlan, now_ms: i64, unattended: bool) -> (CleanupRun, Option<PendingBatch>) {
-    if let Some(mut run) = gate_run(plan, unattended) {
-        run.at = now_ms / 1000;
-        return (run, None);
-    }
     let (junk, held) = plan_junk_job(plan, unattended);
+    // 预演与门槛共用这一份读数，也共用这一把授权。
+    let (estimated, unknown) = gauge_cached(&plan.actions, &junk);
+    let forecast_ok = plan.actions.measurable() && plan.targets.is_empty();
+    let stamped = |mut run: CleanupRun| {
+        run.at = now_ms / 1000;
+        run.forecast_ok = forecast_ok;
+        if forecast_ok {
+            run.forecast_bytes = estimated;
+            run.forecast_blind = unknown;
+        }
+        run
+    };
+    if let Some(run) = gate_run(plan, estimated, unknown) {
+        return (stamped(run), None);
+    }
     let review = plan.review_minutes as i64 * 60;
     if plan.dry_run || plan.targets.is_empty() || review <= 0 {
         // 试运行、没有目录目标、或用户明确关掉复核：走原来那条一次做完的路。
-        let mut run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &junk, &held);
-        run.at = now_ms / 1000;
-        return (run, None);
+        let run = execute_with(&plan.actions, &plan.targets, plan.dry_run, &junk, &held);
+        return (stamped(run), None);
     }
-    let (batch, mut run) = stage_targets(plan, now_ms, review, &junk, &held);
-    run.at = now_ms / 1000;
-    (run, Some(batch))
+    let (batch, run) = stage_targets(plan, now_ms, review, &junk, &held);
+    (stamped(run), Some(batch))
 }
 
 /// 建立批次：把「会删多少」量出来，切点冻结在这一刻。
@@ -2636,6 +2663,9 @@ fn merge_topup(
         gated: false,
         reason: String::new(),
         leftover: JunkLeftover::default(),
+        forecast_bytes: 0,
+        forecast_blind: 0,
+        forecast_ok: false,
     });
     run.outcomes.retain(|o| o.key != "system_junk");
     run.outcomes.push(fresh);
@@ -3050,6 +3080,9 @@ fn execute_batch(batch: &PendingBatch) -> CleanupRun {
         gated: false,
         reason: String::new(),
         leftover: JunkLeftover::default(),
+        forecast_bytes: 0,
+        forecast_blind: 0,
+        forecast_ok: false,
     }
 }
 
@@ -3087,6 +3120,9 @@ pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
         gated: false,
         reason: String::new(),
         leftover: JunkLeftover::default(),
+        forecast_bytes: 0,
+        forecast_blind: 0,
+        forecast_ok: false,
     };
     if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
         plan.last_run = Some(run.clone());
@@ -3576,6 +3612,25 @@ mod tests {
         assert_eq!(dropped, 0);
     }
 
+    /// 门槛只认调用方交进来的那份读数。
+    ///
+    /// 判门槛与写预演必须同源：两处各量一次，用户刚清过临时文件就会得到
+    /// 「预演说能收 8 GB、门槛说不到 1 GB」的两套结论。所以 gate 自己不再量。
+    #[test]
+    fn gate_reads_the_numbers_it_was_handed() {
+        let plan = plan_from(serde_json::json!({
+            "id": "p1",
+            "name": "夜间",
+            "time": "03:00",
+            "actions": { "temp_files": true },
+            "min_bytes": 1024,
+        }));
+        assert!(gate_run(&plan, 4096, 0).is_none(), "过门槛不该挡");
+        let hit = gate_run(&plan, 512, 0).expect("低于门槛要挡");
+        assert!(hit.gated);
+        assert!(gate_run(&plan, 0, 1).is_none(), "有项量不准就不下结论");
+    }
+
     fn run_at(at: i64, dry: bool, gated: bool, outcomes: Vec<ActionOutcome>) -> CleanupRun {
         CleanupRun {
             at,
@@ -3585,6 +3640,9 @@ mod tests {
             gated,
             reason: String::new(),
             leftover: Default::default(),
+            forecast_bytes: 0,
+            forecast_blind: 0,
+            forecast_ok: false,
         }
     }
 

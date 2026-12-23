@@ -1718,6 +1718,17 @@ export interface CleanupRun {
   reason?: string;
   /** 这一轮没清到的项。老记录里没有这个字段，按「都清到了」处理。 */
   leftover?: JunkLeftover;
+  /**
+   * 开跑前量到的固定动作可回收量（与门槛同源）。
+   *
+   * `forecast_ok` 为假时这个数是 0 且没有意义——那是「这一轮没做预演」，
+   * 不是「预演是 0」。
+   */
+  forecast_bytes?: number;
+  /** 预演里有几项量不准（读数只是下限）。 */
+  forecast_blind?: number;
+  /** 这一轮做没做预演：要有可测的固定动作、且没有目录目标（目录不在预演内）。 */
+  forecast_ok?: boolean;
 }
 
 export interface CleanupPlan {
@@ -1936,6 +1947,10 @@ export interface CleanupLogEntry {
   skipped: boolean;
   dry_run: boolean;
   note: string;
+  /** 那一轮开跑前量到的固定动作可回收量；`forecast_ok` 为假表示没预演。 */
+  forecast_bytes?: number;
+  forecast_blind?: number;
+  forecast_ok?: boolean;
 }
 
 /** 台账汇总：只算真实删除，试运行与跳过单列。 */

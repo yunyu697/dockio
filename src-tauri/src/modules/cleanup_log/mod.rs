@@ -85,6 +85,16 @@ pub struct LogEntry {
     /// 没有它，账上只知道「这一轮开始过」，用户拿不到下一步该补什么。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub planned: Vec<String>,
+    /// 开跑前量到的固定动作可回收量（与门槛同源）。整轮信息，动作行照抄一份：
+    /// 台账是按行追加的，抄在行上才查得到「那一轮预演说多少」。
+    #[serde(default)]
+    pub forecast_bytes: i64,
+    /// 预演里有几项量不准。
+    #[serde(default)]
+    pub forecast_blind: usize,
+    /// 那一轮有没有做预演。`false` = 手动/补做/撤销那一轮没有预演，不是「预演是 0」。
+    #[serde(default)]
+    pub forecast_ok: bool,
 }
 
 /// 一条流水给界面的那一份：日志本体 + 两个词。
@@ -496,6 +506,9 @@ pub fn entries_of_run(
             careful: outcome.careful.clone(),
             planned: Vec::new(),
             run_state: String::new(),
+            forecast_bytes: run.forecast_bytes,
+            forecast_blind: run.forecast_blind,
+            forecast_ok: run.forecast_ok,
         })
         .collect()
 }
@@ -3885,11 +3898,18 @@ mod tests {
             gated: false,
             reason: String::new(),
             leftover: Default::default(),
+            forecast_bytes: 40,
+            forecast_blind: 1,
+            forecast_ok: true,
         };
         let entries = entries_of_run(Source::Plan, "p1", "夜间清理", &run);
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| e.source == "plan" && e.plan_name == "夜间清理"));
         assert_eq!(entries[0].at, 1_700_000_000);
+        // 预演是整轮信息，但台账按行追加：不抄到行上，事后就查不到「那一轮预演说多少」，
+        // 「预演 40、实收 30」这种对账只能靠界面缓存，关掉就没了。
+        assert!(entries.iter().all(|e| e.forecast_ok && e.forecast_bytes == 40));
+        assert!(entries.iter().all(|e| e.forecast_blind == 1));
     }
 
     #[test]

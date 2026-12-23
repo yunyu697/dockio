@@ -1354,6 +1354,29 @@ export function CleanupPlanView({
                         {last.dry_run ? ` · ${t("tools.cpDryTag")}` : ""}
                         {last.gated ? ` · ${t("tools.cpGatedTag")}` : ""}
                       </div>
+                      {last.forecast_ok && !last.gated && (
+                        <div
+                          className="mt-1 text-footnote text-tertiary"
+                          data-plan-forecast={plan.id}
+                        >
+                          {t(last.dry_run ? "tools.cpForecastDry" : "tools.cpForecast", {
+                            expect: formatBytes(last.forecast_bytes ?? 0),
+                            real: formatBytes(last.freed_bytes),
+                          })}
+                          {(last.forecast_blind ?? 0) > 0
+                            ? ` · ${t("tools.cpForecastBlind", {
+                                count: last.forecast_blind,
+                              })}`
+                            : ""}
+                          {(last.forecast_bytes ?? 0) > last.freed_bytes
+                            ? ` · ${t("tools.cpForecastShort", {
+                                size: formatBytes(
+                                  (last.forecast_bytes ?? 0) - last.freed_bytes,
+                                ),
+                              })}`
+                            : ""}
+                        </div>
+                      )}
                       {last.gated && last.reason && (
                         <div className="mt-1 text-footnote text-tertiary">{last.reason}</div>
                       )}
