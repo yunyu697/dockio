@@ -1947,8 +1947,18 @@ export function cleanupLogRuleReceipts(): Promise<RuleReceipt[]> {
  * 没人评估，跟「评估了但没越线」在数据上必须分得开，否则用户只能干等。
  */
 /**
+ * 一行里的一句话：键 + 原始参数，外加它在回执刻度上属于哪一档。
+ * 顺序与去重由后端定（`core::receipt_trail`），界面只按 `·` 摆成一行。
+ */
+export interface ReceiptStep {
+  key: string;
+  params?: Record<string, number>;
+  tone?: string;
+}
+
+/**
  * 一句话：键 + 原始参数。参数名决定格式化方式（`at`/`when` 时刻、`size`/`now`/
- * `threshold` 字节、`wait` 秒、`age` 天），翻译见 `lib/say`。
+ * `threshold`/`used`/`gap`/`held` 字节、`wait` 秒、`age` 天），翻译见 `lib/say`。
  */
 export interface Say {
   key: string;
@@ -2238,6 +2248,8 @@ export interface CleanupTargetCheckup {
   tone?: string;
   /** 回执那句话，后端选句、界面只翻译（`say` 已是门槛结论，故另起名）。 */
   receipt_say?: Say | null;
+  /** 这一行按顺序要说的几句话：门槛结论 → 谨慎档 → 回执，同事实只说一次。 */
+  trail?: ReceiptStep[];
 }
 
 /**

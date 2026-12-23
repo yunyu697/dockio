@@ -1263,6 +1263,10 @@ pub struct TargetCheckup {
     /// 回执那句话：键 + 原始参数，界面只翻译（`say` 已是门槛结论，故另起名）。
     #[serde(default)]
     pub receipt_say: Option<crate::core::say::Say>,
+    /// 这一行按顺序要说的几句话：门槛结论 → 谨慎档 → 回执，同事实只说一次。
+    /// 顺序与去重是判据（`core::receipt_trail`），界面只摆成一行。
+    #[serde(default)]
+    pub trail: Vec<crate::core::receipt_trail::Step>,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -1604,6 +1608,13 @@ pub fn target_checkup_at(
                     .into_iter()
                     .map(str::to_string)
                     .collect();
+            // 一句话说清这一行：顺序与去重由 `core::receipt_trail` 定，
+            // 界面不再决定先说什么、要不要说（曾经同一件「量不到」被说两遍）。
+            row.trail = crate::core::receipt_trail::target_trail(
+                &row.say,
+                row.receipt_say.as_ref(),
+                &row.outcome,
+            );
             row
         })
         .collect();

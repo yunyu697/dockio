@@ -81,15 +81,6 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
  * 处置回执的颜色。成了用成功色，跑了没删到用提醒色（不是错，是没删到），
  * 到期没动手用危险色——那才是「你按的那一下没生效」。等待期用中性色。
  */
-/** 门槛结论的配色：越线是常态（不是好消息也不是坏），差着门槛才要提醒。 */
-const SAY_COLOR: Record<string, string> = {
-  over: "text-secondary",
-  under: "text-warning",
-  empty: "text-tertiary",
-  no_threshold: "text-tertiary",
-  unknown: "text-warning",
-};
-
 /** 固定目标的短名。规则页那套名字带「自动」，放体检表里太长。 */const TARGET_LABEL: Record<string, string> = {
   recycle_bin: "tools.frTargetRecycleBin",
   thumbnail_cache: "tools.frTargetThumb",
@@ -1203,39 +1194,23 @@ export function CleanupFolderCheckup({
                     )}
                   </span>
                 </div>
-                {/* 门槛一句话：这几个数原来摊在四五处，用户看完还得自己做减法。 */}
-                {row.say && (
-                  <div
-                    className={`flex flex-wrap items-baseline gap-2 pb-1 pl-2 text-caption ${
-                      SAY_COLOR[row.say.state] ?? "text-tertiary"
-                    }`}
-                  >
-                    <span className="min-w-0">
-                      {t(`tools.thr_${row.say.state}`, {
-                        used: formatBytes(Math.max(0, row.say.used)),
-                        now:
-                          row.say.threshold > 0 ? formatBytes(row.say.threshold) : "—",
-                        gap: formatBytes(Math.max(0, row.say.gap)),
-                      })}
-                    </span>
-                    {row.say.held > 0 && (
-                      <span className="text-tertiary">
-                        {t("tools.thrHeld", { held: formatBytes(row.say.held) })}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {row.outcome ? (
-                  <div className="flex items-center gap-2 pb-1.5 pl-2 text-caption">
-                    <span
-                      className={`min-w-0 flex-1 ${toneClass(row.tone)}`}
-                    >
-                      {sayText(row.receipt_say, t, { date: stampDate, bytes: formatBytes })}
-                    </span>
+                {/* 一行一段说完：门槛结论 → 谨慎档 → 回执，顺序与去重都由后端给
+                    （`core::receipt_trail`）。此前是两段并排：同一件「量不到」被说
+                    两遍，同一行还用了两套颜色刻度。 */}
+                {(row.trail?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-1.5 pl-2 text-caption">
+                    {row.trail?.map((step, i) => (
+                      <Fragment key={`${step.key}-${i}`}>
+                        {i > 0 && <span className="text-tertiary">·</span>}
+                        <span className={`min-w-0 ${toneClass(step.tone)}`}>
+                          {sayText(step, t, { date: stampDate, bytes: formatBytes })}
+                        </span>
+                      </Fragment>
+                    ))}
                     {/* 回执只说成没成，出口还得给：知道「没删到」却无处可点，
                         用户只能自己去规则页猜一个门槛数字。 */}
                     {(row.receipt_actions ?? []).length > 0 && (
-                      <span className="flex shrink-0 items-center gap-1">
+                      <span className="ml-auto flex shrink-0 items-center gap-1">
                         {row.receipt_actions?.includes("run_now") && (
                           <button
                             className="btn btn-secondary btn-sm"
@@ -1274,7 +1249,7 @@ export function CleanupFolderCheckup({
                       </span>
                     )}
                   </div>
-                ) : null}
+                )}
                 {renderDockSummary(row.docks, "target", row.target, open)}
                 {open && (
                   <div className="mb-1 ml-2 space-y-1.5 rounded-md border border-border px-3 py-2">

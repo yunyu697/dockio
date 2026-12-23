@@ -16,7 +16,7 @@ type Translate = (key: string, params?: Record<string, unknown>) => string;
  * `age` 是天。名混了就会把字节说成日期，所以只在 `core::say` 里定名。
  */
 const AS_DATE = new Set(["at", "when"]);
-const AS_BYTES = new Set(["size", "now", "threshold"]);
+const AS_BYTES = new Set(["size", "now", "threshold", "used", "gap", "held"]);
 const AS_SPAN = new Set(["wait"]);
 
 /**
