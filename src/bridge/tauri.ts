@@ -2750,13 +2750,25 @@ export interface BreakScope {
  */
 export interface DiskGuardConfig {
   enabled: boolean;
+  /** 多选里的第一块（老版本只有这一个字段）。 */
   root: string;
+  /** 盯哪几块盘：一块盘一条线，谁先见底谁先动。 */
+  roots: string[];
   free_gb: number;
   plan_id: string;
   cooldown_min: number;
   last_at: number | null;
   last_try: number | null;
   last_note: string;
+}
+
+/** 被盯着的一块盘此刻的样子。 */
+export interface GuardDrive {
+  root: string;
+  free_bytes: number | null;
+  total_bytes: number | null;
+  /** `unknown` / `ok` / `short` / `cooling`（这一块盘自己的处境）。 */
+  state: "unknown" | "ok" | "short" | "cooling";
 }
 
 /** 守卫此刻的处境，由后端一处判定。 */
@@ -2821,6 +2833,8 @@ export interface DiskGuardStatus extends DiskGuardConfig {
   cooldown_now: number;
   /** 接力队列：跨日之后接下来会依次交给谁。 */
   hands: GuardHand[];
+  /** 盯着的每一块盘此刻的样子（按勾选顺序）。 */
+  drives: GuardDrive[];
 }
 
 export function diskGuardStatus(): Promise<DiskGuardStatus> {

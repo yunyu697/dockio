@@ -9,6 +9,7 @@ import {
   queryDiskVolumes,
   type CleanupPlan,
   type DiskGuardStatus,
+  type GuardDrive,
   type VolumeInfo,
 } from "@/bridge/tauri";
 
@@ -20,6 +21,9 @@ import {
  *
  * 四个字段都是显式保存，不做「改一下立刻落盘」：这张卡存的是自动删文件的授权，
  * 手滑拨一下就生效，代价比多点一次按钮大。
+ *
+ * 盯的盘是多选：一块盘一条线，D 盘写满一样会卡住整机。谁先见底谁先动，
+ * 两块同时见底先救余量最少的那块。
  */
 export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
   const { t } = useTranslation();
@@ -27,7 +31,7 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
   const [volumes, setVolumes] = useState<VolumeInfo[]>([]);
   const [draft, setDraft] = useState<{
     enabled: boolean;
-    root: string;
+    roots: string[];
     freeGb: string;
     planId: string;
     cooldownHours: string;
@@ -40,7 +44,7 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
     setStatus(next);
     setDraft({
       enabled: next.enabled,
-      root: next.root,
+      roots: next.roots.length > 0 ? next.roots : [next.root],
       freeGb: String(next.free_gb),
       planId: next.plan_id,
       cooldownHours: String(Math.round((next.cooldown_min / 60) * 10) / 10),
@@ -62,21 +66,59 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
     void load();
   }, [load]);
 
+  /** 能勾的盘：系统里读到的 + 配着但现在插不到的那些（外接盘拔了也要能取消）。 */
+  const pickable = useMemo(() => {
+    const listed: Array<{ root: string; free: number; total: number }> = volumes.map(
+      (volume) => ({ root: volume.root, free: volume.free_bytes, total: volume.total_bytes }),
+    );
+    for (const root of draft?.roots ?? []) {
+      if (!listed.some((item) => item.root === root)) {
+        listed.push({ root, free: 0, total: 0 });
+      }
+    }
+    return listed;
+  }, [volumes, draft]);
+
+  /** 最紧的那块盘：卡里那句「还差多少」只说这块，不把几块盘的数混着说。 */
+  const tightest = useMemo(() => {
+    const drives: GuardDrive[] = status?.drives ?? [];
+    return drives.reduce<GuardDrive | null>((best, drive) => {
+      if (drive.free_bytes === null) {
+        return best;
+      }
+      if (!best || best.free_bytes === null || best.free_bytes > drive.free_bytes) {
+        return drive;
+      }
+      return best;
+    }, null);
+  }, [status]);
+
   const dirty = useMemo(() => {
     if (!draft || !status) {
       return false;
     }
+    const saved = status.roots.length > 0 ? status.roots : [status.root];
     return (
       draft.enabled !== status.enabled ||
-      draft.root !== status.root ||
+      draft.roots.join(",") !== saved.join(",") ||
       draft.freeGb !== String(status.free_gb) ||
       draft.planId !== status.plan_id ||
       draft.cooldownHours !== String(Math.round((status.cooldown_min / 60) * 10) / 10)
     );
   }, [draft, status]);
 
-  const save = async () => {
+  const toggleRoot = (root: string, on: boolean) => {
     if (!draft) {
+      return;
+    }
+    const roots = on
+      ? [...draft.roots, root].filter((value, index, all) => all.indexOf(value) === index)
+      : draft.roots.filter((value) => value !== root);
+    setDraft({ ...draft, roots });
+  };
+
+  const save = async () => {
+    if (!draft || draft.roots.length === 0) {
       return;
     }
     setBusy(true);
@@ -87,7 +129,8 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
       const hours = Number.parseFloat(draft.cooldownHours);
       const next = await diskGuardSave({
         enabled: draft.enabled,
-        root: draft.root,
+        root: draft.roots[0],
+        roots: draft.roots,
         free_gb: Number.isFinite(freeGb) ? freeGb : (status?.free_gb ?? 10),
         plan_id: draft.planId,
         cooldown_min: Number.isFinite(hours) ? Math.round(hours * 60) : (status?.cooldown_min ?? 180),
@@ -159,7 +202,7 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
         </div>
       ) : (
         <>
-          <div className="mb-3 flex flex-wrap items-end gap-x-6 gap-y-3">
+          <div className="mb-3 flex flex-wrap items-start gap-x-6 gap-y-3">
             <label className="flex items-center gap-2 pb-1.5 text-body text-primary">
               <input
                 type="checkbox"
@@ -170,28 +213,35 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
               <span>{t("tools.dgEnable")}</span>
             </label>
 
-            <label className="flex flex-col gap-1">
-              <span className="text-footnote text-secondary">{t("tools.dgRoot")}</span>
-              <select
-                className="input w-64"
-                value={draft.root}
-                onChange={(e) => setDraft({ ...draft, root: e.target.value })}
-                data-dg-root
-              >
-                {volumes.map((volume) => (
-                  <option key={volume.root} value={volume.root}>
-                    {t("tools.dgRootOption", {
-                      root: volume.root,
-                      free: formatBytes(volume.free_bytes),
-                      total: formatBytes(volume.total_bytes),
-                    })}
-                  </option>
+            <div className="flex flex-col gap-1">
+              <span className="text-footnote text-secondary">{t("tools.dgRoots")}</span>
+              <div className="flex flex-wrap gap-x-4 gap-y-1" data-dg-roots={draft.roots.join(",")}>
+                {pickable.map((volume) => (
+                  <label key={volume.root} className="flex items-center gap-2 text-body text-primary">
+                    <input
+                      type="checkbox"
+                      checked={draft.roots.includes(volume.root)}
+                      onChange={(e) => toggleRoot(volume.root, e.target.checked)}
+                      data-dg-root={volume.root}
+                    />
+                    <span>
+                      {volume.total > 0
+                        ? t("tools.dgRootOption", {
+                            root: volume.root,
+                            free: formatBytes(volume.free),
+                            total: formatBytes(volume.total),
+                          })
+                        : t("tools.dgRootGone", { root: volume.root })}
+                    </span>
+                  </label>
                 ))}
-                {!volumes.some((volume) => volume.root === draft.root) && (
-                  <option value={draft.root}>{draft.root}</option>
-                )}
-              </select>
-            </label>
+              </div>
+              <span
+                className={`text-caption ${draft.roots.length === 0 ? "text-warning" : "text-tertiary"}`}
+              >
+                {draft.roots.length === 0 ? t("tools.dgRootsEmpty") : t("tools.dgRootsHint")}
+              </span>
+            </div>
 
             <label className="flex flex-col gap-1">
               <span className="text-footnote text-secondary">{t("tools.dgFree")}</span>
@@ -243,27 +293,17 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button className="btn btn-secondary" onClick={() => void save()} disabled={busy || !dirty}>
+            <button
+              className="btn btn-secondary"
+              onClick={() => void save()}
+              disabled={busy || !dirty || draft.roots.length === 0}
+            >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               {t("tools.dgSave")}
             </button>
             <button className="btn btn-ghost" onClick={() => void checkNow()} disabled={busy}>
               {t("tools.dgCheck")}
             </button>
-            {status && (
-              <span className="text-footnote text-secondary">
-                {t("tools.dgReading", {
-                  root: status.root,
-                  free:
-                    status.free_bytes === null
-                      ? t("tools.dgUnknown")
-                      : formatBytes(status.free_bytes),
-                  line: `${status.free_gb} GB`,
-                  plan: status.plan_name || t("tools.dgPlanNone"),
-                  extra: status.plan_enabled ? "" : t("tools.dgPlanOff"),
-                })}
-              </span>
-            )}
             {status?.state === "cooling" && status.next_at && (
               <span className="text-footnote text-tertiary">
                 {t("tools.dgCooldownLeft", {
@@ -271,7 +311,39 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
                 })}
               </span>
             )}
+            <span className="text-footnote text-secondary">
+              {t("tools.dgPlanLine", {
+                plan: status?.plan_name || t("tools.dgPlanNone"),
+                extra: status && !status.plan_enabled ? t("tools.dgPlanOff") : "",
+              })}
+            </span>
           </div>
+
+          {status && status.drives.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-footnote">
+              {status.drives.map((drive) => (
+                <span
+                  key={drive.root}
+                  className={
+                    drive.state === "short" || drive.state === "cooling"
+                      ? "text-warning"
+                      : "text-secondary"
+                  }
+                  data-dg-drive={drive.state}
+                >
+                  {t("tools.dgDriveRow", {
+                    root: drive.root,
+                    free:
+                      drive.free_bytes === null
+                        ? t("tools.dgUnknown")
+                        : formatBytes(drive.free_bytes),
+                    line: `${status.free_gb} GB`,
+                    state: t(`tools.dgState_${drive.state}`),
+                  })}
+                </span>
+              ))}
+            </div>
+          )}
 
           {status && status.report.spell_secs >= 86400 && (
             <div className="mt-2" data-dg-spell={status.report.spell_secs}>
@@ -302,9 +374,9 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
               >
                 {status.report.stuck
                   ? t("tools.dgSpellStuck", {
-                      root: status.root,
+                      root: tightest?.root ?? status.root,
                       gap: formatBytes(
-                        Math.max(0, status.free_gb * 1024 ** 3 - (status.free_bytes ?? 0)),
+                        Math.max(0, status.free_gb * 1024 ** 3 - (tightest?.free_bytes ?? 0)),
                       ),
                       plan: status.plan_name || t("tools.dgPlanNone"),
                     })

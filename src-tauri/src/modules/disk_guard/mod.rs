@@ -84,9 +84,12 @@ pub struct GuardConfig {
     /// 开关。缺字段当「关」——会自动删文件的东西，只能由用户显式打开。
     #[serde(default)]
     pub enabled: bool,
-    /// 盯哪块盘，`C:` 这种形式（落盘时统一大写、不带反斜杠）。
+    /// 老版本的单盘字段，也是多选里的第一块。`roots` 为空时只认它。
     #[serde(default = "default_root")]
     pub root: String,
+    /// 盯哪几块盘。一块盘一条线：D 盘写满一样会卡住整机，只盯 C 盘等于漏一半。
+    #[serde(default)]
+    pub roots: Vec<String>,
     /// 剩余量低于这么多 GB 就算见底。
     #[serde(default = "default_free_gb")]
     pub free_gb: u32,
@@ -121,6 +124,7 @@ impl Default for GuardConfig {
         GuardConfig {
             enabled: false,
             root: default_root(),
+            roots: Vec::new(),
             free_gb: default_free_gb(),
             plan_id: String::new(),
             cooldown_min: default_cooldown(),
@@ -185,27 +189,6 @@ pub fn should_fire(cfg: &GuardConfig, free_bytes: u64, now: i64) -> bool {
         && cooled(cfg.last_try, cooldown_of(cfg), now)
 }
 
-/// 界面那句状态话取自这里，后端只出键。
-pub fn state_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64) -> &'static str {
-    if !cfg.enabled {
-        return "off";
-    }
-    if cfg.plan_id.trim().is_empty() {
-        return "no_plan";
-    }
-    let Some(free) = free_bytes else {
-        return "unknown";
-    };
-    if !is_short(free, cfg.free_gb) {
-        return "ok";
-    }
-    if cooled(cfg.last_try, cooldown_of(cfg), now) {
-        "short"
-    } else {
-        "cooling"
-    }
-}
-
 /// 冷却到什么时候结束（给界面说「X 之后才会再动」）。
 pub fn next_at(cfg: &GuardConfig) -> Option<i64> {
     match (cfg.last_try, cfg.enabled) {
@@ -234,6 +217,95 @@ pub fn reading_of(root: &str) -> Option<Reading> {
         free_bytes: hit.free_bytes,
         total_bytes: hit.total_bytes,
     })
+}
+
+/// 这块盘现在算哪一种：读不到 / 高于线 / 见底待动 / 见底冷却中。
+///
+/// 和 [`state_of`] 的差别只有一处：它只看一块盘。总状态由 [`overall_state`] 汇总，
+/// 两块盘里一块见底就得说见底——报「高于线」是最坏的那种谎。
+pub fn drive_state(cfg: &GuardConfig, free: Option<u64>, now: i64) -> &'static str {
+    match free {
+        None => "unknown",
+        Some(free) if !is_short(free, cfg.free_gb) => "ok",
+        Some(_) if cooled(cfg.last_try, cooldown_of(cfg), now) => "short",
+        Some(_) => "cooling",
+    }
+}
+
+/// 一块被盯着的盘此刻的样子。
+#[derive(Debug, Clone, Serialize)]
+pub struct DriveWatch {
+    pub root: String,
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    /// `unknown` / `ok` / `short` / `cooling`（这一块盘自己的处境）。
+    pub state: String,
+}
+
+/// 用户到底让我盯哪几块：多选优先，没多选就回落到单盘字段，都没有就是系统盘。
+///
+/// 顺序按用户勾的顺序给（界面照这个顺序列），重复与大小写差异在这里抹平。
+pub fn watched_roots(cfg: &GuardConfig) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        let root = normalize_root(raw);
+        if !root.is_empty() && !out.iter().any(|seen| seen == &root) {
+            out.push(root);
+        }
+    };
+    if cfg.roots.iter().any(|raw| !normalize_root(raw).is_empty()) {
+        for raw in &cfg.roots {
+            push(raw);
+        }
+    } else {
+        push(&cfg.root);
+    }
+    if out.is_empty() {
+        out.push(default_root());
+    }
+    out
+}
+
+/// 最该动手的那块盘：见底、读得到、余量最少。都高于线就是 `None`。
+///
+/// 先救余量最少的那块：两块盘同时见底时，剩 200 MB 的那块比剩 9 GB 的时间更紧。
+pub fn most_urgent(cfg: &GuardConfig, drives: &[DriveWatch]) -> Option<DriveWatch> {
+    drives
+        .iter()
+        .filter(|drive| match drive.free_bytes {
+            Some(free) => is_short(free, cfg.free_gb),
+            None => false,
+        })
+        .min_by_key(|drive| drive.free_bytes.unwrap_or(u64::MAX))
+        .cloned()
+}
+
+/// 所有盯着的盘里最小的余量：一块见底这个数就见底，全都健康它就高于线。
+pub fn tightest_free(drives: &[DriveWatch]) -> Option<u64> {
+    drives.iter().filter_map(|drive| drive.free_bytes).min()
+}
+
+/// 总状态：几块盘合成一句话。
+///
+/// 优先级是「关着 > 没点名计划 > 有见底的 > 有冷却中的 > 全都读不到 > 全都高于线」。
+/// 见底排在最前：哪怕另一块盘读不到，也不能因为读不到就把见底盖过去。
+pub fn overall_state(cfg: &GuardConfig, drives: &[DriveWatch]) -> &'static str {
+    if !cfg.enabled {
+        return "off";
+    }
+    if cfg.plan_id.trim().is_empty() {
+        return "no_plan";
+    }
+    if drives.iter().any(|drive| drive.state == "short") {
+        return "short";
+    }
+    if drives.iter().any(|drive| drive.state == "cooling") {
+        return "cooling";
+    }
+    if drives.iter().all(|drive| drive.state == "unknown") {
+        return "unknown";
+    }
+    "ok"
 }
 
 /// 落盘的配置。读坏了就给缺省值：守卫的配置只有几栏，不像计划那样逐条抢救。
@@ -460,44 +532,76 @@ pub struct GuardStatus {
     pub cooldown_now: u32,
     /// 接力队列：见底跨日之后接下来会依次交给谁（最多 [`HAND_CAP`] 条）。
     pub hands: Vec<Hand>,
+    /// 盯着的每一块盘此刻的样子（按用户勾的顺序）。
+    pub drives: Vec<DriveWatch>,
 }
 
 pub fn status(app: &AppHandle) -> GuardStatus {
     let cfg = load(app);
-    let reading = reading_of(&cfg.root);
     let now = now_secs();
+    let drives: Vec<DriveWatch> = watched_roots(&cfg)
+        .into_iter()
+        .map(|root| {
+            let reading = reading_of(&root);
+            let free = reading.as_ref().map(|reading| reading.free_bytes);
+            DriveWatch {
+                root,
+                free_bytes: free,
+                total_bytes: reading.as_ref().map(|reading| reading.total_bytes),
+                state: drive_state(&cfg, free, now).to_string(),
+            }
+        })
+        .collect();
+    // 顶层的三项是「此刻最该看的那块盘」：先看见底的，都健康就看余量最少的。
+    let focus = most_urgent(&cfg, &drives).or_else(|| {
+        drives
+            .iter()
+            .filter(|drive| drive.free_bytes.is_some())
+            .min_by_key(|drive| drive.free_bytes.unwrap_or(u64::MAX))
+            .cloned()
+    });
     let plans = crate::modules::cleanup_plan::list(app);
     let plan = plans.iter().find(|plan| plan.id == cfg.plan_id);
     let hands = crate::modules::cleanup_plan::guard_hands(app);
     let mut listed = hands.clone();
     listed.truncate(HAND_CAP);
     GuardStatus {
-        free_bytes: reading.as_ref().map(|reading| reading.free_bytes),
-        total_bytes: reading.as_ref().map(|reading| reading.total_bytes),
+        free_bytes: focus.as_ref().and_then(|drive| drive.free_bytes),
+        total_bytes: focus.as_ref().and_then(|drive| drive.total_bytes),
         plan_exists: plan.is_some(),
         plan_name: plan.map(|plan| plan.name.clone()).unwrap_or_default(),
         plan_enabled: plan.map(|plan| plan.enabled).unwrap_or(false),
-        state: state_of(&cfg, reading.as_ref().map(|reading| reading.free_bytes), now).to_string(),
+        state: overall_state(&cfg, &drives).to_string(),
         next_at: next_at(&cfg),
-        report: report_of(
-            &cfg,
-            reading.as_ref().map(|reading| reading.free_bytes),
-            now,
-            7,
-            &hands,
-        ),
+        report: report_of(&cfg, tightest_free(&drives), now, 7, &hands),
         cooldown_now: cooldown_of(&cfg),
         hands: listed,
+        drives,
         config: cfg,
     }
 }
 
 /// 存配置。范围校验在这里做一次：界面给的下拉/数字框都能被绕过。
 pub fn set_config(app: &AppHandle, mut incoming: GuardConfig) -> Result<GuardStatus, String> {
-    incoming.root = normalize_root(&incoming.root);
-    if incoming.root.is_empty() {
-        return Err("要先选一块要盯的盘".into());
+    // `roots` 是多选，`root` 是单盘时代留下的第一块：两边合起来归一，重复的抹掉。
+    let mut picked: Vec<String> = Vec::new();
+    for raw in incoming.roots.iter() {
+        let root = normalize_root(raw);
+        if !root.is_empty() && !picked.iter().any(|seen| seen == &root) {
+            picked.push(root);
+        }
     }
+    if picked.is_empty() {
+        let root = normalize_root(&incoming.root);
+        if !root.is_empty() {
+            picked.push(root);
+        }
+    }
+    if picked.is_empty() {
+        return Err("至少要盯一块盘".into());
+    }
+    incoming.root = picked[0].clone();
+    incoming.roots = picked;
     if !incoming.plan_id.trim().is_empty()
         && !crate::modules::cleanup_plan::list(app)
             .iter()
@@ -536,11 +640,26 @@ pub fn tick(app: &AppHandle) -> usize {
     if !cfg.enabled || cfg.plan_id.trim().is_empty() {
         return 0;
     }
-    let Some(reading) = reading_of(&cfg.root) else {
+    let now = now_secs();
+    // 一块盘一条线：见底的不止一块时先救余量最少的那块，其余下一拍再说。
+    let drives: Vec<DriveWatch> = watched_roots(&cfg)
+        .into_iter()
+        .filter_map(|root| {
+            let reading = reading_of(&root)?;
+            Some(DriveWatch {
+                root,
+                free_bytes: Some(reading.free_bytes),
+                total_bytes: Some(reading.total_bytes),
+                state: String::new(),
+            })
+        })
+        .collect();
+    let Some(short) = most_urgent(&cfg, &drives) else {
         return 0;
     };
-    let now = now_secs();
-    if !should_fire(&cfg, reading.free_bytes, now) {
+    let short_root = short.root;
+    let free_bytes = short.free_bytes.unwrap_or(0);
+    if !should_fire(&cfg, free_bytes, now) {
         return 0;
     }
     // 见底跨日就别再拿同一条计划反复跑同一批目录：这一场里试过谁、还有谁能接。
@@ -558,8 +677,8 @@ pub fn tick(app: &AppHandle) -> usize {
         gave_up.last_try = Some(now);
         gave_up.last_note = format!(
             "{} 只剩 {}，见底已 {} 小时：手上的计划都试过了，等改配置",
-            gave_up.root,
-            crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
+            short_root,
+            crate::modules::cleanup_plan::human_bytes(free_bytes as i64),
             spell.as_ref().map(|spell| spell.span_secs).unwrap_or(0) / 3600
         );
         let _ = save(app, &gave_up);
@@ -589,8 +708,8 @@ pub fn tick(app: &AppHandle) -> usize {
             } else {
                 format!(
                     "{} 剩 {}，自动跑了「{}」",
-                    cfg.root,
-                    crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
+                    short_root,
+                    crate::modules::cleanup_plan::human_bytes(free_bytes as i64),
                     plan_name
                 )
             };
@@ -616,8 +735,8 @@ pub fn tick(app: &AppHandle) -> usize {
             };
             cfg.fires.push(GuardFire {
                 at: now,
-                root: cfg.root.clone(),
-                free_bytes: reading.free_bytes,
+                root: short_root,
+                free_bytes,
                 plan_id,
                 plan_name,
                 freed_bytes: run.freed_bytes,
@@ -802,21 +921,100 @@ mod tests {
         assert!(!report.settled);
     }
 
+    fn watch(root: &str, free_gb: Option<u32>, state: &str) -> DriveWatch {
+        DriveWatch {
+            root: root.into(),
+            free_bytes: free_gb.map(|gb| gb as u64 * GIB as u64),
+            total_bytes: None,
+            state: state.into(),
+        }
+    }
+
     #[test]
-    fn every_state_has_a_reason_behind_it() {
-        let now = 1_000_000;
+    fn one_drive_below_its_line_makes_the_whole_guard_say_short() {
         let mut off = cfg(10);
         off.enabled = false;
-        assert_eq!(state_of(&off, Some(1), now), "off");
+        assert_eq!(
+            overall_state(&off, &[watch("C:", Some(1), "short")]),
+            "off",
+            "关着就是关着，见底也不许说在动"
+        );
         let mut unnamed = cfg(10);
         unnamed.plan_id = String::new();
-        assert_eq!(state_of(&unnamed, Some(1), now), "no_plan");
-        assert_eq!(state_of(&cfg(10), None, now), "unknown");
-        assert_eq!(state_of(&cfg(10), Some(50 * GIB as u64), now), "ok");
-        assert_eq!(state_of(&cfg(10), Some(2 * GIB as u64), now), "short");
+        assert_eq!(overall_state(&unnamed, &[watch("C:", Some(1), "short")]), "no_plan");
+        assert_eq!(overall_state(&cfg(10), &[]), "unknown");
+        assert_eq!(
+            overall_state(&cfg(10), &[watch("C:", None, "unknown"), watch("D:", None, "unknown")]),
+            "unknown"
+        );
+        // 一块见底、一块健康：必须说见底——报「高于线」是最坏的那种谎。
+        assert_eq!(
+            overall_state(&cfg(10), &[watch("C:", Some(80), "ok"), watch("D:", Some(2), "short")]),
+            "short"
+        );
+        assert_eq!(
+            overall_state(&cfg(10), &[watch("C:", Some(80), "ok"), watch("D:", Some(2), "cooling")]),
+            "cooling"
+        );
+        // 读不到的那块不许盖掉见底的那块。
+        assert_eq!(
+            overall_state(&cfg(10), &[watch("C:", None, "unknown"), watch("D:", Some(2), "short")]),
+            "short"
+        );
+        assert_eq!(
+            overall_state(&cfg(10), &[watch("C:", Some(80), "ok"), watch("D:", Some(60), "ok")]),
+            "ok"
+        );
+    }
+
+    #[test]
+    fn a_drive_has_its_own_verdict_apart_from_the_others() {
+        let now = 1_000_000;
+        assert_eq!(drive_state(&cfg(10), None, now), "unknown");
+        assert_eq!(drive_state(&cfg(10), Some(50 * GIB as u64), now), "ok");
+        assert_eq!(drive_state(&cfg(10), Some(2 * GIB as u64), now), "short");
         let mut cooling = cfg(10);
         cooling.last_try = Some(now - 60);
-        assert_eq!(state_of(&cooling, Some(2 * GIB as u64), now), "cooling");
+        assert_eq!(drive_state(&cooling, Some(2 * GIB as u64), now), "cooling");
+        // 刚好等于线不算见底（写 10 就是掉到 10 以下才动）。
+        assert_eq!(drive_state(&cfg(10), Some(10 * GIB as u64), now), "ok");
+    }
+
+    #[test]
+    fn the_guard_watches_every_drive_the_user_ticked_and_nothing_else() {
+        let mut single = cfg(10);
+        assert_eq!(watched_roots(&single), vec!["C:".to_string()], "老配置只有单盘");
+        single.roots = vec!["d:/".into(), "C:".into(), "D:".into(), "  ".into()];
+        assert_eq!(
+            watched_roots(&single),
+            vec!["D:".to_string(), "C:".to_string()],
+            "多选优先、归一、去重，空串丢掉"
+        );
+        // 多选全空时回到单盘字段，不许变成「一块都不盯」。
+        let mut empty = cfg(10);
+        empty.roots = vec!["".into()];
+        assert_eq!(watched_roots(&empty), vec!["C:".to_string()]);
+    }
+
+    #[test]
+    fn the_tightest_drive_is_the_one_that_gets_the_round() {
+        let seen = cfg(10);
+        let drives = [
+            watch("C:", Some(60), "ok"),
+            watch("D:", Some(9), "short"),
+            watch("E:", Some(2), "short"),
+        ];
+        let urgent = most_urgent(&seen, &drives).expect("两块都见底");
+        assert_eq!(urgent.root, "E:", "先救余量最少的那块");
+        assert_eq!(tightest_free(&drives), Some(2 * GIB as u64));
+        // 全都高于线：没有该动的盘，也没有「最紧的余量」之外的结论。
+        let healthy = [watch("C:", Some(60), "ok"), watch("D:", Some(60), "ok")];
+        assert!(most_urgent(&seen, &healthy).is_none());
+        assert_eq!(tightest_free(&healthy), Some(60 * GIB as u64));
+        // 读不到的那块不参与「最紧」。
+        let blind = [watch("C:", None, "unknown"), watch("D:", Some(4), "short")];
+        assert_eq!(most_urgent(&seen, &blind).map(|drive| drive.root), Some("D:".to_string()));
+        assert_eq!(tightest_free(&blind), Some(4 * GIB as u64));
     }
 
     #[test]
