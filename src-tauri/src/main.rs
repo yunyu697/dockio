@@ -109,6 +109,9 @@ fn main() {
             if swept > 0 {
                 eprintln!("dockio: {swept} run(s) found unfinished at startup");
             }
+            // 排除规则要在第一趟清理之前装进内存快照：晚一步，这一轮就会删掉
+            // 用户刚说「别碰」的东西。
+            modules::cleanup_skip::warm(handle);
             core::scheduler::trace_tid("setup");
             core::scheduler::spawn_scheduler(handle.clone());
             // 回收站的慢卷（真机 E: 一项就要三分钟）先发出去，用户点开仪表盘时
@@ -261,6 +264,11 @@ fn main() {
     bridge::cleanup_log_failure_holders,
     bridge::cleanup_plan_retry_key,
     bridge::cleanup_plan_retry_key_admin,
+    bridge::cleanup_plan_release_and_retry,
+    bridge::cleanup_skip_list,
+    bridge::cleanup_skip_add,
+    bridge::cleanup_skip_remove,
+    bridge::cleanup_skip_from_key,
             bridge::cleanup_log_rule_receipts,
     bridge::rule_watches,
     bridge::cleanup_checkup_union,

@@ -3,9 +3,10 @@ import { useTranslation } from "react-i18next";
 import {
   cleanupLogFailureHolders,
   cleanupLogFailures,
+  cleanupPlanReleaseAndRetry,
   cleanupPlanRetryKey,
   cleanupPlanRetryKeyAdmin,
-  terminateProcess,
+  cleanupSkipFromKey,
   type FailureRow,
   type FailureTally,
   type Holder,
@@ -87,22 +88,49 @@ export function CleanupFailureTally({
     }
   };
 
-  /** 重做这一项；`ends` 里是用户点了「结束」的进程，先结束再重试。 */
-  const retry = async (row: FailureRow, ends: Holder[] = []) => {
+  /** 重做这一项。被占用的走「先结束占用再重试」，一条命令、一条流水。 */
+  const retry = async (row: FailureRow, release: boolean) => {
     setBusy(row.key);
     try {
-      for (const holder of ends) {
-        await terminateProcess(holder.pid, holder.name);
+      if (release) {
+        const out = await cleanupPlanReleaseAndRetry(row.key);
+        const parts: string[] = [];
+        if (out.ended.length > 0) {
+          parts.push(t("tools.ftEnded", { list: out.ended.join("、") }));
+        }
+        if (out.left.length > 0) {
+          parts.push(t("tools.ftLeftHolders", { list: out.left.join("、") }));
+        }
+        parts.push(
+          out.ok
+            ? t("tools.ftRetryOk", { size: formatSize(out.freed_bytes) })
+            : t("tools.ftRetryFail", { note: out.note }),
+        );
+        setLine(row.key, { ok: out.ok, text: parts.join(" ") });
+      } else {
+        const out = await cleanupPlanRetryKey(row.key);
+        setLine(
+          row.key,
+          out.ok
+            ? { ok: true, text: t("tools.ftRetryOk", { size: formatSize(out.freed_bytes) }) }
+            : { ok: false, text: t("tools.ftRetryFail", { note: out.note }) },
+        );
       }
-      const out = await cleanupPlanRetryKey(row.key);
-      setLine(
-        row.key,
-        out.ok
-          ? { ok: true, text: t("tools.ftRetryOk", { size: formatSize(out.freed_bytes) }) }
-          : { ok: false, text: t("tools.ftRetryFail", { note: out.note }) },
-      );
       setReload((n) => n + 1);
       onChanged?.();
+    } catch (err) {
+      setLine(row.key, { ok: false, text: String(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 这一项以后不再清（只有目录项说得清边界）。 */
+  const skipFromKey = async (row: FailureRow) => {
+    setBusy(row.key);
+    try {
+      const rule = await cleanupSkipFromKey(row.key);
+      setLine(row.key, { ok: true, text: t("tools.ftSkipped", { value: rule.value }) });
     } catch (err) {
       setLine(row.key, { ok: false, text: String(err) });
     } finally {
@@ -150,7 +178,6 @@ export function CleanupFailureTally({
           const outlet = outletOf(row);
           const list = holders[row.key];
           const line = lines[row.key];
-          const ends = (list ?? []).filter((h) => h.may_end);
           return (
             <div
               key={row.key}
@@ -205,11 +232,22 @@ export function CleanupFailureTally({
                       className="btn btn-secondary"
                       data-ft-release={row.key}
                       disabled={busy !== null}
-                      onClick={() => void retry(row, ends)}
+                      onClick={() => void retry(row, outlet === "release")}
                     >
                       {outlet === "release" ? t("tools.ftRelease") : t("tools.ftRetry")}
                     </button>
                   </>
+                )}
+                {/* 一次性处置治不了「清了还会长回来」：目录项给一条能长期生效的排除规则。 */}
+                {row.key.startsWith("folder:") && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    data-ft-skip={row.key}
+                    disabled={busy !== null}
+                    onClick={() => void skipFromKey(row)}
+                  >
+                    {t("tools.ftSkip")}
+                  </button>
                 )}
                 {list && list.length > 0 && (
                   <span className="text-caption text-tertiary" data-ft-holder-list={row.key}>

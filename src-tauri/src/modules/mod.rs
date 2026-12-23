@@ -1,5 +1,6 @@
 pub mod context_menu;
 pub mod cleanup_log;
+pub mod cleanup_skip;
 pub mod cleanup_plan;
 pub mod clipboard;
 pub mod disk_usage;

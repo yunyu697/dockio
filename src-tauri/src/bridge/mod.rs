@@ -1457,6 +1457,46 @@ pub fn cleanup_log_reconcile(
 /// 最近这些天最常删不掉的是谁：按项聚合，带次数、最近原因、上次成功时间。
 ///
 /// 对账回答「这一轮对不对」，这一条回答「这台机器一直在漏什么」。
+/// 排除规则清单：目录 / 扩展名 / 名字片段，计划执行时按它放过。
+#[tauri::command]
+pub fn cleanup_skip_list(app: AppHandle) -> Vec<crate::modules::cleanup_skip::SkipRule> {
+    crate::modules::cleanup_skip::list(&app)
+}
+
+#[tauri::command]
+pub fn cleanup_skip_add(
+    app: AppHandle,
+    kind: String,
+    value: String,
+    note: Option<String>,
+) -> Result<crate::modules::cleanup_skip::SkipRule, String> {
+    crate::modules::cleanup_skip::add(&app, &kind, &value, note.as_deref().unwrap_or(""))
+}
+
+#[tauri::command]
+pub fn cleanup_skip_remove(app: AppHandle, id: String) -> Result<bool, String> {
+    crate::modules::cleanup_skip::remove(&app, &id)
+}
+
+/// 台账里的一项转成排除规则（只有目录项说得清边界）。
+#[tauri::command]
+pub fn cleanup_skip_from_key(
+    app: AppHandle,
+    key: String,
+) -> Result<crate::modules::cleanup_skip::SkipRule, String> {
+    crate::modules::cleanup_skip::from_log_key(&app, &key)
+}
+
+/// 结束占着这一项的进程再重试；「结束了谁」与结果写进同一条流水。
+#[tauri::command]
+pub async fn cleanup_plan_release_and_retry(
+    app: AppHandle,
+    key: String,
+) -> Result<cleanup_plan::ReleaseOutcome, String> {
+    let handle = app.clone();
+    run_blocking(move || cleanup_plan::release_and_retry(&handle, &key)).await
+}
+
 /// 一项「删不掉的」现在被谁占着。
 ///
 /// 空列表有两种含义，界面必须分开说：没人占着（那就是权限或路径问题），或者这一项

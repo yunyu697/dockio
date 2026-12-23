@@ -8,6 +8,7 @@ import { JunkGrantField } from "@/components/JunkGrantField";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { DiskGuardCard } from "@/components/DiskGuardCard";
+import { CleanupSkipRules } from "@/components/CleanupSkipRules";
 import { PlanPreflightDialog } from "@/components/PlanPreflightDialog";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import { toneClass } from "@/lib/receiptTone";
@@ -921,6 +922,9 @@ export function CleanupPlanView({
 
       {/* 配完计划的下一个念头就是「夜里关着机谁来清」，答案在这张卡里 */}
       <DiskGuardCard plans={listed} />
+
+      {/* 计划真会删什么，也取决于「哪些地方不碰」——排除清单跟计划同一页。 */}
+      <CleanupSkipRules />
 
       {failure && (
         <div className="card mb-3 whitespace-pre-wrap break-all border-danger/40 text-body text-primary">

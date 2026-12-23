@@ -2052,6 +2052,46 @@ export function cleanupPlanRetryKey(key: string): Promise<RetryOutcome> {
   return invoke<RetryOutcome>("cleanup_plan_retry_key", { key });
 }
 
+/** 一条排除规则：`folder` 整目录不碰 / `ext` 这类扩展名不动 / `name` 名字含这段的不动。 */
+export interface SkipRule {
+  id: string;
+  kind: string;
+  value: string;
+  note: string;
+  at: number;
+}
+
+export function cleanupSkipList(): Promise<SkipRule[]> {
+  return invoke<SkipRule[]>("cleanup_skip_list");
+}
+
+export function cleanupSkipAdd(kind: string, value: string, note = ""): Promise<SkipRule> {
+  return invoke<SkipRule>("cleanup_skip_add", { kind, value, note });
+}
+
+export function cleanupSkipRemove(id: string): Promise<boolean> {
+  return invoke<boolean>("cleanup_skip_remove", { id });
+}
+
+/** 台账里的目录项转成排除规则（固定动作没有「这一块」的边界，会报错）。 */
+export function cleanupSkipFromKey(key: string): Promise<SkipRule> {
+  return invoke<SkipRule>("cleanup_skip_from_key", { key });
+}
+
+/** 先结束占着这一项的进程再重试：「结束了谁」与结果在同一条流水里。 */
+export interface ReleaseOutcome {
+  key: string;
+  freed_bytes: number;
+  ok: boolean;
+  note: string;
+  ended: string[];
+  left: string[];
+}
+
+export function cleanupPlanReleaseAndRetry(key: string): Promise<ReleaseOutcome> {
+  return invoke<ReleaseOutcome>("cleanup_plan_release_and_retry", { key });
+}
+
 /** 以管理员身份重试这一项；UAC 被否时 `elevated` 为 false，本进程不动。 */
 export function cleanupPlanRetryKeyAdmin(key: string): Promise<ElevationResult> {
   return invoke<ElevationResult>("cleanup_plan_retry_key_admin", { key });

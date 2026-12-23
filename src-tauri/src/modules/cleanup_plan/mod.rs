@@ -1862,6 +1862,9 @@ struct TargetWalk {
     files: u64,
     bytes: u64,
     truncated: bool,
+    /// 因为排除规则而没进删除清单的文件数。必须报出来：不报，用户只会看到
+    /// 「这一轮怎么少删了」。
+    skipped: u64,
 }
 
 /// 走一遍目录，收「够老」的文件。符号链接不跟随、只收文件；返回的路径按
@@ -1900,6 +1903,10 @@ fn collect_old_files(
         if walk.files > TARGET_MAX_FILES {
             walk.truncated = true;
             return;
+        }
+        if crate::modules::cleanup_skip::skipped(&path) {
+            walk.skipped += 1;
+            continue;
         }
         let modified = meta
             .modified()
@@ -1977,15 +1984,19 @@ fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> Target
         files: 0,
         bytes: 0,
         truncated: false,
+        skipped: 0,
     };
     collect_old_files(&dir, cutoff, &mut files, &mut walk);
 
     if dry {
-        let tail = if walk.truncated {
+        let mut tail = if walk.truncated {
             format!("，超过 {TARGET_MAX_FILES} 个先只算到这里")
         } else {
             String::new()
         };
+        if walk.skipped > 0 {
+            tail.push_str(&format!("；排除规则放过 {} 个", walk.skipped));
+        }
         return TargetPass {
             outcome: outcome(
                 &folder_log_key(&target.path),
@@ -2035,6 +2046,9 @@ fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> Target
         }
     }
     let mut note = format!("{note_prefix}：删除 {removed} 个 / {}", human_bytes(freed as i64));
+    if walk.skipped > 0 {
+        note.push_str(&format!("；排除规则放过 {} 个", walk.skipped));
+    }
     if failed > 0 {
         note.push_str(&format!("；{failed} 个没删掉（{first_error}）"));
     }
@@ -2099,41 +2113,72 @@ pub struct RetryOutcome {
     pub note: String,
 }
 
-/// 只重做这一项，并把结果记进台账。
-///
-/// 重试不改配置、不动计划状态：它就是「再试一次这一件」。成功那次作为一次正常记录
-/// 落账，于是「从没成功过」的标记自然消失——不需要另找一处专门去清标。
-pub fn retry_key(app: &AppHandle, key: &str) -> Result<RetryOutcome, String> {
+/// 只跑这一项，不记账。留出这一层的理由：结束占用以后要用**同一份**结果写一条
+/// 带「先结束了谁」的流水，不能记两条各说一半。
+fn run_key(key: &str) -> Result<ActionOutcome, String> {
     let kind = retry_kind_of(key).ok_or_else(|| format!("这一项不能单独重做：{key}"))?;
-    let outcome = match kind {
-        RetryKind::TempFiles => run_temp(false),
-        RetryKind::RecycleBin => run_recycle_bin(false),
-        RetryKind::ThumbnailCache => run_thumbnail(false),
-        RetryKind::WslCompact => run_wsl_compact(false),
+    match kind {
+        RetryKind::TempFiles => Ok(run_temp(false)),
+        RetryKind::RecycleBin => Ok(run_recycle_bin(false)),
+        RetryKind::ThumbnailCache => Ok(run_thumbnail(false)),
+        RetryKind::WslCompact => Ok(run_wsl_compact(false)),
         RetryKind::SystemJunk => {
             // 重试只按安全档走：谨慎项要有人看着逐条点名，不能借「重试」绕过那道确认。
             let grant = crate::modules::system_junk::Grant::safe();
-            run_system_junk(
+            Ok(run_system_junk(
                 false,
                 crate::bridge::is_elevated(),
                 &grant,
                 &JunkLeftover::default(),
             )
-            .0
+            .0)
         }
-        RetryKind::Folder => {
-            let path = key.trim_start_matches("folder:").to_string();
-            target_guard(&path)?;
-            // 年龄线沿用配置里那一条：重试是「按原条件再来一次」，不是「换条件」。
-            let days = list(app)
-                .iter()
-                .flat_map(|plan| plan.targets.iter())
-                .find(|target| target.path == path)
-                .map(|target| target.older_days)
-                .unwrap_or_else(month);
-            run_target_at(&PlanTarget { path, older_days: days }, false, now_ms())
-        }
-    };
+        // 目录目标按原条件再来一次：年龄线取配置里那一条，重试不是「换条件」。
+        RetryKind::Folder => retry_folder(key),
+    }
+}
+
+/// 目录项重试：年龄线沿用配置，配置里已经没有这个目录时按默认 30 天。
+fn retry_folder(key: &str) -> Result<ActionOutcome, String> {
+    let path = key.trim_start_matches("folder:").to_string();
+    target_guard(&path)?;
+    let days = folder_days(&path).unwrap_or_else(month);
+    Ok(run_target_at(
+        &PlanTarget { path, older_days: days },
+        false,
+        now_ms(),
+    ))
+}
+
+/// 这个目录在配置里的年龄线。`run_key` 拿不到 `AppHandle`，所以由调用方先查好塞进
+/// 一份小缓存——见 [`retry_key`] 与 [`release_and_retry`]。
+fn folder_days(path: &str) -> Option<u32> {
+    PLAN_TARGETS
+        .lock()
+        .ok()
+        .and_then(|slot| slot.iter().find(|(p, _)| p == path).map(|(_, days)| *days))
+}
+
+fn remember_targets(app: &AppHandle) {
+    let targets: Vec<(String, u32)> = list(app)
+        .iter()
+        .flat_map(|plan| plan.targets.iter())
+        .map(|target| (target.path.clone(), target.older_days))
+        .collect();
+    if let Ok(mut slot) = PLAN_TARGETS.lock() {
+        *slot = targets;
+    }
+}
+
+static PLAN_TARGETS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// 只重做这一项，并把结果记进台账。
+///
+/// 重试不改配置、不动计划状态：它就是「再试一次这一件」。成功那次作为一次正常记录
+/// 落账，于是「从没成功过」的标记自然消失——不需要另找一处专门去清标。
+pub fn retry_key(app: &AppHandle, key: &str) -> Result<RetryOutcome, String> {
+    remember_targets(app);
+    let outcome = run_key(key)?;
     crate::modules::cleanup_log::record_with(
         app,
         crate::core::entry_word::Source::Manual,
@@ -2147,6 +2192,74 @@ pub fn retry_key(app: &AppHandle, key: &str) -> Result<RetryOutcome, String> {
         freed_bytes: outcome.bytes,
         ok: outcome.ok,
         note: outcome.note,
+    })
+}
+
+/// 「结束占用并重试」的结果：先把谁被结束了说清楚，再说这一项最后成没成。
+#[derive(Debug, Clone, Serialize)]
+pub struct ReleaseOutcome {
+    pub key: String,
+    pub freed_bytes: i64,
+    pub ok: bool,
+    pub note: String,
+    /// 真结束掉的进程：`chrome.exe(1234)`。
+    pub ended: Vec<String>,
+    /// 想结束但没动的（系统进程、结束失败），带原因。
+    pub left: Vec<String>,
+}
+
+/// 先结束占着这一项的进程，再重试，并把「结束了谁」写进同一条流水。
+///
+/// 分成两步会让账上出现两行各说一半：一行说「结束了 3 个进程」、一行说「还是删不掉」，
+/// 用户对不上是哪一个动作的结果。所以：一条结果、一句原因。
+pub fn release_and_retry(app: &AppHandle, key: &str) -> Result<ReleaseOutcome, String> {
+    let path = key_path(key)
+        .ok_or_else(|| "这一项没有可查的具体路径，结束占用帮不上忙（回收站、缓存类不适用）".to_string())?;
+    let holders = crate::modules::file_holders::holders_of(&path);
+    let mut ended: Vec<String> = Vec::new();
+    let mut left: Vec<String> = Vec::new();
+    for holder in &holders {
+        if !holder.may_end {
+            left.push(format!("{}({})", holder.name, holder.pid));
+            continue;
+        }
+        match crate::core::kill::guard(holder.pid, &holder.name) {
+            Ok(name) => match crate::core::kill::terminate(holder.pid, &name) {
+                Ok(()) => {
+                    // 结束是异步的：不等它真退出就重试，等于什么都没做。
+                    let _ = crate::core::kill::wait_until_gone(holder.pid, 1500, 150);
+                    ended.push(format!("{name}({})", holder.pid));
+                }
+                Err(err) => left.push(format!("{name}({})：{err}", holder.pid)),
+            },
+            Err(err) => left.push(format!("{}({})：{err}", holder.name, holder.pid)),
+        }
+    }
+    remember_targets(app);
+    let outcome = run_key(key)?;
+    let mut note = String::new();
+    if !ended.is_empty() {
+        note.push_str(&format!("先结束 {} 个占用进程（{}）；", ended.len(), ended.join("、")));
+    }
+    if !left.is_empty() {
+        note.push_str(&format!("{} 个没动（{}）；", left.len(), left.join("、")));
+    }
+    note.push_str(&outcome.note);
+    crate::modules::cleanup_log::record_with(
+        app,
+        crate::core::entry_word::Source::Manual,
+        &outcome.key,
+        outcome.bytes,
+        outcome.ok,
+        &note,
+    );
+    Ok(ReleaseOutcome {
+        key: outcome.key,
+        freed_bytes: outcome.bytes,
+        ok: outcome.ok,
+        note,
+        ended,
+        left,
     })
 }
 
