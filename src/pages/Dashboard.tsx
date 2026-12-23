@@ -597,6 +597,9 @@ export function Dashboard() {
                       free: formatBytes(guard.report.tightest.free_bytes),
                     })}`
                   : ""}
+                {guard.report.empty >= 2
+                  ? ` · ${t("dashboard.cleanupGuardEmpty", { n: guard.report.empty })}`
+                  : ""}
                 {guard.report.settled ? (
                   <span className="ml-1 text-success">{t("dashboard.cleanupGuardSettled")}</span>
                 ) : null}

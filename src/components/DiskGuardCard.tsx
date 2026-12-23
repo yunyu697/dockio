@@ -273,6 +273,15 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
             )}
           </div>
 
+          {status && status.report.empty_streak >= 2 && (
+            <div className="mt-2 text-footnote text-warning" data-dg-empty={status.report.empty_streak}>
+              {t("tools.dgEmpty", {
+                n: status.report.empty_streak,
+                plan: status.plan_name || t("tools.dgPlanNone"),
+                hours: Math.round((status.cooldown_now / 60) * 10) / 10,
+              })}
+            </div>
+          )}
           <div className="mt-2 text-caption text-tertiary" data-dg-last>
             {line}
           </div>

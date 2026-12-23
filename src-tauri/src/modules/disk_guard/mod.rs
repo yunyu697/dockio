@@ -56,6 +56,9 @@ pub struct GuardFire {
     pub free_bytes: u64,
     pub plan_name: String,
     pub freed_bytes: i64,
+    /// 这一轮是不是被计划自己的门槛挡下了（挡下也是「动过手」，只是没清到）。
+    #[serde(default)]
+    pub gated: bool,
 }
 
 /// 守卫的配置。字段都带缺省值：老版本升级上来、手改坏了其中一栏，
@@ -89,6 +92,12 @@ pub struct GuardConfig {
     /// 最近几次自动动手（新的在后），上限 [`FIRE_CAP`]。
     #[serde(default)]
     pub fires: Vec<GuardFire>,
+    /// 连着几次见底都空手（门槛挡下、或一个字节都没清掉）。
+    ///
+    /// 它不改「什么时候算见底」，只把间隔往后拉：一条在见底时清不出量的计划，
+    /// 每 3 小时重试一遍也还是空手，只是多留几条一模一样的流水。
+    #[serde(default)]
+    pub empty_streak: u32,
 }
 
 impl Default for GuardConfig {
@@ -103,6 +112,7 @@ impl Default for GuardConfig {
             last_try: None,
             last_note: String::new(),
             fires: Vec::new(),
+            empty_streak: 0,
         }
     }
 }
@@ -130,6 +140,25 @@ pub fn cooled(last_try: Option<i64>, cooldown_min: u32, now: i64) -> bool {
     }
 }
 
+/// 这一轮算不算「空手」：被门槛挡下，或者真跑了却一个字节都没清掉。
+///
+/// 空手不是失败：门槛挡下是计划在正常工作（「量太少不值得动」），只是**见底的时候**
+/// 这条计划帮不上忙——这层意思只有守卫知道，所以由它记账。
+pub fn empty_of(gated: bool, freed_bytes: i64) -> bool {
+    gated || freed_bytes <= 0
+}
+
+/// 有效冷却：连续空手就把间隔翻倍（1/2/4/8 倍），封在 24 小时。
+///
+/// 为什么不改 `cooldown_min`：那是用户写的数，界面得原样显示。拉长的是「实际间隔」，
+/// 用户把空手的原因解决掉（放宽门槛、换计划）之后，streak 归零，间隔自己回到原值。
+pub fn cooldown_of(cfg: &GuardConfig) -> u32 {
+    let factor = 1u32 << cfg.empty_streak.min(3);
+    cfg.cooldown_min
+        .saturating_mul(factor)
+        .min(MAX_COOLDOWN_MIN)
+}
+
 /// 现在该不该动手。四个条件全中才算：开着、点了计划名、盘见底、冷却过了。
 ///
 /// 这条判据是纯函数，单测直接打它；`tick` 只负责把真读数喂进来。
@@ -137,7 +166,7 @@ pub fn should_fire(cfg: &GuardConfig, free_bytes: u64, now: i64) -> bool {
     cfg.enabled
         && !cfg.plan_id.trim().is_empty()
         && is_short(free_bytes, cfg.free_gb)
-        && cooled(cfg.last_try, cfg.cooldown_min, now)
+        && cooled(cfg.last_try, cooldown_of(cfg), now)
 }
 
 /// 界面那句状态话取自这里，后端只出键。
@@ -154,7 +183,7 @@ pub fn state_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64) -> &'stati
     if !is_short(free, cfg.free_gb) {
         return "ok";
     }
-    if cooled(cfg.last_try, cfg.cooldown_min, now) {
+    if cooled(cfg.last_try, cooldown_of(cfg), now) {
         "short"
     } else {
         "cooling"
@@ -164,7 +193,7 @@ pub fn state_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64) -> &'stati
 /// 冷却到什么时候结束（给界面说「X 之后才会再动」）。
 pub fn next_at(cfg: &GuardConfig) -> Option<i64> {
     match (cfg.last_try, cfg.enabled) {
-        (Some(at), true) => Some(at + cfg.cooldown_min as i64 * 60),
+        (Some(at), true) => Some(at + cooldown_of(cfg) as i64 * 60),
         _ => None,
     }
 }
@@ -224,6 +253,10 @@ pub struct GuardReport {
     pub last: Option<GuardFire>,
     /// 最近那次之后盘已经回到线上：该说一句「已回落」，而不是一直挂着告警。
     pub settled: bool,
+    /// 窗口内空手了几次。
+    pub empty: usize,
+    /// 连着空手几次（当前的退避档位）。
+    pub empty_streak: u32,
 }
 
 /// 算这份报告。纯函数：只吃流水、此刻余量和窗口，不碰盘也不碰 store。
@@ -254,6 +287,11 @@ pub fn report_of(cfg: &GuardConfig, free_bytes: Option<u64>, now: i64, days: u32
         tightest: if window.is_empty() { None } else { tightest },
         last,
         settled,
+        empty: window
+            .iter()
+            .filter(|fire| empty_of(fire.gated, fire.freed_bytes))
+            .count(),
+        empty_streak: cfg.empty_streak,
     }
 }
 
@@ -275,6 +313,8 @@ pub struct GuardStatus {
     pub next_at: Option<i64>,
     /// 最近 7 天动了什么。
     pub report: GuardReport,
+    /// 现在的实际间隔（连续空手会被拉长；用户写的 `cooldown_min` 不变）。
+    pub cooldown_now: u32,
 }
 
 pub fn status(app: &AppHandle) -> GuardStatus {
@@ -297,6 +337,7 @@ pub fn status(app: &AppHandle) -> GuardStatus {
             now,
             7,
         ),
+        cooldown_now: cooldown_of(&cfg),
         config: cfg,
     }
 }
@@ -324,6 +365,7 @@ pub fn set_config(app: &AppHandle, mut incoming: GuardConfig) -> Result<GuardSta
     incoming.last_note = previous.last_note;
     // 流水同样不许被界面的一次保存清掉：首屏那份战绩只活在后端。
     incoming.fires = previous.fires;
+    incoming.empty_streak = previous.empty_streak;
     save(app, &incoming)?;
     Ok(status(app))
 }
@@ -361,19 +403,40 @@ pub fn tick(app: &AppHandle) -> usize {
                 .unwrap_or_default();
             cfg.last_at = Some(now);
             cfg.last_try = Some(now);
-            cfg.last_note = format!(
-                "{} 剩 {}，自动跑了「{}」：清了 {}",
-                cfg.root,
-                crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
-                plan_name,
-                crate::modules::cleanup_plan::human_bytes(run.freed_bytes)
-            );
+            cfg.last_note = if empty_of(run.gated, run.freed_bytes) {
+                let why = if run.gated {
+                    run.reason.clone()
+                } else {
+                    "清出 0 字节".to_string()
+                };
+                format!(
+                    "{} 剩 {}，自动跑了「{}」但空手：{why}",
+                    cfg.root,
+                    crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
+                    plan_name
+                )
+            } else {
+                format!(
+                    "{} 剩 {}，自动跑了「{}」：清了 {}",
+                    cfg.root,
+                    crate::modules::cleanup_plan::human_bytes(reading.free_bytes as i64),
+                    plan_name,
+                    crate::modules::cleanup_plan::human_bytes(run.freed_bytes)
+                )
+            };
+            let empty = empty_of(run.gated, run.freed_bytes);
+            cfg.empty_streak = if empty {
+                cfg.empty_streak.saturating_add(1)
+            } else {
+                0
+            };
             cfg.fires.push(GuardFire {
                 at: now,
                 root: cfg.root.clone(),
                 free_bytes: reading.free_bytes,
                 plan_name,
                 freed_bytes: run.freed_bytes,
+                gated: run.gated,
             });
             if cfg.fires.len() > FIRE_CAP {
                 let drop = cfg.fires.len() - FIRE_CAP;
@@ -468,6 +531,7 @@ mod tests {
             free_bytes: free_gb as u64 * GIB as u64,
             plan_name: "夜间清理".into(),
             freed_bytes: freed,
+            gated: false,
         }
     }
 
@@ -500,6 +564,45 @@ mod tests {
         assert_eq!(report.freed_bytes, 0);
         assert!(report.tightest.is_none(), "窗口内没动过手就不报「拦在最前面」");
         assert_eq!(report.last.map(|f| f.at), Some(now - 20 * 24 * 3600));
+    }
+
+    #[test]
+    fn a_gated_round_and_a_zero_byte_round_both_count_as_empty() {
+        assert!(empty_of(true, 0), "门槛挡下：没人清到东西");
+        assert!(empty_of(false, 0), "真跑了但一个字节都没有");
+        assert!(!empty_of(false, 1));
+        // 空手也要拉长间隔：1x → 2x → 4x → 8x，封在 24 小时。
+        let mut seen = cfg(10);
+        seen.cooldown_min = 60;
+        assert_eq!(cooldown_of(&seen), 60);
+        seen.empty_streak = 1;
+        assert_eq!(cooldown_of(&seen), 120);
+        seen.empty_streak = 2;
+        assert_eq!(cooldown_of(&seen), 240);
+        seen.empty_streak = 3;
+        assert_eq!(cooldown_of(&seen), 480);
+        // 再空手也不再翻：8 倍封顶，且不超过一天。
+        seen.empty_streak = 9;
+        assert_eq!(cooldown_of(&seen), 480);
+        seen.cooldown_min = 600;
+        assert_eq!(cooldown_of(&seen), MAX_COOLDOWN_MIN);
+    }
+
+    #[test]
+    fn empty_handed_runs_are_counted_apart_from_the_ones_that_cleared_something() {
+        let now = 5 * 24 * 3600;
+        let mut seen = cfg(10);
+        let mut gated = fire(now - 7200, 3, 0);
+        gated.gated = true;
+        seen.fires = vec![fire(now - 3 * 24 * 3600, 6, 900), gated, fire(now - 60, 2, 0)];
+        seen.empty_streak = 2;
+        let report = report_of(&seen, Some(2 * GIB as u64), now, 7);
+        assert_eq!(report.fires, 3);
+        assert_eq!(report.empty, 2, "被门槛挡下与 0 字节都算空手");
+        assert_eq!(report.empty_streak, 2);
+        assert_eq!(report.freed_bytes, 900);
+        // 只剩 2 GB、门槛 10 GB：仍在线上之下，不许说回落。
+        assert!(!report.settled);
     }
 
     #[test]

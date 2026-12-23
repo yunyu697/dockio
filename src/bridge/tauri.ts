@@ -2769,6 +2769,8 @@ export interface GuardFire {
   free_bytes: number;
   plan_name: string;
   freed_bytes: number;
+  /** 这一轮被计划自己的门槛挡下了（算动过手，只是没清到）。 */
+  gated: boolean;
 }
 
 /** 最近 7 天守卫的战绩，后端算好再给。 */
@@ -2778,6 +2780,10 @@ export interface GuardReport {
   tightest: GuardFire | null;
   last: GuardFire | null;
   settled: boolean;
+  /** 窗口内空手了几次（门槛挡下或清出 0 字节）。 */
+  empty: number;
+  /** 连着空手几次：它决定间隔翻几倍。 */
+  empty_streak: number;
 }
 
 export interface DiskGuardStatus extends DiskGuardConfig {
@@ -2789,6 +2795,8 @@ export interface DiskGuardStatus extends DiskGuardConfig {
   state: DiskGuardState;
   next_at: number | null;
   report: GuardReport;
+  /** 现在的实际间隔（连续空手会被拉长，用户填的值不变）。 */
+  cooldown_now: number;
 }
 
 export function diskGuardStatus(): Promise<DiskGuardStatus> {
