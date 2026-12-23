@@ -160,6 +160,12 @@ pub struct CleanupRun {
     /// 拿「固定动作的预演」去比「含目录的实收」必然错账）。
     #[serde(default)]
     pub forecast_ok: bool,
+    /// 这一轮被排除规则放过的东西（按规则聚好）。
+    ///
+    /// 落盘是为了事后答得出「上周那轮为什么只动了 11 GB」。只把总数写进 note，
+    /// 过一周再问「是 `.iso` 还是我自己那个备份目录」，谁都答不上来。
+    #[serde(default)]
+    pub skips: Vec<SkipHit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1796,6 +1802,8 @@ pub struct FolderPreview {
     pub note: String,
     /// 目录本身能不能读；不可读时 note 里写原因。
     pub ok: bool,
+    /// 这一趟被排除规则挡住的东西（按规则聚好）。
+    pub skips: Vec<SkipHit>,
 }
 
 /// 按年龄线预演一个目录：**不写盘、不建批次、不删任何文件**。
@@ -1818,13 +1826,17 @@ pub fn preview_target_at(
         path: trimmed.to_string(),
         older_days: days,
     };
-    let out = run_target_at(&target, true, now_ms);
+    // 走「完整那一趟」：可删量与「放过了谁」必须是同一次遍历的读数，
+    // 否则单子上的两个数说的是两个时刻的盘面。
+    let pass = run_target_cutoff_full(&target, true, now_ms - days as i64 * 24 * 60 * 60 * 1000);
+    let out = pass.outcome;
     Ok(FolderPreview {
         path: trimmed.to_string(),
         older_days: days,
         files: files_in_note(&out.note),
         bytes: out.bytes.max(0),
         ok: out.ok,
+        skips: pass.skips,
         note: out.note,
     })
 }
@@ -1865,6 +1877,11 @@ struct TargetWalk {
     /// 因为排除规则而没进删除清单的文件数。必须报出来：不报，用户只会看到
     /// 「这一轮怎么少删了」。
     skipped: u64,
+    /// 放过的东西按规则归好：谁挡的、挡了几个、多少字节、前几条路径。
+    ///
+    /// 只有总数等于第二处「只能信不能查」——规则万一设宽了，用户看着「放过 11 个」
+    /// 也认不出那是 `.iso` 还是自己三年前建的备份目录。
+    skip_hits: Vec<SkipHit>,
 }
 
 /// 走一遍目录，收「够老」的文件。符号链接不跟随、只收文件；返回的路径按
@@ -1874,6 +1891,7 @@ fn collect_old_files(
     cutoff_ms: i64,
     out: &mut Vec<(std::path::PathBuf, u64)>,
     walk: &mut TargetWalk,
+    skips: &crate::modules::cleanup_skip::SkipSet,
 ) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
@@ -1890,7 +1908,7 @@ fn collect_old_files(
             continue;
         }
         if kind.is_dir() {
-            collect_old_files(&path, cutoff_ms, out, walk);
+            collect_old_files(&path, cutoff_ms, out, walk, skips);
             continue;
         }
         if !kind.is_file() {
@@ -1904,8 +1922,9 @@ fn collect_old_files(
             walk.truncated = true;
             return;
         }
-        if crate::modules::cleanup_skip::skipped(&path) {
+        if let Some(matched) = skips.hit(&path) {
             walk.skipped += 1;
+            remember_skip(&mut walk.skip_hits, &matched, &path, meta.len());
             continue;
         }
         let modified = meta
@@ -1920,6 +1939,57 @@ fn collect_old_files(
         walk.bytes = walk.bytes.saturating_add(meta.len());
         out.push((path, meta.len()));
     }
+}
+
+/// 一条排除规则在这一趟里挡下了什么。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkipHit {
+    pub rule_id: String,
+    /// `folder` / `ext` / `name`。
+    pub kind: String,
+    pub value: String,
+    pub files: u64,
+    pub bytes: u64,
+    /// 前几条具体路径：用户得认出「是不是我要留的那些」。
+    pub samples: Vec<String>,
+}
+
+/// 一条规则最多记几条样例路径。够认出是什么，也不至于把流水撑大。
+const SKIP_SAMPLES: usize = 3;
+
+fn remember_skip(
+    hits: &mut Vec<SkipHit>,
+    matched: &crate::modules::cleanup_skip::SkipMatch,
+    path: &std::path::Path,
+    size: u64,
+) {
+    if let Some(row) = hits.iter_mut().find(|row| row.rule_id == matched.rule_id) {
+        row.files += 1;
+        row.bytes = row.bytes.saturating_add(size);
+        if row.samples.len() < SKIP_SAMPLES {
+            row.samples.push(path.to_string_lossy().to_string());
+        }
+        return;
+    }
+    hits.push(SkipHit {
+        rule_id: matched.rule_id.clone(),
+        kind: matched.kind.clone(),
+        value: matched.value.clone(),
+        files: 1,
+        bytes: size,
+        samples: vec![path.to_string_lossy().to_string()],
+    });
+}
+
+/// 按「挡住了多少字节」排：用户先要看的是那条把大头挡住的规则。
+fn ranked_skips(mut hits: Vec<SkipHit>) -> Vec<SkipHit> {
+    hits.sort_by(|a, b| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then(b.files.cmp(&a.files))
+            .then(a.value.cmp(&b.value))
+    });
+    hits
 }
 
 /// 清空一个目录里「够老」的文件。目录本身不删：它的存在就是用户的意图，
@@ -1938,6 +2008,8 @@ struct TargetForecast {
     planned_bytes: i64,
     /// 数不出来的目标数（目录不存在 / 不可读）：这一轮的量只是下限。
     blind: usize,
+    /// 这一轮所有目录目标放过的东西（跨目标合并）。
+    skips: Vec<SkipHit>,
 }
 
 /// 一个目录目标这一趟的读数：动手前数到多少（预演）、真删掉多少（实收）。
@@ -1951,6 +2023,8 @@ struct TargetPass {
     planned_bytes: i64,
     /// 数不出来（守卫没过）：这一轮的量不能拿去对账。
     blind: bool,
+    /// 这一趟被排除规则挡住的东西（按规则聚好）。
+    skips: Vec<SkipHit>,
 }
 
 /// 清空一个目录里「够老」的文件。目录本身不删：它的存在就是用户的意图，
@@ -1974,6 +2048,7 @@ fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> Target
             ),
             planned_bytes: 0,
             blind: true,
+            skips: Vec::new(),
         };
     }
     let dir = std::path::PathBuf::from(&target.path);
@@ -1985,8 +2060,11 @@ fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> Target
         bytes: 0,
         truncated: false,
         skipped: 0,
+        skip_hits: Vec::new(),
     };
-    collect_old_files(&dir, cutoff, &mut files, &mut walk);
+    // 整趟用同一份快照：中途改规则不该让同一趟判两套规则。
+    let skips = crate::modules::cleanup_skip::current();
+    collect_old_files(&dir, cutoff, &mut files, &mut walk, &skips);
 
     if dry {
         let mut tail = if walk.truncated {
@@ -2009,6 +2087,7 @@ fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> Target
             ),
             planned_bytes: walk.bytes as i64,
             blind: false,
+            skips: ranked_skips(walk.skip_hits),
         };
     }
 
@@ -2060,6 +2139,7 @@ fn run_target_cutoff_full(target: &PlanTarget, dry: bool, cutoff: i64) -> Target
         // 这份量是动手前数的那一份，就是这一轮的预演。
         planned_bytes: walk.bytes as i64,
         blind: false,
+        skips: ranked_skips(walk.skip_hits),
     }
 }
 
@@ -2314,6 +2394,8 @@ pub struct PreflightLine {
     pub stuck: bool,
     /// 这段窗口里这一项失败了几次（`stuck` 为真时有意义）。
     pub stuck_runs: u32,
+    /// 这一项被排除规则挡住的东西（只有目录目标会有，按规则聚好）。
+    pub skips: Vec<SkipHit>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2485,6 +2567,7 @@ pub fn preflight(app: &AppHandle, id: &str) -> Result<Preflight, String> {
                 }
                 .into(),
                 note: preview.note,
+                skips: preview.skips,
                 ..Default::default()
             }),
             Err(_) => lines.push(PreflightLine {
@@ -2670,6 +2753,7 @@ fn execute_with_plan(
             forecast.blind += 1;
         }
         forecast.planned_bytes = forecast.planned_bytes.saturating_add(pass.planned_bytes);
+        forecast.skips.extend(pass.skips);
         outcomes.push(pass.outcome);
     }
     let freed_bytes = outcomes.iter().map(|o| o.bytes).sum();
@@ -2688,6 +2772,7 @@ fn execute_with_plan(
         forecast_bytes: 0,
         forecast_blind: 0,
         forecast_ok: false,
+        skips: Vec::new(),
     };
     (run, forecast)
 }
@@ -2786,6 +2871,7 @@ fn run_plan_full(plan: &CleanupPlan, now_ms: i64, unattended: bool) -> (CleanupR
             run.forecast_bytes = estimated.saturating_add(target.planned_bytes);
             run.forecast_blind = unknown + target.blind;
         }
+        run.skips = target.skips;
         run
     };
     if let Some(run) = gate_run(plan, estimated, unknown) {
@@ -2987,6 +3073,7 @@ fn merge_topup(
         forecast_bytes: 0,
         forecast_blind: 0,
         forecast_ok: false,
+        skips: Vec::new(),
     });
     run.outcomes.retain(|o| o.key != "system_junk");
     run.outcomes.push(fresh);
@@ -3385,9 +3472,12 @@ pub fn tick(app: &AppHandle) -> usize {
 /// 按批次里冻结的时间点清一遍目录。批次已经进过用户视线，这里不再问。
 fn execute_batch(batch: &PendingBatch) -> CleanupRun {
     let mut outcomes = Vec::new();
+    let mut skips: Vec<SkipHit> = Vec::new();
     for target in &batch.targets {
         let cutoff = batch.staged_ms - target.days() as i64 * 24 * 60 * 60 * 1000;
-        outcomes.push(run_target_cutoff(target, false, cutoff));
+        let pass = run_target_cutoff_full(target, false, cutoff);
+        skips.extend(pass.skips);
+        outcomes.push(pass.outcome);
     }
     let freed_bytes = outcomes.iter().map(|o| o.bytes).sum();
     // 批次里一个目录都没有时不摆对账（没有量可对）。
@@ -3408,6 +3498,7 @@ fn execute_batch(batch: &PendingBatch) -> CleanupRun {
         forecast_bytes: if forecast_ok { batch.bytes as i64 } else { 0 },
         forecast_blind: 0,
         forecast_ok,
+        skips,
     }
 }
 
@@ -3448,6 +3539,7 @@ pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
         forecast_bytes: 0,
         forecast_blind: 0,
         forecast_ok: false,
+        skips: Vec::new(),
     };
     if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
         plan.last_run = Some(run.clone());
@@ -3981,6 +4073,7 @@ mod tests {
             forecast_bytes: 0,
             forecast_blind: 0,
             forecast_ok: false,
+            skips: Vec::new(),
         }
     }
 
@@ -4900,6 +4993,61 @@ mod tests {
     ///
     /// 以前这种轮次整块不进对账——因为「预演」被当成必须另扫一遍。其实遍历本来
     /// 就要数一遍文件，数出来的既是删除清单也是动手前的量，省下的不是这一步。
+    /// 放过谁，必须说得出是「哪条规则」挡的。只报总数，用户没法判断规则是不是设宽了。
+    #[test]
+    fn skip_hits_name_the_rule_and_what_it_saved() {
+        let root = std::env::temp_dir().join(format!("dockio-skip-hits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("keep")).unwrap();
+        std::fs::write(root.join("a.log"), b"12345").unwrap();
+        std::fs::write(root.join("b.iso"), b"1234567890").unwrap();
+        std::fs::write(root.join("keep").join("c.tmp"), b"1").unwrap();
+
+        let rule = |id: &str, kind: &str, value: &str| crate::modules::cleanup_skip::SkipRule {
+            id: id.into(),
+            kind: kind.into(),
+            value: value.into(),
+            note: String::new(),
+            at: 0,
+        };
+        let set = crate::modules::cleanup_skip::SkipSet::from_rules(&[
+            rule("skip-ext", "ext", ".iso"),
+            rule("skip-folder", "folder", &root.join("keep").to_string_lossy()),
+        ]);
+        let mut out = Vec::new();
+        let mut walk = TargetWalk {
+            files: 0,
+            bytes: 0,
+            truncated: false,
+            skipped: 0,
+            skip_hits: Vec::new(),
+        };
+        collect_old_files(&root, now_ms() + 60_000, &mut out, &mut walk, &set);
+
+        assert_eq!(out.len(), 1, "只有 a.log 该进删除清单");
+        assert_eq!(walk.skipped, 2, "另外两个都被规则挡住");
+        assert_eq!(walk.skip_hits.len(), 2, "两条规则各记一行");
+        let ext = walk
+            .skip_hits
+            .iter()
+            .find(|h| h.rule_id == "skip-ext")
+            .expect("扩展名那条");
+        assert_eq!((ext.files, ext.bytes), (1, 10), "挡了多少要说准");
+        assert!(ext.samples[0].ends_with("b.iso"), "样例路径要认得出是谁");
+        let folder = walk
+            .skip_hits
+            .iter()
+            .find(|h| h.rule_id == "skip-folder")
+            .expect("目录那条");
+        assert_eq!(folder.files, 1, "目录规则只按目录边界算");
+        assert_eq!(
+            ranked_skips(walk.skip_hits)[0].rule_id,
+            "skip-ext",
+            "按挡住的字节排：用户先看到挡住大头的那条"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn target_rounds_carry_a_forecast_from_the_same_walk() {
         let dir = sandbox("target-forecast");

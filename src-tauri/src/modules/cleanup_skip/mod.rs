@@ -43,22 +43,49 @@ struct SkipFile {
     skips: Vec<SkipRule>,
 }
 
-/// 判定用的快照。字段拆开存，遍历里只做字符串比较。
+/// 判定用的快照。字段拆开存，遍历里只做字符串比较；每条都带着规则身份，
+/// 命中以后才说得清「是谁把它挡下的」——只回一个 bool，规则设宽了也没人看得出来。
 #[derive(Debug, Clone, Default)]
 pub struct SkipSet {
-    folder: Vec<String>,
-    ext: Vec<String>,
-    name: Vec<String>,
+    folder: Vec<SkipKey>,
+    ext: Vec<SkipKey>,
+    name: Vec<SkipKey>,
+}
+
+/// 一条规则在快照里的样子：`key` 只用于比较，另外两个字段原样带回给用户看。
+#[derive(Debug, Clone, Default)]
+struct SkipKey {
+    key: String,
+    id: String,
+    value: String,
+}
+
+/// 命中的是哪一条规则。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkipMatch {
+    pub rule_id: String,
+    pub kind: String,
+    pub value: String,
 }
 
 impl SkipSet {
     pub fn from_rules(rules: &[SkipRule]) -> Self {
         let mut set = SkipSet::default();
         for rule in rules {
+            let key = SkipKey {
+                // 目录要归一大小写与斜杠；扩展名与名字片段只做小写，它们不含路径。
+                key: if rule.kind == "folder" {
+                    normalize(&rule.value)
+                } else {
+                    rule.value.to_lowercase()
+                },
+                id: rule.id.clone(),
+                value: rule.value.clone(),
+            };
             match rule.kind.as_str() {
-                "folder" => set.folder.push(normalize(&rule.value)),
-                "ext" => set.ext.push(rule.value.to_lowercase()),
-                "name" => set.name.push(rule.value.to_lowercase()),
+                "folder" => set.folder.push(key),
+                "ext" => set.ext.push(key),
+                "name" => set.name.push(key),
                 _ => {}
             }
         }
@@ -69,37 +96,54 @@ impl SkipSet {
         self.folder.is_empty() && self.ext.is_empty() && self.name.is_empty()
     }
 
-    /// 这个文件要不要放过。
-    pub fn skips(&self, path: &Path) -> bool {
+    /// 谁把这个文件挡下了。没命中返回 `None`。
+    ///
+    /// 目录规则先判：它是最具体的那一条（用户点名的整块），同一个文件同时被
+    /// 「目录」和「名字片段」盖住时，报目录更贴近用户当时的意图。
+    pub fn hit(&self, path: &Path) -> Option<SkipMatch> {
         if self.is_empty() {
-            return false;
+            return None;
         }
+        let matched = |key: &SkipKey, kind: &str| SkipMatch {
+            rule_id: key.id.clone(),
+            kind: kind.to_string(),
+            value: key.value.clone(),
+        };
         if !self.folder.is_empty() {
             let full = normalize(&path.to_string_lossy());
             for dir in &self.folder {
                 // 目录边界要判：`C:\Temp` 不该盖住 `C:\Temp-old`。
-                if full == *dir || full.starts_with(&format!("{dir}\\")) {
-                    return true;
+                if full == dir.key || full.starts_with(&format!("{}\\", dir.key)) {
+                    return Some(matched(dir, "folder"));
                 }
             }
         }
         if !self.ext.is_empty() {
             if let Some(ext) = path.extension() {
                 let ext = format!(".{}", ext.to_string_lossy().to_lowercase());
-                if self.ext.iter().any(|wanted| *wanted == ext) {
-                    return true;
+                if let Some(hit) = self.ext.iter().find(|wanted| wanted.key == ext) {
+                    return Some(matched(hit, "ext"));
                 }
             }
         }
         if !self.name.is_empty() {
             if let Some(name) = path.file_name() {
                 let name = name.to_string_lossy().to_lowercase();
-                if self.name.iter().any(|frag| name.contains(frag.as_str())) {
-                    return true;
+                if let Some(hit) = self.name.iter().find(|frag| name.contains(frag.key.as_str())) {
+                    return Some(matched(hit, "name"));
                 }
             }
         }
-        false
+        None
+    }
+
+    /// 这个文件要不要放过。
+    ///
+    /// 生产路径一律走 `hit`——「放过」这件事必须带着规则身份，否则报不出是谁挡的。
+    /// 这个布尔入口只留给断言读起来更像人话的测试。
+    #[cfg(test)]
+    pub fn skips(&self, path: &Path) -> bool {
+        self.hit(path).is_some()
     }
 }
 
@@ -121,12 +165,15 @@ pub fn warm(app: &AppHandle) {
     }
 }
 
-/// 这个文件要不要因为排除规则放过。
-pub fn skipped(path: &Path) -> bool {
+/// 当前快照的一份拷贝。
+///
+/// 目录遍历拿一份、整趟都按这一份判：中途改规则不该让同一趟里前后判两套规则，
+/// 那会让「放过多少」变成两个时刻混起来的数。
+pub fn current() -> SkipSet {
     // 取不到锁就当作没有规则：少跳过几个文件，也比让清理卡住强。
     match cache().lock() {
-        Ok(set) => set.skips(path),
-        Err(_) => false,
+        Ok(set) => set.clone(),
+        Err(_) => SkipSet::default(),
     }
 }
 
@@ -328,5 +375,20 @@ mod tests {
         assert!(validate("name", "ab").is_err());
         assert!(validate("kind", "x").is_err());
         assert_eq!(validate("ext", ".ISO").unwrap(), ".iso");
+    }
+
+    #[test]
+    fn hit_names_the_rule_that_matched() {
+        let set = set(&[("folder", "C:\\Temp"), ("ext", ".iso"), ("name", "backup")]);
+        let hit = set.hit(&PathBuf::from("C:\\Temp\\a.iso")).expect("该命中");
+        assert_eq!(hit.kind, "folder", "同一文件被多条规则盖住时报最具体的那条");
+        let hit = set.hit(&PathBuf::from("D:\\x\\win.iso")).expect("该命中");
+        assert_eq!((hit.kind.as_str(), hit.value.as_str()), ("ext", ".iso"));
+        let hit = set
+            .hit(&PathBuf::from("D:\\x\\my-backup.tar"))
+            .expect("该命中");
+        assert_eq!(hit.kind, "name");
+        assert_eq!(hit.rule_id, "name-backup", "带回的是规则身份，不是路径");
+        assert!(set.hit(&PathBuf::from("D:\\x\\plain.log")).is_none());
     }
 }

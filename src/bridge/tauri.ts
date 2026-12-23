@@ -1729,6 +1729,8 @@ export interface CleanupRun {
   forecast_blind?: number;
   /** 这一轮做没做预演：要有可测的固定动作、且没有目录目标（目录不在预演内）。 */
   forecast_ok?: boolean;
+  /** 这一轮被排除规则放过了什么（按规则聚好，老记录里没有）。 */
+  skips?: SkipHit[];
 }
 
 export interface CleanupPlan {
@@ -1849,6 +1851,18 @@ export function cleanupPlanRun(
  * 无人值守时谨慎项一律不动（调度线程只清安全档），所以在场按下「立即执行」
  * 才需要把会删的项点名一次。
  */
+/** 一条排除规则在这一趟里挡下了什么。 */
+export interface SkipHit {
+  rule_id: string;
+  /** `folder` / `ext` / `name`。 */
+  kind: string;
+  value: string;
+  files: number;
+  bytes: number;
+  /** 前几条具体路径（后端最多给 3 条）。 */
+  samples: string[];
+}
+
 /** 预演单里的一行：这一轮会动的一项。 */
 export interface PreflightLine {
   /** `temp_files` / `recycle_bin` / `thumbnail_cache` / `wsl_compact` / `junk:<id>` / `folder:<path>`。 */
@@ -1863,6 +1877,8 @@ export interface PreflightLine {
   stuck: boolean;
   /** 这段窗口里这一项失败了几次。 */
   stuck_runs: number;
+  /** 这一项被排除规则挡住的东西（只有目录目标会有）。 */
+  skips: SkipHit[];
 }
 
 /**

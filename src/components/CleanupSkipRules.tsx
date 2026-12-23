@@ -19,7 +19,7 @@ const KINDS = ["folder", "ext", "name"] as const;
  * 只约束目录目标——固定动作（临时目录、回收站、缩略图、WSL、系统占用）没有「这一块」
  * 的边界，硬开一个开关等于把整个动作关掉，那不是排除。
  */
-export function CleanupSkipRules() {
+export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
   const { t } = useTranslation();
   const [rules, setRules] = useState<SkipRule[] | null>(null);
   const [kind, setKind] = useState<(typeof KINDS)[number]>("folder");
@@ -37,7 +37,7 @@ export function CleanupSkipRules() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   const add = async () => {
     setNote(null);

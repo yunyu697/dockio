@@ -15,11 +15,14 @@ export function PlanPreflightDialog({
   busy,
   onCancel,
   onRun,
+  onFixSkip,
 }: {
   sheet: Preflight;
   busy: boolean;
   onCancel: () => void;
   onRun: () => void;
+  /** 「其实要清」：把这条排除规则删掉，再重新测算一遍。 */
+  onFixSkip?: (ruleId: string) => void;
 }) {
   const { t } = useTranslation();
 
@@ -112,6 +115,53 @@ export function PlanPreflightDialog({
                   </span>
                   {line.note && (
                     <div className="w-full text-caption text-tertiary">{line.note}</div>
+                  )}
+                  {/*
+                    放过的是谁：只报「放过 11 个」等于让用户相信一个看不见的判断。
+                    这里给出规则本身、挡了多少、前几条路径，并留一个「其实要清」。
+                  */}
+                  {line.skips.length > 0 && (
+                    <div className="mt-1 w-full" data-pf-skips={line.key}>
+                      <div className="text-caption text-tertiary">{t("tools.pfSkipsHint")}</div>
+                      {line.skips.map((hit) => (
+                        <div
+                          key={hit.rule_id}
+                          className="flex flex-wrap items-baseline gap-x-2 py-0.5 text-caption"
+                          data-pf-skip={hit.rule_id}
+                          data-pf-skip-kind={hit.kind}
+                        >
+                          <span className="text-tertiary">{t(`tools.skKind_${hit.kind}`)}</span>
+                          <span
+                            className="max-w-[220px] truncate font-mono text-primary"
+                            title={hit.value}
+                          >
+                            {hit.value}
+                          </span>
+                          <span className="text-secondary">
+                            {t("tools.pfSkipSaved", {
+                              files: hit.files,
+                              size: formatBytes(hit.bytes),
+                            })}
+                          </span>
+                          {hit.samples[0] && (
+                            <span
+                              className="min-w-0 flex-1 truncate text-tertiary"
+                              title={hit.samples.join("\n")}
+                            >
+                              {hit.samples[0]}
+                            </span>
+                          )}
+                          <button
+                            className="btn btn-ghost btn-sm"
+                            data-pf-skip-fix={hit.rule_id}
+                            disabled={busy}
+                            onClick={() => onFixSkip?.(hit.rule_id)}
+                          >
+                            {t("tools.pfSkipFix")}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               ))}

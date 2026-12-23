@@ -28,6 +28,7 @@ import {
   type PlanWatch,
   cleanupPlanList,
   cleanupPlanPreflight,
+  cleanupSkipRemove,
   cleanupPlanRun,
   cleanupPlanRunLeft,
   cleanupPlanRunPreview,
@@ -425,6 +426,8 @@ export function CleanupPlanView({
   const [planConfirm, setPlanConfirm] = useState<{ plan: CleanupPlan; preview: RunNowPreview } | null>(null);
   /** 这一轮的账单：非空就是单子摊开着，等用户核对完再决定跑不跑。 */
   const [sheet, setSheet] = useState<{ plan: CleanupPlan; data: Preflight } | null>(null);
+  // 排除规则改动后让清单卡重读：删掉一条规则，预演单与清单必须同时变。
+  const [skipTick, setSkipTick] = useState(0);
   /** 目录目标近 90 天的成效：配了计划却一直没回收到东西，要能一眼看见。 */
   const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
   /** 每条计划过去 30 天到点跑成了什么：配置说的是预期，这里说的是事实。 */
@@ -613,6 +616,26 @@ export function CleanupPlanView({
    *
    * 用 busy 挂上是为了同一时间只出一张单子——两处同时点会把同一份读数取两遍。
    */
+  /**
+   * 用户在预演单上说「其实要清」：删掉那条规则，并就地重新测算。
+   *
+   * 删规则一定要立刻重算——单子上还留着旧的「放过 11 个」，用户会以为已经放出来了。
+   * 删失败就如实报错：这时单子上的数没变，正是它该显示的样子。
+   */
+  const fixSkip = async (ruleId: string) => {
+    const plan = sheet?.plan;
+    try {
+      await cleanupSkipRemove(ruleId);
+      setSkipTick((n) => n + 1);
+      if (plan) {
+        const data = await cleanupPlanPreflight(plan.id);
+        setSheet({ plan, data });
+      }
+    } catch (err) {
+      setFailure(String(err));
+    }
+  };
+
   const openPreflight = async (plan: CleanupPlan) => {
     setFailure(null);
     setBusy(`sheet:${plan.id}`);
@@ -924,7 +947,7 @@ export function CleanupPlanView({
       <DiskGuardCard plans={listed} />
 
       {/* 计划真会删什么，也取决于「哪些地方不碰」——排除清单跟计划同一页。 */}
-      <CleanupSkipRules />
+      <CleanupSkipRules refreshKey={skipTick} />
 
       {failure && (
         <div className="card mb-3 whitespace-pre-wrap break-all border-danger/40 text-body text-primary">
@@ -1497,6 +1520,14 @@ export function CleanupPlanView({
                     .map((o) => `${actionLabel(o.key)}${o.skipped ? t("tools.cpSkipSuffix") : ""}`)
                     .join(" · ")}
                 </span>
+                {/* 只写「放过 11 个」，过一周就没人知道那是 .iso 还是自己的备份目录。 */}
+                {(item.skips ?? []).length > 0 && (
+                  <span className="text-tertiary" data-cp-skips>
+                    {t("tools.cpSkipDetail", {
+                      list: (item.skips ?? []).map((hit) => `${hit.value}×${hit.files}`).join("、"),
+                    })}
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -1519,6 +1550,7 @@ export function CleanupPlanView({
           sheet={sheet.data}
           busy={busy !== null}
           onCancel={() => setSheet(null)}
+          onFixSkip={(ruleId) => void fixSkip(ruleId)}
           onRun={() => {
             const { plan, data } = sheet;
             setSheet(null);
