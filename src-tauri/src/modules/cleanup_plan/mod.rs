@@ -633,6 +633,169 @@ pub fn stats(app: &AppHandle, days: u32) -> CleanupStats {
     stats
 }
 
+/// 把台账按「计划 + 同一时刻」归并成轮次，并记下这条计划最早的一条记录。
+///
+/// `receipt_of`（过去 N 天的账）与处置回执（上次改完这一轮跑成什么）都从这里取：
+/// 「这一轮到底算不算真清」只能有一处判断，否则两个数会各说一套。
+fn rounds_of(
+    entries: &[LogEntry],
+    plan_id: &str,
+    window_start: i64,
+) -> (std::collections::BTreeMap<i64, RoundAgg>, Option<i64>) {
+    use std::collections::BTreeMap;
+    let mut rounds: BTreeMap<i64, RoundAgg> = BTreeMap::new();
+    let mut earliest: Option<i64> = None;
+    for entry in entries {
+        if entry.source != "plan" || entry.plan_id != plan_id {
+            continue;
+        }
+        if earliest.map_or(true, |e| entry.at < e) {
+            earliest = Some(entry.at);
+        }
+        if entry.at < window_start {
+            continue;
+        }
+        let round = rounds.entry(entry.at).or_insert_with(|| RoundAgg {
+            dry: entry.dry_run,
+            ..Default::default()
+        });
+        round.gated |= entry.gated;
+        if !entry.ok && !entry.skipped {
+            round.failed = true;
+        }
+        if entry.ok && !entry.skipped && !entry.dry_run {
+            round.bytes += entry.bytes;
+        }
+        if round.note.is_empty() && !entry.note.is_empty() {
+            round.note = entry.note.clone();
+        }
+    }
+    (rounds, earliest)
+}
+
+/// 一条计划的处置回执：从哪天起在等、等到了什么。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct PlanWatch {
+    pub plan_id: String,
+    /// 处置时刻（Unix 秒；0 = 没处置过，界面不显示这一行）。
+    pub since: i64,
+    /// `tune`（按建议改）/ `save`（手动改）/ `enable`（刚启用）。
+    pub action: String,
+    /// `waiting` / `fired_ok` / `fired_fail` / `expired`，空 = 不显示。
+    pub outcome: String,
+    /// 第一轮的结论原话（被门槛挡住的原因 / 失败），空 = 没有可用的话。
+    pub note: String,
+    /// 第一轮的到点时刻（0 = 还没跑过）。
+    pub at: i64,
+    /// 第一轮真删到的字节数（没删到就是 0）。
+    pub freed_bytes: i64,
+    /// 这一行能给哪些出口：`run_now` / `edit` / `off` / `go_log`。后端判断，界面只派发。
+    pub actions: Vec<String>,
+}
+
+/// 回执多久算「还没到点」。
+///
+/// **必须按计划自己的周期算**：每天跑的计划等 30 小时就够了，每两周一次的计划
+/// 用 7 天的窗口判「到期没动」会把正常等待说成失效——判据不跟着对象的周期走，
+/// 就是自己造出来的一条假故障。
+pub fn watch_window_secs(plan: &CleanupPlan) -> i64 {
+    // `days` 空 = 每天；配了星期 = 每周那几天。
+    let period = if plan.days.is_empty() { 24 } else { 7 * 24 };
+    // 留 6 小时余量：休眠、晚点开机、复核窗口都会把实际动手时间往后推。
+    (period + 6) * 3600
+}
+
+/// 回执之后的出口，只给能真正推进事的那一个。
+fn plan_watch_actions(outcome: &str, can_run_now: bool) -> Vec<&'static str> {
+    match outcome {
+        // 还在等周期：能手动跑就别干等。
+        "waiting" if can_run_now => vec!["run_now"],
+        // 跑过但没删到 / 被门槛挡住：先看配置怎么配的，再看流水上的原话。
+        "fired_fail" => vec!["edit", "go_log"],
+        // 到期没动：手动跑一次就知道是配置坏了还是没到点；不想试就停用。
+        "expired" => {
+            if can_run_now {
+                vec!["run_now", "off"]
+            } else {
+                vec!["off"]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 一条计划的处置回执。判定口径与固定目标那张表一致：
+/// 动过手就算结案（真删到了给回收量，没删到也算结论），没动过才谈「还在等 / 到期了」。
+pub fn watch_of(
+    plan: &CleanupPlan,
+    since: i64,
+    action: &str,
+    entries: &[LogEntry],
+    now: i64,
+) -> PlanWatch {
+    let mut watch = PlanWatch {
+        plan_id: plan.id.clone(),
+        since,
+        action: action.to_string(),
+        ..Default::default()
+    };
+    if since <= 0 {
+        return watch;
+    }
+    let (rounds, _) = rounds_of(entries, &plan.id, 0);
+    let first = rounds.iter().find(|(at, _)| **at >= since);
+    if let Some((at, round)) = first {
+        let real = !round.gated && !round.dry && !round.failed;
+        watch.at = *at;
+        watch.freed_bytes = if real { round.bytes } else { 0 };
+        if real {
+            watch.outcome = "fired_ok".to_string();
+        } else {
+            watch.outcome = "fired_fail".to_string();
+            // 只有「被门槛挡住」那一类有原因可讲；试运行与失败由界面按档位自己说。
+            if round.gated {
+                watch.note = round.note.clone();
+            }
+        }
+    } else if now - since <= watch_window_secs(plan) {
+        watch.outcome = "waiting".to_string();
+    } else {
+        watch.outcome = "expired".to_string();
+    }
+    let can_run = plan.enabled;
+    watch.actions = plan_watch_actions(&watch.outcome, can_run)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    watch
+}
+
+/// 计划页读的处置回执：只给「处置过」的那些计划，各一份。
+///
+/// 台账取满 365 天：回执要找的是处置之后的第一轮，处置可能发生在一个月前。
+pub fn watches(app: &AppHandle) -> Vec<PlanWatch> {
+    let now = now_secs();
+    let entries = crate::modules::cleanup_log::list(app, 365, Some("plan"), None);
+    let watch = crate::modules::cleanup_log::watch_map(app);
+    let mut out = Vec::new();
+    for plan in list(app) {
+        let key = crate::modules::cleanup_log::plan_watch_key(&plan.id);
+        let Some(w) = watch.get(&key) else {
+            continue;
+        };
+        out.push(watch_of(&plan, w.at, &w.action, &entries, now));
+    }
+    out.sort_by(|a, b| b.since.cmp(&a.since));
+    out
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// 一条计划过去这些天到底跑成了什么。
 ///
 /// 计划行已经能说「到点会不会删」，但那只是预期。真正要回答的是另一半：
@@ -683,8 +846,6 @@ pub fn receipt_of(
     days: u32,
     now: i64,
 ) -> PlanReceipt {
-    use std::collections::BTreeMap;
-
     let days = days.clamp(1, 365);
     let window_start = now - days as i64 * 24 * 3600;
     let mut receipt = PlanReceipt {
@@ -693,33 +854,7 @@ pub fn receipt_of(
         ..Default::default()
     };
 
-    let mut rounds: BTreeMap<i64, RoundAgg> = BTreeMap::new();
-    let mut earliest: Option<i64> = None;
-    for entry in entries {
-        if entry.source != "plan" || entry.plan_id != plan_id {
-            continue;
-        }
-        if earliest.map_or(true, |e| entry.at < e) {
-            earliest = Some(entry.at);
-        }
-        if entry.at < window_start {
-            continue;
-        }
-        let round = rounds.entry(entry.at).or_insert_with(|| RoundAgg {
-            dry: entry.dry_run,
-            ..Default::default()
-        });
-        round.gated |= entry.gated;
-        if !entry.ok && !entry.skipped {
-            round.failed = true;
-        }
-        if entry.ok && !entry.skipped && !entry.dry_run {
-            round.bytes += entry.bytes;
-        }
-        if round.note.is_empty() && !entry.note.is_empty() {
-            round.note = entry.note.clone();
-        }
-    }
+    let (rounds, earliest) = rounds_of(entries, plan_id, window_start);
 
     receipt.since = earliest;
     receipt.covered = earliest.map_or(false, |e| e <= window_start);
@@ -2849,6 +2984,70 @@ mod tests {
             .collect()
     }
 
+    /// 处置前跑的那几轮不算回执：回执只认「改完之后」的第一轮。
+    #[test]
+    fn watch_takes_the_first_round_after_tune() {
+        let plan = plan_from(serde_json::json!({ "id": "p1", "name": "每天", "time": "03:00", "actions": {} }));
+        let entries = plan_entries(
+            "p1",
+            vec![
+                (500, false, false, vec![outcome("temp_files", 999, true, "旧")]),
+                (2000, false, false, vec![outcome("temp_files", 100, true, "删了")]),
+                (3000, false, false, vec![outcome("temp_files", 50, true, "删了")]),
+            ],
+        );
+        let w = watch_of(&plan, 1000, "tune", &entries, 4000);
+        assert_eq!(w.outcome, "fired_ok");
+        assert_eq!(w.at, 2000);
+        assert_eq!(w.freed_bytes, 100);
+        assert!(w.actions.is_empty());
+    }
+
+    /// 回执的等待窗口必须跟着计划自己的周期走：每天跑的计划 30 小时内不算失效，
+    /// 每周一次的计划在同一个时刻**仍然**只是「还没到点」。用固定 7 天判会把
+    /// 正常等待说成「到期没动」。
+    #[test]
+    fn watch_window_follows_the_plan_period() {
+        let daily = plan_from(serde_json::json!({ "id": "p1", "name": "每天", "time": "03:00", "actions": {} }));
+        let weekly = plan_from(serde_json::json!({
+            "id": "p2",
+            "name": "每周",
+            "time": "03:00",
+            "actions": {},
+            "days": ["mon"]
+        }));
+        let now = 1000 + 40 * 3600;
+        let entries: Vec<cleanup_log::LogEntry> = Vec::new();
+        assert_eq!(watch_of(&daily, 1000, "tune", &entries, now).outcome, "expired");
+        assert_eq!(watch_of(&weekly, 1000, "tune", &entries, now).outcome, "waiting");
+    }
+
+    /// 被门槛挡下要给原因，不能只说「没删到」——原因写在台账里，直接带上来。
+    #[test]
+    fn watch_reports_gated_reason() {
+        let plan = plan_from(serde_json::json!({ "id": "p1", "name": "每天", "time": "03:00", "actions": {} }));
+        let entries = plan_entries(
+            "p1",
+            vec![(2000, false, true, vec![skipped_outcome("temp_files", "低于门槛 2 GB")])],
+        );
+        let w = watch_of(&plan, 1000, "tune", &entries, 3000);
+        assert_eq!(w.outcome, "fired_fail");
+        assert!(w.note.contains("门槛"));
+        assert_eq!(w.freed_bytes, 0);
+        assert_eq!(w.actions, vec!["edit".to_string(), "go_log".to_string()]);
+    }
+
+    /// 到期没动必须给出口：手动跑一次能分清是配置坏了还是没到点。
+    #[test]
+    fn watch_expired_offers_a_manual_run() {
+        let plan = plan_from(serde_json::json!({ "id": "p1", "name": "每天", "time": "03:00", "actions": {} }));
+        let entries: Vec<cleanup_log::LogEntry> = Vec::new();
+        let w = watch_of(&plan, 1000, "save", &entries, 1000 + 40 * 3600);
+        assert_eq!(w.outcome, "expired");
+        assert!(w.actions.contains(&"run_now".to_string()));
+        assert!(w.actions.contains(&"off".to_string()));
+    }
+
     /// 试运行与门槛跳过都不能算进回收量，否则「成效」是吹出来的。
     #[test]
     fn aggregate_counts_only_real_runs() {
@@ -3066,6 +3265,120 @@ mod tests {
             );
             if r.rounds != r.live + r.gated + r.dry + r.failed {
                 println!("  !! 四档之和与总轮数不等，分类漏了");
+            }
+        }
+    }
+
+    /// 真机探针：这台机器上真实的处置回执。
+    ///
+    /// 只读：不写设置、不动台账、不建计划。验两件事：真的按过处置按钮时，结论与
+    /// 台账自洽（处置时刻早于结论时刻、成功必带回字节）；一次都没按过时，拿台账里
+    /// 每条计划最早的一条记录当处置时刻走一遍判定，确认它在真数据上判得出来。
+    #[test]
+    #[ignore]
+    fn probe_real_plan_watch() {
+        let appdata = std::env::var("APPDATA").unwrap_or_default();
+        let dir = std::path::Path::new(&appdata).join("com.dockio.desktop");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        let watch: cleanup_log::WatchMap = std::fs::read_to_string(dir.join("cleanup-watch.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        let plan_keys: Vec<(&String, &cleanup_log::Watch)> = watch
+            .iter()
+            .filter(|(k, _)| k.starts_with("plan:"))
+            .collect();
+        println!(
+            "守候记录 {} 条，其中计划 {} 条；固定目标/目录 {} 条",
+            watch.len(),
+            plan_keys.len(),
+            watch.len() - plan_keys.len()
+        );
+
+        let plans: Vec<CleanupPlan> = std::fs::read_to_string(dir.join("cleanup-plans.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<PlanFile>(&raw).ok())
+            .map(|file| file.plans)
+            .unwrap_or_default();
+        let entries: Vec<cleanup_log::LogEntry> =
+            std::fs::read_to_string(dir.join("cleanup-log.json"))
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .and_then(|json| {
+                    json.get("log").and_then(|v| v.as_array()).map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+        println!(
+            "本机计划 {} 条，台账 {} 条（其中计划来源 {} 条）",
+            plans.len(),
+            entries.len(),
+            entries.iter().filter(|e| e.source == "plan").count()
+        );
+
+        if plan_keys.is_empty() {
+            println!("没有计划侧的处置记录 —— 计划页的「按建议改 / 保存 / 启用」一次都没按过");
+            for plan in &plans {
+                let earliest = entries
+                    .iter()
+                    .filter(|e| e.source == "plan" && e.plan_id == plan.id)
+                    .map(|e| e.at)
+                    .min();
+                let Some(since) = earliest else {
+                    println!("  计划 {}「{}」：台账里还没有它的流水，无从试判", plan.id, plan.name);
+                    continue;
+                };
+                let pw = watch_of(plan, since, "tune", &entries, now);
+                println!(
+                    "  [模拟] 计划 {}：since={} 窗口 {}h → {} at={} 回收 {} bytes 出口 {:?}",
+                    plan.id,
+                    since,
+                    watch_window_secs(plan) / 3600,
+                    pw.outcome,
+                    pw.at,
+                    pw.freed_bytes,
+                    pw.actions
+                );
+                assert!(pw.outcome.starts_with("fired"), "台账里有记录却判成没跑过");
+            }
+            return;
+        }
+
+        for (key, w) in plan_keys {
+            let id = key.trim_start_matches("plan:");
+            let Some(plan) = plans.iter().find(|p| p.id == id) else {
+                println!("  !! 回执 {key} 对应不到任何计划（计划已被删，应当清掉守候）");
+                continue;
+            };
+            let pw = watch_of(plan, w.at, &w.action, &entries, now);
+            println!(
+                "计划 {id}「{}」：at={} 处置（{}），窗口 {}h → {}，第一轮 at={} 回收 {} bytes，出口 {:?}，note={}",
+                plan.name,
+                w.at,
+                w.action,
+                watch_window_secs(plan) / 3600,
+                pw.outcome,
+                pw.at,
+                pw.freed_bytes,
+                pw.actions,
+                pw.note
+            );
+            assert!(w.at > 0, "守候时刻不可能是 0");
+            if pw.outcome.starts_with("fired") {
+                assert!(pw.at >= w.at, "结论时刻早于处置时刻：判据取错了窗口");
+            } else {
+                assert_eq!(pw.at, 0, "没跑过的回执不该带 at");
+            }
+            if pw.outcome == "fired_ok" {
+                assert!(pw.freed_bytes > 0, "真清成功却没回收到字节");
             }
         }
     }

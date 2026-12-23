@@ -532,6 +532,18 @@ pub fn folder_watch_key(path: &str) -> String {
     format!("folder:{}", crate::core::config::resolve_folder(path))
 }
 
+/// 计划的守候键。计划与固定目标、目录是三种对象：固定目标直接用目标名当键，
+/// 计划必须带前缀，否则 `recycle_bin` 这类 id 会和固定目标撞在一起。
+pub fn plan_watch_key(plan_id: &str) -> String {
+    format!("plan:{plan_id}")
+}
+
+/// 守候表只读出口。计划页要按 `plan:<id>` 找自己的那一条，
+/// 但守候的读写在 `mark_watch` 里已经收口，这里只给一份快照，别让调用方自己读盘。
+pub fn watch_map(app: &AppHandle) -> WatchMap {
+    load_watch(app)
+}
+
 /// 记一条守候。处置成功才调用——没改动配置就没有可等的。
 pub fn mark_watch(app: &AppHandle, key: &str, action: &str) -> Result<(), String> {
     let mut watch = load_watch(app);

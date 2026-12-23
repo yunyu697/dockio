@@ -17,8 +17,10 @@ import {
   cleanupPlanPendingRun,
   cleanupPlanStats,
   cleanupPlanReceipts,
+  cleanupPlanWatches,
   type CleanupStats,
   type PlanReceipt,
+  type PlanWatch,
   cleanupPlanList,
   cleanupPlanRun,
   cleanupPlanRunPreview,
@@ -231,6 +233,86 @@ function PlanReceiptLine({
 }
 
 /**
+ * 上次处置的**回执**：从哪天起在等，第一轮到点跑成了什么。
+ *
+ * 与上面的 `PlanReceiptLine`（过去 30 天的账）分工：那边回答「这一个月跑成几次」，
+ * 这里只回答「我上次改的那一下生效了没有」。没有这一行，按完「按建议改」到下一轮
+ * 到点之间是黑的——计划行只会重报「配了没跑」，用户以为按钮没生效又去点一遍。
+ *
+ * 等待窗口由后端按计划自己的周期算（每天 30 小时 / 每周 174 小时），界面不判。
+ */
+function PlanWatchLine({
+  watch,
+  t,
+  formatBytes,
+  onRun,
+  onEdit,
+  onOff,
+  onGoLog,
+}: {
+  watch: PlanWatch;
+  t: (key: string, vars?: Record<string, unknown>) => string;
+  formatBytes: (bytes: number) => string;
+  onRun: () => void;
+  onEdit: () => void;
+  onOff: () => void;
+  onGoLog?: () => void;
+}) {
+  const tone =
+    watch.outcome === "fired_ok"
+      ? "text-success"
+      : watch.outcome === "fired_fail"
+        ? "text-warning"
+        : watch.outcome === "expired"
+          ? "text-danger"
+          : "text-tertiary";
+  const head =
+    watch.outcome === "fired_ok"
+      ? t("tools.cpWatchOk", { at: dayStamp(watch.at), size: formatBytes(watch.freed_bytes) })
+      : watch.outcome === "fired_fail"
+        ? t("tools.cpWatchFail", { at: dayStamp(watch.at) })
+        : watch.outcome === "expired"
+          ? t("tools.cpWatchExpired", { at: dayStamp(watch.since) })
+          : t("tools.cpWatchWaiting", { at: dayStamp(watch.since) });
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption"
+      data-plan-watch={watch.outcome}
+      data-plan-watch-action={watch.action}
+      data-plan-watch-since={watch.since}
+    >
+      <span className={tone}>{head}</span>
+      {watch.outcome === "fired_fail" && watch.note && (
+        <span className="text-tertiary" data-plan-watch-note>
+          {t("tools.cpWatchNote", { note: watch.note })}
+        </span>
+      )}
+      {watch.actions.includes("run_now") && (
+        <button className="btn-ghost btn-sm" onClick={onRun} data-plan-watch-run>
+          {t("tools.cpWatchRun")}
+        </button>
+      )}
+      {watch.actions.includes("edit") && (
+        <button className="btn-ghost btn-sm" onClick={onEdit} data-plan-watch-edit>
+          {t("tools.cpWatchEdit")}
+        </button>
+      )}
+      {watch.actions.includes("go_log") && onGoLog && (
+        <button className="btn-ghost btn-sm" onClick={onGoLog} data-plan-watch-log>
+          {t("tools.cpWatchLog")}
+        </button>
+      )}
+      {watch.actions.includes("off") && (
+        <button className="btn-ghost btn-sm" onClick={onOff} data-plan-watch-off>
+          {t("tools.cpWatchOff")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
  * 上一轮没清到的项分成两类：提权能解决的和必须有人看着的。
  *
  * 两类出口不同，所以不能压成一个数字——「还差 5 项」既可能是差一个管理员，
@@ -284,19 +366,22 @@ export function CleanupPlanView({
   const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
   /** 每条计划过去 30 天到点跑成了什么：配置说的是预期，这里说的是事实。 */
   const [receipts, setReceipts] = useState<Record<string, PlanReceipt>>({});
+  /** 每条处置过的计划：上次改的那一下到底生效了没有。 */
+  const [watches, setWatches] = useState<Record<string, PlanWatch>>({});
   /** 当前进程有没有管理员权限：决定「补清」是直接点还是先提权重开。 */
   const [elevated, setElevated] = useState(false);
 
   const load = useCallback(async () => {
     setFailure(null);
     try {
-      const [list, runs, aggregate, waiting, folders, receipts] = await Promise.all([
+      const [list, runs, aggregate, waiting, folders, receipts, watches] = await Promise.all([
         cleanupPlanList(),
         cleanupPlanHistory(),
         cleanupPlanStats(30),
         cleanupPlanPending(),
         cleanupFolderRollup(90).catch(() => [] as CleanupFolderHistory[]),
         cleanupPlanReceipts(30).catch(() => [] as PlanReceipt[]),
+        cleanupPlanWatches().catch(() => [] as PlanWatch[]),
       ]);
       setPlans(list);
       setHistory(runs);
@@ -308,6 +393,9 @@ export function CleanupPlanView({
       const byPlan: Record<string, PlanReceipt> = {};
       for (const row of receipts) byPlan[row.plan_id] = row;
       setReceipts(byPlan);
+      const watchByPlan: Record<string, PlanWatch> = {};
+      for (const row of watches) watchByPlan[row.plan_id] = row;
+      setWatches(watchByPlan);
     } catch (err) {
       setFailure(String(err));
       setPlans([]);
@@ -1024,6 +1112,21 @@ export function CleanupPlanView({
                             setMessage(null);
                             setFailure(null);
                           }}
+                          onGoLog={onGoLog}
+                        />
+                      )}
+                      {watches[plan.id] && (
+                        <PlanWatchLine
+                          watch={watches[plan.id]}
+                          t={t}
+                          formatBytes={formatBytes}
+                          onRun={() => void run(plan, false)}
+                          onEdit={() => {
+                            setDraft(draftOf(plan));
+                            setMessage(null);
+                            setFailure(null);
+                          }}
+                          onOff={() => void toggleEnabled(plan, false)}
                           onGoLog={onGoLog}
                         />
                       )}

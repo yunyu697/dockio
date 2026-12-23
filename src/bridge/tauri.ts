@@ -2522,6 +2522,28 @@ export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {
   return invoke<PlanReceipt[]>("cleanup_plan_receipts", { days });
 }
 
+/** 一条处置过的计划：从哪天起在等、第一轮到点跑成了什么。 */
+export interface PlanWatch {
+  plan_id: string;
+  /** 处置时刻（Unix 秒；0 = 没处置过）。 */
+  since: number;
+  /** `tune`（按建议改）/ `save`（手动改）/ `enable`（刚启用）。 */
+  action: string;
+  /** `waiting` / `fired_ok` / `fired_fail` / `expired`，空 = 不显示。 */
+  outcome: string;
+  /** 第一轮的结论原话（被门槛挡住的原因），空 = 没有。 */
+  note: string;
+  /** 第一轮的到点时刻（0 = 还没跑过）。 */
+  at: number;
+  freed_bytes: number;
+  /** 这一行能给哪些出口，后端判断。 */
+  actions: string[];
+}
+
+export function cleanupPlanWatches(): Promise<PlanWatch[]> {
+  return invoke<PlanWatch[]>("cleanup_plan_watches");
+}
+
 /** 按建议写回计划：去掉若干动作、设一个新门槛。 */
 export function cleanupPlanTune(
   id: string,

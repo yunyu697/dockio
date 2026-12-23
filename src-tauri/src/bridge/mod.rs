@@ -927,6 +927,9 @@ pub fn cleanup_plan_receipts(
 }
 
 /// 按建议写回计划。只有用户在界面上点了才会走到这里。
+///
+/// 写回成功就记一条守候：改完到下一轮到点之间是黑的，这期间的体检行只能报
+/// 「配了没跑」；回执把这段明说成「从今天起在等」，到点再给结论。
 #[tauri::command]
 pub fn cleanup_plan_tune(
     app: AppHandle,
@@ -934,16 +937,22 @@ pub fn cleanup_plan_tune(
     drop_actions: Vec<String>,
     min_bytes: Option<i64>,
 ) -> Result<cleanup_plan::CleanupPlan, String> {
-    cleanup_plan::tune(&app, &id, &drop_actions, min_bytes)
+    let plan = cleanup_plan::tune(&app, &id, &drop_actions, min_bytes)?;
+    cleanup_log::mark_watch(&app, &cleanup_log::plan_watch_key(&plan.id), "tune")?;
+    Ok(plan)
 }
 
 /// 新建或更新一条计划。
+///
+/// 与 `tune` 同一条规矩：配置变了就该有人从「改完」认账到「到点真跑」。
 #[tauri::command]
 pub fn cleanup_plan_save(
     app: AppHandle,
     plan: cleanup_plan::CleanupPlan,
 ) -> Result<cleanup_plan::CleanupPlan, String> {
-    cleanup_plan::upsert(&app, plan)
+    let saved = cleanup_plan::upsert(&app, plan)?;
+    cleanup_log::mark_watch(&app, &cleanup_log::plan_watch_key(&saved.id), "save")?;
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -957,7 +966,25 @@ pub fn cleanup_plan_set_enabled(
     id: String,
     enabled: bool,
 ) -> Result<cleanup_plan::CleanupPlan, String> {
-    cleanup_plan::set_enabled(&app, &id, enabled)
+    let plan = cleanup_plan::set_enabled(&app, &id, enabled)?;
+    let key = cleanup_log::plan_watch_key(&plan.id);
+    // 与固定目标的 enable / 关掉撤守候同一口径：打开了才需要等它动手；
+    // 停用后配置已经不会跑，再挂着「N 天没动」就是在报一件不存在的事。
+    if enabled {
+        cleanup_log::mark_watch(&app, &key, "enable")?;
+    } else {
+        cleanup_log::clear_watch(&app, &key)?;
+    }
+    Ok(plan)
+}
+
+/// 每条处置过的计划的回执：从哪天起在等、第一轮到点跑成了什么。
+///
+/// 与 `cleanup_plan_receipts`（过去 N 天的账）分工：那边回答「这一个月跑成几次」，
+/// 这边只回答「我上次改的那一下生效了没有」。
+#[tauri::command]
+pub fn cleanup_plan_watches(app: AppHandle) -> Vec<cleanup_plan::PlanWatch> {
+    cleanup_plan::watches(&app)
 }
 
 /// 立即执行一条计划。`dry_run` 只统计不删除。
