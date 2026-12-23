@@ -47,6 +47,14 @@ pub struct LogEntry {
     pub dry_run: bool,
     #[serde(default)]
     pub note: String,
+    /// 规则动手时是哪一条规则。此前只有 `note` 里一句 `rule:{id}`，界面想按规则
+    /// 查「上次跑没跑」得去翻字符串——所以结构化成一个字段。
+    #[serde(default)]
+    pub rule_id: String,
+    /// 这一轮被按下的谨慎项条数。规则无人值守只清安全档，按下了几项必须能被
+    /// 界面上读出来，否则「我配了宽范围」和「实际清了什么」永远对不上。
+    #[serde(default)]
+    pub withheld: usize,
 }
 
 /// 台账口径的汇总。只算真实删除，试运行与跳过单列。
@@ -142,6 +150,8 @@ pub fn entries_of_run(source: &str, plan_id: &str, plan_name: &str, run: &Cleanu
             skipped: outcome.skipped,
             dry_run: run.dry_run,
             note: outcome.note.clone(),
+            rule_id: String::new(),
+            withheld: 0,
         })
         .collect()
 }
@@ -186,8 +196,76 @@ pub fn record_one(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) 
 /// 在这之前只有手动路径和计划路径记账：回收站规则到点清空了回收站，台账里
 /// 一个字都没有——成效视图（按目录聚合、体检、仪表盘卡）会把「规则一直在干活」
 /// 显示成「配了从来没跑」，用户以为规则坏了。规则自己也要留痕。
-pub fn record_rule(app: &AppHandle, key: &str, bytes: i64, ok: bool, note: &str) {
-    record_with(app, "rule", key, bytes, ok, note);
+pub fn record_rule(
+    app: &AppHandle,
+    rule_id: &str,
+    key: &str,
+    bytes: i64,
+    ok: bool,
+    withheld: usize,
+    note: &str,
+) {
+    let entry = LogEntry {
+        at: now_epoch(),
+        source: "rule".into(),
+        rule_id: rule_id.into(),
+        key: key.into(),
+        bytes,
+        ok,
+        withheld,
+        note: note.into(),
+        ..Default::default()
+    };
+    if let Err(err) = append(app, vec![entry]) {
+        crate::core::scheduler::trace_step(
+            &format!("cleanup-log-write-failed\terr={err}"),
+            std::time::Duration::ZERO,
+        );
+    }
+}
+
+/// 每条规则最近一次真动手的结果，给规则页显示「上次执行」用。
+///
+/// 规则页此前只能看到「自动执行」这个徽标：命中过一次没有、清了几项、回收多少、
+/// 有几项谨慎项被按下，界面上一个字都没有。结论不给出口，用户就只能怀疑规则坏了
+/// 或者以为它把 Windows.old 也删了。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct RuleReceipt {
+    pub rule_id: String,
+    pub at: i64,
+    pub key: String,
+    pub bytes: i64,
+    pub ok: bool,
+    /// 这一轮被按下的谨慎项条数（>0 表示「有东西没清，要去系统占用页手动清」）。
+    pub withheld: usize,
+    pub note: String,
+}
+
+/// 按规则归并「最近一次」。`entries` 是台账顺序（旧→新），同一规则后写的覆盖先写的。
+///
+/// 没有 `rule_id` 的老条目（这个字段是后加的）跳过而不是塞进某个空 key：
+/// 归到「空规则」上会让界面上冒出一条谁都认领不了的执行记录。
+pub fn rule_receipts(entries: &[LogEntry]) -> Vec<RuleReceipt> {
+    let mut out: Vec<RuleReceipt> = Vec::new();
+    for entry in entries {
+        if entry.source != "rule" || entry.rule_id.trim().is_empty() {
+            continue;
+        }
+        let receipt = RuleReceipt {
+            rule_id: entry.rule_id.clone(),
+            at: entry.at,
+            key: entry.key.clone(),
+            bytes: entry.bytes,
+            ok: entry.ok,
+            withheld: entry.withheld,
+            note: entry.note.clone(),
+        };
+        match out.iter_mut().find(|r| r.rule_id == receipt.rule_id) {
+            Some(slot) => *slot = receipt,
+            None => out.push(receipt),
+        }
+    }
+    out
 }
 
 /// 台账页读的流水：按时间倒序，可按窗口 / 来源 / 动作筛。
@@ -197,6 +275,9 @@ pub fn list(app: &AppHandle, days: u32, source: Option<&str>, key: Option<&str>)
         .into_iter()
         .filter(|e| e.at >= since)
         .filter(|e| match source {
+            // 补清是某条计划那一轮的续，筛「计划」时它要一起出来——成效视图把它
+            // 算进计划，台账却筛不到，两处对不上。
+            Some("plan") => e.source == "plan" || e.source == "topup",
             Some(want) if !want.is_empty() && want != "all" => e.source == want,
             _ => true,
         })
@@ -1067,7 +1148,10 @@ pub fn summary_of(entries: &[LogEntry], days: u32) -> LogSummary {
         }
         sum.entries += 1;
         sum.bytes += entry.bytes;
-        if entry.source == "plan" {
+        // 补清（`topup`）是某条计划那一轮的续：提权之后把缺管理员的那几项补上。
+        // 算成「手动」会让「计划这一轮到底省了多少」偏低、手动偏高，而用户是按
+        // 计划去理解这件事的。
+        if entry.source == "plan" || entry.source == "topup" {
             sum.plan_entries += 1;
             sum.plan_bytes += entry.bytes;
         } else if entry.source == "rule" {
@@ -1106,7 +1190,12 @@ pub fn csv_text(entries: &[LogEntry]) -> String {
     let mut out = String::from("\u{feff}");
     out.push_str("时间,来源,计划,动作,回收字节,成功,跳过,试运行,说明\r\n");
     for entry in entries.iter().rev() {
-        let source = if entry.source == "plan" { "计划" } else { "手动" };
+        let source = match entry.source.as_str() {
+            "plan" => "计划",
+            "topup" => "计划补清",
+            "rule" => "规则",
+            _ => "手动",
+        };
         out.push_str(&format!(
             "{},{},{},{},{},{},{},{},{}\r\n",
             fmt_at(entry.at),
@@ -1510,6 +1599,50 @@ mod tests {
         }
     }
 
+    /// 规则页要显示「上次执行」：同一规则多条记录只留最新一条；没有 rule_id 的
+    /// 老记录跳过——归到「空规则」上会让界面冒出一条谁都认领不了的执行记录。
+    #[test]
+    fn rule_receipts_keep_latest_per_rule_and_skip_legacy() {
+        let mut legacy = entry(10, "rule", "system_junk", 100);
+        legacy.rule_id = String::new();
+        let mut first = entry(20, "rule", "recycle_bin", 200);
+        first.rule_id = "r1".into();
+        let mut latest = entry(30, "rule", "system_junk", 300);
+        latest.rule_id = "r1".into();
+        latest.withheld = 9;
+        let mut other = entry(25, "rule", "thumbnail_cache", 50);
+        other.rule_id = "r2".into();
+
+        let receipts = rule_receipts(&[legacy, first, latest, other]);
+        assert_eq!(receipts.len(), 2, "两条规则各一条，老记录不认领");
+        let r1 = receipts.iter().find(|r| r.rule_id == "r1").unwrap();
+        assert_eq!(r1.at, 30, "同一规则只留最新一条");
+        assert_eq!(r1.key, "system_junk");
+        assert_eq!(r1.bytes, 300);
+        assert_eq!(r1.withheld, 9, "按下的谨慎项条数要能读到，不能只在文案里");
+        let r2 = receipts.iter().find(|r| r.rule_id == "r2").unwrap();
+        assert_eq!(r2.at, 25);
+    }
+
+    /// 补清（topup）是某条计划那一轮的续：成效里算进计划，不算手动。
+    /// 算错会让「计划这一轮省了多少」偏低、手动偏高，而用户是按计划理解这件事的。
+    #[test]
+    fn topup_counts_as_plan_not_manual() {
+        let rows = vec![
+            entry(10, "plan", "system_junk", 100),
+            entry(11, "topup", "system_junk", 40),
+            entry(12, "manual", "temp_files", 7),
+        ];
+        let sum = summary_of(&rows, 30);
+        assert_eq!(sum.plan_bytes, 140);
+        assert_eq!(sum.plan_entries, 2);
+        assert_eq!(sum.manual_bytes, 7);
+        assert_eq!(sum.manual_entries, 1);
+        assert_eq!(sum.bytes, 147);
+
+        let csv = csv_text(&rows);
+        assert!(csv.contains("计划补清"), "导出里要看得出这是补清那一轮");
+    }
     #[test]
     fn run_becomes_one_entry_per_action() {
         let run = CleanupRun {

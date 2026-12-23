@@ -17,7 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JUNK_LABEL } from "@/lib/junkLabels";
@@ -25,14 +25,17 @@ import { Switch } from "@/components/Switch";
 import {
   AUTO_EXEC_RULE_TARGETS,
   cleanupFolderHistory,
+  cleanupLogRuleReceipts,
   cleanupPlanList,
   folderKey,
   folderUsage,
   formatBytes,
+  onRuleFired,
   type CleanupFolderHistory,
   type CleanupPlan,
   type FolderUsage,
   type RuleConfig,
+  type RuleReceipt,
 } from "@/bridge/tauri";
 import { useAppStore } from "@/stores/app.store";
 
@@ -124,8 +127,67 @@ const DEFAULT_DRAFT: RuleDraft = {
   junkExclude: [],
 };
 
+/** 回执时间：`MM-DD HH:mm`，本地时区。取不到时间就留一个空格子，不编。 */
+function receiptTime(at: number): string {
+  if (!at) return "—";
+  const date = new Date(at * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * 一条规则的「上次执行」。
+ *
+ * 这一行是为了回答用户在规则页最常问的那句「它到底跑过没有」：配了自动执行却
+ * 从来没跑过、跑了但被门槛拦住、跑了却只清了安全档——三种情况在界面上必须能分开，
+ * 否则用户只能怀疑规则坏了，或者以为谨慎项也被清了。按下的项一并给出入口。
+ */
+function RuleReceiptLine({
+  receipt,
+  onGotoJunk,
+}: {
+  receipt: RuleReceipt | undefined;
+  onGotoJunk: () => void;
+}) {
+  const { t } = useTranslation();
+  if (!receipt) {
+    return (
+      <div className="truncate text-caption text-tertiary" data-rule-receipt="never">
+        {t("rules.receiptNever")}
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption" data-rule-receipt="ran">
+      <span
+        className={receipt.ok ? "text-tertiary" : "text-danger"}
+        title={receipt.note}
+        data-rule-receipt-bytes={receipt.bytes}
+      >
+        {receipt.ok
+          ? t("rules.receiptRan", {
+              at: receiptTime(receipt.at),
+              bytes: formatBytes(receipt.bytes),
+            })
+          : t("rules.receiptFailed", { at: receiptTime(receipt.at) })}
+      </span>
+      {receipt.withheld > 0 && (
+        <>
+          <span className="text-warning" data-rule-receipt-withheld={receipt.withheld}>
+            {t("rules.receiptWithheld", { n: receipt.withheld })}
+          </span>
+          <button className="btn-ghost btn-sm" onClick={onGotoJunk} data-rule-receipt-goto>
+            {t("rules.receiptGoto")}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function Rules() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const settings = useAppStore((s) => s.settings);
   const loaded = useAppStore((s) => s.loaded);
   const hydrate = useAppStore((s) => s.hydrate);
@@ -144,6 +206,8 @@ export function Rules() {
   const [probing, setProbing] = useState(false);
   /** 每个目录近 90 天的清理成效，键是归一后的目录键。 */
   const [histories, setHistories] = useState<Record<string, CleanupFolderHistory>>({});
+  /** 每条规则最近一次真动手的回执，键是规则 id。 */
+  const [receipts, setReceipts] = useState<Record<string, RuleReceipt>>({});
 
   const measurePath = async (path: string) => {
     const trimmed = path.trim();
@@ -169,6 +233,37 @@ export function Rules() {
   useEffect(() => {
     if (!loaded) void hydrate();
   }, [loaded, hydrate]);
+
+  // 规则配了「自动执行」不等于它跑过。上次什么时候跑的、清了几项、回收多少、
+  // 几项谨慎项被按下——这三件事只有台账知道，所以进页面读一次；规则真的动手时
+  // 后端先写台账再发事件，收到事件再读就是最新的一份。
+  const refreshReceipts = useCallback(() => {
+    cleanupLogRuleReceipts()
+      .then((list) => {
+        const map: Record<string, RuleReceipt> = {};
+        for (const receipt of list) map[receipt.rule_id] = receipt;
+        setReceipts(map);
+      })
+      .catch(() => {
+        // 台账读不出来时宁可不显示「上次执行」，也不要编一条。
+      });
+  }, []);
+
+  useEffect(() => {
+    refreshReceipts();
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    onRuleFired(() => refreshReceipts())
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [refreshReceipts]);
 
   const persistRules = useCallback(
     async (rules: RuleConfig[]) => {
@@ -765,7 +860,18 @@ export function Rules() {
                       </div>
                     )}
                   </div>
-                  <div className="flex-1 text-footnote text-secondary">{thresholdText(rule)}</div>
+                  <div className="flex-1 text-footnote text-secondary">
+                    {thresholdText(rule)}
+                    {/* 「自动执行」是个承诺，不是事实。上次到底跑没跑、清了什么、
+                        有没有按下的东西，只有台账知道——所以在这里说出来，并且
+                        有按下的项就给出口，而不是让用户去台账里翻。 */}
+                    {rule.action === "auto_execute" && canAutoExecute(rule.target) && (
+                      <RuleReceiptLine
+                        receipt={receipts[rule.id]}
+                        onGotoJunk={() => navigate("/tools", { state: { view: "systemJunk" } })}
+                      />
+                    )}
+                  </div>
                   <span className="badge">
                     {t(
                       rule.action === "notify_only" || !canAutoExecute(rule.target)

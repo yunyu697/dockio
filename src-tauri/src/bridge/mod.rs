@@ -1087,6 +1087,15 @@ pub fn cleanup_log_summary(app: AppHandle, days: Option<u32>) -> cleanup_log::Lo
     cleanup_log::summary(&app, days.unwrap_or(30))
 }
 
+/// 每条规则最近一次动手的结果：什么时候跑的、清了几项、回收多少、按下了几项
+/// 谨慎项。规则页靠它把「自动执行」这个徽标背后的实情摆出来——尤其是
+/// 「配了宽范围但只清了安全档」这件事，界面必须能指到出口。
+#[tauri::command]
+pub fn cleanup_log_rule_receipts(app: AppHandle) -> Vec<cleanup_log::RuleReceipt> {
+    let all = cleanup_log::list(&app, 3650, Some("rule"), None);
+    cleanup_log::rule_receipts(&all)
+}
+
 /// 成效趋势：按周汇总 + 逐动作命中率 + 计划门槛试算。
 #[tauri::command]
 pub fn cleanup_log_trend(app: AppHandle, weeks: Option<u32>) -> cleanup_log::Trend {

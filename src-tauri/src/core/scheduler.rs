@@ -214,13 +214,33 @@ pub(crate) fn junk_metric(rule: &RuleConfig) -> i64 {
 struct ActionResult {
     executed: bool,
     message: String,
-    /// `(台账键, 回收字节, 是否成功)`。只有真的动过手的目标才给——备批（folder）
-    /// 与只提醒（temp_files / search_index）都没删东西，不能记成一次清理。
-    log: Option<(&'static str, i64, bool)>,
+    log: Option<ActionLog>,
+}
+
+/// 「这一轮该记哪一条台账」。只有真的动过手的目标才给——备批（folder）与只提醒
+/// （temp_files / search_index）都没删东西，不能记成一次清理。
+struct ActionLog {
+    key: &'static str,
+    bytes: i64,
+    ok: bool,
+    /// 被按下的谨慎项条数。规则无人值守只清安全档，这一条必须一起进台账：
+    /// 界面上「清了 3 项但还有 9 项没动」要有据可查，而不是埋在提示文案里。
+    withheld: usize,
+}
+
+impl ActionLog {
+    fn plain(key: &'static str, bytes: i64, ok: bool) -> Self {
+        Self {
+            key,
+            bytes,
+            ok,
+            withheld: 0,
+        }
+    }
 }
 
 impl ActionResult {
-    fn done(message: String, log: Option<(&'static str, i64, bool)>) -> Self {
+    fn done(message: String, log: Option<ActionLog>) -> Self {
         Self {
             executed: true,
             message,
@@ -228,7 +248,7 @@ impl ActionResult {
         }
     }
 
-    fn failed(message: String, log: Option<(&'static str, i64, bool)>) -> Self {
+    fn failed(message: String, log: Option<ActionLog>) -> Self {
         Self {
             executed: false,
             message,
@@ -263,10 +283,10 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
                         "emptied recycle bin: {} items, {} bytes freed",
                         before.item_count, freed
                     ),
-                    Some(("recycle_bin", freed, true)),
+                    Some(ActionLog::plain("recycle_bin", freed, true)),
                 )
             }
-            Err(e) => ActionResult::failed(e.to_string(), Some(("recycle_bin", 0, false))),
+            Err(e) => ActionResult::failed(e.to_string(), Some(ActionLog::plain("recycle_bin", 0, false))),
         },
         "thumbnail_cache" => match thumbnail_cache::cleanup() {
             Ok(res) => ActionResult::done(
@@ -276,9 +296,9 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
                     res.freed_bytes,
                     res.locked_names.len()
                 ),
-                Some(("thumbnail_cache", res.freed_bytes, true)),
+                Some(ActionLog::plain("thumbnail_cache", res.freed_bytes, true)),
             ),
-            Err(e) => ActionResult::failed(e.to_string(), Some(("thumbnail_cache", 0, false))),
+            Err(e) => ActionResult::failed(e.to_string(), Some(ActionLog::plain("thumbnail_cache", 0, false))),
         },
         // Temp deletion is still a manual/notify-only action in this build; the
         // rule can surface a threshold alert but does not wipe temp on its own.
@@ -323,7 +343,15 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
                 note.push_str(&format!(", {} need admin", done.skipped_admin.len()));
             }
             note.push_str(&held_note);
-            ActionResult::done(note, Some(("system_junk", done.freed as i64, true)))
+            ActionResult::done(
+                note,
+                Some(ActionLog {
+                    key: "system_junk",
+                    bytes: done.freed as i64,
+                    ok: true,
+                    withheld: held.withheld.len(),
+                }),
+            )
         }
         // 目录规则命中后**不删**：按年龄线备一批，交给清理计划页的复核窗口。
         // 规则只是触发器，「删什么」仍然由那一套闸门决定。
@@ -689,13 +717,21 @@ fn handle_fire(app: &AppHandle, rule: &RuleConfig, metric: i64) {
 
     // 规则动手也进台账：不写的话，成效视图只能看到手动与计划两种来源，
     // 规则清掉的几十 GB 一个字节都不算进「回收量」。
-    if let Some((key, bytes, ok)) = result.log {
-        let note = if ok {
+    if let Some(log) = result.log {
+        let note = if log.ok {
             format!("rule:{} {}", rule.id, result.message)
         } else {
             format!("rule:{} failed: {}", rule.id, result.message)
         };
-        crate::modules::cleanup_log::record_rule(app, key, bytes, ok, &note);
+        crate::modules::cleanup_log::record_rule(
+            app,
+            &rule.id,
+            log.key,
+            log.bytes,
+            log.ok,
+            log.withheld,
+            &note,
+        );
     }
 
     let payload = RuleFiredEvent {

@@ -1919,6 +1919,23 @@ export function cleanupLogSummary(days = 30): Promise<CleanupLogSummary> {
   return invoke<CleanupLogSummary>("cleanup_log_summary", { days });
 }
 
+/** 每条规则最近一次真动手的结果。规则页用它回答「这条规则到底跑过没有」。 */
+export interface RuleReceipt {
+  rule_id: string;
+  /** Unix 秒。 */
+  at: number;
+  key: string;
+  bytes: number;
+  ok: boolean;
+  /** 被按下的谨慎项条数：>0 说明还有东西要用户自己到系统占用页清。 */
+  withheld: number;
+  note: string;
+}
+
+export function cleanupLogRuleReceipts(): Promise<RuleReceipt[]> {
+  return invoke<RuleReceipt[]>("cleanup_log_rule_receipts");
+}
+
 /** 一个目录这一段时间被清了几次、回收多少、最后一次是什么时候。 */
 export interface CleanupFolderHistory {
   path: string;

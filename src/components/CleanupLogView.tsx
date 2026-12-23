@@ -291,9 +291,11 @@ export function CleanupLogView({
                     <span className="badge">
                       {row.source === "plan"
                         ? t("tools.clSource_plan")
-                        : row.source === "rule"
-                          ? t("tools.clSource_rule")
-                          : t("tools.clSource_manual")}
+                        : row.source === "topup"
+                          ? t("tools.clSource_topup")
+                          : row.source === "rule"
+                            ? t("tools.clSource_rule")
+                            : t("tools.clSource_manual")}
                     </span>
                   </span>
                   <span
