@@ -156,6 +156,9 @@ export const enUS: Messages = {
     firesGotoPending: "Review",
     firesHour: "h",
     firesMinute: "m",
+    crossedNoneMonth: "No crossings in 30 days — the threshold is probably too high",
+    crossedMonth: "{{n}} crossings in 30 days",
+    crossedSince: "{{n}} crossings since {{at}} (only just started tracking)",
     firesBlind: {
       no_path: "No folder set, so usage cannot be read — the scheduler skips it",
       guarded: "This folder cannot be a cleanup target (drive root or system folder) — the scheduler skips it",

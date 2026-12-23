@@ -153,6 +153,9 @@ export const zhCN = {
     firesGotoPending: "去确认",
     firesHour: "小时",
     firesMinute: "分",
+    crossedNoneMonth: "近 30 天一次没越线，门槛大概定高了",
+    crossedMonth: "近 30 天越线 {{n}} 次",
+    crossedSince: "自 {{at}} 起越线 {{n}} 次（才刚开始记）",
     firesBlind: {
       no_path: "还没填目录，量不到占用，后台会跳过",
       guarded: "这个目录不能当清理目标（盘符根或系统目录），后台会跳过",

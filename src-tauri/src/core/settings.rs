@@ -110,6 +110,14 @@ pub fn save_settings(app: &AppHandle, mut settings: AppSettings) -> Result<(), S
     // 备两批 = 用户看两遍同一件事，删的却是同一批文件）。前端也拦，但 JSON
     // 能直接改，守卫不能只活在界面上。
     crate::core::config::validate_rules(&settings.rules)?;
+    // 被删掉的规则，把它的越线历史一起清掉：留着不但占地方，还会在同名新规则
+    // 复用 id 时冒充「这条规则历史越线 N 次」。
+    let before = load_settings(app);
+    for old in &before.rules {
+        if !settings.rules.iter().any(|r| r.id == old.id) {
+            crate::core::rule_history::forget(app, &old.id);
+        }
+    }
     // Any persisted settings write counts as an explicit elevation choice, so
     // the install-scope default no longer overrides it on later launches.
     settings.elevation_chosen = true;

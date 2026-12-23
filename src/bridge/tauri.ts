@@ -1958,6 +1958,12 @@ export interface RuleFireState {
   cooling_secs: number;
   /** 上次真的触发过的时刻（unix 秒）；进程内记忆，重启后重新计。 */
   last_fire_at: number | null;
+  /** 越线记录从什么时候开始（unix 秒）；从没盯着看过是 null。 */
+  trail_since: number | null;
+  /** 近 30 天被观察到的越线次数。 */
+  crossings_30d: number;
+  /** 记录是否真的覆盖满 30 天。为假时不能说「近 30 天」，只能说「自 X 起」。 */
+  covered_30d: boolean;
 }
 
 export function ruleFireStates(): Promise<RuleFireState[]> {

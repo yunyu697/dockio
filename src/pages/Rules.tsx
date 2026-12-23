@@ -138,6 +138,14 @@ function receiptTime(at: number): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** 只到天：`MM-DD`。「自什么时候起开始记」不需要时分。 */
+function shortDate(at: number): string {
+  if (!at) return "—";
+  const date = new Date(at * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 /**
  * 一条规则的「上次执行」。
  *
@@ -278,6 +286,20 @@ function RuleFiresLine({
         <button className="btn-ghost btn-sm" onClick={onGotoPending} data-rule-fires-pending>
           {t("rules.firesGotoPending")}
         </button>
+      )}
+      {/* 「没到门槛」只说了一半：它到底会不会涨过门槛，得靠过去这些天的真实越线
+          次数回答。刚装上这版只能说「自 X 起」，不能冒充「近 30 天 0 次」。 */}
+      {state.fires_as === "under" && state.trail_since != null && (
+        <span className="text-tertiary" data-rule-fires-trail={state.crossings_30d}>
+          {state.covered_30d
+            ? state.crossings_30d === 0
+              ? t("rules.crossedNoneMonth")
+              : t("rules.crossedMonth", { n: state.crossings_30d })
+            : t("rules.crossedSince", {
+                at: shortDate(state.trail_since),
+                n: state.crossings_30d,
+              })}
+        </span>
       )}
     </div>
   );

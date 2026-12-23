@@ -711,6 +711,49 @@ mod tests {
         println!("（真实规则状态需要 AppHandle，界面接口里由 rule_fire_states 给出）");
     }
 
+    /// 真机探针：越线历史到底有没有在这台机器上落盘、落了几条。
+    ///
+    /// 只读：不写设置、不碰任何文件。它回答的是「该写的时候真写了、不该写的
+    /// 时候真没写」——本机三条默认规则全部停用，所以正确的结果是**这个文件不存在**：
+    /// 没启用的规则不该在盘上留任何观察记录。
+    #[test]
+    #[ignore]
+    fn probe_real_rule_crossings_store() {
+        let appdata = std::env::var("APPDATA").unwrap_or_default();
+        let dir = std::path::Path::new(&appdata).join("com.dockio.desktop");
+        println!("配置目录 = {}", dir.display());
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                println!("  {name} = {size} bytes");
+            }
+        }
+
+        // 规则启用几条：直接读盘上的设置原文，不经设置层（那是要 AppHandle 的）。
+        let settings_path = dir.join("settings.json");
+        if let Ok(raw) = std::fs::read_to_string(&settings_path) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                let rules = json.get("rules").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+                let enabled = rules
+                    .iter()
+                    .filter(|r| r.get("enabled").and_then(|e| e.as_bool()).unwrap_or(false))
+                    .count();
+                println!("规则 {}/{} 条启用", enabled, rules.len());
+                let cross = dir.join(crate::core::rule_history::STORE_PATH);
+                match std::fs::metadata(&cross) {
+                    Ok(m) => println!(
+                        "越线历史文件存在，{} bytes —— 有启用规则在盯，属正常",
+                        m.len()
+                    ),
+                    Err(_) => println!("越线历史文件不存在 —— 与「{enabled} 条启用」一致（没在盯就不该有记录）"),
+                }
+            }
+        } else {
+            println!("读不到 settings.json：{}", settings_path.display());
+        }
+    }
+
     /// 真机探针：系统占用作为规则目标时，两个范围各读到多少、按各档阈值会怎么判。
     /// 只读，不动任何文件。
     #[test]
@@ -888,6 +931,17 @@ pub fn spawn_scheduler(app: AppHandle) {
                             .map(|path| folder_waiting_for(&app, path))
                             .unwrap_or(false);
                     let now = now_ms();
+                    // 越线事实先记：它说的不是「这一轮动不动」，而是「这台机器上
+                    // 这条规则到底会不会涨过门槛」。平静期、批次闸都挡不住这条记录。
+                    if let Some(threshold) = rule.threshold_bytes {
+                        crate::core::rule_history::observe(
+                            &app,
+                            &rule.id,
+                            now / 1000,
+                            metric,
+                            threshold,
+                        );
+                    }
                     let verdict = crate::core::rule_state::verdict_of(
                         rule,
                         &crate::core::rule_state::Facts {

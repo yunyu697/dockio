@@ -1107,6 +1107,12 @@ pub struct RuleFireState {
     pub cooling_secs: i64,
     /// 上次真的触发过的时刻（unix 秒）。进程内记忆，重启后重新计。
     pub last_fire_at: Option<i64>,
+    /// 越线记录从什么时候开始（unix 秒）；从没盯着看过是 null。
+    pub trail_since: Option<i64>,
+    /// 近 30 天被观察到的越线次数。
+    pub crossings_30d: u32,
+    /// 记录是否真的覆盖满 30 天。为假时「近 30 天 0 次」是假话，只能说「自 X 起」。
+    pub covered_30d: bool,
 }
 
 /// 逐条规则算一遍「会不会动」。会现场量读数（目录与系统占用都带缓存），
@@ -1123,6 +1129,9 @@ pub async fn rule_fire_states(app: AppHandle) -> Result<Vec<RuleFireState>, Stri
             .zip(probes)
             .map(|(rule, (metric, why))| {
                 let last_ms = crate::core::rule_state::last_fire(&rule.id);
+                // 「近 30 天越线几次」：窗口起点还在记录开始之前时，这个数只能说成
+                // 「自 X 起 N 次」，所以连同 covered 一起交出去，别让界面自己猜。
+                let recent = crate::core::rule_history::count_recent(&app, &rule.id, now / 1000, 30);
                 let waiting = rule.target == "folder"
                     && rule
                         .path
@@ -1149,6 +1158,11 @@ pub async fn rule_fire_states(app: AppHandle) -> Result<Vec<RuleFireState>, Stri
                     why: why.to_string(),
                     cooling_secs: crate::core::rule_state::cooling_left(now, last_ms, rearm_ms) / 1000,
                     last_fire_at: last_ms.map(|ms| ms / 1000),
+                    trail_since: crate::core::rule_history::trail(&app, &rule.id)
+                        .map(|t| t.since)
+                        .filter(|s| *s > 0),
+                    crossings_30d: recent.map(|(n, _)| n as u32).unwrap_or(0),
+                    covered_30d: recent.map(|(_, covered)| covered).unwrap_or(false),
                 }
             })
             .collect();
