@@ -2448,6 +2448,131 @@ fn gate_trials(entries: &[LogEntry]) -> Vec<GateTrial> {
 }
 
 /// 纯函数版：测试与真机探针都走这里，bridge 只负责取数据。
+/// 一轮的对账：预演说多少、实收多少、差额能不能落到具体的项上。
+///
+/// 只收「有预演」的轮次：手动点一下、补做断轮那些没有预演，硬凑出一行对账
+/// 等于把「没预演」写成「预演 0」，比没有这行更坏。
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct RoundReconcile {
+    /// Unix 秒。
+    pub at: i64,
+    pub plan_id: String,
+    pub plan_name: String,
+    /// 来源闭集键：`plan` / `rule` / …（这一轮是谁发起的）。
+    pub source_key: &'static str,
+    pub forecast_bytes: i64,
+    pub forecast_blind: usize,
+    pub freed_bytes: i64,
+    pub gated: bool,
+    pub dry_run: bool,
+    /// `even` 收得住 / `short` 短了 / `over` 多了 / `gated` 被门槛挡 /
+    /// `dry` 试运行。没有 `none`：这个列表只收有预演的轮次。
+    pub verdict: &'static str,
+    /// 预演 − 实收（正数 = 短了）。
+    pub delta: i64,
+    /// 这一轮被跳过的项（key）。差额先在这里找解释。
+    pub skipped: Vec<String>,
+    /// 这一轮失败的项（key）。
+    pub failed: Vec<String>,
+    /// 要人来解释：短了、实收是 0，而账上既没有跳过项也没有失败项。
+    pub ask: bool,
+}
+
+/// 一轮的结论键。
+///
+/// 顺序不能换：被门槛挡的那一轮本来就没打算动，「短了」在那时是正常，不是异常；
+/// 试运行同理。先判这两档，剩下的差额才需要解释。
+fn round_verdict(forecast_ok: bool, gated: bool, dry_run: bool, delta: i64) -> &'static str {
+    if !forecast_ok {
+        return "none";
+    }
+    if gated {
+        return "gated";
+    }
+    if dry_run {
+        return "dry";
+    }
+    if delta > 0 {
+        "short"
+    } else if delta < 0 {
+        "over"
+    } else {
+        "even"
+    }
+}
+
+/// 按「计划 + 时刻」把流水合成一轮一轮，只留做过预演的轮次。
+pub fn reconcile_of(entries: &[LogEntry], days: u32) -> Vec<RoundReconcile> {
+    let days = days.clamp(1, 365) as i64;
+    let now = now_epoch();
+    let oldest = now - days * 24 * 60 * 60;
+    // `at` 只到秒，同一秒同一计划算一轮；来源也带上，规则与计划同秒不会混。
+    let mut rounds: Vec<RoundReconcile> = Vec::new();
+    let mut index: std::collections::HashMap<(i64, String, String), usize> =
+        std::collections::HashMap::new();
+    for entry in entries {
+        if is_run_marker(&entry.run_state) || entry.at < oldest {
+            continue;
+        }
+        if !entry.forecast_ok {
+            continue;
+        }
+        let key = (entry.at, entry.plan_id.clone(), entry.source.clone());
+        let slot = match index.get(&key) {
+            Some(slot) => *slot,
+            None => {
+                index.insert(key, rounds.len());
+                rounds.push(RoundReconcile {
+                    at: entry.at,
+                    plan_id: entry.plan_id.clone(),
+                    plan_name: entry.plan_name.clone(),
+                    source_key: Source::of(entry.source.as_str()).key(),
+                    forecast_bytes: entry.forecast_bytes,
+                    forecast_blind: entry.forecast_blind,
+                    gated: entry.gated,
+                    dry_run: entry.dry_run,
+                    ..Default::default()
+                });
+                rounds.len() - 1
+            }
+        };
+        let round = &mut rounds[slot];
+        round.freed_bytes += entry.bytes;
+        round.gated |= entry.gated;
+        round.dry_run |= entry.dry_run;
+        round.forecast_bytes = round.forecast_bytes.max(entry.forecast_bytes);
+        round.forecast_blind = round.forecast_blind.max(entry.forecast_blind);
+        if entry.skipped && !entry.gated {
+            round.skipped.push(entry.key.clone());
+        }
+        if !entry.ok && !entry.skipped {
+            round.failed.push(entry.key.clone());
+        }
+    }
+    for round in &mut rounds {
+        round.delta = round.forecast_bytes - round.freed_bytes;
+        round.verdict = round_verdict(
+            true,
+            round.gated,
+            round.dry_run,
+            round.delta,
+        );
+        // 短了、实收是 0、账上又找不到跳过/失败的解释——这一轮必须有人看一眼，
+        // 否则用户只看到「预演说能动，结果什么都没发生」。
+        round.ask = round.verdict == "short"
+            && round.freed_bytes == 0
+            && round.skipped.is_empty()
+            && round.failed.is_empty();
+    }
+    rounds.sort_by(|a, b| b.at.cmp(&a.at));
+    rounds
+}
+
+/// 台账页用的对账：最近若干轮，新的在前。
+pub fn reconcile(app: &AppHandle, days: u32) -> Vec<RoundReconcile> {
+    reconcile_of(&list(app, days, None, None), days)
+}
+
 pub fn trend_of(entries: &[LogEntry], weeks: u32, now: i64) -> Trend {
     let weeks = weeks.clamp(4, 52);
     let mut trend = Trend {
@@ -3888,6 +4013,48 @@ mod tests {
         let csv = csv_text(&rows);
         assert!(csv.contains("计划补清"), "导出里要看得出这是补清那一轮");
     }
+    #[test]
+    fn round_verdict_puts_gate_and_dry_before_the_delta() {
+        // 被门槛挡的那一轮本来就打算不动，差额不是异常。
+        assert_eq!(round_verdict(true, true, false, 900), "gated");
+        assert_eq!(round_verdict(true, false, true, 900), "dry");
+        assert_eq!(round_verdict(false, false, false, 900), "none");
+        assert_eq!(round_verdict(true, false, false, 5), "short");
+        assert_eq!(round_verdict(true, false, false, -5), "over");
+        assert_eq!(round_verdict(true, false, false, 0), "even");
+    }
+
+    #[test]
+    fn short_round_without_explanation_asks_for_a_human() {
+        let entry = |skipped: bool, ok: bool, bytes: i64, key: &str| LogEntry {
+            // 对账只收窗口内的轮次：写死一个远古时刻会被 `days` 挡在外面。
+            at: now_epoch() - 60,
+            source: "plan".into(),
+            plan_id: "p1".into(),
+            plan_name: "夜间".into(),
+            key: key.into(),
+            bytes,
+            ok,
+            skipped,
+            forecast_ok: true,
+            forecast_bytes: 8 * 1024,
+            ..Default::default()
+        };
+        // 预演 8 KB、实收 0、没有跳过也没有失败：账上解释不了，必须有人看。
+        let rows = reconcile_of(&[entry(false, true, 0, "temp_files")], 7);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].verdict, "short");
+        assert!(rows[0].ask);
+        // 同样是 0，但账上写着「被跳过」：解释有了，不再点名。
+        let rows = reconcile_of(&[entry(true, true, 0, "thumbnail_cache")], 7);
+        assert!(!rows[0].ask);
+        assert_eq!(rows[0].skipped, vec!["thumbnail_cache".to_string()]);
+        // 没预演的轮次不进这份对账。
+        let mut plain = entry(false, true, 100, "temp_files");
+        plain.forecast_ok = false;
+        assert!(reconcile_of(&[plain], 7).is_empty());
+    }
+
     #[test]
     fn run_becomes_one_entry_per_action() {
         let run = CleanupRun {

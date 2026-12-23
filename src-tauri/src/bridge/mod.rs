@@ -1443,6 +1443,17 @@ pub fn cleanup_log_summary(app: AppHandle, days: Option<u32>) -> cleanup_log::Lo
     cleanup_log::summary(&app, days.unwrap_or(30))
 }
 
+/// 一轮一轮的对账：预演 vs 实收，差额能不能落到具体的项上。
+///
+/// 只收做过预演的轮次（到点那些）；手动点一下的轮次没有预演，不在这里充数。
+#[tauri::command]
+pub fn cleanup_log_reconcile(
+    app: AppHandle,
+    days: Option<u32>,
+) -> Vec<cleanup_log::RoundReconcile> {
+    cleanup_log::reconcile(&app, days.unwrap_or(30))
+}
+
 /// 一条规则此刻「到点到底会不会动」，以及支撑这个结论的现场事实。
 ///
 /// 规则列表上原来只有「自动执行 / 只提醒」和一行阈值，用户得自己拼：现在多少、

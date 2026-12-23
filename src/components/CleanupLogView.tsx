@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { CleanupTrend } from "@/components/CleanupTrend";
 import { CleanupAdvice } from "@/components/CleanupAdvice";
 import { CleanupFolderCheckup } from "@/components/CleanupFolderCheckup";
+import { CleanupReconcile } from "@/components/CleanupReconcile";
 import {
   cleanupLogExport,
   cleanupLogList,
@@ -192,6 +193,8 @@ export function CleanupLogView({
           )}
         </div>
       )}
+
+      <CleanupReconcile days={days} tick={tick} />
 
       <CleanupTrend refreshKey={tick} />
       <CleanupFolderCheckup

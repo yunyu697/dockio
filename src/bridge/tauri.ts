@@ -1953,6 +1953,35 @@ export interface CleanupLogEntry {
   forecast_ok?: boolean;
 }
 
+/**
+ * 一轮的对账：预演 vs 实收。
+ *
+ * 只收做过预演的轮次（到点那些）。`verdict` 由后端定：`gated` / `dry` 先判，
+ * 剩下才算差额——被门槛挡的那一轮本来就打算不动，短了不是异常。
+ */
+export interface RoundReconcile {
+  at: number;
+  plan_id: string;
+  plan_name: string;
+  source_key?: string;
+  forecast_bytes: number;
+  forecast_blind: number;
+  freed_bytes: number;
+  gated: boolean;
+  dry_run: boolean;
+  verdict: "even" | "short" | "over" | "gated" | "dry";
+  /** 预演 − 实收（正数 = 短了）。 */
+  delta: number;
+  skipped: string[];
+  failed: string[];
+  /** 短了、实收 0、账上又没有跳过/失败的项：这一轮要人看。 */
+  ask: boolean;
+}
+
+export function cleanupLogReconcile(days = 30): Promise<RoundReconcile[]> {
+  return invoke<RoundReconcile[]>("cleanup_log_reconcile", { days });
+}
+
 /** 台账汇总：只算真实删除，试运行与跳过单列。 */
 export interface CleanupLogSummary {
   days: number;
