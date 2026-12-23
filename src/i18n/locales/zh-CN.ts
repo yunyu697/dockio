@@ -697,6 +697,11 @@ export const zhCN = {
     frVerdict_unreachable: "门槛够不着",
     frVerdict_gated: "一直被门槛挡住",
     frVerdict_watching: "在等越线",
+    frVerdict_blind: "读不到",
+    frHint_blind:
+      "后台每 {{days}} 天这一段都在评估这条配置，但一条都读不到占用：{{seen}} 条规则的读数全空。改门槛没有意义——门槛比的是读出来的数。先自己清一次，看清是权限不足还是目标路径没了。",
+    frEvalLast: "后台 {{at}} 评估过，{{seen}} 条规则有证据",
+    frEvalNever: "后台还没轮到评估这条配置（每 5 分钟一轮）",
     frHint_unreachable: "现在占 {{used}}，门槛是 {{now}}——这条线这辈子越不过，所以它一次也不会响。默认门槛是按理想机器拍的，可以按这台机器的水位改一个。",
     frHint_gated:
       "近 {{days}} 天跑了 {{attempts}} 回，每回都被回收量门槛挡下：现在占 {{used}}，门槛是 {{now}}。它没坏，只是这条线还没到——想让它在当前水位就动手，就按这台机器的水位把门槛调下来。",

@@ -37,6 +37,39 @@ pub struct EvalNote {
 
 pub type EvalMap = BTreeMap<String, EvalNote>;
 
+/// 一组规则最近一次评估的汇总。
+///
+/// 体检行问的是「这个目标后台到底看没看」，而一个目标可能被两三条规则盯着：
+/// 只看有没有记录会漏，只看一条会答错。量不到的条数单独数出来——「读过、没到线」
+/// 和「一条都读不到」在体检表上是两种结论，混成一种就会把人支去查错方向。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EvalAgg {
+    /// 有评估证据的规则条数。
+    pub seen: usize,
+    /// 其中最近一次判为「量不到」的条数。
+    pub blind: usize,
+    /// 这批规则里最近一次被评估的时刻（0 = 一条都没评估过）。
+    pub last_at: i64,
+}
+
+/// 只管给定的这些规则 id，别的规则在不在文件里与本次判定无关。
+pub fn agg_of(map: &EvalMap, ids: &[String]) -> EvalAgg {
+    let mut agg = EvalAgg::default();
+    for id in ids {
+        let Some(note) = map.get(id) else {
+            continue;
+        };
+        agg.seen += 1;
+        if note.verdict == "blind" {
+            agg.blind += 1;
+        }
+        if note.at > agg.last_at {
+            agg.last_at = note.at;
+        }
+    }
+    agg
+}
+
 /// 记一条评估。返回是否真的写了盘（没变且不到刷新间隔就是 false）。
 ///
 /// 纯函数版本，测试直接用：落盘与否只是 IO，判定必须能单独验。
@@ -128,6 +161,34 @@ pub fn all(app: &AppHandle) -> EvalMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample(at: i64, verdict: &str) -> EvalNote {
+        EvalNote {
+            at,
+            verdict: verdict.into(),
+            metric: 10,
+            threshold: 20,
+        }
+    }
+
+    /// 体检行问「这个目标后台看没看」时拿到的那一份汇总：数得清几条有证据、
+    /// 几条读不到、最近一次是什么时候。三条规则各占一种，一次全验。
+    #[test]
+    fn agg_counts_seen_and_blind() {
+        let mut map = EvalMap::new();
+        map.insert("a".into(), sample(100, "under"));
+        map.insert("b".into(), sample(300, "blind"));
+        map.insert("c".into(), sample(200, "live"));
+        let ids: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        let agg = agg_of(&map, &ids);
+        assert_eq!(agg.seen, 3);
+        assert_eq!(agg.blind, 1);
+        assert_eq!(agg.last_at, 300);
+
+        // 没证据的那条不参与，也不能把 last_at 拉成 0 以外的值。
+        let only_missing: Vec<String> = vec!["d".to_string()];
+        assert_eq!(agg_of(&map, &only_missing), EvalAgg::default());
+    }
 
     #[test]
     fn first_sight_always_writes() {

@@ -753,6 +753,7 @@ mod tests {
         for (label, runs, attempts, threshold, gated, watching) in cases {
             let v = verdict_of_target(
                 1, true, runs, runs as i64 * (used / 4), attempts, used, threshold, gated, watching,
+                0,
             );
             let acts = target_actions(v, 1, true, true, true);
             println!("  {label:>22} → {v:<12} 出口 {acts:?}");

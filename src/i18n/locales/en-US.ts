@@ -716,6 +716,11 @@ export const enUS: Messages = {
     frVerdict_unreachable: "Threshold out of reach",
     frVerdict_gated: "Always blocked by threshold",
     frVerdict_watching: "Waiting for the line",
+    frVerdict_blind: "Unreadable",
+    frHint_blind:
+      "Every pass in the last {{days}} days evaluated this config but could not read any size: all {{seen}} rules came back empty. Changing the threshold won't help — a threshold compares measured numbers. Run it once yourself to see whether it's permissions or a missing path.",
+    frEvalLast: "Evaluated {{at}}, {{seen}} rules with evidence",
+    frEvalNever: "The background hasn't evaluated this config yet (once every 5 minutes)",
     frHint_unreachable:
       "Usage is {{used}} and the threshold is {{now}} — that line can never be crossed, so this rule will never fire. The default threshold assumes a different machine; set one that matches this one.",
     frHint_gated:

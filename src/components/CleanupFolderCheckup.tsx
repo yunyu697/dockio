@@ -70,6 +70,9 @@ const VERDICT_COLOR: Record<FolderVerdict | TargetVerdict, string> = {
   gated: "text-warning",
   // 规则在盯着、只是没到线：正常状态，用中性色，别吓人。
   watching: "text-tertiary",
+  // 后台在跑，但一条都读不到占用：不是「没配」，也不是「没到线」。
+  // 橙色——这一档要动手查，但坏的是读取条件，不是配置本身。
+  blind: "text-warning",
 };
 
 /**
@@ -536,7 +539,7 @@ export function CleanupFolderCheckup({
     targets.filter((row) =>
       // 门槛两档（够不着 / 一直被挡）是真要动手的一类，必须计入；
       // 「在等越线」是正常状态，和「只提醒」「待观察」一样不计数。
-      ["unused", "silent", "thin", "unreachable", "gated"].includes(row.verdict),
+      ["unused", "silent", "thin", "unreachable", "gated", "blind"].includes(row.verdict),
     ).length;
   const total = (rows?.length ?? 0) + targets.length;
 
@@ -897,6 +900,9 @@ export function CleanupFolderCheckup({
                     // 不能让用户自己去规则页翻。
                     used: formatBytes(Math.max(0, row.used_bytes ?? 0)),
                     now: row.threshold == null ? "—" : formatBytes(row.threshold),
+                    // 「读不到」这一档必须说清后台确实在评估，否则用户会以为没在跑。
+                    seen: row.eval_seen ?? 0,
+                    at: row.eval_last ? stampMinute(row.eval_last) : "—",
                   })}
                 >
                   <span className="flex min-w-0 flex-1 items-center gap-2">
@@ -1014,7 +1020,23 @@ export function CleanupFolderCheckup({
                         attempts: row.attempts,
                         used: formatBytes(row.used_bytes ?? 0),
                         now: formatBytes(row.threshold ?? 0),
+                        seen: row.eval_seen ?? 0,
+                        at: row.eval_last ? stampMinute(row.eval_last) : "—",
                       })}
+                    </div>
+                    {/* 后台到底看没看这条配置：这句话此前没有一处写出来，于是
+                        「规则坏了」和「后台还没轮到」在界面上长得一模一样。 */}
+                    <div
+                      className="text-caption text-tertiary"
+                      data-target-eval={row.eval_last ?? 0}
+                      data-target-eval-seen={row.eval_seen ?? 0}
+                    >
+                      {(row.eval_last ?? 0) > 0
+                        ? t("tools.frEvalLast", {
+                            at: stampMinute(row.eval_last ?? 0),
+                            seen: row.eval_seen ?? 0,
+                          })
+                        : t("tools.frEvalNever")}
                     </div>
                     {/* 「占多少」和「这一轮会清多少」是两个数。只报占用，用户会把
                         「有 460 MB 却只自动清 13 MB」看成规则偷懒；所以把按下的那块

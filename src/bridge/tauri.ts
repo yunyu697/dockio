@@ -2096,7 +2096,8 @@ export type TargetVerdict =
   | "notify_only"
   | "unreachable"
   | "gated"
-  | "watching";
+  | "watching"
+  | "blind";
 
 /** 回收站 / 缩略图缓存 / 临时文件 / 搜索索引各一行；只出有规则盯着的那几个。 */
 export interface CleanupTargetCheckup {
@@ -2162,6 +2163,12 @@ export interface CleanupTargetCheckup {
   threshold?: number;
   /** 按本机实际水位算出的建议门槛（0 = 没有建议）。 */
   suggested_bytes?: number;
+  /** 盯着这个目标的启用规则里，后台已经有评估证据的条数。 */
+  eval_seen?: number;
+  /** 其中最近一次判为「量不到占用」的条数。 */
+  eval_blind?: number;
+  /** 最近一次评估的时刻（0 = 还没轮到评估）。 */
+  eval_last?: number;
 }
 
 export type ReceiptAction = "run_now" | "lower_threshold" | "off";

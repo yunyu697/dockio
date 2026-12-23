@@ -1482,6 +1482,10 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
     ];
     let days = days.unwrap_or(90);
     let mut seeds: Vec<cleanup_log::TargetSeed> = Vec::new();
+    // 这个目标下**启用**规则的 id：问「后台看没看它」只能数启用的那些——
+    // 停用的规则本来就不参与轮询，把它算进分母会让「全都没评估」永远不成立。
+    let mut enabled_ids: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     for rule in settings::load_settings(app).rules {
         if !FIXED_TARGETS.contains(&rule.target.as_str()) {
             continue;
@@ -1494,6 +1498,10 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 seed.rules += 1;
                 if rule.enabled {
                     seed.enabled += 1;
+                    enabled_ids
+                        .entry(rule.target.clone())
+                        .or_default()
+                        .push(rule.id.clone());
                 }
                 seed.rule_ids.push(rule.id.clone());
                 // 「这个目标会不会动手」是目标级的事，与这条规则开没开无关：
@@ -1514,7 +1522,14 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 }
                 seed.held = target_held(app, &rule.target).max(seed.held);
             }
-            None => seeds.push(cleanup_log::TargetSeed {
+            None => {
+                if rule.enabled {
+                    enabled_ids
+                        .entry(rule.target.clone())
+                        .or_default()
+                        .push(rule.id.clone());
+                }
+                seeds.push(cleanup_log::TargetSeed {
                 target: rule.target.clone(),
                 rules: 1,
                 enabled: usize::from(rule.enabled),
@@ -1528,8 +1543,12 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
                 held: target_held(app, &rule.target),
                 threshold: rule.threshold_bytes,
                 watching: false,
+                eval_seen: 0,
+                eval_blind: 0,
+                eval_last: 0,
                 rule_ids: vec![rule.id.clone()],
-            }),
+                });
+            }
         }
     }
     // 「规则到底在不在看」只认 `rule_state` 那一份判定：`under` = 读数量得到、
@@ -1540,6 +1559,17 @@ fn collect_target_checkup(app: &AppHandle, days: Option<u32>) -> Vec<cleanup_log
         seed.watching = states
             .iter()
             .any(|s| s.fires_as == "under" && seed.rule_ids.iter().any(|id| id == &s.id));
+    }
+    // 「后台有没有在看」只认评估证据那一份：有证据和一条都没有是两种结论，
+    // 量不到的条数决定这一行该不该报「读不到」。台账的空白在这里不算证据。
+    let evals = crate::core::rule_eval::all(app);
+    for seed in seeds.iter_mut() {
+        let empty: Vec<String> = Vec::new();
+        let ids = enabled_ids.get(&seed.target).unwrap_or(&empty);
+        let agg = crate::core::rule_eval::agg_of(&evals, ids);
+        seed.eval_seen = agg.seen;
+        seed.eval_blind = agg.blind;
+        seed.eval_last = agg.last_at;
     }
     cleanup_log::target_checkup(app, &seeds, days)
 }
