@@ -2201,6 +2201,24 @@ export interface CleanupTargetCheckup {
   eval_last?: number;
   /** 盯着这个目标的配置与它们各自的处置回执（规则在前、计划在后）。 */
   docks?: CleanupDock[];
+  /** 「这一轮会清多少 / 占到多少 / 差多少才越线」压成的一句结论。 */
+  say?: ThresholdSay;
+}
+
+/**
+ * 门槛结论：`over` 越线 / `under` 差着门槛 / `empty` 手里没东西 /
+ * `no_threshold` 没配门槛 / `unknown` 量不到。
+ */
+export interface ThresholdSay {
+  state: "over" | "under" | "empty" | "no_threshold" | "unknown";
+  /** 自动轮这一轮真会清的那份；-1 = 量不到。 */
+  used: number;
+  /** 其中自动轮不碰的谨慎档。 */
+  held: number;
+  /** 现有门槛；0 = 没配。 */
+  threshold: number;
+  /** 还差多少才越线（`over` 时是越出多少）。 */
+  gap: number;
 }
 
 export type ReceiptAction = "run_now" | "tune" | "off";

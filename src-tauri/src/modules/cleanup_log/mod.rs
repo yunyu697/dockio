@@ -1244,6 +1244,12 @@ pub struct TargetCheckup {
     /// 盯着这个目标的配置与它们各自的处置回执（规则在前、计划在后）。
     #[serde(default)]
     pub docks: Vec<crate::core::checkup_dock::Dock>,
+    /// 「这一轮会清多少 / 占到多少 / 差多少才越线」压成的一句结论。
+    ///
+    /// 门槛、占用、谨慎档、建议门槛原本散在一行里的四五处，用户看完还得自己做减法。
+    /// 结论由 `core::threshold_say` 算一次，界面只翻译。
+    #[serde(default)]
+    pub say: crate::core::threshold_say::ThresholdSay,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -1523,6 +1529,7 @@ pub fn target_checkup_at(
             }
             row.threshold = seed.threshold;
             row.suggested_bytes = suggested_threshold(seed.used, seed.threshold).unwrap_or(0);
+            row.say = crate::core::threshold_say::say_of(seed.used, seed.held, seed.threshold);
             row.watch = watch.map(|w| w.action.clone()).unwrap_or_default();
             row.since = since;
             row.outcome = outcome_of(since, first, now).to_string();
@@ -2697,6 +2704,66 @@ mod tests {
                 rule.id, rule.enabled, action, verdict.outcome, verdict.eval_at, verdict.actions
             );
         }
+    }
+
+    /// 真机探针：门槛一句话在本机读数上分几档，边界落在哪。
+    ///
+    /// 只读：拿本机安全档/完整范围的真读数，配几个门槛看结论怎么翻档；顺带把真配置里
+    /// system_junk 规则的门槛套一遍——界面那句「还差多少才越线」就是它。
+    #[test]
+    #[ignore]
+    fn probe_real_threshold_say() {
+        use crate::core::threshold_say::{self, ThresholdSay};
+        use crate::modules::system_junk::{self, Grant, SCOPE_SAFE_CAREFUL};
+
+        let elevated = crate::bridge::is_elevated();
+        let scan = system_junk::scan_cached(elevated);
+        let wide_grant = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        let safe_grant = wide_grant.safe_only();
+        let used = safe_grant.estimate(&scan).0.min(i64::MAX as u64) as i64;
+        let wide = wide_grant.estimate(&scan).0.min(i64::MAX as u64) as i64;
+        let held = split_held(wide, used);
+        println!("已提权 = {elevated} / 这一轮会清 {used} B / 谨慎档 {held} B");
+
+        let show = |label: &str, say: &ThresholdSay| {
+            println!(
+                "· {label}: {} 会清={} 门槛={} 差额={} 谨慎档={}",
+                say.state, say.used, say.threshold, say.gap, say.held
+            );
+        };
+        show("没设门槛", &threshold_say::say_of(used, held, None));
+        show("门槛=活儿的 1/2", &threshold_say::say_of(used, held, Some(used / 2)));
+        show("门槛=正好等于", &threshold_say::say_of(used, held, Some(used)));
+
+        // 边界：门槛等于这一轮会清的量，就该算「已越线、越出 0」，不能滑到「还差 0」。
+        let edge = threshold_say::say_of(1_000, 0, Some(1_000));
+        assert_eq!(edge.state, threshold_say::OVER, "等于门槛要算越线");
+        assert_eq!(edge.gap, 0);
+        let just_short = threshold_say::say_of(999, 0, Some(1_000));
+        assert_eq!(just_short.state, threshold_say::UNDER);
+        assert_eq!(just_short.gap, 1);
+
+        // 真配置里的门槛套一遍：本机 0 条规则时如实打「没配」。
+        let mut says = 0usize;
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let p = std::path::PathBuf::from(appdata)
+                .join("com.dockio.desktop")
+                .join("settings.json");
+            if let Ok(body) = std::fs::read_to_string(&p) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                    for rule in v.get("rules").and_then(|r| r.as_array()).cloned().unwrap_or_default() {
+                        if rule.get("target").and_then(|t| t.as_str()) != Some("system_junk") {
+                            continue;
+                        }
+                        let th = rule.get("threshold_bytes").and_then(|t| t.as_i64());
+                        let say = threshold_say::say_of(used, held, th);
+                        println!("真规则 {:?} → {}", rule.get("id"), say.state);
+                        says += 1;
+                    }
+                }
+            }
+        }
+        println!("真配置里 system_junk 规则 {says} 条（0 条即界面上没有固定目标行可挂这句话）");
     }
 
     /// 规则页要显示「上次执行」：同一规则多条记录只留最新一条；没有 rule_id 的
