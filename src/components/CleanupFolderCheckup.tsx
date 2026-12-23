@@ -3,8 +3,11 @@ import { Activity, FolderSearch, ListChecks, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   cleanupCheckupSnooze,
+  cleanupCheckupSnoozeKind,
   cleanupCheckupUnion,
+  cleanupCheckupUnsnooze,
   cleanupCheckupUnsnoozeAll,
+  cleanupCheckupUnsnoozeKind,
   cleanupFolderCheckup,
   cleanupFolderHandoff,
   cleanupPlanFolderPreview,
@@ -26,6 +29,7 @@ import {
   getAutostart,
   setAutostart,
   type CheckupUnionRow,
+  type UnionKind,
   type CleanupFolderCheckup as CheckupRow,
   type CleanupTargetCheckup as TargetRow,
   type FolderPreview,
@@ -179,6 +183,8 @@ export function CleanupFolderCheckup({
   /** 固定目标展开中的处置区，与目录行各自独立（键是目标名，不会撞路径）。 */
   const [openTarget, setOpenTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 「先放着」的那几条默认折起来：它们的作用就是把表压短，展开只为了逐条撤销。
+  const [showParked, setShowParked] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   /** 试跑结果：点年龄线先看能收到什么，确认之后才真改。 */
   const [preview, setPreview] = useState<FolderPreview | null>(null);
@@ -632,6 +638,60 @@ export function CleanupFolderCheckup({
     [load, t],
   );
 
+  /** 一族一起先放着：十几行一条条点，等于逼用户放弃这个出口。 */
+  const unionSnoozeKind = useCallback(
+    async (kind: UnionKind) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        const count = await cleanupCheckupSnoozeKind(kind);
+        await load();
+        setNote(t("tools.unFamilyDone", { count }));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
+  /** 单行撤销：误点一下不该只能等它自己到期。 */
+  const unionBack = useCallback(
+    async (row: CheckupUnionRow) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        await cleanupCheckupUnsnooze(row.kind, row.id);
+        await load();
+        setNote(t("tools.unBackDone", { name: row.label }));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
+  /** 一族一起回来：族级收起一次压十几条，撤销不能只给一条条点。 */
+  const unionBackKind = useCallback(
+    async (kind: UnionKind) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        const count = await cleanupCheckupUnsnoozeKind(kind);
+        await load();
+        setNote(t("tools.unFamilyBackDone", { count }));
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [load, t],
+  );
+
   /** 让被放着的行全部回来：认得太多就等于把这张表关掉了，得留一个总闸。 */
   const unionUnsnoozeAll = useCallback(async () => {
     setBusy(true);
@@ -672,7 +732,12 @@ export function CleanupFolderCheckup({
 
   // 「先放着」的行不隐藏掉结论，只是先收起来；数出来让人知道自己藏过几条。
   const openRows = union.filter((row) => !row.snoozed);
-  const parkedRows = union.length - openRows.length;
+  const parked = union.filter((row) => row.snoozed);
+  const parkedRows = parked.length;
+  // 族级收起只在同族还剩多条时出现：一条也摆个「一起先放着」纯属噪声。
+  const families = (["rule", "plan"] as const)
+    .map((kind) => ({ kind, count: openRows.filter((row) => row.kind === kind).length }))
+    .filter((item) => item.count >= 2);
 
   return (
     <div className="card mb-3">
@@ -1313,6 +1378,23 @@ export function CleanupFolderCheckup({
               </button>
             )}
           </div>
+          {families.length > 0 && (
+            <div className="mb-1 flex flex-wrap items-center gap-1.5">
+              {families.map(({ kind, count }) => (
+                <button
+                  key={kind}
+                  className="btn-ghost btn-sm"
+                  disabled={busy}
+                  onClick={() => void unionSnoozeKind(kind)}
+                >
+                  {t("tools.unFamily", {
+                    kind: t(kind === "rule" ? "tools.unKindRule" : "tools.unKindPlan"),
+                    count,
+                  })}
+                </button>
+              ))}
+            </div>
+          )}
           {openRows.map((row) => (
             <div
               key={`${row.kind}:${row.id}`}
@@ -1410,6 +1492,62 @@ export function CleanupFolderCheckup({
               </div>
             </div>
           ))}
+          {parkedRows > 0 && (
+            <div className="mt-1 border-t border-border pt-1.5">
+              <button
+                className="btn-ghost btn-sm"
+                onClick={() => setShowParked((v) => !v)}
+              >
+                {showParked
+                  ? t("tools.unParkedHide")
+                  : t("tools.unParkedToggle", { count: parkedRows })}
+              </button>
+              {showParked &&
+                (["rule", "plan"] as const)
+                  .filter((kind) => parked.filter((row) => row.kind === kind).length >= 2)
+                  .map((kind) => (
+                    <button
+                      key={`back:${kind}`}
+                      className="btn-ghost btn-sm ml-1.5"
+                      disabled={busy}
+                      onClick={() => void unionBackKind(kind)}
+                    >
+                      {t("tools.unFamilyBack", {
+                        kind: t(kind === "rule" ? "tools.unKindRule" : "tools.unKindPlan"),
+                      })}
+                    </button>
+                  ))}
+              {showParked &&
+                parked.map((row) => (
+                  <div
+                    key={`parked:${row.kind}:${row.id}`}
+                    className="flex flex-wrap items-baseline gap-2 py-1 opacity-70"
+                  >
+                    <span className="badge">
+                      {row.kind === "rule" ? t("tools.unKindRule") : t("tools.unKindPlan")}
+                    </span>
+                    <span
+                      className="min-w-0 flex-1 truncate text-caption text-secondary"
+                      title={row.label}
+                    >
+                      {row.label}
+                    </span>
+                    <span className="text-caption text-tertiary">
+                      {t(`tools.unOut_${row.outcome || "none"}`)}
+                      {row.snooze_until > 0 &&
+                        ` · ${t("tools.unParkedUntil", { when: stampDate(row.snooze_until) })}`}
+                    </span>
+                    <button
+                      className="btn-ghost btn-sm"
+                      disabled={busy}
+                      onClick={() => void unionBack(row)}
+                    >
+                      {t("tools.unBack")}
+                    </button>
+                  </div>
+                ))}
+            </div>
+          )}
         </div>
       )}
       {junkConfirm && (

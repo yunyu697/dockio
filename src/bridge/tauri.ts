@@ -2650,6 +2650,27 @@ export function cleanupCheckupSnooze(
   return invoke<number>("cleanup_checkup_snooze", { kind, id, days });
 }
 
+/** 某一族当前露着的行一次全部「先放着」，返回新认下的条数。 */
+export function cleanupCheckupSnoozeKind(
+  kind: UnionKind,
+  days?: number,
+): Promise<number> {
+  return invoke<number>("cleanup_checkup_snooze_kind", { kind, days });
+}
+
+/** 让单独一行回来，返回这一行原本是否真被放着。 */
+export function cleanupCheckupUnsnooze(
+  kind: UnionKind,
+  id: string,
+): Promise<boolean> {
+  return invoke<boolean>("cleanup_checkup_unsnooze", { kind, id });
+}
+
+/** 让某一族被放着的行全部回来，返回放回来几条。 */
+export function cleanupCheckupUnsnoozeKind(kind: UnionKind): Promise<number> {
+  return invoke<number>("cleanup_checkup_unsnooze_kind", { kind });
+}
+
 /** 让所有被放着的行回来，返回到放回来几条。 */
 export function cleanupCheckupUnsnoozeAll(): Promise<number> {
   return invoke<number>("cleanup_checkup_unsnooze_all");

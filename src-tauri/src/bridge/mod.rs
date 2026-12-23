@@ -1065,6 +1065,40 @@ pub fn cleanup_checkup_snooze(
     checkup_snooze::claim(&app, &key, &row.outcome, now_secs(), days.unwrap_or(0))
 }
 
+/// 把归口表上某一族（`rule` / `plan`）当前露着的行一次全部「先放着」。
+///
+/// 每行各按自己**这一刻**的结论认领：族级收起不能让某一行带着别人的结论进认领表。
+/// 已经按同一档认着的行不再计入，返回值是这次新认下的条数。
+#[tauri::command]
+pub fn cleanup_checkup_snooze_kind(
+    app: AppHandle,
+    kind: String,
+    days: Option<i64>,
+) -> Result<usize, String> {
+    let pairs: Vec<(String, String)> = union_rows_of(&app)
+        .into_iter()
+        .filter(|row| row.kind == kind)
+        .map(|row| (checkup_snooze::key_of(&row.kind, &row.id), row.outcome))
+        .collect();
+    if pairs.is_empty() {
+        return Err(format!("归口表上没有 {kind} 这一族的行"));
+    }
+    checkup_snooze::claim_many(&app, &pairs, now_secs(), days.unwrap_or(0))
+}
+
+/// 让单独一行回来；返回这一行原本是否真被放着。
+#[tauri::command]
+pub fn cleanup_checkup_unsnooze(app: AppHandle, kind: String, id: String) -> Result<bool, String> {
+    checkup_snooze::release(&app, &checkup_snooze::key_of(&kind, &id))
+}
+
+/// 让某一族被放着的行全部回来，返回放回来几条。与族级收起对称：
+/// 一次收起十几条，撤销也必须能一次撤完。
+#[tauri::command]
+pub fn cleanup_checkup_unsnooze_kind(app: AppHandle, kind: String) -> Result<usize, String> {
+    checkup_snooze::release_kind(&app, &kind)
+}
+
 /// 让所有被放着的行回来，返回放回来几条。
 #[tauri::command]
 pub fn cleanup_checkup_unsnooze_all(app: AppHandle) -> Result<usize, String> {
