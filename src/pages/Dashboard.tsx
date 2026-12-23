@@ -454,10 +454,14 @@ export function Dashboard() {
                 })}
               </div>
             )}
-            {ledger && (ledger.plan_entries > 0 || ledger.manual_entries > 0) && (
+            {ledger &&
+              (ledger.plan_entries > 0 ||
+                ledger.rule_entries > 0 ||
+                ledger.manual_entries > 0) && (
               <div className="mt-1 text-caption text-tertiary">
                 {t("dashboard.cleanupSplit", {
                   plan: ledger.plan_entries,
+                  rule: ledger.rule_entries,
                   manual: ledger.manual_entries,
                 })}
               </div>

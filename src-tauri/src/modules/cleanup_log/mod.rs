@@ -12,6 +12,7 @@ use tauri_plugin_store::StoreExt;
 
 use crate::core::entry_word::{Source, State};
 use crate::core::exit_action as exit;
+use crate::core::tally::{counts_as_reclaim, Credit};
 use crate::modules::cleanup_plan::CleanupRun;
 
 const STORE_PATH: &str = "cleanup-log.json";
@@ -120,13 +121,16 @@ pub struct LogSummary {
     pub skipped: usize,
     /// 失败条数。
     pub failed: usize,
-    /// 其中来自计划 / 规则 / 手动的回收量。
+    /// 其中来自计划 / 规则 / 手动 / 来源不明的回收量。四档互斥且合计等于 `bytes`。
     pub plan_bytes: i64,
     pub rule_bytes: i64,
     pub manual_bytes: i64,
+    /// 认不出来源的回收。不并进手动：那是另一件事。
+    pub unknown_bytes: i64,
     pub plan_entries: usize,
     pub rule_entries: usize,
     pub manual_entries: usize,
+    pub unknown_entries: usize,
 }
 
 fn now_epoch() -> i64 {
@@ -433,7 +437,7 @@ pub fn folder_history_at(
         if crate::core::config::resolve_folder(target) != want {
             continue;
         }
-        if entry.skipped || entry.dry_run || !entry.ok {
+        if !counts_as_reclaim(entry.ok, entry.skipped, entry.dry_run) {
             continue;
         }
         // 流水是按文件存的，窗口外的条目照样在里面；不能只靠 list() 先筛。
@@ -467,7 +471,7 @@ pub fn folder_rollup_at(entries: &[LogEntry], days: u32, now: i64) -> Vec<Folder
         let Some(target) = entry.key.strip_prefix("folder:") else {
             continue;
         };
-        if entry.skipped || entry.dry_run || !entry.ok {
+        if !counts_as_reclaim(entry.ok, entry.skipped, entry.dry_run) {
             continue;
         }
         if entry.at < cutoff || entry.at > now {
@@ -1090,7 +1094,7 @@ pub fn folder_checkup_at(
                 if since > 0 && entry.at >= since {
                     fired_since = true;
                     if first.is_none() {
-                        let real = entry.ok && !entry.dry_run && !entry.skipped;
+                        let real = counts_as_reclaim(entry.ok, entry.skipped, entry.dry_run);
                         first = Some((entry.at, if real { entry.bytes } else { 0 }, real));
                     }
                 }
@@ -1547,7 +1551,7 @@ pub fn target_checkup_at(
                 if since > 0 && entry.at >= since {
                     fired_since = true;
                     if first.is_none() {
-                        let real = entry.ok && !entry.dry_run && !entry.skipped;
+                        let real = counts_as_reclaim(entry.ok, entry.skipped, entry.dry_run);
                         first = Some((entry.at, if real { entry.bytes } else { 0 }, real));
                     }
                 }
@@ -1755,18 +1759,25 @@ pub fn summary_of(entries: &[LogEntry], days: u32) -> LogSummary {
         }
         sum.entries += 1;
         sum.bytes += entry.bytes;
-        // 补清（`topup`）是某条计划那一轮的续：提权之后把缺管理员的那几项补上。
-        // 算成「手动」会让「计划这一轮到底省了多少」偏低、手动偏高，而用户是按
-        // 计划去理解这件事的。
-        if entry.source == "plan" || entry.source == "topup" {
-            sum.plan_entries += 1;
-            sum.plan_bytes += entry.bytes;
-        } else if entry.source == "rule" {
-            sum.rule_entries += 1;
-            sum.rule_bytes += entry.bytes;
-        } else {
-            sum.manual_entries += 1;
-            sum.manual_bytes += entry.bytes;
+        // 记谁头上只问 `core::tally`：补清算计划那一轮的续，认不出的来源单列
+        // 一档——不再由这四处各自 match 一遍。
+        match Credit::of(&entry.source) {
+            Credit::Plan => {
+                sum.plan_entries += 1;
+                sum.plan_bytes += entry.bytes;
+            }
+            Credit::Rule => {
+                sum.rule_entries += 1;
+                sum.rule_bytes += entry.bytes;
+            }
+            Credit::Manual => {
+                sum.manual_entries += 1;
+                sum.manual_bytes += entry.bytes;
+            }
+            Credit::Unknown => {
+                sum.unknown_entries += 1;
+                sum.unknown_bytes += entry.bytes;
+            }
         }
     }
     sum
@@ -1844,8 +1855,6 @@ pub struct ActionStat {
     pub avg_bytes: i64,
     pub skipped: usize,
     pub failed: usize,
-    pub plan_runs: usize,
-    pub manual_runs: usize,
     pub last_at: i64,
     /// 从最近往前数，连续多少次没有任何回收（跳过也算空转）。
     pub idle_streak: usize,
@@ -1860,8 +1869,11 @@ pub struct WeekBucket {
     /// 该周起点（Unix 秒），前端排序与判空用。
     pub start_at: i64,
     pub bytes: i64,
+    /// 四档互斥：`plan_bytes` 含计划补清，`unknown_bytes` 单独一档。
     pub plan_bytes: i64,
+    pub rule_bytes: i64,
     pub manual_bytes: i64,
+    pub unknown_bytes: i64,
     pub runs: usize,
     pub skipped: usize,
     pub failed: usize,
@@ -2030,11 +2042,6 @@ fn action_stats(entries: &[LogEntry]) -> Vec<ActionStat> {
                 } else {
                     stat.runs += 1;
                     stat.bytes += row.bytes;
-                    if row.source == "plan" {
-                        stat.plan_runs += 1;
-                    } else {
-                        stat.manual_runs += 1;
-                    }
                     if row.bytes > 0 {
                         stat.hits += 1;
                         hit_bytes += row.bytes;
@@ -2156,10 +2163,14 @@ pub fn trend_of(entries: &[LogEntry], weeks: u32, now: i64) -> Trend {
         } else {
             bucket.runs += 1;
             bucket.bytes += entry.bytes;
-            if entry.source == "plan" {
-                bucket.plan_bytes += entry.bytes;
-            } else {
-                bucket.manual_bytes += entry.bytes;
+            // 原先只分「计划 / 其它」：计划补清（`topup`）与规则（`rule`）都被
+            // 折进手动。同一条记录，汇总卡片算计划、这张周表算手动，两个数
+            // 就在同一页上打架。
+            match Credit::of(&entry.source) {
+                Credit::Plan => bucket.plan_bytes += entry.bytes,
+                Credit::Rule => bucket.rule_bytes += entry.bytes,
+                Credit::Manual => bucket.manual_bytes += entry.bytes,
+                Credit::Unknown => bucket.unknown_bytes += entry.bytes,
             }
         }
     }
@@ -2383,7 +2394,7 @@ mod tests {
                     .iter()
                     .filter(|e| e.rule_id == rule.id && e.at >= w.at)
                     .min_by_key(|e| e.at)
-                    .map(|e| (e.at, e.ok && !e.skipped && !e.dry_run));
+                    .map(|e| (e.at, counts_as_reclaim(e.ok, e.skipped, e.dry_run)));
                 rule_watches.push(rule_watch_of(
                     &rule.id,
                     w.at,
@@ -2797,7 +2808,7 @@ mod tests {
                 .iter()
                 .filter(|e| e.rule_id == rule.id && e.at >= since)
                 .min_by_key(|e| e.at)
-                .map(|e| (e.at, e.ok && !e.skipped && !e.dry_run));
+                .map(|e| (e.at, counts_as_reclaim(e.ok, e.skipped, e.dry_run)));
             let eval = evals.get(&rule.id);
             let verdict = rule_watch_of(&rule.id, since, &action, hit, eval, now);
             println!(
@@ -4895,6 +4906,74 @@ mod tests {
         assert_eq!(last.runs, 2);
         let total: i64 = trend.buckets.iter().map(|b| b.bytes).sum();
         assert_eq!(total, 600, "窗口外的 999 不许混进来");
+    }
+
+    /// 同一本流水，三个视图必须报同一组数。
+    ///
+    /// 这是本版要钉住的东西：汇总卡片算「计划」的那条补清记录，周表曾经算成
+    /// 「手动」——同一条流水，两个数在同一页上打架。现在三处都只问
+    /// `core::tally`，所以这里可以把它们的和逐项对上。
+    #[test]
+    fn summary_trend_and_actions_agree_on_the_same_log() {
+        let now = now_epoch();
+        let entries = vec![
+            plan_entry(now - 60, "p1", "temp_files", 100),
+            // 计划补清：钱记计划。
+            entry(now - 120, "topup", "temp_files", 40),
+            // 规则自己动手：单列一档，不许并进手动。
+            entry(now - 180, "rule", "temp_files", 7),
+            entry(now - 240, "manual", "temp_files", 3),
+            // 来源不明：既不进计划，也不进手动。
+            entry(now - 300, "scheduled", "temp_files", 2),
+            // 三种不回收的，一个都不许进账。
+            LogEntry {
+                dry_run: true,
+                ..entry(now - 360, "manual", "temp_files", 900)
+            },
+            LogEntry {
+                skipped: true,
+                ..entry(now - 420, "manual", "temp_files", 0)
+            },
+            LogEntry {
+                ok: false,
+                ..entry(now - 480, "manual", "temp_files", 0)
+            },
+        ];
+
+        let sum = summary_of(&entries, 7);
+        let trend = trend_of(&entries, 4, now);
+        let bucket = trend.buckets.last().expect("本周一定有一格");
+
+        // 一、总量一致。
+        assert_eq!(sum.bytes, 152, "100+40+7+3+2");
+        assert_eq!(bucket.bytes, sum.bytes, "周表与汇总的合计必须一样");
+        assert_eq!(sum.entries, 5);
+
+        // 二、四档拆分逐项一致。
+        let plan: i64 = trend.buckets.iter().map(|b| b.plan_bytes).sum();
+        let rule: i64 = trend.buckets.iter().map(|b| b.rule_bytes).sum();
+        let manual: i64 = trend.buckets.iter().map(|b| b.manual_bytes).sum();
+        let unknown: i64 = trend.buckets.iter().map(|b| b.unknown_bytes).sum();
+        assert_eq!(plan, sum.plan_bytes, "补清必须算进计划，不能算手动");
+        assert_eq!(rule, sum.rule_bytes);
+        assert_eq!(manual, sum.manual_bytes);
+        assert_eq!(unknown, sum.unknown_bytes);
+        assert_eq!(
+            plan + rule + manual + unknown,
+            sum.bytes,
+            "四档互斥且合计等于总回收"
+        );
+        assert_eq!(sum.plan_bytes, 140, "计划 100 + 补清 40");
+        assert_eq!(sum.unknown_bytes, 2, "来源不明单列，不并进手动");
+        assert_eq!(sum.manual_bytes, 3, "只有真手动那一条");
+
+        // 三、逐动作表看的也是同一批真实回收。
+        let stats = action_stats(&entries);
+        let one = stats.iter().find(|s| s.key == "temp_files").expect("一组");
+        assert_eq!(one.runs, sum.entries, "动作表的执行次数等于汇总条数");
+        assert_eq!(one.bytes, sum.bytes, "动作表的回收量等于汇总回收量");
+        assert_eq!(one.skipped, 1);
+        assert_eq!(one.failed, 1);
     }
 
     #[test]

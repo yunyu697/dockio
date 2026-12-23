@@ -12,6 +12,7 @@ const WEEK_WINDOWS = [8, 13, 26] as const;
 
 /** 计划色与手动色是同一支主色的两档，不另外引一支颜色。 */
 const PLAN_FILL = "var(--color-accent)";
+const RULE_FILL = "color-mix(in srgb, var(--color-accent) 72%, transparent)";
 const MANUAL_FILL = "color-mix(in srgb, var(--color-accent) 45%, transparent)";
 const TRACK = "var(--chart-track)";
 
@@ -75,6 +76,7 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
     return {
       bytes: buckets.reduce((sum, b) => sum + b.bytes, 0),
       plan: buckets.reduce((sum, b) => sum + b.plan_bytes, 0),
+      rule: buckets.reduce((sum, b) => sum + b.rule_bytes, 0),
       manual: buckets.reduce((sum, b) => sum + b.manual_bytes, 0),
       runs: buckets.reduce((sum, b) => sum + b.runs, 0),
     };
@@ -140,6 +142,7 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
                   max={maxWeek}
                   parts={[
                     { value: bucket.plan_bytes, fill: PLAN_FILL },
+                    { value: bucket.rule_bytes, fill: RULE_FILL },
                     { value: bucket.manual_bytes, fill: MANUAL_FILL },
                   ]}
                 />
@@ -154,6 +157,10 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
               <span className="flex items-center gap-1.5">
                 <span className="inline-block h-2 w-2 rounded-pill" style={{ background: PLAN_FILL }} />
                 {t("tools.trPlan", { value: formatBytes(totals.plan) })}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-2 w-2 rounded-pill" style={{ background: RULE_FILL }} />
+                {t("tools.trRule", { value: formatBytes(totals.rule) })}
               </span>
               <span className="flex items-center gap-1.5">
                 <span className="inline-block h-2 w-2 rounded-pill" style={{ background: MANUAL_FILL }} />

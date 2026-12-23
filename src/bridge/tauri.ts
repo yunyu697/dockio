@@ -1910,12 +1910,15 @@ export interface CleanupLogSummary {
   dry: number;
   skipped: number;
   failed: number;
+  /** 四档互斥且合计等于 `bytes`。 */
   plan_bytes: number;
   rule_bytes: number;
   manual_bytes: number;
+  unknown_bytes: number;
   plan_entries: number;
   rule_entries: number;
   manual_entries: number;
+  unknown_entries: number;
 }
 
 /** 台账流水，按时间倒序；`source`/`key` 传 undefined 表示不筛。 */
@@ -2576,8 +2579,6 @@ export interface CleanupActionStat {
   avg_bytes: number;
   skipped: number;
   failed: number;
-  plan_runs: number;
-  manual_runs: number;
   last_at: number;
   /** 连续多少次没有任何回收（跳过也算空转）。 */
   idle_streak: number;
@@ -2589,8 +2590,11 @@ export interface CleanupWeekBucket {
   end: string;
   start_at: number;
   bytes: number;
+  /** 四档互斥且合计等于 `bytes`：计划（含补清）/ 规则 / 手动 / 来源不明。 */
   plan_bytes: number;
+  rule_bytes: number;
   manual_bytes: number;
+  unknown_bytes: number;
   runs: number;
   skipped: number;
   failed: number;
