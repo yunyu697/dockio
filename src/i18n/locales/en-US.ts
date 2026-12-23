@@ -130,12 +130,16 @@ export const enUS: Messages = {
     junkScopeSafe: "Safe tier only",
     junkScopeCareful: "Safe + careful tier",
     junkAutoNote:
-      "On a hit it clears only the scope selected above; admin-only items are skipped without elevation and the event and ledger say how many.",
+      "The unattended run only clears the safe tier; admin-only items are skipped without elevation and the event and ledger say how many.",
     junkCarefulNote:
-      "The careful tier covers CBS / DISM logs, the system temp folder, crash dumps, Windows.old and prefetch: deletion is permanent, and you lose the rollback image and next-boot warm-up. Hibernate / swap / pagefile are never touched by any scope.",
+      "The unattended run still clears only the safe tier — the careful tier is never cleared automatically: CBS / DISM logs, the system temp folder, crash dumps, Windows.old and prefetch are permanent losses, and you lose the rollback image and next-boot warm-up. Clear those by name on the System Junk page. Hibernate / swap / pagefile are never touched by any scope.",
     junkNotifyNote: "On a hit it only notifies; nothing is deleted.",
     junkKeepTitle: "Allowed to clean (uncheck = leave it)",
     junkKeepSummary: "{{keep}} of {{all}} items will be cleaned",
+    junkKeepSummaryAuto:
+      "The unattended run will clean {{keep}} item(s); {{held}} careful-tier item(s) stay for you to clear on the System Junk page",
+    junkKeepSummaryAutoSafe: "The unattended run will clean {{keep}} item(s)",
+    junkAutoSafeTag: "auto run: safe tier only",
     junkKeepEmpty: "Nothing cleanable in this tier",
     junkItemsLoading: "Loading the list…",
     junkItemsFailed: "Cannot read the list; cleaning by tier only",

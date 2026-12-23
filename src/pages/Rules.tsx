@@ -750,6 +750,13 @@ export function Rules() {
                         {rule.junk_scope === "safe_careful"
                           ? t("rules.junkScopeCareful")
                           : t("rules.junkScopeSafe")}
+                        {rule.junk_scope === "safe_careful" &&
+                          rule.action === "auto_execute" &&
+                          canAutoExecute(rule.target) && (
+                            <span className="ml-1" data-rule-junk-auto-safe>
+                              {t("rules.junkAutoSafeTag")}
+                            </span>
+                          )}
                         {(rule.junk_exclude ?? []).length > 0 && (
                           <span className="ml-1">
                             {t("rules.junkExcludedCount", { n: (rule.junk_exclude ?? []).length })}

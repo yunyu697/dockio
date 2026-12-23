@@ -161,15 +161,46 @@ fn collect_metrics() -> Metrics {
     }
 }
 
-/// 系统占用规则的读数：按**这条规则自己的范围**量一次（带 300s 缓存）。
+/// 规则真正会用哪份授权，以及按下多少谨慎项。
 ///
-/// 范围与清理动作必须是同一个：规则选「安全档+谨慎档」，读数就含谨慎档；否则
-/// 尺子和剪刀不是一把，会出现「读到 13 MB 没过门槛，而这一轮本来能清 350 MB」。
-pub(crate) fn junk_metric(rule: &RuleConfig) -> i64 {
-    let grant = crate::modules::system_junk::Grant::new(
+/// 规则和清理计划到点那一轮是同一类执行者：**没人看着**。阈值一到就动手，用户
+/// 可能正在开会、在打游戏、或者根本不在电脑前。所以两处必须同一口径——只清安全档，
+/// 谨慎档（CBS 日志、Windows.old、预读取、转储）一律留着，等用户自己到系统占用页
+/// 点名确认再清。
+///
+/// 读数、门槛、执行三处都从这一个函数取，避免「尺子量的是宽范围、剪刀只敢剪
+/// 安全档」这种自相矛盾：那样会显示「可清 460 MB」，实际只清掉 13 MB。
+pub(crate) fn rule_junk_job(
+    rule: &RuleConfig,
+) -> (
+    crate::modules::system_junk::Grant,
+    crate::modules::cleanup_plan::JunkLeftover,
+) {
+    let configured = crate::modules::system_junk::Grant::new(
         rule.junk_scope.as_deref(),
         rule.junk_exclude.as_ref(),
     );
+    let withheld = configured
+        .cautious_ids()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    (
+        configured.safe_only(),
+        crate::modules::cleanup_plan::JunkLeftover {
+            skipped_admin: Vec::new(),
+            withheld,
+        },
+    )
+}
+
+/// 系统占用规则的读数：按**这一轮真正会清的那份授权**量一次（带 300s 缓存）。
+///
+/// 范围与清理动作必须是同一个：规则读数过去按「配置的完整范围」算，而执行只敢清
+/// 安全档，于是会出现「读到 460 MB、过了门槛、实际只清 13 MB」。现在两边都取
+/// `rule_junk_job`，读到的就是会清掉的。
+pub(crate) fn junk_metric(rule: &RuleConfig) -> i64 {
+    let (grant, _held) = rule_junk_job(rule);
     let scan = crate::modules::system_junk::scan_cached(crate::bridge::is_elevated());
     let (bytes, _unknown) = grant.estimate(&scan);
     bytes.min(i64::MAX as u64) as i64
@@ -252,24 +283,29 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
         // Temp deletion is still a manual/notify-only action in this build; the
         // rule can surface a threshold alert but does not wipe temp on its own.
         "temp_files" => ActionResult::quiet("temp file cleanup is notify-only in this build"),
-        // 系统占用：按这条规则自己的范围与排除项清。缺省只动安全档；只有规则显式
-        // 选了 `safe_careful` 才会连谨慎档一起清，排除项列到的永远不动，只报项
-        // （休眠 / 交换 / 页面文件）任何范围都不进来。
+        // 系统占用：规则是无人值守触发的，所以和清理计划到点那一轮同口径——只清
+        // 安全档，谨慎档一律留着。规则里显式选 `safe_careful` 也不会越过这条线：
+        // 用户选范围时脑子里想的是「我在的时候清到哪一档」，而规则没人看着。
+        // 排除项列到的永远不动，只报项（休眠 / 交换 / 页面文件）任何范围都不进来。
         "system_junk" => {
-            let grant = crate::modules::system_junk::Grant::new(
-                rule.junk_scope.as_deref(),
-                rule.junk_exclude.as_ref(),
-            );
+            let (grant, held) = rule_junk_job(rule);
+            let held_note = if held.withheld.is_empty() {
+                String::new()
+            } else {
+                format!(", {} careful item(s) left alone", held.withheld.len())
+            };
             if grant.is_empty() {
                 // 范围与排除项把清单削空了：没有可清的东西，也不该记一条 0 字节的清理。
-                return ActionResult::quiet("system junk scope is empty after exclusions");
+                return ActionResult::quiet(format!(
+                    "system junk scope is empty after exclusions{held_note}"
+                ));
             }
             let done = grant.clean(crate::bridge::is_elevated());
             if done.touched.is_empty() {
                 // 没提权、需要管理员：什么都没动。这不是失败，是前提不满足，
                 // 所以既不说「清完了」，也不写一条 0 字节的清理进台账。
                 return ActionResult::quiet(format!(
-                    "system junk needs admin: {} item(s) skipped, nothing deleted",
+                    "system junk needs admin: {} item(s) skipped, nothing deleted{held_note}",
                     done.skipped_admin.len()
                 ));
             }
@@ -286,6 +322,7 @@ fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
             if !done.skipped_admin.is_empty() {
                 note.push_str(&format!(", {} need admin", done.skipped_admin.len()));
             }
+            note.push_str(&held_note);
             ActionResult::done(note, Some(("system_junk", done.freed as i64, true)))
         }
         // 目录规则命中后**不删**：按年龄线备一批，交给清理计划页的复核窗口。
@@ -524,6 +561,40 @@ mod tests {
         assert_eq!(grant.describe(), "safe_careful -windows_old");
     }
 
+    /// 规则是无人值守的：配了宽范围也只许清安全档，谨慎项按下来并如实报出几项。
+    ///
+    /// 这条和清理计划「到点那一轮降到安全档」是同一口径。之前规则这条路径用的是
+    /// 配置的完整范围——同一个缺陷换了入口，阈值一触发就直接清 CBS 日志、
+    /// Windows.old、预读取，而用户可能根本不在电脑前。
+    #[test]
+    fn junk_rule_never_cleans_careful_items_on_its_own() {
+        use crate::modules::system_junk::{SCOPE_SAFE, SCOPE_SAFE_CAREFUL};
+
+        let wide = junk_rule_ex(Some(SCOPE_SAFE_CAREFUL), &[]);
+        let (grant, held) = rule_junk_job(&wide);
+        assert_eq!(grant.scope, SCOPE_SAFE, "规则无人值守，必须降到安全档");
+        assert!(
+            grant.cautious_ids().is_empty(),
+            "降到安全档之后不该再含任何谨慎项"
+        );
+        assert!(held.withheld.len() >= 3, "被按下的要逐项记下来");
+        assert!(
+            !held.withheld.contains(&"wer_user".to_string()),
+            "安全档的项不能算进「被按下」"
+        );
+
+        // 排除项照旧生效：安全档里排掉一项，授权里就没有它。
+        let narrowed = junk_rule_ex(Some(SCOPE_SAFE_CAREFUL), &["wer_system"]);
+        let (grant, _held) = rule_junk_job(&narrowed);
+        assert!(!grant.ids().contains(&"wer_system"));
+
+        // 本来就是安全档：原样执行，不报「按下了几项」。
+        let safe = junk_rule_ex(Some(SCOPE_SAFE), &[]);
+        let (grant, held) = rule_junk_job(&safe);
+        assert_eq!(grant.scope, SCOPE_SAFE);
+        assert!(held.withheld.is_empty());
+    }
+
     /// 系统占用的读数下限：读不到（-1）时整条跳过，绝不因为「读到 0」
     /// 把一条配好的规则判成没越线又判成越线。
     #[test]
@@ -559,6 +630,36 @@ mod tests {
             "can_run_now(system_junk) = {}",
             crate::modules::cleanup_log::can_run_now("system_junk")
         );
+    }
+
+    /// 真机探针：规则配了宽范围时，这一轮**真正会清什么**、读数是多少。
+    /// 只读，不动任何文件——只打印授权、清单和体积。
+    #[test]
+    #[ignore]
+    fn probe_real_rule_junk_job() {
+        use crate::modules::system_junk::{SCOPE_SAFE, SCOPE_SAFE_CAREFUL};
+        let elevated = crate::bridge::is_elevated();
+        let scan = crate::modules::system_junk::scan_cached(elevated);
+        println!("已提权 = {elevated}");
+        for scope in [SCOPE_SAFE, SCOPE_SAFE_CAREFUL] {
+            let rule = junk_rule_in(1, Some(scope));
+            let (grant, held) = rule_junk_job(&rule);
+            let (bytes, unknown) = grant.estimate(&scan);
+            println!(
+                "配置 {scope} → 实际授权 [{}] / 会清 {} 项 {:?} / 读数 {} bytes / 未知 {} 项",
+                grant.describe(),
+                grant.ids().len(),
+                grant.ids(),
+                bytes,
+                unknown
+            );
+            println!(
+                "   按下谨慎项 {} 项：{:?}",
+                held.withheld.len(),
+                held.withheld
+            );
+            println!("   junk_metric 读数 = {} bytes", junk_metric(&rule));
+        }
     }
 }
 

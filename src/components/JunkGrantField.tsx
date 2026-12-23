@@ -62,6 +62,15 @@ export function JunkGrantField({ scope, exclude, onScope, onExclude, busy, auto 
   );
   const kept = inScope.filter((item) => !exclude.includes(item.id));
 
+  // 自动执行的那一轮没人看着，后端只清安全档；所以「会清几项」要按安全档算，
+  // 不能拿宽范围的总数报给用户——那会让人以为谨慎项也会被规则清掉。
+  const autoSafe = useMemo(
+    () => (items ? itemsInScope(items, SCOPE_SAFE) : []),
+    [items],
+  );
+  const autoKept = autoSafe.filter((item) => !exclude.includes(item.id));
+  const autoHeld = auto ? inScope.length - autoSafe.length : 0;
+
   const note = !auto
     ? t("rules.junkNotifyNote")
     : scope === SCOPE_WIDE
@@ -90,12 +99,19 @@ export function JunkGrantField({ scope, exclude, onScope, onExclude, busy, auto 
             <option value={SCOPE_WIDE}>{t("rules.junkScopeCareful")}</option>
           </select>
         </label>
-        <span className="text-caption text-tertiary">
+        <span className="text-caption text-tertiary" data-junk-grant-summary>
           {failure
             ? t("rules.junkItemsFailed")
-            : items
-              ? t("rules.junkKeepSummary", { keep: kept.length, all: inScope.length })
-              : t("rules.junkItemsLoading")}
+            : !items
+              ? t("rules.junkItemsLoading")
+              : !auto
+                ? t("rules.junkKeepSummary", { keep: kept.length, all: inScope.length })
+                : autoHeld > 0
+                  ? t("rules.junkKeepSummaryAuto", {
+                      keep: autoKept.length,
+                      held: autoHeld,
+                    })
+                  : t("rules.junkKeepSummaryAutoSafe", { keep: autoKept.length })}
         </span>
       </div>
 

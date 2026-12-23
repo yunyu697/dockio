@@ -128,12 +128,15 @@ export const zhCN = {
     junkScopeSafe: "仅安全档",
     junkScopeCareful: "安全档 + 谨慎档",
     junkAutoNote:
-      "命中阈值后只清上面选的范围与勾选项；未提权时需要管理员的项会跳过，事件与台账里会写明跳过了几项。",
+      "命中阈值的那一轮没人看着，只清安全档；未提权时需要管理员的项会跳过，事件与台账里会写明跳过了几项。",
     junkCarefulNote:
-      "谨慎档包含 CBS / DISM 日志、系统临时目录、崩溃转储、Windows.old 与预读取：删了找不回来，旧系统回滚与下次开机预热也会没了。休眠 / 交换 / 页面文件任何范围都不动。",
+      "命中阈值的那一轮只清安全档，谨慎档不会自动清：谨慎档是 CBS / DISM 日志、系统临时目录、崩溃转储、Windows.old 与预读取，删了找不回来，旧系统回滚与下次开机预热也会没了。要清它们，去「系统占用」页点名确认。休眠 / 交换 / 页面文件任何范围都不动。",
     junkNotifyNote: "命中阈值只发通知，不动任何文件。",
     junkKeepTitle: "允许清理（取消勾选 = 别动）",
     junkKeepSummary: "会清 {{keep}} 项，共 {{all}} 项",
+    junkKeepSummaryAuto: "自动触发那一轮会清 {{keep}} 项，谨慎档 {{held}} 项留到系统占用页手动清",
+    junkKeepSummaryAutoSafe: "自动触发那一轮会清 {{keep}} 项",
+    junkAutoSafeTag: "自动轮只清安全档",
     junkKeepEmpty: "这一档没有可清的项",
     junkItemsLoading: "正在读清单…",
     junkItemsFailed: "读不到清单，只能按档位清",
