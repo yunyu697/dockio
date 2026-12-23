@@ -1267,6 +1267,14 @@ export function CleanupFolderCheckup({
                             {t("tools.frReceiptLower")}
                           </button>
                         )}
+                        {row.receipt_actions?.includes("go_log") && onDrillTarget && (
+                          <button
+                            className="btn-ghost btn-sm"
+                            onClick={() => onDrillTarget(row.target)}
+                          >
+                            {t("tools.frReceiptLog")}
+                          </button>
+                        )}
                         {row.receipt_actions?.includes("off") && (
                           <button
                             className="btn-ghost btn-sm text-danger"

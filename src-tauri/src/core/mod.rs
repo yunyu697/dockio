@@ -1,6 +1,7 @@
 pub mod checkup_dock;
 pub mod checkup_order;
 pub mod receipt_tone;
+pub mod receipt_exit;
 pub mod checkup_snooze;
 pub mod checkup_union;
 pub mod config;

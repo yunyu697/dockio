@@ -685,21 +685,9 @@ pub struct RuleWatch {
     pub tone: String,
 }
 
-/// 回执之后的出口。每一档只给能推进事的那一个：
-/// - `waiting`（够不着门槛）→ 按现在的读数改门槛，否则这条规则等于没配；
-/// - `fired_fail`（动过手却没删到）→ 先看配置，再看流水上的原话；
-/// - `blind`（量不到）→ 去改目录，别的都没用；
-/// - `expired`（后台没在看它）→ 先给「关掉」，因为这时候多半要重配一条。
+/// 规则行这一族的出口。判定只有一张表（`core::receipt_exit`），这里只报能力。
 fn rule_watch_actions(outcome: &str) -> Vec<&'static str> {
-    let actions = match outcome {
-        "waiting" => vec![exit::TUNE],
-        "fired_fail" => vec![exit::TUNE, exit::GO_LOG],
-        // 量不到是目录/路径的问题，改门槛改配置都没用。
-        "blind" => vec![exit::EDIT],
-        "expired" => vec![exit::OFF],
-        _ => Vec::new(),
-    };
-    exit::sort_unique(&actions)
+    crate::core::receipt_exit::exits_for(outcome, crate::core::receipt_exit::Reach::rule())
 }
 
 /// 一条规则处置后的回执。判定所需的三份事实都由调用方量好传进来，自己不读盘。
@@ -893,39 +881,17 @@ pub fn suggested_threshold(used: i64, current: Option<i64>) -> Option<i64> {
     Some(target)
 }
 
-/// 回执之后还能做什么。回执只说「成没成」，不说「接下来怎么办」——
-/// 用户看到「跑过但没删到」却无处可点，只能自己去规则页猜一个门槛数字。
-///
-/// - `fired_fail`：门槛比占用高 → 降门槛（有尺寸门槛才给）；动作本身坏了 → 关掉这条。
-/// - `expired`：现在手动跑一次就知道是配置坏了还是没到点；不想试就关掉。
-/// - `waiting`：还在等周期，能手动跑的目标给「现在跑一次」，不必干等。
-/// - `fired_ok` 与空回执：成了就没什么要做的，别堆按钮。
+/// 体检行这一族的出口。回执只说「成没成」，出口由 `core::receipt_exit` 那张表给，
+/// 这里只报能力：带不带门槛、能不能手动跑一次。
 pub fn receipt_actions(
     outcome: &str,
     has_threshold: bool,
     can_run_now: bool,
 ) -> Vec<&'static str> {
-    let actions = match outcome {
-        "fired_fail" => {
-            if has_threshold {
-                vec![exit::TUNE, exit::OFF]
-            } else {
-                vec![exit::OFF]
-            }
-        }
-        "expired" => {
-            if can_run_now {
-                vec![exit::RUN_NOW, exit::OFF]
-            } else {
-                vec![exit::OFF]
-            }
-        }
-        "waiting" if can_run_now => vec![exit::RUN_NOW],
-        // 读不到时改门槛没用：能推进事的只有自己跑一次看清是权限还是路径。
-        "blind" if can_run_now => vec![exit::RUN_NOW],
-        _ => Vec::new(),
-    };
-    exit::sort_unique(&actions)
+    crate::core::receipt_exit::exits_for(
+        outcome,
+        crate::core::receipt_exit::Reach::target(has_threshold, can_run_now),
+    )
 }
 
 /// 处置回执的四种状态。`since == 0` 或回执过期时返回空串，界面不显示。
@@ -2845,6 +2811,68 @@ mod tests {
         assert_ne!(tone_of("fired_fail"), tone_of("expired"));
     }
 
+    /// 真机探针：同一档回执在三个行族上给哪些出口。
+    ///
+    /// 只读：先报本机真配了几条规则、几个计划（0 条 = 三页都还没有行可点），再把
+    /// 「在等 / 动过手没删到 / 到期没动 / 量不到」四档 × 三个族打印一遍。此前三族各写
+    /// 一遍，「没删到」在规则页给改门槛、在体检页给关掉——这一轮之后差别只来自能力。
+    #[test]
+    #[ignore]
+    fn probe_real_receipt_exits_one_table() {
+        use crate::core::receipt_exit::{exits_for, Reach};
+
+        let mut rules = 0usize;
+        let mut plans = 0usize;
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let dir = std::path::PathBuf::from(appdata).join("com.dockio.desktop");
+            for (file, field, out) in [
+                ("settings.json", "rules", &mut rules),
+                ("cleanup-plans.json", "plans", &mut plans),
+            ] {
+                if let Ok(body) = std::fs::read_to_string(dir.join(file)) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                        *out = v
+                            .get(field)
+                            .and_then(|a| a.as_array())
+                            .map(|a| a.len())
+                            .unwrap_or(0);
+                    }
+                }
+            }
+        }
+        println!("本机真配置：规则 {rules} 条 / 计划 {plans} 条（0 条 = 三页都还没有行可点）");
+
+        let families = [
+            ("规则", Reach::rule()),
+            ("计划(启用)", Reach::plan(true)),
+            ("计划(停用)", Reach::plan(false)),
+            ("目标(有门槛)", Reach::target(true, true)),
+            ("目标(无门槛/不能跑)", Reach::target(false, false)),
+        ];
+        for outcome in ["waiting", "fired_fail", "expired", "blind", "fired_ok", ""] {
+            let label = if outcome.is_empty() { "（空）" } else { outcome };
+            let cells: Vec<String> = families
+                .iter()
+                .map(|(name, reach)| {
+                    let exits = exits_for(outcome, *reach);
+                    if exits.is_empty() {
+                        format!("{name}=—")
+                    } else {
+                        format!("{name}={}", exits.join("+"))
+                    }
+                })
+                .collect();
+            println!("· {label}: {}", cells.join("  "));
+        }
+
+        // 同一档「没删到」在三族里都不许出现「关掉」；「到期没动」才给。
+        for (_, reach) in families {
+            assert!(!exits_for("fired_fail", reach).contains(&"off"));
+            assert!(!exits_for("fired_fail", reach).is_empty());
+        }
+        assert!(exits_for("expired", Reach::rule()).contains(&"off"));
+    }
+
     /// 真机探针：门槛一句话在本机读数上分几档，边界落在哪。
     ///
     /// 只读：拿本机安全档/完整范围的真读数，配几个门槛看结论怎么翻档；顺带把真配置里
@@ -4244,13 +4272,14 @@ mod tests {
     /// 用户只能自己去规则页猜一个门槛数字。
     #[test]
     fn a_receipt_always_comes_with_the_next_step() {
-        // 没删到 + 有门槛：降门槛是第一选择，其次才是关掉这条。
+        // 没删到 + 有门槛：先降门槛，再给「看流水」看那一轮到底怎么写的。
+        // 这一档不再给「关掉」——承诺刚落空就关掉，等于把问题藏起来（另一半在 expired）。
         assert_eq!(
             receipt_actions("fired_fail", true, true),
-            vec!["tune", "off"]
+            vec!["tune", "go_log"]
         );
-        // 没门槛可降（目录规则靠年龄线）：只剩「关掉」。
-        assert_eq!(receipt_actions("fired_fail", false, false), vec!["off"]);
+        // 没门槛可降（目录规则靠年龄线）：只剩「看流水」。
+        assert_eq!(receipt_actions("fired_fail", false, false), vec!["go_log"]);
         // 到期没动手：能手动跑就先跑一次验证，不能就关掉。
         assert_eq!(receipt_actions("expired", true, true), vec!["run_now", "off"]);
         assert_eq!(receipt_actions("expired", true, false), vec!["off"]);
@@ -4319,7 +4348,7 @@ mod tests {
         }];
         let rows = target_checkup_at(&failed, &seeds, 90, now, &watches, &[]);
         assert_eq!(rows[0].outcome, "fired_fail");
-        assert_eq!(rows[0].receipt_actions, vec!["tune", "off"]);
+        assert_eq!(rows[0].receipt_actions, vec!["tune", "go_log"]);
         // 成的行不该再挂按钮。
         let ok = vec![entry(since + 100, "rule", "recycle_bin", 1024)];
         let rows = target_checkup_at(&ok, &seeds, 90, now, &watches, &[]);

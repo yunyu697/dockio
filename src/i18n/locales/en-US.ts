@@ -747,6 +747,7 @@ export const enUS: Messages = {
     frReceiptRun: "Run it now",
     frReceiptLower: "Drop the threshold below usage",
     frReceiptOff: "Turn this off",
+    frReceiptLog: "See the log",
     frReceiptRan: "Ran once: {{count}} item(s) removed, {{size}} reclaimed{{locked}}",
     frReceiptLowered: "Threshold {{from}} → {{to}}, {{count}} rule(s) updated — the next pass will fire",
     frReceiptLowerNone:

@@ -721,6 +721,7 @@ export const zhCN = {
     frReceiptRun: "现在跑一次",
     frReceiptLower: "把门槛压到占用之下",
     frReceiptOff: "关掉这条配置",
+    frReceiptLog: "看流水",
     frReceiptRan: "已跑一次：删 {{count}} 项，回收 {{size}}{{locked}}",
     frReceiptLowered: "门槛 {{from}} → {{to}}，{{count}} 条规则已改，下次越线就会动",
     frReceiptLowerNone: "占用是空的、或者门槛本来就在占用之下——问题不在门槛，去流水里看那次为什么没删到",

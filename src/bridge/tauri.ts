@@ -2182,8 +2182,8 @@ export interface CleanupTargetCheckup {
   /** 那一次真删到的字节数（没删到就是 0）。 */
   first_bytes?: number;
   /**
-   * 回执之后还能做什么，按该点的顺序。后端判断，界面只翻译与派发：
-   * `run_now` 现在跑一次 / `lower_threshold` 把门槛压到占用之下 / `off` 关掉这条配置。
+   * 回执之后还能做什么，按该点的顺序。后端一张表（`core::receipt_exit`）判，界面只派发：
+   * `run_now` 现在跑一次 / `tune` 把门槛压到占用之下 / `go_log` 看流水 / `off` 关掉这条配置。
    */
   receipt_actions?: ReceiptAction[];
   /** 此刻占用里自动轮真正会清的那一份；-1 = 量不到。门槛拿它判。 */
@@ -2239,7 +2239,7 @@ export interface ThresholdSay {
   gap: number;
 }
 
-export type ReceiptAction = "run_now" | "tune" | "off";
+export type ReceiptAction = "run_now" | "tune" | "off" | "go_log";
 
 export type TargetAction =
   | "enable"
