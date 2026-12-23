@@ -1955,6 +1955,86 @@ mod tests {
             }
         }
     }
+    /// 真机：计划页「到点只清安全档、谨慎档在这里手动清」这条口径算得对不对。
+    ///
+    /// 这一块修的是一个真缺陷：以前「最宽授权」只遍历规则，只配了计划、没配规则的
+    /// 用户会被告知「谨慎档没东西可清」，而计划里明明写着要清它。这里按真扫描把
+    /// 三种情况摆出来：只有计划、计划带排除项、计划是安全档。
+    #[test]
+    #[ignore]
+    fn probe_real_plan_junk_exit() {
+        use crate::modules::system_junk::{
+            self, careful_batch, widest_of, Grant, SCOPE_SAFE, SCOPE_SAFE_CAREFUL,
+        };
+        let elevated = crate::bridge::is_elevated();
+        let scan = system_junk::scan_cached(elevated);
+
+        // 计划存在 tauri store 里；本机从没建过计划时，那个文件根本不存在。
+        let has_plans = std::env::var("APPDATA")
+            .map(|appdata| {
+                std::fs::read_dir(std::path::PathBuf::from(appdata).join("com.dockio.desktop"))
+                    .map(|entries| {
+                        entries.flatten().any(|e| {
+                            e.file_name().to_string_lossy().ends_with(".plans.json")
+                                || e.file_name().to_string_lossy().ends_with(".dat")
+                        })
+                    })
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        println!(
+            "本机计划存储：{}",
+            if has_plans {
+                "有（计划页会按真计划出这一块）"
+            } else {
+                "没有（从没建过计划，界面不会出现这条出口）"
+            }
+        );
+
+        // 1) 只配计划、没配规则：最宽授权必须就是计划那一份，不能退回安全档。
+        let plan_only = vec![Grant::new(Some(SCOPE_SAFE_CAREFUL), None)];
+        let picked = widest_of(&scan, plan_only);
+        assert_eq!(
+            picked.scope, SCOPE_SAFE_CAREFUL,
+            "只有计划时，最宽授权必须是计划那一份"
+        );
+        let batch = careful_batch(&scan, &picked);
+        println!(
+            "只配计划时的批次：{} 项 / {} bytes / 需管理员 {} 项",
+            batch.ids.len(),
+            batch.bytes,
+            batch.needs_admin.len()
+        );
+
+        // 2) 计划点名不动本机真存在的项：它们要进 excluded，既不删也不说成「本机没有」。
+        let exclude = vec!["cbs_logs".to_string(), "system_temp".to_string()];
+        let narrowed = Grant::new(Some(SCOPE_SAFE_CAREFUL), Some(&exclude));
+        let held = careful_batch(&scan, &narrowed);
+        println!(
+            "计划排除 cbs_logs/system_temp 后：可清 {} 项 / {} bytes，排除 {} 项，本机没有 {} 项",
+            held.ids.len(),
+            held.bytes,
+            held.excluded.len(),
+            held.absent.len()
+        );
+        for id in &exclude {
+            assert!(!held.ids.contains(id), "计划点名不动的项不许进待删清单：{id}");
+            assert!(
+                held.excluded.iter().any(|x| x == id),
+                "被排除的项要单列成 excluded：{id}"
+            );
+            assert!(
+                !held.absent.iter().any(|x| x == id),
+                "被排除不等于本机没有：{id}"
+            );
+        }
+
+        // 3) 安全档计划：不该给出谨慎档出口，按钮也就不该摆出来。
+        let safe = widest_of(&scan, vec![Grant::new(Some(SCOPE_SAFE), None)]);
+        let none = careful_batch(&scan, &safe);
+        assert!(none.ids.is_empty(), "安全档计划不该挑出谨慎项");
+        println!("安全档计划：谨慎档出口为空，界面不摆那个按钮");
+    }
     /// 「谨慎档上次清了什么」只能认真清了东西的那条。
     ///
     /// 失败的、清 0 字节的都不算认账——否则体检行会报「上次清了 0 B」，

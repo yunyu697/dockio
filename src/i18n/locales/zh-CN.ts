@@ -469,7 +469,8 @@ export const zhCN = {
     cpLeftoverTip:
       "上一轮还有 {{total}} 项没清到：{{admin}} 项要有管理员权限、{{held}} 项是谨慎档没敢自动动。",
     cpLeftoverElevate: "以管理员补清",
-    cpLeftoverRun: "补清这一轮",
+    cpLeftoverRun: "补清这一轮",  cpCarefulHandOnly:
+    "这条计划到点自己跑只清安全档；谨慎档要在这里手动确认，删的就是这条计划自己的范围与排除项。",
     cpLeftoverStarted: "已交给管理员那一份去补清「{{name}}」，补完这行提示会自己消失。",
     cpLeftoverDenied: "你取消了管理员授权，那几项还留着。",
     cpActWsl: "WSL 虚盘压缩",
@@ -573,7 +574,8 @@ export const zhCN = {
     frCarefulElevateOff: "没拿到管理员权限，什么都没删",
     frCarefulDone: "已删 {{count}} 项、腾出 {{size}}{{admin}}",
     frCarefulDoneAdmin: "；{{count}} 项需管理员未动",
-    frCarefulNone: "本机没有可清的谨慎项（没有这一项，或者体积为 0）",
+    frCarefulNone: "本机没有可清的谨慎项（没有这一项，或者体积为 0）",  frCarefulExcluded: "这批里有 {{count}} 项被你设的排除项挡掉了，没有可清的了",
+  frCarefulExcludedHeld: "另有 {{count}} 项按排除项不动",
     clActionFilter: "动作",
     clActionAll: "全部动作",
     clAction_temp_files: "临时文件",

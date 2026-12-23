@@ -19,9 +19,12 @@ import {
  */
 export function CarefulBatchAction({
   target,
+  planId,
   onDone,
 }: {
   target: string;
+  /** 从某条清理计划点进来的：批次按那条计划自己的范围与排除项算。 */
+  planId?: string;
   onDone?: () => void | Promise<void>;
 }) {
   const { t } = useTranslation();
@@ -36,11 +39,16 @@ export function CarefulBatchAction({
     setFailure(null);
     setNote(null);
     try {
-      const next = await cleanupCarefulBatch(target);
+      const next = await cleanupCarefulBatch(target, planId);
       if (next.ids.length === 0) {
-        // 本机一项可清的都没有：说清楚，不留一个点了没反应的按钮。
+        // 一项可清的都没有：得说清是「本机没有」还是「被排除项挡掉了」。
+        // 混成一句「没有可清的谨慎项」，用户会以为自己配的排除项没生效。
         setBatch(null);
-        setNote(t("tools.frCarefulNone"));
+        setNote(
+          next.excluded.length > 0
+            ? t("tools.frCarefulExcluded", { count: next.excluded.length })
+            : t("tools.frCarefulNone"),
+        );
         return;
       }
       setBatch(next);
@@ -49,7 +57,7 @@ export function CarefulBatchAction({
     } finally {
       setBusy(false);
     }
-  }, [target, t]);
+  }, [target, planId, t]);
 
   const run = useCallback(async () => {
     if (!batch) return;
@@ -125,6 +133,14 @@ export function CarefulBatchAction({
           {batch.needs_admin.length > 0 && (
             <div className="mt-1 text-caption text-warning">
               {t("tools.frCarefulNeedsAdmin", { count: batch.needs_admin.length })}
+            </div>
+          )}
+          {batch.excluded.length > 0 && (
+            <div
+              className="mt-1 text-caption text-tertiary"
+              data-careful-excluded={batch.excluded.length}
+            >
+              {t("tools.frCarefulExcludedHeld", { count: batch.excluded.length })}
             </div>
           )}
           <div className="mt-2 flex flex-wrap items-center gap-2">

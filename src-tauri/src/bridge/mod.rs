@@ -1398,21 +1398,33 @@ fn target_held(app: &AppHandle, target: &str) -> i64 {
 /// 一条启用规则都没有时退回安全档——检查行在那时本来也只是一句「还没配规则」。
 fn widest_junk_grant(app: &AppHandle) -> system_junk::Grant {
     let scan = system_junk::scan_cached(is_elevated());
-    let mut best: Option<(i64, system_junk::Grant)> = None;
+    // 规则与计划一起看：两处都能配「安全档 + 谨慎档」。只看规则的话，只配了
+    // 计划的用户会被告知「谨慎档没东西可清」，而计划里明明写着要清它。
+    let mut grants: Vec<system_junk::Grant> = Vec::new();
     for rule in settings::load_settings(app)
         .rules
         .iter()
         .filter(|r| r.target == "system_junk" && r.enabled)
     {
-        let grant = system_junk::Grant::new(rule.junk_scope.as_deref(), rule.junk_exclude.as_ref());
-        let (bytes, _) = grant.estimate(&scan);
-        let bytes = bytes.min(i64::MAX as u64) as i64;
-        if best.as_ref().map(|(seen, _)| bytes > *seen).unwrap_or(true) {
-            best = Some((bytes, grant));
-        }
+        grants.push(system_junk::Grant::new(
+            rule.junk_scope.as_deref(),
+            rule.junk_exclude.as_ref(),
+        ));
     }
-    best.map(|(_, grant)| grant)
-        .unwrap_or_else(system_junk::Grant::safe)
+    for plan in crate::modules::cleanup_plan::list(app)
+        .iter()
+        .filter(|p| p.enabled)
+    {
+        if plan.junk_scope.is_none() && plan.junk_exclude.is_empty() {
+            // 计划没点名这个范围，等于用缺省安全档，不参与「最宽」评选。
+            continue;
+        }
+        grants.push(system_junk::Grant::new(
+            plan.junk_scope.as_deref(),
+            Some(&plan.junk_exclude),
+        ));
+    }
+    system_junk::widest_of(&scan, grants)
 }
 
 /// 体检行「启用」：把这个目标下所有停用的规则一次打开。返回真的变了的条数。
@@ -1635,13 +1647,30 @@ pub fn run_careful_batch(app: &AppHandle) -> Result<system_junk::PurgeReport, St
 /// 只读，不动任何文件。界面拿它先摆一句「会删 9 项、446.7 MB」，用户点头才真删；
 /// 不先给这一批，用户就得跳去系统占用页自己找自己勾。
 #[tauri::command]
-pub fn cleanup_careful_batch(app: AppHandle, target: String) -> system_junk::CarefulBatch {
+pub fn cleanup_careful_batch(
+    app: AppHandle,
+    target: String,
+    plan_id: Option<String>,
+) -> system_junk::CarefulBatch {
     if target != "system_junk" {
         // 别的目标没有分档：谨慎档这个概念只存在于系统占用。
         return system_junk::CarefulBatch::default();
     }
     let scan = system_junk::scan_cached(is_elevated());
-    system_junk::careful_batch(&scan, &widest_junk_grant(&app))
+    // 从某条计划点进来的，就按那条计划自己的范围与排除项算：计划点名不动的项，
+    // 不能因为它坐在「清理计划」页上就被当成可清。找不到这条计划时退回最宽授权，
+    // 而不是悄悄给一份空的、让人以为没东西可清。
+    let grant = plan_id
+        .and_then(|id| {
+            crate::modules::cleanup_plan::list(&app)
+                .into_iter()
+                .find(|p| p.id == id)
+        })
+        .map(|plan| {
+            system_junk::Grant::new(plan.junk_scope.as_deref(), Some(&plan.junk_exclude))
+        })
+        .unwrap_or_else(|| widest_junk_grant(&app));
+    system_junk::careful_batch(&scan, &grant)
 }
 /// 体检行「一次清掉谨慎项」的提权路。
 ///

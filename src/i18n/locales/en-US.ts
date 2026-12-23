@@ -481,7 +481,8 @@ export const enUS: Messages = {
     cpLeftoverTip:
       "Last run left {{total}} items behind: {{admin}} need administrator rights, {{held}} are careful-tier items it did not touch on its own.",
     cpLeftoverElevate: "Finish as admin",
-    cpLeftoverRun: "Finish this run",
+    cpLeftoverRun: "Finish this run",  cpCarefulHandOnly:
+    "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:
       "Handed “{{name}}” to the elevated copy; this line goes away once it is done.",
     cpLeftoverDenied: "You dismissed the admin prompt — those items are still waiting.",
@@ -589,7 +590,8 @@ export const enUS: Messages = {
     frCarefulElevateOff: "No administrator rights, nothing was deleted",
     frCarefulDone: "Deleted {{count}} items, freed {{size}}{{admin}}",
     frCarefulDoneAdmin: "; {{count}} items needed admin and were left alone",
-    frCarefulNone: "Nothing to clear in the careful tier on this machine (absent, or zero bytes)",
+    frCarefulNone: "Nothing to clear in the careful tier on this machine (absent, or zero bytes)",  frCarefulExcluded: "{{count}} items here are held back by your exclusions — nothing left to clear",
+  frCarefulExcludedHeld: "{{count}} more stay untouched per your exclusions",
     clActionFilter: "Action",
     clActionAll: "All actions",
     clAction_temp_files: "Temp files",

@@ -2228,11 +2228,13 @@ export interface CarefulBatch {
   absent: string[];
   /** 这一份进程是不是管理员。全都要管理员时点「删除」只会跳过，得改走提权。 */
   elevated: boolean;
+  /** 谨慎档里被这份范围的排除项挡掉的项：和「本机没有」是两回事。 */
+  excluded: string[];
 }
 
 /** 只读：算出「一次清掉谨慎项」会删哪些、能腾多少。不传 target 就是系统占用。 */
-export function cleanupCarefulBatch(target: string): Promise<CarefulBatch> {
-  return invoke<CarefulBatch>("cleanup_careful_batch", { target });
+export function cleanupCarefulBatch(target: string, planId?: string): Promise<CarefulBatch> {
+  return invoke<CarefulBatch>("cleanup_careful_batch", { target, planId: planId ?? null });
 }
 
 /**

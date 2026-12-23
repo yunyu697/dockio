@@ -611,6 +611,11 @@ pub struct CarefulBatch {
     /// 这一份进程是不是管理员。界面上「全都要管理员」时点下去只会跳过，
     /// 得换成提权那条路，所以这个事实要和批次一起给。
     pub elevated: bool,
+    /// 谨慎档里被这一份授权的排除项挡掉的项。
+    ///
+    /// 与 `absent` 分开：一个是「本机没有这项」，一个是「你点名不动它」。混成一句
+    /// 「没有可清的谨慎项」，用户会以为自己配的排除项没生效。
+    pub excluded: Vec<String>,
 }
 
 /// 从一次扫描和一个授权里挑出「谨慎档这一批」。纯函数，不扫盘、不动文件。
@@ -635,7 +640,43 @@ pub fn careful_batch(scan: &JunkScan, grant: &Grant) -> CarefulBatch {
         batch.ids.push(id.to_string());
     }
     batch.elevated = scan.elevated;
+    // 谨慎档全量减去这一份授权里的：差额就是被排除项挡掉的。
+    let in_grant = grant.cautious_ids();
+    batch.excluded = cautious_all()
+        .into_iter()
+        .filter(|id| !in_grant.contains(id))
+        .map(str::to_string)
+        .collect();
     batch
+}
+
+/// 清单里所有谨慎档 id（不管范围与排除项）。
+///
+/// 只在回答「被排除掉的有哪些」时用：`Grant::cautious_ids` 已经把排除项削掉了，
+/// 想说出「削掉了什么」，就必须有一份没削过的全量。
+pub fn cautious_all() -> Vec<&'static str> {
+    specs()
+        .iter()
+        .filter(|s| s.risk == RISK_CAREFUL)
+        .map(|s| s.id)
+        .collect()
+}
+
+/// 从一组授权里挑「最宽」的那份（按可清字节）。一条都没有时退回安全档。
+///
+/// 体检行与它的按钮必须用同一份授权：读数是「最宽那份能清多少」，按钮清的就
+/// 得是那一份。以前这里只遍历规则，计划里配的宽范围压根没算进来——只配了计划、
+/// 没配规则的用户，体检行会说「谨慎档没东西可清」。
+pub fn widest_of(scan: &JunkScan, grants: Vec<Grant>) -> Grant {
+    let mut best: Option<(u64, Grant)> = None;
+    for grant in grants {
+        let (bytes, _) = grant.estimate(scan);
+        let bytes = bytes.min(u64::MAX);
+        if best.as_ref().map(|(seen, _)| bytes > *seen).unwrap_or(true) {
+            best = Some((bytes, grant));
+        }
+    }
+    best.map(|(_, grant)| grant).unwrap_or_else(Grant::safe)
 }
 /// 一次自动清理的结果，给计划 / 台账直接用。
 #[derive(Debug, Clone, Serialize)]
@@ -959,6 +1000,70 @@ mod tests {
         let batch = careful_batch(&scan, &grant);
         assert!(batch.ids.is_empty(), "安全档授权不该挑出谨慎项");
         assert!(batch.absent.is_empty(), "授权里没有的项不该记成 absent");
+    }
+
+    /// 排除项挡掉的谨慎项要单列成 `excluded`，不能混进 `absent`。
+    ///
+    /// 两个词在界面上说的是两件事：一个是「本机没有」，一个是「你点名不动它」。
+    /// 混成一句「没有可清的谨慎项」，用户会以为自己配的排除项没生效。
+    #[test]
+    fn careful_batch_separates_excluded_from_absent() {
+        let grant = Grant::new(Some(SCOPE_SAFE_CAREFUL), Some(&vec!["cbs_logs".to_string()]));
+        let scan = JunkScan {
+            rows: Vec::new(),
+            cleanable: 0,
+            report_only: 0,
+            elevated: true,
+        };
+        let batch = careful_batch(&scan, &grant);
+        assert_eq!(batch.excluded, vec!["cbs_logs".to_string()], "排除项要单列");
+        assert!(
+            !batch.absent.iter().any(|id| id == "cbs_logs"),
+            "排除项不该被记成「本机没有」"
+        );
+        assert_eq!(
+            batch.excluded.len() + grant.cautious_ids().len(),
+            cautious_all().len(),
+            "排除项加授权里的，必须等于谨慎档全量"
+        );
+    }
+
+    /// 一组授权里挑最宽的：规则与计划各一份时，要挑能清得多的那份。
+    #[test]
+    fn widest_of_picks_the_grant_that_clears_most() {
+        let rows: Vec<JunkRow> = specs()
+            .iter()
+            .map(|s| JunkRow {
+                id: s.id.to_string(),
+                path: s.path.display().to_string(),
+                bytes: 1024,
+                files: 1,
+                risk: s.risk.to_string(),
+                needs_admin: false,
+                deletable: true,
+                present: false,
+                denied: 0,
+                truncated: false,
+                error: None,
+            })
+            .collect();
+        let scan = JunkScan {
+            rows,
+            cleanable: 0,
+            report_only: 0,
+            elevated: true,
+        };
+        let safe = Grant::new(Some(SCOPE_SAFE), None);
+        let wide = Grant::new(Some(SCOPE_SAFE_CAREFUL), None);
+        let picked = widest_of(&scan, vec![safe, wide.clone()]);
+        assert_eq!(picked.scope, wide.scope, "两份都在时该挑宽的那份");
+        assert!(
+            picked.cautious_ids().len() > 0,
+            "挑出来的那份必须包含谨慎档，否则界面上「谨慎档清」还是空的"
+        );
+        // 一条都没有时退回安全档，不能给一份空的、让人以为没东西可清。
+        let none = widest_of(&scan, Vec::new());
+        assert_eq!(none.scope, SCOPE_SAFE);
     }
 
     /// 不认识的 id 要报错，不能静默成功——否则界面显示「已清理」而什么都没动。

@@ -6,6 +6,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import { Switch } from "@/components/Switch";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
+import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import {
   cleanupFolderRollup,
@@ -996,6 +997,27 @@ export function CleanupPlanView({ onBack }: { onBack: () => void }) {
                       {outcomeLine(last)}
                     </div>
                   )}
+                  {plan.enabled &&
+                    plan.actions.system_junk &&
+                    (plan.junk_scope ?? "safe") === "safe_careful" && (
+                      <div
+                        className="px-4 pb-3"
+                        data-plan-careful={plan.id}
+                      >
+                        <div className="flex items-start gap-3">
+                          <div className="min-w-0 flex-1 text-footnote text-secondary">
+                            {t("tools.cpCarefulHandOnly")}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <CarefulBatchAction
+                              target="system_junk"
+                              planId={plan.id}
+                              onDone={load}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   {(() => {
                     const left = leftoverOf(last);
                     if (left.total === 0) return null;
