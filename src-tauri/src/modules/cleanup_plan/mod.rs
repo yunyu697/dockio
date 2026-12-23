@@ -694,6 +694,9 @@ pub struct PlanWatch {
     /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
     #[serde(default)]
     pub tone: String,
+    /// 这一行要说的话：键 + 原始参数（日期/字节/秒），格式由界面按语言渲染。
+    #[serde(default)]
+    pub say: Option<crate::core::say::Say>,
 }
 
 /// 回执多久算「还没到点」。
@@ -758,6 +761,8 @@ pub fn watch_of(
         .map(str::to_string)
         .collect();
     watch.tone = crate::core::receipt_tone::tone_of(&watch.outcome).to_string();
+    watch.say =
+        crate::core::say::plan_watch(&watch.outcome, watch.since, watch.at, watch.freed_bytes);
     watch
 }
 

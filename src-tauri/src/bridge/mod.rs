@@ -1424,6 +1424,8 @@ pub struct RuleFireState {
     pub crossings_30d: u32,
     /// 记录是否真的覆盖满 30 天。为假时「近 30 天 0 次」是假话，只能说「自 X 起」。
     pub covered_30d: bool,
+    /// 这一条要说的那句话：键 + 原始参数，界面只翻译。
+    pub say: crate::core::say::Say,
 }
 
 /// 逐条规则算一遍「会不会动」。会现场量读数（目录与系统占用都带缓存），
@@ -1466,19 +1468,29 @@ fn fire_states_sync(app: &AppHandle) -> Vec<RuleFireState> {
                         && crate::core::scheduler::supports_auto(&rule.target),
                 },
             );
+            let cooling_secs = crate::core::rule_state::cooling_left(now, last_ms, rearm_ms) / 1000;
+            let say = crate::core::say::rule_fires(
+                verdict.as_str(),
+                why,
+                metric,
+                rule.threshold_bytes.unwrap_or(0),
+                cooling_secs,
+                rule.target == "folder",
+            );
             RuleFireState {
                 id: rule.id.clone(),
                 fires_as: verdict.as_str().to_string(),
                 metric,
                 threshold: rule.threshold_bytes,
                 why: why.to_string(),
-                cooling_secs: crate::core::rule_state::cooling_left(now, last_ms, rearm_ms) / 1000,
+                cooling_secs,
                 last_fire_at: last_ms.map(|ms| ms / 1000),
                 trail_since: crate::core::rule_history::trail(app, &rule.id)
                     .map(|t| t.since)
                     .filter(|s| *s > 0),
                 crossings_30d: recent.map(|(n, _)| n as u32).unwrap_or(0),
                 covered_30d: recent.map(|(_, covered)| covered).unwrap_or(false),
+                say,
             }
         })
         .collect()

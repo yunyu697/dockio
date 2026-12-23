@@ -1946,6 +1946,15 @@ export function cleanupLogRuleReceipts(): Promise<RuleReceipt[]> {
  * 那个说「此刻会怎样」，这个说「刚刚那一下生效了没有」——处置完两小时
  * 没人评估，跟「评估了但没越线」在数据上必须分得开，否则用户只能干等。
  */
+/**
+ * 一句话：键 + 原始参数。参数名决定格式化方式（`at`/`when` 时刻、`size`/`now`/
+ * `threshold` 字节、`wait` 秒、`age` 天），翻译见 `lib/say`。
+ */
+export interface Say {
+  key: string;
+  params?: Record<string, number>;
+}
+
 export interface RuleWatch {
   rule_id: string;
   /** 处置时刻（Unix 秒；0 = 没处置过）。 */
@@ -1968,6 +1977,8 @@ export interface RuleWatch {
   actions: string[];
   /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
   tone?: string;
+  /** 这一行要说的话，后端选句、界面只翻译（`lib/say`）。 */
+  say?: Say | null;
 }
 
 export function ruleWatches(): Promise<RuleWatch[]> {
@@ -1997,6 +2008,8 @@ export interface RuleFireState {
   crossings_30d: number;
   /** 记录是否真的覆盖满 30 天。为假时不能说「近 30 天」，只能说「自 X 起」。 */
   covered_30d: boolean;
+  /** 这一条要说的话，后端选句、界面只翻译。 */
+  say?: Say | null;
 }
 
 export function ruleFireStates(): Promise<RuleFireState[]> {
@@ -2067,6 +2080,8 @@ export interface CleanupFolderCheckup {
   todo?: boolean;
   /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
   tone?: string;
+  /** 回执那句话，后端选句、界面只翻译。 */
+  receipt_say?: Say | null;
 }
 
 /**
@@ -2221,6 +2236,8 @@ export interface CleanupTargetCheckup {
   todo?: boolean;
   /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
   tone?: string;
+  /** 回执那句话，后端选句、界面只翻译（`say` 已是门槛结论，故另起名）。 */
+  receipt_say?: Say | null;
 }
 
 /**
@@ -2653,6 +2670,8 @@ export interface PlanWatch {
   actions: string[];
   /** 回执语气：`ok` / `wait` / `warn` / `bad` / `mute`，三页共用一档，颜色见 `lib/receiptTone`。 */
   tone?: string;
+  /** 这一行要说的话，后端选句、界面只翻译。 */
+  say?: Say | null;
 }
 
 export function cleanupPlanWatches(): Promise<PlanWatch[]> {

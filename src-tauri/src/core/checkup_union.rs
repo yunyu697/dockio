@@ -175,6 +175,7 @@ mod tests {
             threshold: 0,
             actions: actions.iter().map(|s| s.to_string()).collect(),
             tone: crate::core::receipt_tone::tone_of(outcome).to_string(),
+            say: None,
         }
     }
 
@@ -189,6 +190,7 @@ mod tests {
             freed_bytes: 0,
             actions: actions.iter().map(|s| s.to_string()).collect(),
             tone: crate::core::receipt_tone::tone_of(outcome).to_string(),
+            say: None,
         }
     }
 

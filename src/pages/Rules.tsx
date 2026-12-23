@@ -23,6 +23,7 @@ import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import { toneClass } from "@/lib/receiptTone";
+import { sayText } from "@/lib/say";
 import { Switch } from "@/components/Switch";
 import {
   AUTO_EXEC_RULE_TARGETS,
@@ -223,13 +224,11 @@ function waitText(secs: number, hourUnit: string, minuteUnit: string): string {
  */
 function RuleFiresLine({
   state,
-  rule,
   onFitThreshold,
   onGotoPending,
   busy,
 }: {
   state: RuleFireState | undefined;
-  rule: RuleConfig;
   onFitThreshold: () => void;
   onGotoPending: () => void;
   busy: boolean;
@@ -237,8 +236,6 @@ function RuleFiresLine({
   const { t } = useTranslation();
   if (!state) return null;
 
-  const now = state.metric >= 0 ? formatBytes(state.metric) : "";
-  const threshold = state.threshold != null ? formatBytes(state.threshold) : "";
   const tone =
     state.fires_as === "live"
       ? "text-secondary"
@@ -246,26 +243,12 @@ function RuleFiresLine({
         ? "text-warning"
         : "text-tertiary";
 
-  const line = (() => {
-    switch (state.fires_as) {
-      case "off":
-        return t("rules.firesOff");
-      case "blind":
-        return t(`rules.firesBlind.${state.why || "unreadable"}`);
-      case "under":
-        return t("rules.firesUnder", { now, threshold });
-      case "cooling":
-        return t("rules.firesCooling", {
-          wait: waitText(state.cooling_secs, t("rules.firesHour"), t("rules.firesMinute")),
-        });
-      case "waiting":
-        return t("rules.firesWaiting");
-      case "notify":
-        return t("rules.firesNotify");
-      default:
-        return rule.target === "folder" ? t("rules.firesLiveFolder") : t("rules.firesLive");
-    }
-  })();
+  // 哪一档说哪句话是判据，由后端给（`core::say`）；这里只按语言格式化参数。
+  const line = sayText(state.say, t, {
+    date: shortDate,
+    bytes: formatBytes,
+    span: (secs) => waitText(secs, t("rules.firesHour"), t("rules.firesMinute")),
+  });
 
   return (
     <div
@@ -340,34 +323,14 @@ function RuleWatchLine({
   const { t } = useTranslation();
   if (!watch || !watch.outcome) return null;
 
-  const now = watch.metric >= 0 ? formatBytes(watch.metric) : "";
-  const threshold = watch.threshold > 0 ? formatBytes(watch.threshold) : "";
   // 语气由后端按回执刻度给，规则页不再自己判「哪档算坏」。
   const tone = toneClass(watch.tone);
-
-  const line = (() => {
-    switch (watch.outcome) {
-      case "fired_ok":
-        return t("rules.watchOk", {
-          at: shortDate(watch.at),
-          size: formatBytes(watch.freed_bytes),
-        });
-      case "fired_fail":
-        return t("rules.watchFail", { at: shortDate(watch.at) });
-      case "blind":
-        return t("rules.watchBlind", { at: shortDate(watch.eval_at) });
-      case "waiting":
-        return t("rules.watchWaiting", {
-          at: shortDate(watch.eval_at),
-          now,
-          threshold,
-        });
-      case "expired":
-        return t("rules.watchExpired", { at: shortDate(watch.since) });
-      default:
-        return t("rules.watchPending", { at: shortDate(watch.since) });
-    }
-  })();
+  // 句子也由后端给：同档回执在规则页/计划页/体检页不再各拼一套模板。
+  const line = sayText(watch.say, t, {
+    date: shortDate,
+    bytes: formatBytes,
+    span: (secs) => waitText(secs, t("rules.firesHour"), t("rules.firesMinute")),
+  });
 
   return (
     <div
@@ -1164,7 +1127,6 @@ export function Rules() {
                         两件事都要说，但顺序固定：先说下一次，再说上一次。 */}
                     <RuleFiresLine
                       state={fires[rule.id]}
-                      rule={rule}
                       busy={busy}
                       onFitThreshold={() => fitThreshold(rule, fires[rule.id]?.metric ?? -1)}
                       onGotoPending={() => navigate("/tools", { state: { view: "cleanupPlan" } })}

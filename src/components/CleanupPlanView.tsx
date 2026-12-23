@@ -9,6 +9,7 @@ import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import { toneClass } from "@/lib/receiptTone";
+import { sayText } from "@/lib/say";
 import {
   cleanupFolderRollup,
   cleanupPlanDelete,
@@ -261,14 +262,9 @@ function PlanWatchLine({
 }) {
   // 语气由后端按回执刻度给，计划页不再自己配色。
   const tone = toneClass(watch.tone);
-  const head =
-    watch.outcome === "fired_ok"
-      ? t("tools.cpWatchOk", { at: dayStamp(watch.at), size: formatBytes(watch.freed_bytes) })
-      : watch.outcome === "fired_fail"
-        ? t("tools.cpWatchFail", { at: dayStamp(watch.at) })
-        : watch.outcome === "expired"
-          ? t("tools.cpWatchExpired", { at: dayStamp(watch.since) })
-          : t("tools.cpWatchWaiting", { at: dayStamp(watch.since) });
+  // 句子由后端选（`core::say`），计划页只按语言格式化参数——四档各说哪一句
+  // 不再是这里的一条三元链。
+  const head = sayText(watch.say, t, { date: dayStamp, bytes: formatBytes });
 
   return (
     <div

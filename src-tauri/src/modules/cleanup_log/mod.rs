@@ -683,6 +683,9 @@ pub struct RuleWatch {
     /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
     #[serde(default)]
     pub tone: String,
+    /// 这一行要说的话：键 + 原始参数（日期/字节/秒），格式由界面按语言渲染。
+    #[serde(default)]
+    pub say: Option<crate::core::say::Say>,
 }
 
 /// 规则行这一族的出口。判定只有一张表（`core::receipt_exit`），这里只报能力。
@@ -740,6 +743,15 @@ pub fn rule_watch_of(
         .map(str::to_string)
         .collect();
     watch.tone = crate::core::receipt_tone::tone_of(&watch.outcome).to_string();
+    watch.say = crate::core::say::rule_watch(
+        &watch.outcome,
+        watch.since,
+        watch.at,
+        watch.freed_bytes,
+        watch.eval_at,
+        watch.metric,
+        watch.threshold,
+    );
     watch
 }
 
@@ -973,6 +985,10 @@ pub struct FolderCheckup {
     /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
     #[serde(default)]
     pub tone: String,
+    /// 回执那句话：键 + 原始参数（日期/天数/字节），界面只翻译。
+    /// 名字避开 `say`——固定目标那一行已经用 `say` 说门槛（`ThresholdSay`）。
+    #[serde(default)]
+    pub receipt_say: Option<crate::core::say::Say>,
 }
 
 /// 规则和计划都**启用着**盯同一处目录：先到点的那个备了批，另一个被闸门挡下。
@@ -1086,6 +1102,13 @@ pub fn folder_checkup_at(
         row.severity = crate::core::checkup_order::severity(&row.verdict);
         row.todo = crate::core::checkup_order::needs_work(&row.verdict);
         row.tone = crate::core::receipt_tone::tone_of(&row.outcome).to_string();
+        row.receipt_say = crate::core::say::checkup_receipt(
+            &row.outcome,
+            row.since,
+            row.first_after,
+            row.first_bytes,
+            now,
+        );
     }
     // 有问题的排前面，同档里回收多的靠前：先看该处理的，再看干得好的。
     rows.sort_by(|a, b| {
@@ -1237,6 +1260,9 @@ pub struct TargetCheckup {
     /// 回执语气，见 `core::receipt_tone`（三页共用一档，别再各配颜色）。
     #[serde(default)]
     pub tone: String,
+    /// 回执那句话：键 + 原始参数，界面只翻译（`say` 已是门槛结论，故另起名）。
+    #[serde(default)]
+    pub receipt_say: Option<crate::core::say::Say>,
 }
 
 /// 一个固定目标被哪些规则盯着。由 bridge 从设置里收集，`rules` 里没有的目标不出行。
@@ -1551,6 +1577,13 @@ pub fn target_checkup_at(
             }
             // 回执也到这里才定稿（上面有 best_rule_watch 覆盖），语气在这里落。
             row.tone = crate::core::receipt_tone::tone_of(&row.outcome).to_string();
+            row.receipt_say = crate::core::say::checkup_receipt(
+                &row.outcome,
+                row.since,
+                row.first_after,
+                row.first_bytes,
+                now,
+            );
             // verdict 到这里才定稿（上面还有待观察覆盖），所以刻度也在这里落一次。
             row.severity = crate::core::checkup_order::severity(&row.verdict);
             row.todo = crate::core::checkup_order::needs_work(&row.verdict);

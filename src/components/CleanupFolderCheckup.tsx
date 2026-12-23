@@ -39,6 +39,7 @@ import { useAppStore } from "@/stores/app.store";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JunkRunConfirmDialog } from "@/components/JunkRunConfirmDialog";
 import { toneClass } from "@/lib/receiptTone";
+import { sayText } from "@/lib/say";
 
 function stampDate(unix: number): string {
   if (unix <= 0) return "—";
@@ -53,12 +54,6 @@ function stampMinute(unix: number): string {
   const d = new Date(unix * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-/** 处置到现在过了几天。刚处置当天算 1 天，别显示「已等 0 天」。 */
-function daysSince(unix?: number): number {
-  if (!unix) return 0;
-  return Math.max(1, Math.ceil((Date.now() / 1000 - unix) / 86_400));
 }
 
 /** 绿=在回收，黄=回收太弱，红=配了却一次没删到，灰=压根没跑过（还没有证据），
@@ -973,12 +968,9 @@ export function CleanupFolderCheckup({
                   <div
                     className={`pb-1.5 pl-2 text-caption ${toneClass(row.tone)}`}
                   >
-                    {t(`tools.frReceipt_${row.outcome}`, {
-                      when: row.since ? stampDate(row.since) : "—",
-                      at: row.first_after ? stampDate(row.first_after) : "—",
-                      age: daysSince(row.since),
-                      size: formatBytes(row.first_bytes ?? 0),
-                    })}
+                    {/* 句子由后端选（`core::say`）：三页同一档不再各拼一套模板，
+                        也不用在这里凑「没值就填 —」的补丁。 */}
+                    {sayText(row.receipt_say, t, { date: stampDate, bytes: formatBytes })}
                   </div>
                 ) : null}
                 {renderDockSummary(row.docks, "folder", row.path, open)}
@@ -1238,12 +1230,7 @@ export function CleanupFolderCheckup({
                     <span
                       className={`min-w-0 flex-1 ${toneClass(row.tone)}`}
                     >
-                      {t(`tools.frReceipt_${row.outcome}`, {
-                        when: row.since ? stampDate(row.since) : "—",
-                        at: row.first_after ? stampDate(row.first_after) : "—",
-                        age: daysSince(row.since),
-                        size: formatBytes(row.first_bytes ?? 0),
-                      })}
+                      {sayText(row.receipt_say, t, { date: stampDate, bytes: formatBytes })}
                     </span>
                     {/* 回执只说成没成，出口还得给：知道「没删到」却无处可点，
                         用户只能自己去规则页猜一个门槛数字。 */}
