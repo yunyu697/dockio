@@ -1143,6 +1143,7 @@ pub fn upsert(app: &AppHandle, mut plan: CleanupPlan) -> Result<CleanupPlan, Str
                     rolled_back_at: 0,
                     rollback_runs: 0,
                     rollback_bytes: 0,
+                    rollback_by: String::new(),
                 });
                 if file.plan_trials.len() > 20 {
                     let cut = file.plan_trials.len() - 20;
@@ -1226,6 +1227,12 @@ pub struct PlanTrial {
     pub rollback_runs: u32,
     #[serde(default)]
     pub rollback_bytes: i64,
+    /// 退回是谁干的：`auto`（连弱几轮后台自己退）/ `manual`（用户点时退）。
+    ///
+    /// 时间轴上这两句必须分开念：一行写着「已经退回」，用户要知道是系统替他动的，
+    /// 还是他自己动过、只是忘了。
+    #[serde(default)]
+    pub rollback_by: String,
 }
 
 /// 一次改动的结论：改前每轮多少、改后每轮多少、认不认。
@@ -1556,9 +1563,112 @@ pub struct ChangeRow {
     pub live: bool,
     /// 能不能手动退：只有「不如改前」才给。
     pub can_revert: bool,
+    /// 改动之后每一轮（最多 `CHANGE_ROUNDS_SHOWN` 轮，新的在后）。
+    pub rounds: Vec<ChangeRound>,
+    /// 改动之后真跑了几轮（可能比 `rounds` 多，多出来的只看数）。
+    pub rounds_total: u32,
+    /// 末尾连续几轮算弱——「为什么退」要能一眼看出来。
+    pub weak_streak: u32,
+    /// 退回是谁干的：`auto` / `manual`，空 = 没退过。
+    pub rollback_by: String,
 }
 
-fn change_row_of_narrow(trial: &NarrowTrial, outcome: &NarrowOutcome) -> ChangeRow {
+/// 改动之后的一轮：什么时候、这一轮多少、算不算弱。
+///
+/// 「弱」是**逐轮**判的，不用累计：累计口径会把「一轮特别差 + 后面几轮还不错」
+/// 也算成连弱，退回去就是把后面几轮白丢（DT-1736 就是这么来的）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangeRound {
+    pub at: i64,
+    /// 这一轮的产出：规则是「新规则这一轮放过了多少」，计划是「这一轮清了多少」。
+    pub bytes: i64,
+    pub weak: bool,
+}
+
+/// 时间轴最多摆几轮。再多就不是「看为什么」，而是翻流水了——那有台账页。
+pub const CHANGE_ROUNDS_SHOWN: usize = 8;
+
+/// 计划：改完之后每一轮。试运行与被门槛挡掉的不算（它们证明不了计划在干活）。
+fn plan_rounds_of(trial: &PlanTrial, runs: &[CleanupRun]) -> Vec<ChangeRound> {
+    let before_avg = if trial.before_runs == 0 {
+        0
+    } else {
+        trial.before_bytes / trial.before_runs as i64
+    };
+    let mut rows: Vec<ChangeRound> = Vec::new();
+    for run in runs {
+        if run.plan_id != trial.plan_id || run.at < trial.at {
+            continue;
+        }
+        if run.dry_run || run.gated {
+            continue;
+        }
+        rows.push(ChangeRound {
+            at: run.at,
+            bytes: run.freed_bytes,
+            weak: before_avg > 0 && run.freed_bytes.saturating_mul(2) < before_avg,
+        });
+    }
+    rows.sort_by(|a, b| a.at.cmp(&b.at));
+    rows
+}
+
+/// 规则：改完之后每一轮，取新规则这一轮放过的量。
+///
+/// 弱的判据与结论同源：一轮就放过「旧规则那段累计量」的整份，说明收窄根本没挡住。
+fn narrow_rounds_of(trial: &NarrowTrial, runs: &[CleanupRun]) -> Vec<ChangeRound> {
+    let mut rows: Vec<ChangeRound> = Vec::new();
+    for run in runs {
+        if run.at < trial.at {
+            continue;
+        }
+        let mut bytes = 0i64;
+        let mut hit = false;
+        for skip in &run.skips {
+            if skip.rule_id == trial.new_rule_id {
+                bytes = bytes.saturating_add(skip.bytes as i64);
+                hit = true;
+            }
+        }
+        // 这一轮新规则一次都没命中：不是「弱」，是「没轮到它」——不许记成弱去凑连弱。
+        if !hit {
+            continue;
+        }
+        rows.push(ChangeRound {
+            at: run.at,
+            bytes,
+            weak: trial.old_bytes > 0 && bytes >= trial.old_bytes,
+        });
+    }
+    rows.sort_by(|a, b| a.at.cmp(&b.at));
+    rows
+}
+
+/// 末尾连续几轮弱。空列表 = 0。
+fn weak_tail(rounds: &[ChangeRound]) -> u32 {
+    let mut streak = 0u32;
+    for row in rounds.iter().rev() {
+        if row.weak {
+            streak += 1;
+        } else {
+            break;
+        }
+    }
+    streak
+}
+
+/// 只留最近几轮给界面：更早的改用 `rounds_total` 说数。
+fn tail_rounds(rounds: &[ChangeRound]) -> Vec<ChangeRound> {
+    let start = rounds.len().saturating_sub(CHANGE_ROUNDS_SHOWN);
+    rounds[start..].to_vec()
+}
+
+fn change_row_of_narrow(
+    trial: &NarrowTrial,
+    outcome: &NarrowOutcome,
+    runs: &[CleanupRun],
+) -> ChangeRow {
+    let all = narrow_rounds_of(trial, runs);
     ChangeRow {
         scope: "skip".into(),
         id: trial.id.clone(),
@@ -1576,10 +1686,15 @@ fn change_row_of_narrow(trial: &NarrowTrial, outcome: &NarrowOutcome) -> ChangeR
         rollback_bytes: trial.rollback_bytes,
         live: outcome.active,
         can_revert: can_revert_change(&outcome.verdict, outcome.active, trial.rolled_back_at),
+        rounds: tail_rounds(&all),
+        rounds_total: all.len() as u32,
+        weak_streak: weak_tail(&all),
+        rollback_by: trial.rollback_by.clone(),
     }
 }
 
-fn change_row_of_plan(outcome: &PlanTrialOutcome) -> ChangeRow {
+fn change_row_of_plan(outcome: &PlanTrialOutcome, trial: &PlanTrial, runs: &[CleanupRun]) -> ChangeRow {
+    let all = plan_rounds_of(trial, runs);
     ChangeRow {
         scope: "plan".into(),
         id: outcome.trial_id.clone(),
@@ -1597,6 +1712,10 @@ fn change_row_of_plan(outcome: &PlanTrialOutcome) -> ChangeRow {
         rollback_bytes: 0,
         live: outcome.active,
         can_revert: can_revert_change(&outcome.verdict, outcome.active, outcome.rolled_back_at),
+        rounds: tail_rounds(&all),
+        rounds_total: all.len() as u32,
+        weak_streak: weak_tail(&all),
+        rollback_by: trial.rollback_by.clone(),
     }
 }
 
@@ -1618,11 +1737,13 @@ pub fn change_rows(app: &AppHandle) -> Vec<ChangeRow> {
     let mut rows: Vec<ChangeRow> = Vec::new();
     for outcome in narrow_outcomes_of(&file.narrow_trials, &file.history, &live_rules) {
         if let Some(trial) = file.narrow_trials.iter().find(|t| t.id == outcome.trial_id) {
-            rows.push(change_row_of_narrow(trial, &outcome));
+            rows.push(change_row_of_narrow(trial, &outcome, &file.history));
         }
     }
     for outcome in plan_trial_outcomes_of(&file.plan_trials, &file.history, &live_plans, now_secs()) {
-        rows.push(change_row_of_plan(&outcome));
+        if let Some(trial) = file.plan_trials.iter().find(|t| t.id == outcome.trial_id) {
+            rows.push(change_row_of_plan(&outcome, trial, &file.history));
+        }
     }
     rows.sort_by(|a, b| b.at.cmp(&a.at));
     rows
@@ -2588,6 +2709,9 @@ pub struct NarrowTrial {
     /// 退回那一刻新规则命中过的轮数。
     #[serde(default)]
     pub rollback_runs: u32,
+    /// 退回是谁干的：`auto` 还是 `manual`（时间轴上要分得清）。
+    #[serde(default)]
+    pub rollback_by: String,
 }
 
 /// 换规则之后的回执：新规则在接下来的轮次里放过了多少，这几轮一共清掉了多少。
@@ -2865,6 +2989,7 @@ pub fn auto_rollback(app: &AppHandle) -> Vec<NarrowReceipt> {
         };
         if let Some(t) = file.narrow_trials.iter_mut().find(|t| t.id == row.trial_id) {
             t.rolled_back_at = now;
+            t.rollback_by = "auto".into();
             t.rollback_handover = receipt.handover.clone();
             t.rollback_bytes = row.new_bytes;
             t.rollback_runs = row.runs;
@@ -2941,6 +3066,7 @@ pub fn begin_narrow(
         rollback_handover: None,
         rollback_bytes: 0,
         rollback_runs: 0,
+        rollback_by: String::new(),
     };
     let mut file = load_file(app);
     file.narrow_trials.push(trial.clone());
@@ -3001,6 +3127,7 @@ pub fn rollback_narrow(app: &AppHandle, trial_id: &str) -> Result<bool, String> 
     // 账不删、只写「退过」：删了这笔，规则清单里就看不到「换过又退回来」的来路。
     if let Some(row) = file.narrow_trials.iter_mut().find(|t| t.id == trial_id) {
         row.rolled_back_at = now_secs();
+        row.rollback_by = "manual".into();
         row.rollback_handover = handover;
         row.rollback_bytes = spent.as_ref().map(|o| o.new_bytes).unwrap_or(0);
         row.rollback_runs = spent.as_ref().map(|o| o.runs).unwrap_or(0);
@@ -7042,6 +7169,7 @@ mod tests {
             rollback_handover: None,
             rollback_bytes: 0,
             rollback_runs: 0,
+            rollback_by: String::new(),
         }
     }
 
@@ -7179,6 +7307,7 @@ mod tests {
             rolled_back_at: 0,
             rollback_runs: 0,
             rollback_bytes: 0,
+            rollback_by: String::new(),
         }
     }
 
@@ -7307,6 +7436,7 @@ mod tests {
             rollback_handover: None,
             rollback_bytes: 0,
             rollback_runs: 0,
+            rollback_by: String::new(),
         };
         let mut plan = plan_trial_fixture(4, 4 * (1 << 30));
         plan.changed = vec!["min_bytes".into()];
@@ -7344,8 +7474,8 @@ mod tests {
             active: true,
         };
 
-        let a = change_row_of_narrow(&trial, &skip_outcome);
-        let b = change_row_of_plan(&plan_outcome);
+        let a = change_row_of_narrow(&trial, &skip_outcome, &[]);
+        let b = change_row_of_plan(&plan_outcome, &plan, &[]);
         assert_eq!(a.scope, "skip");
         assert_eq!(b.scope, "plan");
         assert_eq!(a.verdict, b.verdict, "两套结论词必须同一种");
@@ -7367,6 +7497,110 @@ mod tests {
                 "{verdict} live={live} rolled={rolled} 不该给退回"
             );
         }
+    }
+
+    /// 换窄之后每一轮都留一行：哪天、放过多少、算不算弱。没轮到它的一轮不记。
+    #[test]
+    fn every_round_after_a_narrowing_leaves_one_row() {
+        let mut trial = narrow_trial(8 * (1 << 30));
+        trial.new_rule_id = "rule-new".into();
+
+        // 改之前那一轮：不是「改完之后」的读数。
+        let mut before = run_at(900, false, false, Vec::new());
+        before.skips = vec![skip_hit_of("rule-new", "ext", ".zip", 10, 4 * (1 << 30))];
+        let mut thin = run_at(2000, false, false, Vec::new());
+        thin.skips = vec![skip_hit_of("rule-new", "ext", ".zip", 10, 1 << 30)];
+        // 这一轮命中的是别的规则：新规则一次没放过东西，是「没轮到它」，不是弱。
+        let mut other = run_at(3000, false, false, Vec::new());
+        other.skips = vec![skip_hit_of("rule-old", "folder", "Downloads", 5, 9 * (1 << 30))];
+        let mut fat = run_at(4000, false, false, Vec::new());
+        fat.skips = vec![skip_hit_of("rule-new", "ext", ".zip", 10, 9 * (1 << 30))];
+        let mut fatter = run_at(5000, false, false, Vec::new());
+        fatter.skips = vec![skip_hit_of("rule-new", "ext", ".zip", 10, 12 * (1 << 30))];
+
+        let rows = narrow_rounds_of(&trial, &[before, thin, other, fat, fatter]);
+        assert_eq!(rows.len(), 3, "改前那轮不算、没命中的那轮不记");
+        assert_eq!(rows[0].at, 2000);
+        assert_eq!(rows[0].bytes, 1 << 30);
+        assert!(!rows[0].weak, "放过 1 GB 远没到旧规则那 8 GB，算正常");
+        assert!(rows[1].weak && rows[2].weak, "一轮就放过旧规则整份：这轮是弱的");
+        assert_eq!(weak_tail(&rows), 2, "末尾连弱两轮");
+    }
+
+    /// 计划的时间轴只算「真跑过」的轮次，只摆最近几轮，更早的用总数说。
+    #[test]
+    fn plan_timeline_skips_dry_and_gated_rounds() {
+        let trial = plan_trial_fixture(4, 4 * (1 << 30)); // 改前每轮 1 GB
+        let mut dry = run_at(1100, true, false, Vec::new());
+        dry.plan_id = "plan-1".into();
+        dry.freed_bytes = 5 * (1 << 30);
+        let mut gated = run_at(1200, false, true, Vec::new());
+        gated.plan_id = "plan-1".into();
+        gated.freed_bytes = 5 * (1 << 30);
+        let mut elsewhere = run_at(1300, false, false, Vec::new());
+        elsewhere.plan_id = "plan-2".into();
+        elsewhere.freed_bytes = 5 * (1 << 30);
+        let mut thin = run_at(1500, false, false, Vec::new());
+        thin.plan_id = "plan-1".into();
+        thin.freed_bytes = 100 * (1 << 20);
+        let mut fine = run_at(1600, false, false, Vec::new());
+        fine.plan_id = "plan-1".into();
+        fine.freed_bytes = 2 * (1 << 30);
+        let mut thin_again = run_at(1700, false, false, Vec::new());
+        thin_again.plan_id = "plan-1".into();
+        thin_again.freed_bytes = 10 * (1 << 20);
+
+        let all = plan_rounds_of(&trial, &[dry, gated, elsewhere, thin, fine, thin_again]);
+        assert_eq!(all.len(), 3, "试运行、被挡、别的计划都不证明这条计划在干活");
+        assert!(all[0].weak, "不到改前一半：这轮弱");
+        assert!(!all[1].weak);
+        assert!(all[2].weak);
+        assert_eq!(weak_tail(&all), 1, "末尾只连一轮弱，不该退");
+
+        let outcome = PlanTrialOutcome {
+            trial_id: trial.id.clone(),
+            plan_id: trial.plan_id.clone(),
+            plan_name: trial.plan_name.clone(),
+            at: trial.at,
+            changed: trial.changed.clone(),
+            before_runs: trial.before_runs,
+            before_bytes: trial.before_bytes,
+            before_avg: trial.before_bytes / trial.before_runs as i64,
+            new_runs: 3,
+            new_bytes: all.iter().map(|r| r.bytes).sum(),
+            new_avg: 0,
+            verdict: "worse".into(),
+            rolled_back_at: 0,
+            active: true,
+        };
+        let row = change_row_of_plan(&outcome, &trial, &[dry_again(1100), gated_again(1200)]);
+        assert_eq!(row.rounds_total, 0, "只有试运行与被挡的轮次：时间轴得是空的");
+
+        // 多跑几轮：界面只摆最近 CHANGE_ROUNDS_SHOWN 轮，少掉的折算进总数。
+        let mut many: Vec<CleanupRun> = Vec::new();
+        for i in 0..10i64 {
+            let mut run = run_at(2000 + i, false, false, Vec::new());
+            run.plan_id = "plan-1".into();
+            run.freed_bytes = 2 * (1 << 30);
+            many.push(run);
+        }
+        let all = plan_rounds_of(&trial, &many);
+        let tail = tail_rounds(&all);
+        assert_eq!(tail.len(), CHANGE_ROUNDS_SHOWN, "只摆最近 8 轮");
+        assert_eq!(tail[0].at, 2002, "摆的是最近那段，不是最早那段");
+        assert_eq!(all.len(), 10, "总数照实留着");
+    }
+
+    fn dry_again(at: i64) -> CleanupRun {
+        let mut run = run_at(at, true, false, Vec::new());
+        run.plan_id = "plan-1".into();
+        run
+    }
+
+    fn gated_again(at: i64) -> CleanupRun {
+        let mut run = run_at(at, false, true, Vec::new());
+        run.plan_id = "plan-1".into();
+        run
     }
 }
 

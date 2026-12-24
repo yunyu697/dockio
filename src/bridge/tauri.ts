@@ -3285,6 +3285,21 @@ export interface ChangeRow {
   live: boolean;
   /** 能不能手动退回：只有「不如改前」才给。 */
   can_revert: boolean;
+  /** 改完之后最近几轮（最多 8 轮），时间轴用。 */
+  rounds: ChangeRound[];
+  /** 改完之后一共跑了多少轮：比 `rounds` 多的部分只说数。 */
+  rounds_total: number;
+  /** 时间轴末尾连弱几轮——退回的依据。 */
+  weak_streak: number;
+  /** 退回到谁手上：`auto`（连弱到门槛）/ `manual`（用户按的）/ 空串（没退过）。 */
+  rollback_by: string;
+}
+
+/** 改动之后的一轮：什么时候、这一轮多少、算不算弱。 */
+export interface ChangeRound {
+  at: number;
+  bytes: number;
+  weak: boolean;
 }
 
 export function cleanupChangeRows(): Promise<ChangeRow[]> {

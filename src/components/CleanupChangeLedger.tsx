@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, Undo2 } from "lucide-react";
+import { ChevronDown, Loader2, Undo2 } from "lucide-react";
 import {
   cleanupChangeRevert,
   cleanupChangeRows,
@@ -22,6 +22,10 @@ function dayStamp(unix: number): string {
  * 规则页与计划页各自都有自己那一行回执，但它们回答的是「这条规则/这条计划」；
  * 用户真正会问的是「我最近改过些什么、哪一处还不如改前」。三处分开看就得两边翻，
  * 所以这里合成一张：同样的结论词、同样一个退回出口、一个「全部核对」。
+ *
+ * 一行一句结论不够看「为什么」时，就地展开每一轮：哪一天、这一轮多少、算不算弱。
+ * 弱是逐轮判的，所以时间轴末尾的连弱数才是退回的依据——把它摆出来，
+ * 而不是只给一个「不如改前」的结论词让用户猜。
  */
 export function CleanupChangeLedger() {
   const { t } = useTranslation();
@@ -29,6 +33,7 @@ export function CleanupChangeLedger() {
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [open, setOpen] = useState<string[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -73,12 +78,25 @@ export function CleanupChangeLedger() {
     }
   };
 
+  const toggle = (id: string) =>
+    setOpen((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+  /** 退回到谁手上：自动（连弱到门槛）还是用户自己按的。 */
+  const byWhom = (row: ChangeRow) =>
+    row.rollback_by === "auto"
+      ? t("tools.ledByAuto")
+      : row.rollback_by === "manual"
+        ? t("tools.ledByManual")
+        : null;
+
   const line = (row: ChangeRow) => {
     if (row.rolled_back_at > 0) {
-      return t("tools.ledRolled", {
+      const head = t("tools.ledRolled", {
         runs: row.rollback_runs,
         size: formatBytes(row.rollback_bytes),
       });
+      const by = byWhom(row);
+      return by ? `${head} · ${by}` : head;
     }
     if (row.scope === "skip") {
       return t("tools.ledLine_skip", {
@@ -113,6 +131,47 @@ export function CleanupChangeLedger() {
           ? "text-success"
           : "text-secondary";
 
+  /** 时间轴：最近几轮逐轮摆，末尾连弱与退回者说清楚是怎么退的。 */
+  const timeline = (row: ChangeRow) => {
+    const hidden = row.rounds_total - row.rounds.length;
+    const by = byWhom(row);
+    return (
+      <div
+        className="ml-2 mb-2 flex flex-col gap-1 border-l border-border/60 pl-3 text-caption"
+        data-change-rounds={`${row.scope}:${row.id}`}
+        data-change-rounds-total={row.rounds_total}
+      >
+        {hidden > 0 && (
+          <span className="text-tertiary" data-change-rounds-more={hidden}>
+            {t("tools.ledRoundsMore", { n: hidden })}
+          </span>
+        )}
+        {row.rounds.map((r) => (
+          <span
+            key={`${r.at}:${r.bytes}`}
+            className="flex items-center gap-2"
+            data-change-round={`${dayStamp(r.at)}:${r.bytes}`}
+            data-change-round-weak={r.weak ? "1" : "0"}
+          >
+            <span className="w-12 font-mono text-tertiary">{dayStamp(r.at)}</span>
+            <span className="tabular-nums text-secondary">{formatBytes(r.bytes)}</span>
+            {r.weak && <span className="badge text-warning">{t("tools.ledWeak")}</span>}
+          </span>
+        ))}
+        {(row.weak_streak > 0 || by) && (
+          <span
+            className={row.weak_streak > 0 ? "text-warning" : "text-tertiary"}
+            data-change-tail={row.weak_streak}
+          >
+            {row.weak_streak > 0 && t("tools.ledTailWeak", { n: row.weak_streak })}
+            {row.weak_streak > 0 && by ? " · " : ""}
+            {by}
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="card mb-3" data-change-ledger={rows?.length ?? -1}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -140,43 +199,61 @@ export function CleanupChangeLedger() {
         </div>
       ) : (
         <div className="mt-1 flex flex-col">
-          {rows.map((row) => (
-            <div
-              key={`${row.scope}:${row.id}`}
-              className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-border/60 py-2 text-caption last:border-b-0"
-              data-change-row={`${row.scope}:${row.id}`}
-              data-change-verdict={row.verdict}
-              data-change-rolled={row.rolled_back_at}
-            >
-              <span className="badge">{t(`tools.ledScope_${row.scope}`)}</span>
-              <span
-                className="min-w-0 max-w-[16rem] truncate font-mono text-primary"
-                title={row.subject}
-              >
-                {row.subject}
-              </span>
-              <span className={`min-w-0 flex-1 ${tone(row)}`}>{line(row)}</span>
-              {row.rolled_back_at === 0 && (
-                <span className="text-tertiary">{t(`tools.cpTrialVerdict_${row.verdict}`)}</span>
-              )}
-              {row.can_revert && (
-                <button
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => void revert(row)}
-                  disabled={busy !== null}
-                  data-change-revert={`${row.scope}:${row.id}`}
+          {rows.map((row) => {
+            const id = `${row.scope}:${row.id}`;
+            const shown = open.includes(id);
+            return (
+              <div key={id} className="border-b border-border/60 last:border-b-0">
+                <div
+                  className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2 text-caption"
+                  data-change-row={id}
+                  data-change-verdict={row.verdict}
+                  data-change-rolled={row.rolled_back_at}
                 >
-                  <Undo2 className="h-3 w-3" />
-                  {t("tools.cpTrialRevert")}
-                </button>
-              )}
-              {!row.live && row.rolled_back_at === 0 && (
-                <span className="text-tertiary" data-change-gone>
-                  {t("tools.ledGone")}
-                </span>
-              )}
-            </div>
-          ))}
+                  <span className="badge">{t(`tools.ledScope_${row.scope}`)}</span>
+                  <span
+                    className="min-w-0 max-w-[16rem] truncate font-mono text-primary"
+                    title={row.subject}
+                  >
+                    {row.subject}
+                  </span>
+                  <span className={`min-w-0 flex-1 ${tone(row)}`}>{line(row)}</span>
+                  {row.rolled_back_at === 0 && (
+                    <span className="text-tertiary">{t(`tools.cpTrialVerdict_${row.verdict}`)}</span>
+                  )}
+                  {row.rounds_total > 0 && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => toggle(id)}
+                      data-change-timeline={`${id}:${shown ? "open" : "shut"}`}
+                    >
+                      <ChevronDown
+                        className={`h-3 w-3 transition-transform ${shown ? "rotate-180" : ""}`}
+                      />
+                      {shown ? t("tools.ledTimelineHide") : t("tools.ledTimeline")}
+                    </button>
+                  )}
+                  {row.can_revert && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void revert(row)}
+                      disabled={busy !== null}
+                      data-change-revert={id}
+                    >
+                      <Undo2 className="h-3 w-3" />
+                      {t("tools.cpTrialRevert")}
+                    </button>
+                  )}
+                  {!row.live && row.rolled_back_at === 0 && (
+                    <span className="text-tertiary" data-change-gone>
+                      {t("tools.ledGone")}
+                    </span>
+                  )}
+                </div>
+                {shown && timeline(row)}
+              </div>
+            );
+          })}
         </div>
       )}
 
