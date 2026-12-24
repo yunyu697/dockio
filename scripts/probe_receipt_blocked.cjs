@@ -1061,6 +1061,83 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   problems.push("流水裁剪没按时间窗：写得再多也只是条数上限换了个数字");
 }
 
+// B3 体检页出口补全。三块一套判据——
+//   ⑨ 回收站卡片：空了不给破拆按钮、旧读数要说出来、上次清空要能回看；
+//   ⑩ 只报档（休眠/页面文件）必须给系统出口，且出口只认两个写死的目标；
+//   ⑪ 建议卡默认收起，收起态不许问后端。
+{
+  const logRs = read("src-tauri/src/modules/cleanup_log/mod.rs");
+  const junkUi = read("src/components/SystemJunkView.tsx");
+  const adviceUi = read("src/components/CleanupAdvice.tsx");
+
+  // ⑨ 后端：最近一次清空从台账取，失败那次也认。
+  need("cleanup_log/mod.rs", logRs, "pub fn last_recycle_clear(");
+  need("cleanup_log/mod.rs", logRs, "pub fn last_recycle_clear_of(");
+  need("bridge/mod.rs", bridgeRs, "pub fn recycle_bin_last(");
+  need("bridge/mod.rs", bridgeRs, "pub struct RecycleBinLast");
+  need("main.rs", mainRs, "bridge::recycle_bin_last,");
+  need("tauri.ts", bridge, "export interface RecycleBinLast");
+  need("tauri.ts", bridge, "export function recycleBinLast(");
+  // 认最近的那条，不认第一条：台账是追加写的，取第一条会永远停在最早那次。
+  if (!/max_by_key\(\|e\| e\.at\)/.test(logRs)) {
+    problems.push("上次清空取的不是最近一条：台账追加写，取首条会永远报第一次");
+  }
+  // 失败那次字节是 0，若按「字节大于 0」筛就会被跳过——那正是最该被看见的一次。
+  if (/last_recycle_clear[\s\S]{0,400}?filter\(\|e\| e\.bytes > 0\)/.test(logRs)) {
+    problems.push("上次清空把 0 字节那次滤掉了：清空失败正好是 0 字节，等于永远看不见失败");
+  }
+  // 前端：空态、混合读数、上次清空三处出口，以及空态时禁用破拆按钮。
+  need("Dashboard.tsx", dash, "const binEmpty =");
+  need("Dashboard.tsx", dash, "const binMixed =");
+  need("Dashboard.tsx", dash, "loadBinLast");
+  need("Dashboard.tsx", dash, 'data-bin-last={binLast.ok ? "ok" : "failed"}');
+  if (!/disabled=\{busy \|\| !bin \|\| binEmpty\}/.test(dash)) {
+    problems.push("回收站空着时「马上清空」还能点：那是一次纯破坏性动作，只会写一条「清空 0 项」");
+  }
+  for (const key of ["binEmpty", "binMixedAt", "binLastOk", "binLastFailed"]) {
+    need("zh-CN.ts", zh, key + ":");
+    need("en-US.ts", en, key + ":");
+  }
+
+  // ⑩ 只报档的出口：命令写死两个目标，别做成万能 cmd start。
+  need("bridge/mod.rs", bridgeRs, "pub fn open_system_settings(");
+  need("main.rs", mainRs, "bridge::open_system_settings,");
+  need("tauri.ts", bridge, "export function openSystemSettings(");
+  if (!/ms-settings:powersleep/.test(bridgeRs)) {
+    problems.push("休眠档没有系统出口：20 GB 的 hiberfil 只报不给出路，用户只能自己翻设置");
+  }
+  if (!/SystemPropertiesAdvanced\.exe/.test(bridgeRs)) {
+    problems.push("页面文件档没有系统出口：虚拟内存那页只能从系统属性进");
+  }
+  if (/Command::new\("cmd"\)/.test(bridgeRs) && /open_system_settings[\s\S]{0,600}?Command::new\("cmd"\)/.test(bridgeRs)) {
+    problems.push("系统出口走 cmd：把用户传的目标拼进命令行就是一条万能 start");
+  }
+  need("SystemJunkView.tsx", junkUi, "const SYSTEM_EXIT");
+  need("SystemJunkView.tsx", junkUi, "data-system-exit=");
+  need("SystemJunkView.tsx", junkUi, "!row.deletable && row.present && SYSTEM_EXIT[row.id]");
+  // swapfile 不给出口：那是 Windows 自己生成的，用户在系统里也改不了。
+  if (/swapfile:\s*"(hibernate|pagefile)"/.test(junkUi)) {
+    problems.push("swapfile 也给了系统出口：系统里没有对应的开关，点过去只会让人空转");
+  }
+  for (const key of ["sysJunkSystemExit", "sysJunkSystemExitPagefileHint"]) {
+    need("zh-CN.ts", zh, key + ":");
+    need("en-US.ts", en, key + ":");
+  }
+
+  // ⑪ 建议卡默认收起：收起态不查后端，展开才查。
+  if (!/useState\(false\)/.test(adviceUi)) {
+    problems.push("建议卡不是默认收起：一进体检页就铺满建议");
+  }
+  if (!/if \(!open\) return;/.test(adviceUi)) {
+    problems.push("建议卡收起时仍在查后端：收起态不该为一次没人看的查询付代价");
+  }
+  need("CleanupAdvice.tsx", adviceUi, "data-advice-toggle={open ? \"open\" : \"closed\"}");
+  for (const key of ["caShow", "caHide", "caCollapsed"]) {
+    need("zh-CN.ts", zh, key + ":");
+    need("en-US.ts", en, key + ":");
+  }
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

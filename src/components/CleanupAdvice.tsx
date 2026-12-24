@@ -15,9 +15,13 @@ import { actionText } from "@/lib/entryWord";
  *
  * 规矩：这里只摆建议，写回全靠用户点。「去掉空转动作」与「门槛设为 X」都是实测
  * 出来的数字（动作跑过几次、命中几次；门槛候选来自实测轮次的分位数），不是默认值。
+ *
+ * 而且默认**不展开**：一进体检页就铺一屏「建议你改这改那」，正文从此没人看。
+ * 收起时只留一行说清这里有什么，展开与不展开都由用户点。
  */
 export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
   const [advice, setAdvice] = useState<CleanupPlanAdvice[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -34,9 +38,11 @@ export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
     }
   }, []);
 
+  // 没展开就不问后端：收起态不该为一次没人看的查询付代价。
   useEffect(() => {
+    if (!open) return;
     void load();
-  }, [load, refreshKey]);
+  }, [load, refreshKey, open]);
 
   const actionLabel = (key: string) => actionText(key, t);
 
@@ -62,27 +68,41 @@ export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
 
   return (
     <div className="card mb-3">
-      <div className="mb-3">
-        <div className="text-body font-medium text-primary">{t("tools.caTitle")}</div>
-        <div className="mt-0.5 text-caption text-tertiary">{t("tools.caSubtitle")}</div>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-body font-medium text-primary">{t("tools.caTitle")}</div>
+          <div className="mt-0.5 text-caption text-tertiary">
+            {open ? t("tools.caSubtitle") : t("tools.caCollapsed")}
+          </div>
+        </div>
+        <button
+          className="btn btn-secondary btn-sm shrink-0"
+          data-advice-toggle={open ? "open" : "closed"}
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? t("tools.caHide") : t("tools.caShow")}
+        </button>
       </div>
 
-      {message && (
-        <div className="mb-3 whitespace-pre-wrap break-all text-footnote text-primary">{message}</div>
-      )}
-      {failure && (
-        <div className="mb-3 whitespace-pre-wrap break-all text-footnote text-danger">{failure}</div>
-      )}
+      {!open ? null : (
+        <>
+          {message && (
+            <div className="mb-3 mt-3 whitespace-pre-wrap break-all text-footnote text-primary">{message}</div>
+          )}
+          {failure && (
+            <div className="mb-3 mt-3 whitespace-pre-wrap break-all text-footnote text-danger">{failure}</div>
+          )}
 
-      {advice === null ? (
-        <div className="flex items-center gap-2 text-body text-secondary">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          {t("common.loading")}
-        </div>
-      ) : rows.length === 0 ? (
-        <div className="text-body text-secondary">{t("tools.caNoPlans")}</div>
-      ) : (
-        rows.map((item) => {
+          {advice === null ? (
+            <div className="mt-3 flex items-center gap-2 text-body text-secondary">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              {t("common.loading")}
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="mt-3 text-body text-secondary">{t("tools.caNoPlans")}</div>
+          ) : (
+            rows.map((item) => {
           const drops = item.actions.filter((a) => a.drop);
           return (
             <div
@@ -194,7 +214,9 @@ export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
         })
       )}
 
-      <div className="mt-3 text-footnote text-tertiary">{t("tools.caHint")}</div>
+              <div className="mt-3 text-footnote text-tertiary">{t("tools.caHint")}</div>
+        </>
+      )}
     </div>
   );
 }

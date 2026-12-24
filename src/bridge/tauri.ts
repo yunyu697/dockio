@@ -26,6 +26,15 @@ export interface EmptyBinResult {
   item_count: number;
 }
 
+/** 台账里最近一次清空回收站：失败的那次也在，`bytes` 是 0。 */
+export interface RecycleBinLast {
+  /** Unix 秒。 */
+  at: number;
+  bytes: number;
+  ok: boolean;
+  note: string;
+}
+
 export interface SearchIndexInfo {
   edb_size_bytes: number;
   item_count: number;
@@ -62,6 +71,16 @@ export function queryRecycleBin(force = false): Promise<RecycleBinInfo> {
 /** F-01 Empty the Recycle Bin silently. */
 export function emptyRecycleBin(): Promise<EmptyBinResult> {
   return invoke<EmptyBinResult>("empty_recycle_bin");
+}
+
+/** 上次清空回收站的结果（含失败），从台账里取最近一条。 */
+export function recycleBinLast(): Promise<RecycleBinLast | null> {
+  return invoke<RecycleBinLast | null>("recycle_bin_last");
+}
+
+/** 只报不删的档位要一个出口：打开对应的系统设置页。 */
+export function openSystemSettings(target: "hibernate" | "pagefile"): Promise<void> {
+  return invoke<void>("open_system_settings", { target });
 }
 
 /** F-02 Query Windows Search index size, counts and catalog status. */

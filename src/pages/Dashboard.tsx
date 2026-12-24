@@ -20,6 +20,7 @@ import { ConfirmButton } from "@/components/ConfirmButton";
 import {
   queryRecycleBin,
   emptyRecycleBin,
+  recycleBinLast,
   querySearchIndex,
   rebuildSearchIndex,
   queryThumbnailCache,
@@ -41,6 +42,7 @@ import {
   type CleanupStats,
   type NarrowReceipt,
   type RecycleBinInfo,
+  type RecycleBinLast,
   type SearchIndexInfo,
   type SystemMetrics,
   type TempFilesInfo,
@@ -131,6 +133,8 @@ export function Dashboard() {
   const events = useEventsStore((s) => s.events);
   const [bin, setBin] = useState<RecycleBinInfo | null>(null);
   const [binError, setBinError] = useState<string | null>(null);
+  // 上次清空的结果：卡片上必须能回看，否则清空失败的那次只剩一句 toast。
+  const [binLast, setBinLast] = useState<RecycleBinLast | null>(null);
   const [index, setIndex] = useState<SearchIndexInfo | null>(null);
   const [thumb, setThumb] = useState<ThumbnailCacheInfo | null>(null);
   const [sys, setSys] = useState<SystemMetrics | null>(null);
@@ -190,6 +194,15 @@ export function Dashboard() {
     [t],
   );
 
+  /** 上次清空回收站的结果；台账读不到就当没有，不影响卡片其余部分。 */
+  const loadBinLast = useCallback(async () => {
+    try {
+      setBinLast(await recycleBinLast());
+    } catch {
+      setBinLast(null);
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     setError(null);
     // Each probe fills its own card: one slow or failing query must not blank
@@ -213,11 +226,12 @@ export function Dashboard() {
         });
     await Promise.allSettled([
       probeBin(),
+      loadBinLast(),
       probe(querySearchIndex(), setIndex),
       probe(queryThumbnailCache(), setThumb),
       probe(querySystemMetrics(), setSys),
     ]);
-  }, [probeBin, t]);
+  }, [probeBin, loadBinLast, t]);
 
   useEffect(() => {
     refresh();
@@ -294,8 +308,12 @@ export function Dashboard() {
     try {
       await emptyRecycleBin();
       await refresh();
+      // 刷新里的 loadBinLast 可能早于这次记账完成，清完再取一次。
+      await loadBinLast();
     } catch (e) {
       setError(String(e));
+      // 失败也记了账，卡片上的「上次清空」要立刻改口，别停在旧的成功记录上。
+      await loadBinLast();
     } finally {
       setBusy(false);
     }
@@ -333,6 +351,15 @@ export function Dashboard() {
     sys && sys.disk_total_bytes > 0 ? Math.round((diskUsed / sys.disk_total_bytes) * 100) : null;
   const cpuPercent = sys && sys.cpu_percent >= 0 ? Math.round(sys.cpu_percent) : null;
   const diskScope = t("dashboard.diskScope", { root: sys?.disk_root ?? "C:" });
+
+  // 回收站卡片的三条推导：空、含旧读数、能不能点「马上清空」。
+  // 空的时候那颗按钮是纯破坏性动作：点下去只往台账写一条「清空 0 项」。
+  const binEmpty =
+    bin !== null && bin.size_bytes === 0 && bin.item_count === 0 && bin.skipped.length === 0;
+  const binNewest = bin
+    ? Math.max(bin.measured_at, ...bin.drives.map((d) => d.measured_at ?? 0))
+    : 0;
+  const binMixed = bin !== null && binNewest - bin.measured_at > 120;
 
   // 首屏这一句只认两件事：最近一次断在半路还剩几项（欠账）、以及补完过没有。
   // 欠账优先：还差着的时候说「已补完」是假话。
@@ -675,7 +702,7 @@ export function Dashboard() {
                 confirmLabel={t("dashboard.emptyConfirm")}
                 cancelLabel={t("rules.cancel")}
                 onConfirm={onEmpty}
-                disabled={busy || !bin}
+                disabled={busy || !bin || binEmpty}
               />
             }
           />
@@ -687,14 +714,26 @@ export function Dashboard() {
               <div className="mt-1 text-footnote text-secondary">
                 {binError
                   ? t("dashboard.binFailed")
-                  : bin
-                    ? t("dashboard.binItems", { count: bin.item_count })
-                    : t("dashboard.binMeasuring")}
+                  : binEmpty
+                    ? t("dashboard.binEmpty")
+                    : bin
+                      ? t("dashboard.binItems", { count: bin.item_count })
+                      : t("dashboard.binMeasuring")}
               </div>
-              {bin && (
+              {bin && !binEmpty && (
                 <div className="mt-1 text-caption text-tertiary">
                   {t("dashboard.binMeasuredAt", {
                     time: new Date(bin.measured_at * 1000).toLocaleTimeString(
+                      undefined,
+                      { hour: "2-digit", minute: "2-digit" },
+                    ),
+                  })}
+                </div>
+              )}
+              {binMixed && (
+                <div className="mt-1 text-caption text-warning">
+                  {t("dashboard.binMixedAt", {
+                    time: new Date(binNewest * 1000).toLocaleTimeString(
                       undefined,
                       { hour: "2-digit", minute: "2-digit" },
                     ),
@@ -765,6 +804,32 @@ export function Dashboard() {
             <div className="mt-4 flex items-center gap-1.5 text-caption text-tertiary">
               <CircleCheck className="h-3.5 w-3.5" />
               {t("dashboard.binHint")}
+            </div>
+          )}
+          {/* 上次清空：成功与失败都留在卡片上，别让回执只活那一条 toast。 */}
+          {binLast && (
+            <div
+              className={`mt-1.5 flex items-center gap-1.5 text-caption ${
+                binLast.ok ? "text-tertiary" : "text-warning"
+              }`}
+              data-bin-last={binLast.ok ? "ok" : "failed"}
+              title={binLast.ok ? undefined : binLast.note}
+            >
+              {binLast.ok ? (
+                <CircleCheck className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="min-w-0 truncate">
+                {binLast.ok
+                  ? t("dashboard.binLastOk", {
+                      time: new Date(binLast.at * 1000).toLocaleString(),
+                      size: formatBytes(binLast.bytes),
+                    })
+                  : t("dashboard.binLastFailed", {
+                      time: new Date(binLast.at * 1000).toLocaleString(),
+                    })}
+              </span>
             </div>
           )}
         </div>

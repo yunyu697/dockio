@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { JUNK_HINT as HINT, JUNK_LABEL as LABEL, JUNK_RISK_COLOR as RISK_COLOR } from "@/lib/junkLabels";
 import {
   formatBytes,
+  openSystemSettings,
   relaunchElevated,
   systemJunkDelete,
   systemJunkScan,
@@ -12,6 +13,17 @@ import {
   type JunkScan,
   type JunkPurgeReport,
 } from "@/bridge/tauri";
+
+/**
+ * 只报不删的档位各自对应系统里的哪一页。`swapfile` 不给出口：那是 Windows 自己
+ * 按需生成的，用户在系统里也改不了。
+ */
+const SYSTEM_EXIT: Record<string, "hibernate" | "pagefile" | undefined> = {
+  hibernate: "hibernate",
+  pagefile: "pagefile",
+  pagefile2: "pagefile",
+  swapfile: undefined,
+};
 
 // 名字、解释与档位配色统一放在 `@/lib/junkLabels`：规则页与计划页的「清理范围 /
 // 排除项」也要用同一份措辞，同一项在三处叫三个名字是迟早的事。
@@ -94,7 +106,8 @@ export function SystemJunkView() {
     }
   }, [t]);
 
-  const toggle = (row: JunkRow) => {    if (!row.deletable) return;
+  const toggle = (row: JunkRow) => {
+    if (!row.deletable) return;
     setPicked((old) => {
       const next = new Set(old);
       if (next.has(row.id)) next.delete(row.id);
@@ -102,6 +115,16 @@ export function SystemJunkView() {
       return next;
     });
   };
+
+  /** 只报档的出口：打开系统里对应的那一页，这里不假装能一键改。 */
+  const goSystem = useCallback(async (target: "hibernate" | "pagefile") => {
+    setFailure(null);
+    try {
+      await openSystemSettings(target);
+    } catch (err) {
+      setFailure(String(err));
+    }
+  }, []);
 
   const purge = useCallback(async () => {
     if (picked.size === 0) return;
@@ -228,6 +251,25 @@ export function SystemJunkView() {
                         ? row.error
                         : t(`tools.${HINT[row.id] ?? "sysJunkUnknown"}`)}
                   </div>
+                  {/* 只报不删的那两档：读数是它唯一能给的，出口必须给到系统里。
+                      不给出口，用户看着 20 GB 的页面文件只能自己去翻控制面板。 */}
+                  {!row.deletable && row.present && SYSTEM_EXIT[row.id] && (
+                    <button
+                      className="mt-1 text-footnote text-secondary underline underline-offset-2 hover:text-primary"
+                      data-system-exit={SYSTEM_EXIT[row.id]}
+                      title={
+                        SYSTEM_EXIT[row.id] === "pagefile"
+                          ? t("tools.sysJunkSystemExitPagefileHint")
+                          : undefined
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void goSystem(SYSTEM_EXIT[row.id]!);
+                      }}
+                    >
+                      {t("tools.sysJunkSystemExit")}
+                    </button>
+                  )}
                 </div>
                 <div className="w-24 shrink-0 text-right">
                   {row.present ? (

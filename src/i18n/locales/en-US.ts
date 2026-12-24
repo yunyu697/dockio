@@ -32,7 +32,11 @@ export const enUS: Messages = {
     cpuNow: "Current usage",
     cpuHint: "Live sample, refreshed on demand",
     binItems: "{count} items in the bin",
+    binEmpty: "The bin is empty, nothing to clear",
     binHint: "Emptying is permanent, review before confirming",
+    binMixedAt: "Total includes an earlier reading; newest count at {time}",
+    binLastOk: "Last emptied {time} · freed {size}",
+    binLastFailed: "Last empty failed ({time}); hover for the reason",
     binMeasuring: "Counting…",
     binFailed: "Could not read",
     binMeasuredAt: "Counted at {time}",
@@ -1139,6 +1143,9 @@ export const enUS: Messages = {
     sysJunkRescan: "Rescan",
     sysJunkTotal: "{size} can be reclaimed here",
     sysJunkRuleExit: "Want it cleared on a threshold? Add a System Junk Limit rule and pick the scope there",
+    sysJunkSystemExit: "Change it in Windows settings",
+    sysJunkSystemExitPagefileHint:
+      "Opens System Properties → Advanced; then Performance → Advanced → Virtual memory",
     sysJunkNotElevated:
       "Not elevated: items that need admin show their size but cannot be deleted",
     sysJunkElevate: "Restart as admin",
@@ -1250,6 +1257,9 @@ export const enUS: Messages = {
     trGateHint:
       "A threshold only blocks runs that are not worth doing; it never changes how much a run frees. Pick the idle ratio you can live with.",
     caTitle: "Tune plans from the ledger",
+    caCollapsed: "Measured suggestions for tuning plans live here; expand to load them.",
+    caShow: "Show suggestions",
+    caHide: "Hide",
     caSubtitle:
       "Every suggestion comes from measured runs: how often an action ran and how often it freed anything; threshold candidates are quantiles of real per-run bytes. Nothing changes unless you click.",
     caNoPlans: "No plans yet. Create one on the cleanup plans page; suggestions appear after a few runs.",

@@ -120,6 +120,47 @@ pub async fn empty_recycle_bin(app: AppHandle) -> Result<EmptyBinResult, String>
     .await
 }
 
+/// 回收站卡片的「上次清空」回执。
+///
+/// 清空动作本来就记账（成功记字节、失败记原因），但卡片上一直没有出口——清完只
+/// 剩一句 toast，用户第二天再打开就分不清「现在是空的」和「上次清空失败了」。
+#[tauri::command]
+pub fn recycle_bin_last(app: AppHandle) -> Option<RecycleBinLast> {
+    crate::modules::cleanup_log::last_recycle_clear_of(&app)
+        .map(|(at, bytes, ok, note)| RecycleBinLast { at, bytes, ok, note })
+}
+
+#[derive(serde::Serialize)]
+pub struct RecycleBinLast {
+    pub at: i64,
+    pub bytes: i64,
+    pub ok: bool,
+    pub note: String,
+}
+
+/// 只报不删的那几档（休眠、页面文件）要一个「去系统里改」的出口。
+///
+/// 刻意只认这两类目标：`target` 由界面给，但真正被执行的是这里写死的常量，
+/// 拼进来的字符串一律不落地——这类命令最容易被写成一条万能 `cmd start`。
+#[tauri::command]
+pub fn open_system_settings(target: String) -> Result<(), String> {
+    // (URI 或可执行名, 参数)
+    let (program, args): (&str, [&str; 0]) = match target.as_str() {
+        // 休眠：设置 → 系统 → 电源和睡眠。命令行 `powercfg /h off` 更直接，
+        // 但那是替用户改系统行为，不是给出口。
+        "hibernate" => ("ms-settings:powersleep", []),
+        // 页面文件：系统属性 → 高级。虚拟内存还在「性能选项 → 高级」下一层，
+        // 界面文案里写清这几步，别假装一键能到。
+        "pagefile" => ("SystemPropertiesAdvanced.exe", []),
+        other => return Err(format!("不支持的目标：{other}")),
+    };
+    std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打不开系统设置：{e}"))
+}
+
 /// F-02: Query Windows Search index size, counts and catalog status.
 #[tauri::command]
 pub async fn query_search_index() -> Result<SearchIndexInfo, String> {

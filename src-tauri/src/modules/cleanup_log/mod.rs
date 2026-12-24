@@ -604,6 +604,23 @@ pub fn last_careful_clear(entries: &[LogEntry]) -> Option<(i64, i64, usize)> {
         .map(|(at, c)| (at, c.bytes, c.items))
 }
 
+/// 最近一次「清空回收站」的记录：`(时间, 字节, 是否做成, 原话)`。
+///
+/// 与谨慎档那条不同，这里**失败也算**：回收站清空失败（被占用、权限不足）是用户
+/// 最需要知道的一次——界面上只弹一句话就没了，事后想追只能靠这一条。
+pub fn last_recycle_clear(entries: &[LogEntry]) -> Option<(i64, i64, bool, String)> {
+    entries
+        .iter()
+        .filter(|e| e.key == "recycle_bin")
+        .max_by_key(|e| e.at)
+        .map(|e| (e.at, e.bytes, e.ok, e.note.clone()))
+}
+
+/// 同上，直接从磁盘读。
+pub fn last_recycle_clear_of(app: &AppHandle) -> Option<(i64, i64, bool, String)> {
+    last_recycle_clear(&load(app))
+}
+
 /// 规则在后台真的动手时记一条。
 ///
 /// 在这之前只有手动路径和计划路径记账：回收站规则到点清空了回收站，台账里
@@ -2890,6 +2907,29 @@ mod tests {
             ok: true,
             ..Default::default()
         }
+    }
+
+    /// 回收站卡片要的是「最近那一次」，而且失败的那次不能因为字节是 0 就被跳过。
+    #[test]
+    fn the_last_recycle_clear_includes_a_failed_one() {
+        let mut failed = entry(300, "manual", "recycle_bin", 0);
+        failed.ok = false;
+        failed.note = "被占用".into();
+
+        let rows = vec![
+            entry(100, "manual", "recycle_bin", 2_048),
+            entry(150, "plan", "temp_files", 9_999),
+            entry(200, "manual", "recycle_bin", 1_024),
+            failed,
+        ];
+        let (at, bytes, ok, note) = last_recycle_clear(&rows).expect("有记录");
+        assert_eq!(at, 300);
+        assert_eq!(bytes, 0);
+        assert!(!ok);
+        assert_eq!(note, "被占用");
+
+        // 一条回收站的账都没有时不能凭空说「上次清空过」。
+        assert!(last_recycle_clear(&[entry(1, "plan", "temp_files", 1)]).is_none());
     }
 
     fn rule(id: &str, enabled: bool, threshold: i64) -> crate::core::config::RuleConfig {

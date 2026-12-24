@@ -213,6 +213,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             bridge::query_recycle_bin,
             bridge::empty_recycle_bin,
+            bridge::recycle_bin_last,
+            bridge::open_system_settings,
             bridge::query_search_index,
             bridge::rebuild_search_index,
             bridge::query_thumbnail_cache,
