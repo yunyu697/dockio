@@ -1747,6 +1747,19 @@ pub async fn cleanup_plan_release_and_retry(
     run_blocking(move || cleanup_plan::release_and_retry(&handle, &key)).await
 }
 
+/// 人看清单上的「结束占用并再试一次」。
+///
+/// 复用结束占用那条路，只是把次数账一起带上：真结束掉占用者才算换办法，失败史作废；
+/// 一个没结束掉就还是老办法，次数照加，别让这个按钮变成新的无限循环。
+#[tauri::command]
+pub async fn cleanup_plan_manual_release(
+    app: AppHandle,
+    key: String,
+) -> Result<cleanup_plan::ReleaseOutcome, String> {
+    let handle = app.clone();
+    run_blocking(move || cleanup_plan::release_manual(&handle, &key)).await
+}
+
 /// 一项「删不掉的」现在被谁占着。
 ///
 /// 空列表有两种含义，界面必须分开说：没人占着（那就是权限或路径问题），或者这一项

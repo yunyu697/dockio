@@ -567,6 +567,9 @@ export const zhCN = {
   cpElevManualFree: "没有进程占着，得看路径本身",
   cpElevManualTried: "已试 {n} 次",
   cpElevRetryManual: "另有 {n} 项试到头了，得人看一眼",
+  cpElevManualCantRelease: "结束不掉，得关掉它",
+  cpElevManualReleasedOk: "这一项这次清掉了，回收 {size}",
+  cpElevManualReleasedFail: "占用者结束了，这一项还是没成",
   cpCarefulHandOnly:
     "这条计划到点自己跑只清安全档；谨慎档要在这里手动确认，删的就是这条计划自己的范围与排除项。",
     cpLeftoverStarted: "已交给管理员那一份去补清「{name}」，补完这行提示会自己消失。",

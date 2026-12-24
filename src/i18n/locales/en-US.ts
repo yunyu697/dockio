@@ -579,6 +579,9 @@ export const enUS: Messages = {
   cpElevManualFree: "no process holds it — the path itself needs a look",
   cpElevManualTried: "tried {n}×",
   cpElevRetryManual: "{n} more have been tried enough; someone needs to look",
+  cpElevManualCantRelease: "can't be ended — close it yourself",
+  cpElevManualReleasedOk: "this one went through this time, {size} freed",
+  cpElevManualReleasedFail: "the holder is gone, this one still failed",
   cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:

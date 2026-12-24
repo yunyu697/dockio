@@ -5134,6 +5134,8 @@ pub struct ManualItem {
     pub holders: Vec<String>,
     pub note: String,
     pub attempts: u32,
+    /// 有没有能结束的占用者：一个都不能结束时，界面不许给「结束占用」的按钮。
+    pub can_release: bool,
 }
 
 /// 一项试过几次、最后一次是什么时候。
@@ -5197,21 +5199,51 @@ fn split_manual(
 /// 摊成一条人看的东西：路径与占着它的进程名。
 fn manual_item(key: &str, attempts: u32, note: &str) -> ManualItem {
     let path = key_path(key).unwrap_or_default();
-    let holders = if path.is_empty() {
+    let found = if path.is_empty() {
         Vec::new()
     } else {
         crate::modules::file_holders::holders_of(&path)
-            .iter()
-            .map(|h| format!("{}({})", h.name, h.pid))
-            .collect()
     };
     ManualItem {
         key: key.to_string(),
         path,
-        holders,
+        holders: found
+            .iter()
+            .map(|h| format!("{}({})", h.name, h.pid))
+            .collect(),
         note: note.to_string(),
         attempts,
+        // 一个能结束的都没有（系统进程、结束被拒），就别在界面摆一个按了也没用的按钮。
+        can_release: found.iter().any(|h| h.may_end),
     }
+}
+
+/// 这一项的失败史作废：真的把占用者结束了才算「换了办法」，从头给两次机会。
+fn reset_elevate_attempt(app: &AppHandle, key: &str) {
+    let mut book = read_elevate_attempts(app);
+    if book.entries.remove(key).is_none() {
+        return;
+    }
+    let _ = write_elevate_attempts(app, &book);
+}
+
+/// 人看清单上的「结束占用并再试一次」。
+///
+/// 与 `release_and_retry` 的差别只有一处：次数账跟着这件事走。真结束掉了占用者，
+/// 说明这一项换了办法，失败史作废、重新给两次机会；一个都没结束掉，那就还是老办法
+/// 又试了一遍，次数照加——不然这个按钮会成为「试满改口」之外的新无限循环。
+pub fn release_manual(app: &AppHandle, key: &str) -> Result<ReleaseOutcome, String> {
+    let out = release_and_retry(app, key)?;
+    if out.ended.is_empty() {
+        let _ = record_elevate_attempts(app, &[(key.to_string(), out.ok)]);
+    } else {
+        reset_elevate_attempt(app, key);
+        if !out.ok {
+            // 换过办法仍然没成：算这一条新路上的第一次，还留一次余地。
+            let _ = record_elevate_attempts(app, &[(key.to_string(), false)]);
+        }
+    }
+    Ok(out)
 }
 
 fn manual_items(rows: &[ElevateReceiptRow]) -> Vec<ManualItem> {
@@ -6740,6 +6772,17 @@ topup: false,
         assert_eq!(book.entries.get("folder:C:/new").map(|e| e.count), Some(1));
         note_attempts(&mut book, &[("folder:C:/new".to_string(), true)], now);
         assert!(book.entries.is_empty(), "成了就该把这一项的失败史划掉");
+    }
+
+    /// 没有能结束的占用者时不许给按钮：一个结束不掉的项，多一个按钮也不会变得能结束。
+    #[test]
+    fn a_manual_item_without_a_holder_is_not_releasable() {
+        // 不存在的路径：查不到占用者，也就没有能结束的东西。
+        let item = manual_item("folder:C:/__dockio_no_such_dir__", 2, "被占用");
+        assert!(item.holders.is_empty());
+        assert!(!item.can_release, "没有能结束的占用者就不该给「结束占用」");
+        assert_eq!(item.attempts, 2);
+        assert_eq!(item.note, "被占用");
     }
 
     /// 回执有保鲜期：没有时间戳、或放了一周以上，就不该在今天弹出来。

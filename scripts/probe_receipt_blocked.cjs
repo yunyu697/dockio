@@ -339,6 +339,33 @@ for (const key of [
   need("en-US.ts", en, key + ":");
 }
 
+// 人看清单不能只让人看：结束掉占用者就地再试一次。一个都不能结束的项不许给按钮。
+need("cleanup_plan/mod.rs", rust, "pub fn release_manual(");
+need("cleanup_plan/mod.rs", rust, "fn reset_elevate_attempt(");
+need("cleanup_plan/mod.rs", rust, "if out.ended.is_empty() {");
+need("cleanup_plan/mod.rs", rust, "pub can_release: bool");
+need("cleanup_plan/mod.rs", rust, "can_release: found.iter().any(|h| h.may_end)");
+need(
+  "bridge/mod.rs",
+  read("src-tauri/src/bridge/mod.rs"),
+  "pub async fn cleanup_plan_manual_release(",
+);
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_manual_release,");
+need("tauri.ts", bridge, "export function cleanupPlanManualRelease(");
+need("tauri.ts", bridge, "can_release: boolean;");
+need("CleanupPlanView.tsx", ui, "cleanupPlanManualRelease(m.key)");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-manual-release");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-manual-stuck");
+need("CleanupPlanView.tsx", ui, "m.can_release ?");
+for (const key of [
+  "cpElevManualCantRelease",
+  "cpElevManualReleasedOk",
+  "cpElevManualReleasedFail",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

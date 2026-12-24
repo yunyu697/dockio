@@ -50,6 +50,7 @@ import {
   cleanupPlanBlockedSummary,
   cleanupPlanElevateReceipt,
   cleanupPlanElevateRetry,
+  cleanupPlanManualRelease,
   cleanupPlanBlockedBatch,
   cleanupPlanBlockedBatchPlan,
   cleanupPlanReleaseAndRetry,
@@ -57,6 +58,7 @@ import {
   type BlockedItem,
   type BlockedSummary,
   type ElevateReceipt,
+  type ManualItem,
   type BlockedBatch,
   type BlockedBatchPlan,
   cleanupPlanSave,
@@ -1134,6 +1136,33 @@ export function CleanupPlanView({
     }
   }, [elevReceipt, load, t]);
 
+  /** 人看清单上的「结束占用并再试一次」：真结束掉占用者才算换办法，失败史作废。 */
+  const releaseManual = useCallback(
+    async (m: ManualItem) => {
+      setBusy(`elev:manual:${m.key}`);
+      setFailure(null);
+      try {
+        const out = await cleanupPlanManualRelease(m.key);
+        const parts: string[] = [];
+        if (out.ended.length > 0)
+          parts.push(t("tools.cpBatchEnded", { list: out.ended.join("、") }));
+        parts.push(
+          out.ok
+            ? t("tools.cpElevManualReleasedOk", { size: formatBytes(out.freed_bytes) })
+            : t("tools.cpElevManualReleasedFail"),
+        );
+        setMessage(parts.join(" "));
+        setElevReceipt(null);
+        await load();
+      } catch (err) {
+        setFailure(String(err));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [load, t],
+  );
+
   // 倒计时只在有批次时才有意义；没有就停掉，别让页面每秒白跑一次渲染。
   useEffect(() => {
     if (pending.length === 0) return;
@@ -1970,6 +1999,23 @@ export function CleanupPlanView({
                       <span className="text-tertiary">
                         {t("tools.cpElevManualTried", { n: m.attempts })}
                       </span>
+                      {m.can_release ? (
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => void releaseManual(m)}
+                          disabled={busy !== null}
+                          data-plan-elevate-manual-release
+                        >
+                          {busy === `elev:manual:${m.key}` && (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          )}
+                          {t("tools.cpBlockedRelease")}
+                        </button>
+                      ) : (
+                        <span className="text-tertiary" data-plan-elevate-manual-stuck>
+                          {t("tools.cpElevManualCantRelease")}
+                        </span>
+                      )}
                     </li>
                   ))}
                 </ul>

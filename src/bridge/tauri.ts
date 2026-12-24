@@ -2230,6 +2230,16 @@ export interface ReleaseOutcome {
   left: string[];
 }
 
+/**
+ * 人看清单上的「结束占用并再试一次」。
+ *
+ * 与 `cleanupPlanReleaseAndRetry` 同一件事，区别在次数账：真结束掉占用者才算换了
+ * 办法，失败史作废、重新给两次机会；一个没结束掉就还是老办法，次数照加。
+ */
+export function cleanupPlanManualRelease(key: string): Promise<ReleaseOutcome> {
+  return invoke<ReleaseOutcome>("cleanup_plan_manual_release", { key });
+}
+
 export function cleanupPlanReleaseAndRetry(key: string): Promise<ReleaseOutcome> {
   return invoke<ReleaseOutcome>("cleanup_plan_release_and_retry", { key });
 }
@@ -3096,6 +3106,8 @@ export interface ManualItem {
   holders: string[];
   note: string;
   attempts: number;
+  /** 有没有能结束的占用者：一个都不能结束时，不给「结束占用」按钮。 */
+  can_release: boolean;
 }
 
 /**
