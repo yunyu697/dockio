@@ -45,10 +45,6 @@ pub struct UnionRow {
     pub note: String,
     /// 这一行能给哪些出口，词来自 `core::exit_action`，顺序也由它定。
     pub actions: Vec<String>,
-    /// 这一行此刻是不是被「先放着」认领着。
-    pub snoozed: bool,
-    /// 认领到什么时候（0 = 没认领）。到期自己回来，不需要谁来撤销。
-    pub snooze_until: i64,
 }
 
 /// 谁最需要人管，谁排前面。档位词四族共用（回执口径），所以排序也只需要这一处。
@@ -92,9 +88,6 @@ pub fn rule_row(w: &RuleWatch, label: &str, target: &str, enabled: bool) -> Unio
         note: String::new(),
         // 族里存的可能是旧名（`suggest` 之类）：过一遍词汇表，界面只认现名。
         actions: exit::canonical(&w.actions),
-        // 认领标记由 `mark_snoozed` 统一打：族里不知道自己有没有被放着。
-        snoozed: false,
-        snooze_until: 0,
     }
 }
 
@@ -117,21 +110,6 @@ pub fn plan_row(w: &PlanWatch, label: &str, enabled: bool) -> UnionRow {
         verdict: String::new(),
         note: w.note.clone(),
         actions: exit::canonical(&w.actions),
-        // 认领标记由 `mark_snoozed` 统一打：族里不知道自己有没有被放着。
-        snoozed: false,
-        snooze_until: 0,
-    }
-}
-
-/// 按认领表给行打标记：结论变了或到期了就不算认领，界面会把这一行放回来。
-///
-/// 标记放在排序之后做：认领不改变「谁最需要人管」，只决定这一行此刻要不要展开。
-pub fn mark_snoozed(rows: &mut [UnionRow], claims: &crate::core::checkup_snooze::ClaimMap, now: i64) {
-    for row in rows.iter_mut() {
-        let key = crate::core::checkup_snooze::key_of(&row.kind, &row.id);
-        let until = crate::core::checkup_snooze::claimed_in(claims, &key, &row.outcome, now);
-        row.snoozed = until.is_some();
-        row.snooze_until = until.unwrap_or(0);
     }
 }
 
@@ -349,27 +327,6 @@ mod tests {
             plans.len(),
             sorted.len()
         );
-    }
-
-    /// 认领标记：结论没变才留着，变了立刻放回来。
-    #[test]
-    fn a_claim_only_hides_the_verdict_it_was_made_on() {
-        use crate::core::checkup_snooze::{claim_in, ClaimMap};
-        let now = 1_700_000_000;
-        let mut rows = vec![
-            plan_row(&plan_watch("p1", "fired_fail", &["edit"]), "夜间清理", true),
-            plan_row(&plan_watch("p2", "waiting", &["run_now"]), "周清理", true),
-        ];
-        let mut claims = ClaimMap::new();
-        claim_in(&mut claims, "plan:p1", "fired_fail", now, 7);
-        claim_in(&mut claims, "plan:p2", "fired_fail", now, 7);
-        mark_snoozed(&mut rows, &claims, now + 60);
-        // p1 的结论与认领时一致：收起来。
-        assert!(rows[0].snoozed);
-        assert!(rows[0].snooze_until > now);
-        // p2 认领的是 fired_fail，现在结论是 waiting：认领作废，行放回来。
-        assert!(!rows[1].snoozed);
-        assert_eq!(rows[1].snooze_until, 0);
     }
 
     /// 混排：先坏的，再同档按族、按名字。混着时间排会让同一族的行散开。

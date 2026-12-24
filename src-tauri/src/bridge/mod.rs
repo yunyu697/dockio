@@ -1174,18 +1174,6 @@ pub fn rule_watches(app: AppHandle) -> Vec<cleanup_log::RuleWatch> {
     rule_watches_of(&app)
 }
 
-/// 体检页「一处看全」：把处置过的规则行与计划行摆进同一张表。
-///
-/// 判定不在这一层：规则侧用 `rule_watches_of`、计划侧用 `cleanup_plan::watches`，
-/// 两族各算各的结论与出口；这里只补名字（规则的目标 / 计划名）、按「谁最需要人管」
-/// 排序。名字查不到时退回 id——宁可难看，也不能让一行没有名字。
-#[tauri::command]
-pub fn cleanup_checkup_union(app: AppHandle) -> Vec<checkup_union::UnionRow> {
-    let mut rows = union_rows_of(&app);
-    checkup_union::mark_snoozed(&mut rows, &checkup_snooze::load(&app), now_secs());
-    rows
-}
-
 /// 归口行的本体。认领命令也要用它取「这一行现在的结论」——结论从这一处来，
 /// 认领记的才是同一档，不能靠前端把上一条回包原样回传。
 fn union_rows_of(app: &AppHandle) -> Vec<checkup_union::UnionRow> {
@@ -1336,44 +1324,10 @@ pub fn cleanup_checkup_snooze(
     checkup_snooze::claim(&app, &key, &row.outcome, now_secs(), days.unwrap_or(0))
 }
 
-/// 把归口表上某一族（`rule` / `plan`）当前露着的行一次全部「先放着」。
-///
-/// 每行各按自己**这一刻**的结论认领：族级收起不能让某一行带着别人的结论进认领表。
-/// 已经按同一档认着的行不再计入，返回值是这次新认下的条数。
-#[tauri::command]
-pub fn cleanup_checkup_snooze_kind(
-    app: AppHandle,
-    kind: String,
-    days: Option<i64>,
-) -> Result<usize, String> {
-    let pairs: Vec<(String, String)> = union_rows_of(&app)
-        .into_iter()
-        .filter(|row| row.kind == kind)
-        .map(|row| (checkup_snooze::key_of(&row.kind, &row.id), row.outcome))
-        .collect();
-    if pairs.is_empty() {
-        return Err(format!("归口表上没有 {kind} 这一族的行"));
-    }
-    checkup_snooze::claim_many(&app, &pairs, now_secs(), days.unwrap_or(0))
-}
-
 /// 让单独一行回来；返回这一行原本是否真被放着。
 #[tauri::command]
 pub fn cleanup_checkup_unsnooze(app: AppHandle, kind: String, id: String) -> Result<bool, String> {
     checkup_snooze::release(&app, &checkup_snooze::key_of(&kind, &id))
-}
-
-/// 让某一族被放着的行全部回来，返回放回来几条。与族级收起对称：
-/// 一次收起十几条，撤销也必须能一次撤完。
-#[tauri::command]
-pub fn cleanup_checkup_unsnooze_kind(app: AppHandle, kind: String) -> Result<usize, String> {
-    checkup_snooze::release_kind(&app, &kind)
-}
-
-/// 让所有被放着的行回来，返回放回来几条。
-#[tauri::command]
-pub fn cleanup_checkup_unsnooze_all(app: AppHandle) -> Result<usize, String> {
-    checkup_snooze::release_all(&app)
 }
 
 /// 上面那个命令的本体。体检表也要按规则认账：同一次处置在规则页和体检页

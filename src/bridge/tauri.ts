@@ -488,7 +488,24 @@ export interface InstanceState {
   origins: OriginCount[];
   /** 近 7 天一共起来几次。 */
   origins_total: number;
+  /** 启动时从盘上接管的端点：`none` 没有旧文件 · `orphan` 残文件已清 · `live` 另有一份还在听。 */
+  inherited_endpoint: InheritedEndpoint;
+  /** 近 7 天「点了但没送进来」的次数——静默失败唯一的账。 */
+  unreached_7d: number;
+  /** 最近一次没送进来的时刻（墙钟毫秒，`null` = 没有）。 */
+  unreached_last_ms: number | null;
 }
+
+/**
+ * 启动时那个端点文件的下场。
+ *
+ * 三种结局必须分开：没有旧文件（第一次跑）、旧文件是残的（上一个进程被强杀）、
+ * 端点还在听（真的另有一份在跑）。前两种都能正常起来，第三种才该让位。
+ */
+export type InheritedEndpoint =
+  | { state: "none" }
+  | { state: "orphan"; pid: number; port: number }
+  | { state: "live"; pid: number; port: number };
 
 /** 启动来源。与后端 `LaunchSource`、台账文件里的那一列同名。 */
 export type LaunchSourceName = "boot" | "manual" | "update" | "elevated";
@@ -3693,42 +3710,6 @@ export function cleanupChangeRevert(scope: string, id: string): Promise<boolean>
 export type UnionKind = "rule" | "plan";
 
 /**
- * 体检页「一处看全」的一行：处置过的规则或计划。
- *
- * 结论与出口由后端各族自己判定，这里只按后端给的顺序渲染——顺序就是
- * 「谁最需要人管」，界面不再自己排。
- */
-export interface CheckupUnionRow {
-  kind: UnionKind;
-  /** 规则 id / 计划 id，用来跳回对应页定位。 */
-  id: string;
-  /** 显示名：规则是目标名（目录就是路径），计划是计划名。 */
-  label: string;
-  /** 规则盯的目标 / 目录；计划为空。 */
-  target: string;
-  enabled: boolean;
-  since: number;
-  /** 处置后第一次真动手的时刻（0 = 还没动过）。 */
-  at: number;
-  bytes: number;
-  /** `fired_ok` / `fired_fail` / `waiting` / `pending` / `blind` / `expired`。 */
-  outcome: string;
-  /** 规则侧最近一次评估的档位原话；计划为空。 */
-  verdict: string;
-  /** 计划侧第一轮的结论原话；规则为空。 */
-  note: string;
-  actions: string[];
-  /** 这一行被「先放着」认领着：界面默认收起，但仍是这一行的真实结论。 */
-  snoozed: boolean;
-  /** 认领到什么时候（0 = 没认领）。到期或结论一变就自己回来。 */
-  snooze_until: number;
-}
-
-export function cleanupCheckupUnion(): Promise<CheckupUnionRow[]> {
-  return invoke<CheckupUnionRow[]>("cleanup_checkup_union");
-}
-
-/**
  * 把归口表上一行「先放着」，返回到期时刻。
  *
  * 认领的是这一刻的结论，不是这个对象：结论一变（没删到 → 成了）自动放回来。
@@ -3754,30 +3735,12 @@ export function cleanupCheckupUnsnoozeAt(owner: string): Promise<number> {
   return invoke<number>("cleanup_checkup_unsnooze_at", { owner });
 }
 
-/** 某一族当前露着的行一次全部「先放着」，返回新认下的条数。 */
-export function cleanupCheckupSnoozeKind(
-  kind: UnionKind,
-  days?: number,
-): Promise<number> {
-  return invoke<number>("cleanup_checkup_snooze_kind", { kind, days });
-}
-
 /** 让单独一行回来，返回这一行原本是否真被放着。 */
 export function cleanupCheckupUnsnooze(
   kind: UnionKind,
   id: string,
 ): Promise<boolean> {
   return invoke<boolean>("cleanup_checkup_unsnooze", { kind, id });
-}
-
-/** 让某一族被放着的行全部回来，返回放回来几条。 */
-export function cleanupCheckupUnsnoozeKind(kind: UnionKind): Promise<number> {
-  return invoke<number>("cleanup_checkup_unsnooze_kind", { kind });
-}
-
-/** 让所有被放着的行回来，返回到放回来几条。 */
-export function cleanupCheckupUnsnoozeAll(): Promise<number> {
-  return invoke<number>("cleanup_checkup_unsnooze_all");
 }
 
 /** 按建议写回计划：去掉若干动作、设一个新门槛。 */

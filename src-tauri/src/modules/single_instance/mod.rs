@@ -54,8 +54,12 @@ const ENDPOINT_FILE: &str = "instance.endpoint";
 const RUN_LOG_FILE: &str = "instance.runs.log";
 /// 文件里最多留几个运行块。留多了没人看，还会让每次读盘都变慢。
 const RUN_LOG_BLOCKS: usize = 2;
-/// 一个运行块最多留几条记录。
-const RUN_LOG_RECORDS: usize = 20;
+/// 一个运行块留多久的记录。之前是「每块 20 条」，一周被合并 30 次的人
+/// 在第三天就丢掉了当天的账——上限该按时间给，不该按条数给。
+const RUN_ENTRY_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// 安全上限：真遇到病态频率（脚本狂点）也不让文件无限长。它不是显示上限。
+const RUN_LOG_RECORDS: usize = 200;
 /// 上次运行最多给界面几条。
 const PREV_DISPLAY_LIMIT: usize = 10;
 /// 「点了没反应又点」的观察窗：10 分钟内同一个人点开几次。
@@ -73,6 +77,16 @@ const ORIGIN_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// 比这更早的记录不再留着：它们既不在 7 天窗口里，也解释不了今天。
 const ORIGIN_KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
+/// 「点开了但没送进来」的记账：第二份进程连不上本窗口时写一行。
+const UNREACHED_LOG_FILE: &str = "instance.unreached.log";
+
+/// 这本账留多少行、留多久。它是「刚才那一下丢了」的物证，不是审计日志。
+const UNREACHED_RECORDS: usize = 100;
+const UNREACHED_KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// 判定端点是否还活着时愿意等多久。本机回环，300 ms 已经足够宽松。
+const PROBE_TIMEOUT_MS: u64 = 300;
+
 /// 闸门句柄故意不关：进程活着就必须一直持有，进程退出由系统回收。
 static HOLDER: OnceLock<usize> = OnceLock::new();
 static PRIMARY: AtomicBool = AtomicBool::new(false);
@@ -86,6 +100,9 @@ static PREV_RUN: Mutex<Option<RunBlock>> = Mutex::new(None);
 
 /// 这一份进程是谁拉起来的。闸门立住时写一次，之后只读——来源在运行中不会变。
 static LAUNCH_ORIGIN: Mutex<Option<LaunchSource>> = Mutex::new(None);
+
+/// 启动时从盘上接管到的端点状态（残文件 / 还活着的一份）。闸门立住时写一次。
+static INHERITED: Mutex<Option<InheritedEndpoint>> = Mutex::new(None);
 
 /// 这次启动想干什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +250,62 @@ pub fn pick_launch_source(login: bool, update: bool, elevated: bool) -> LaunchSo
 
 fn origin_log_path(dir: &Path) -> PathBuf {
     dir.join(ORIGIN_LOG_FILE)
+}
+
+fn unreached_log_path(dir: &Path) -> PathBuf {
+    dir.join(UNREACHED_LOG_FILE)
+}
+
+/// 记一笔「我点了但没送进来」。
+///
+/// 第二份进程自己没有窗口，说不出一句话；能做的只有留证。持有者下次读这本账，
+/// 才能把「你点了图标但窗口没弹出来」从猜测变成一句可核对的数字。
+fn record_unreached(reason: &str) {
+    let Some(dir) = instance_dir() else {
+        return;
+    };
+    let path = unreached_log_path(&dir);
+    let now = wall_ms_now();
+    let mut rows = parse_unreached(&std::fs::read_to_string(&path).unwrap_or_default());
+    rows.push((now, reason.to_string()));
+    rows.retain(|(ms, _)| *ms <= now && now - *ms <= UNREACHED_KEEP_MS);
+    let keep = rows.len().saturating_sub(UNREACHED_RECORDS);
+    let mut out = String::new();
+    for (ms, why) in &rows[keep..] {
+        out.push_str(&format!("{ms}\t{why}\n"));
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&path, out);
+}
+
+/// 解析「没送进来」这本账。认不出的行跳过，与前几本账同一口径。
+pub fn parse_unreached(text: &str) -> Vec<(u64, String)> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.trim().split('\t');
+        let (Some(ms), Some(why)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let Ok(ms) = ms.trim().parse::<u64>() else {
+            continue;
+        };
+        rows.push((ms, why.trim().to_string()));
+    }
+    rows
+}
+
+/// 近 7 天没送进来的次数与最近一次时刻。时间窗与来源那本账同一个口径。
+pub fn unreached_summary(rows: &[(u64, String)], now_ms: u64) -> (u64, Option<u64>) {
+    let mut total = 0u64;
+    let mut last: Option<u64> = None;
+    for (ms, _) in rows {
+        if *ms > now_ms || now_ms - *ms > ORIGIN_WINDOW_MS {
+            continue;
+        }
+        total += 1;
+        last = Some(last.map_or(*ms, |prev: u64| prev.max(*ms)));
+    }
+    (total, last)
 }
 
 fn format_origin(ms: u64, source: LaunchSource) -> String {
@@ -423,11 +496,23 @@ fn wait_for_handoff() -> u64 {
 }
 
 /// 把端点立起来，写进数据目录给「下一个自己」看。
+///
+/// 落盘之前先看一眼旧文件：上一份**硬死**（被杀、断电）会把它留在盘上，
+/// 端口早就关了。这种残文件不清掉，下次出问题时就分不清「谁握着的」。
+/// 真活着的那一份不能被我们复写——那说明闸门出问题了，留证据比悄悄盖掉有用。
 fn publish_endpoint() -> std::io::Result<(TcpListener, String)> {
+    let dir = instance_dir();
+    let inherited = dir
+        .as_ref()
+        .map(|dir| inherited_endpoint(dir))
+        .unwrap_or(InheritedEndpoint::None);
+    if let Ok(mut slot) = INHERITED.lock() {
+        *slot = Some(inherited);
+    }
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let text = format_endpoint(std::process::id(), port);
-    if let Some(dir) = instance_dir() {
+    if let Some(dir) = dir {
         if std::fs::create_dir_all(&dir).is_ok() {
             let _ = std::fs::write(instance_file_path(&dir), text.as_bytes());
         }
@@ -435,26 +520,99 @@ fn publish_endpoint() -> std::io::Result<(TcpListener, String)> {
     Ok((listener, format!("127.0.0.1:{port}")))
 }
 
-/// 把这次启动告诉已有实例。返回是否真的送达。
+/// 盘上那份端点属于谁。
+///
+/// 用 `state` 当标签而不是默认的外部标签：界面要按三种结局各说一句话，
+/// 摊成 `{"Orphan":{…}}` 这种形状，前端读一眼就得先解一层壳。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum InheritedEndpoint {
+    /// 盘上没有残文件（第一次运行，或上次收得干净）。
+    None,
+    /// 有一份死掉的残留（pid/端口在、端口连不上）：已清掉，记下原主人。
+    Orphan { pid: u32, port: u16 },
+    /// 还有一份真在听：说明闸门之外又起了一个，不能悄悄盖掉它的端点。
+    Live { pid: u32, port: u16 },
+}
+
+/// 还能连上这个端口吗。连上就说明有人在那头听着。
+fn endpoint_listening(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(PROBE_TIMEOUT_MS),
+    )
+    .is_ok()
+}
+
+/// 接管盘上的端点文件：死掉的清掉，活着的不动。
+fn inherited_endpoint(dir: &Path) -> InheritedEndpoint {
+    let path = instance_file_path(dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return InheritedEndpoint::None;
+    };
+    // 半截文件（只有 pid 没有端口）按残片处理：删掉，别让它一直躺着。
+    let Some((pid, port)) = parse_endpoint(&text) else {
+        let _ = std::fs::remove_file(&path);
+        return InheritedEndpoint::None;
+    };
+    if endpoint_listening(port) {
+        InheritedEndpoint::Live { pid, port }
+    } else {
+        let _ = std::fs::remove_file(&path);
+        InheritedEndpoint::Orphan { pid, port }
+    }
+}
+
+/// 把这次启动告诉已有实例。三种结局必须分开：都是「没送进来」，但病因不同。
 ///
 /// 送不达也要退出：闸门已经被别人握着，这一份再开就是第二个 Dockio 了。
-fn ask_holder(kind: MergeKind) -> bool {
+fn ask_holder(kind: MergeKind) -> Delivery {
     let Some(dir) = instance_dir() else {
-        return false;
+        return Delivery::NoEndpoint;
     };
     let Ok(text) = std::fs::read_to_string(instance_file_path(&dir)) else {
-        return false;
+        return Delivery::NoEndpoint;
     };
     let Some((_pid, port)) = parse_endpoint(&text) else {
-        return false;
+        return Delivery::NoEndpoint;
     };
     let timeout = Duration::from_millis(MERGE_CONNECT_MS);
     let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), timeout)
     else {
-        return false;
+        return Delivery::NoAnswer;
     };
     let _ = stream.set_write_timeout(Some(timeout));
-    stream.write_all(kind.line().as_bytes()).is_ok()
+    if stream.write_all(kind.line().as_bytes()).is_ok() {
+        Delivery::Reached
+    } else {
+        Delivery::NoAnswer
+    }
+}
+
+/// 「叫窗口」的请求送到了没有。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// 送到了：那头的窗口会被叫出来。
+    Reached,
+    /// 连端点文件都没有：旧版本起的、或者刚被杀还没写回。
+    NoEndpoint,
+    /// 端点文件在，但没人应答：那一份卡死了、或者正在退出的半路。
+    NoAnswer,
+}
+
+impl Delivery {
+    pub fn reached(self) -> bool {
+        self == Delivery::Reached
+    }
+
+    /// 记进「没送进来」那本账时用的原因码。
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            Delivery::Reached => None,
+            Delivery::NoEndpoint => Some("no-endpoint"),
+            Delivery::NoAnswer => Some("no-answer"),
+        }
+    }
 }
 
 /// 一次被合并掉的重复启动。序号、来源、两个时间、有没有把窗口叫出来，
@@ -620,14 +778,29 @@ pub fn parse_runs(text: &str) -> Vec<RunBlock> {
     blocks
 }
 
-/// 写回时的裁剪：只留最后 `RUN_LOG_BLOCKS` 块，每块只留最后 `RUN_LOG_RECORDS` 条。
+/// 写回时的裁剪：只留最后 `RUN_LOG_BLOCKS` 块；每块只留最近 `RUN_ENTRY_KEEP_MS`
+/// 内的记录，再以 `RUN_LOG_RECORDS` 封顶。
+///
+/// 时间窗以**块里最新的一条**为基准，不拿「现在」算：写回与读盘之间隔着多久说不准，
+/// 用「现在」会让本还在窗口里的记录下一次读盘时凭空消失。
 pub fn format_runs(blocks: &[RunBlock]) -> String {
     let mut out = String::new();
     let keep = blocks.len().saturating_sub(RUN_LOG_BLOCKS);
     for block in &blocks[keep..] {
         out.push_str(&format!("R {}\n", block.started_ms));
-        let start = block.entries.len().saturating_sub(RUN_LOG_RECORDS);
-        for entry in &block.entries[start..] {
+        let newest = block
+            .entries
+            .last()
+            .map(|entry| entry.wall_ms)
+            .unwrap_or(block.started_ms);
+        let mut kept: Vec<&RunEntry> = block
+            .entries
+            .iter()
+            .filter(|entry| newest.saturating_sub(entry.wall_ms) <= RUN_ENTRY_KEEP_MS)
+            .collect();
+        let start = kept.len().saturating_sub(RUN_LOG_RECORDS);
+        kept.drain(..start);
+        for entry in kept {
             out.push_str(&format!("M {}\t{}\n", entry.wall_ms, entry.kind.source()));
         }
         if let Some(end) = block.ended {
@@ -736,14 +909,20 @@ pub fn enter(intent: Intent, source: LaunchSource) -> Gate {
     if !take_gate() {
         if intent.kind != IntentKind::Handoff {
             let kind = request_of(intent);
-            let reached = ask_holder(kind);
-            // 「送不达」和「送到了」在这里必须分开说：前者是静默退出（旧版本或刚被杀），
-            // 后者是窗口真的被叫出来了。日志混成一句，排障时就只能靠猜。
+            let delivery = ask_holder(kind);
+            // 「送不达」也分两种：连端点都没有（旧版本或刚被杀），端点在任何人不答
+            // （那一份卡死）。日志混成一句，排障时就只能靠猜。
+            if let Some(reason) = delivery.reason() {
+                record_unreached(reason);
+            }
             eprintln!(
-                "dockio: 已有一个 Dockio 在运行（送达={reached}，来源={}），这一份退出",
+                "dockio: 已有一个 Dockio 在运行（送达={}，来源={}），这一份退出",
+                delivery.reached(),
                 kind.source()
             );
-            return Gate::Merged { reached };
+            return Gate::Merged {
+                reached: delivery.reached(),
+            };
         }
         // 旧进程还在退：等它交棒。等不到也得顶上——用户等的是提权后的窗口。
         let waited = wait_for_handoff();
@@ -939,6 +1118,12 @@ pub struct InstanceState {
     pub origins: Vec<OriginCount>,
     /// 近 7 天一共起来几次。
     pub origins_total: u64,
+    /// 启动时从盘上接管的端点：残文件已清 / 还有一份真在听。
+    pub inherited_endpoint: Option<InheritedEndpoint>,
+    /// 近 7 天「点了但没送进来」的次数——静默失败的账，只有这里能看出来。
+    pub unreached_7d: u64,
+    /// 最近一次没送进来的时刻（墙钟毫秒）。
+    pub unreached_last_ms: Option<u64>,
 }
 
 pub fn instance_state() -> InstanceState {
@@ -976,6 +1161,13 @@ pub fn instance_state() -> InstanceState {
         }
         None => (0, Vec::new()),
     };
+    let (unreached_7d, unreached_last_ms) = match instance_dir() {
+        Some(dir) => {
+            let text = std::fs::read_to_string(unreached_log_path(&dir)).unwrap_or_default();
+            unreached_summary(&parse_unreached(&text), now_ms)
+        }
+        None => (0, None),
+    };
     InstanceState {
         primary: PRIMARY.load(Ordering::Relaxed),
         merged: MERGED.load(Ordering::Relaxed),
@@ -987,6 +1179,9 @@ pub fn instance_state() -> InstanceState {
         origin: origin.map(|kind| kind.source()),
         origins,
         origins_total,
+        inherited_endpoint: INHERITED.lock().ok().and_then(|slot| *slot),
+        unreached_7d,
+        unreached_last_ms,
     }
 }
 
@@ -1253,7 +1448,7 @@ mod tests {
     }
 
     #[test]
-    fn run_log_keeps_only_last_two_blocks_and_caps_entries() {
+    fn run_log_keeps_only_the_last_two_blocks() {
         let mut blocks = Vec::new();
         for run in 0..4u64 {
             blocks.push(RunBlock {
@@ -1274,9 +1469,11 @@ mod tests {
         let kept = parse_runs(&format_runs(&blocks));
         assert_eq!(kept.len(), RUN_LOG_BLOCKS, "文件里只该留最后两块");
         assert_eq!(kept[1].started_ms, 3000);
-        assert_eq!(kept[1].entries.len(), RUN_LOG_RECORDS, "每块只留最后 20 条");
-        // 留下的是新的那 20 条，不是最旧的 20 条。
-        assert_eq!(kept[1].entries.last().map(|e| e.wall_ms), Some(3024));
+        // 205 条全在一天之内：只由 200 行安全上限兜底，一天之内不按条数砍成 20。
+        assert_eq!(kept[1].entries.len(), RUN_LOG_RECORDS, "安全上限该是 200 条");
+        // 留下的是新的那一段，不是最旧的那一段。
+        assert_eq!(kept[1].entries.first().map(|e| e.wall_ms), Some(3005));
+        assert_eq!(kept[1].entries.last().map(|e| e.wall_ms), Some(3204));
     }
 
     #[test]
@@ -1403,5 +1600,59 @@ mod tests {
         assert_eq!(pick_launch_source(true, true, false), LaunchSource::Update);
         assert_eq!(pick_launch_source(true, false, false), LaunchSource::Boot);
         assert_eq!(pick_launch_source(false, false, false), LaunchSource::Manual);
+    }
+
+    /// 「没送进来」这本账只认两种病因：没端点、端点在但没人应。第三种不许编。
+    #[test]
+    fn an_unreached_line_keeps_its_reason() {
+        let rows = parse_unreached("1000\tno-endpoint\n2000\tno-answer\nbad\n");
+        assert_eq!(
+            rows,
+            vec![
+                (1000, "no-endpoint".to_string()),
+                (2000, "no-answer".to_string())
+            ]
+        );
+        // 只有 7 天内的算数，未来行不算，最近一次取窗口内的最大时刻。
+        let day = 24 * 60 * 60 * 1000u64;
+        let now = 30 * day;
+        let rows = vec![
+            (now - 8 * day, "no-endpoint".to_string()),
+            (now - 2 * day, "no-answer".to_string()),
+            (now - day, "no-endpoint".to_string()),
+            (now + 5, "no-answer".to_string()),
+        ];
+        assert_eq!(unreached_summary(&rows, now), (2, Some(now - day)));
+        assert_eq!(unreached_summary(&[], now), (0, None));
+    }
+
+    /// 合并流水按时间窗留，不按条数留：同一天里点三十次也得留住。
+    #[test]
+    fn the_run_log_keeps_a_day_not_twenty_rows() {
+        let day = 24 * 60 * 60 * 1000u64;
+        let base = 1_700_000_000_000u64;
+        let mut entries = Vec::new();
+        for i in 0..30u64 {
+            entries.push(RunEntry {
+                wall_ms: base + i * 1000,
+                kind: MergeKind::User,
+            });
+        }
+        // 一条两天前的记录必须被扔掉，当天三十条一条不少。
+        entries.insert(
+            0,
+            RunEntry {
+                wall_ms: base - 2 * day,
+                kind: MergeKind::User,
+            },
+        );
+        let block = RunBlock {
+            started_ms: base,
+            entries,
+            ended: None,
+        };
+        let text = format_runs(&[block]);
+        assert_eq!(text.matches("M ").count(), 30);
+        assert!(!text.contains(&format!("M {}\t", base - 2 * day)));
     }
 }

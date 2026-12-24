@@ -985,6 +985,82 @@ if (!/duration_ms: block[\s\S]{0,200}?checked_sub/.test(inst)) {
   problems.push("时长没做「算不出就留空」：时钟被调早会报出假时长");
 }
 
+// B2 单实例的边界。四块一套判据——
+// ⑤端点孤儿自愈、⑥「没送进来」的兩种病因、⑦四条无用命令真删掉、⑧流水按时间留。
+need("single_instance/mod.rs", inst, "pub enum InheritedEndpoint");
+// 三种结局必须能一眼分开：默认外部标签会变成 {"Orphan":{…}}，界面得先解壳。
+need("single_instance/mod.rs", inst, '#[serde(tag = "state", rename_all = "lowercase")]');
+need("single_instance/mod.rs", inst, "Orphan { pid: u32, port: u16 }");
+need("single_instance/mod.rs", inst, "Live { pid: u32, port: u16 }");
+need("single_instance/mod.rs", inst, "const PROBE_TIMEOUT_MS: u64 = 300;");
+need("tauri.ts", bridge, '| { state: "orphan"; pid: number; port: number }');
+need("tauri.ts", bridge, '| { state: "live"; pid: number; port: number }');
+// 端口探测必须是「连一下」，不能看 pid 活没活：pid 会被系统复用，端口不会说谎。
+if (!/fn endpoint_listening[\s\S]{0,300}?connect_timeout/.test(inst)) {
+  problems.push("端点存活判定没真连一次：pid 复用后会把活着的端点当孤儿删掉");
+}
+// 接管必须发生在 bind/write 之前：先写后读，自己的残文件就再也认不出来了。
+if (!/fn publish_endpoint[\s\S]{0,600}?inherited_endpoint[\s\S]{0,600}?TcpListener::bind/.test(inst)) {
+  problems.push("端点接管放在 bind 之后：残文件会被自己刚写的端点盖掉，孤儿永远清不掉");
+}
+need("single_instance/mod.rs", inst, "pub enum Delivery");
+need("single_instance/mod.rs", inst, '"no-endpoint"');
+need("single_instance/mod.rs", inst, '"no-answer"');
+need("single_instance/mod.rs", inst, "const UNREACHED_KEEP_MS");
+need("single_instance/mod.rs", inst, "pub fn parse_unreached(");
+need("single_instance/mod.rs", inst, "pub fn unreached_summary(");
+need("single_instance/mod.rs", inst, "pub unreached_7d: u64");
+need("single_instance/mod.rs", inst, "pub unreached_last_ms: Option<u64>");
+need("single_instance/mod.rs", inst, "pub inherited_endpoint: Option<InheritedEndpoint>");
+// 「没送进来」必须真落账：只 eprintln 等于用户永远查不到这件事发生过。
+if (!/let delivery = ask_holder\(kind\);[\s\S]{0,400}?record_unreached\(reason\)/.test(inst)) {
+  problems.push("ask_holder 的结局没落盘：点了没反应这件事只留在 stderr 里");
+}
+need("Settings.tsx", settingsUi, "data-instance-unreached=");
+need("Settings.tsx", settingsUi, 'data-instance-endpoint="orphan"');
+need("Settings.tsx", settingsUi, 'data-instance-endpoint="live"');
+need("instanceReport.ts", reportLib, "inherited_endpoint:");
+need("instanceReport.ts", reportLib, "unreached_7d:");
+for (const key of [
+  "instanceUnreached",
+  "instanceEndpointOrphan",
+  "instanceEndpointLive",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+// 端点残留不许悄悄盖掉：还有一份在听时必须说出来（那是第二个 Dockio 的现场）。
+if (!/InheritedEndpoint::Live \{ pid, port \}/.test(inst)) {
+  problems.push("端点还在听时不记 Live：第二个 Dockio 会静默顶掉前一个的端点");
+}
+// ⑦ 四条命令真的删掉了——只在界面隐藏入口不算删，命令还在就是可被调用的死代码。
+for (const dead of [
+  "cleanup_checkup_union",
+  "cleanup_checkup_snooze_kind",
+  "cleanup_checkup_unsnooze_kind",
+  "cleanup_checkup_unsnooze_all",
+]) {
+  for (const [name, src] of [
+    ["bridge/mod.rs", bridgeRs],
+    ["main.rs", mainRs],
+    ["tauri.ts", bridge],
+  ]) {
+    if (src.includes(dead)) problems.push(`${name} 还留着 ${dead}：没有调用者的命令不该继续挂在注册表上`);
+  }
+}
+// 但被它们连带用到的取数函数必须留着，否则归口页会跟着塌。
+for (const kept of ["fn union_rows_of(", "fn checkup_docks_of("]) {
+  if (!bridgeRs.includes(kept)) problems.push(`bridge/mod.rs 少了 ${kept}：删命令时把还在用的取数也删了`);
+}
+// ⑧ 流水上限按时间给，不按条数给：一天被点三十次的人不该在第三天丢账。
+need("single_instance/mod.rs", inst, "const RUN_ENTRY_KEEP_MS");
+if (/const RUN_LOG_RECORDS: usize = 20;/.test(inst)) {
+  problems.push("合并流水还是「每块 20 条」：点得多的一天就把当天的账挤掉了");
+}
+if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KEEP_MS\)/.test(inst)) {
+  problems.push("流水裁剪没按时间窗：写得再多也只是条数上限换了个数字");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

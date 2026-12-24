@@ -438,6 +438,29 @@ export function Settings() {
               ))}
             </div>
           )}
+          {/* 静默失败与端点残留：「点了没反应」过去只能靠猜，这两句是它唯一的账。
+              都没有时整行不出现——空着的一行只会让人以为哪里坏了。 */}
+          {instance &&
+            (instance.unreached_7d > 0 || instance.inherited_endpoint.state !== "none") && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-footnote text-tertiary">
+              {instance.unreached_7d > 0 && (
+                <span data-instance-unreached={instance.unreached_7d}>
+                  {t("settings.instanceUnreached", { count: instance.unreached_7d })}
+                  {instance.unreached_last_ms !== null
+                    ? ` · ${clockStamp(instance.unreached_last_ms)}`
+                    : ""}
+                </span>
+              )}
+              {instance.inherited_endpoint.state === "orphan" && (
+                <span data-instance-endpoint="orphan">{t("settings.instanceEndpointOrphan")}</span>
+              )}
+              {instance.inherited_endpoint.state === "live" && (
+                <span data-instance-endpoint="live">
+                  {t("settings.instanceEndpointLive", { pid: instance.inherited_endpoint.pid })}
+                </span>
+              )}
+            </div>
+          )}
           {/* 摊开的回执说得清「刚才」，说不清「这半天」：要交给别人看时从这里复制全量。 */}
           <div className="mt-2 flex items-center gap-2">
             <button

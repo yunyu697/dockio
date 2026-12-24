@@ -142,29 +142,6 @@ pub fn release_in(map: &mut ClaimMap, key: &str) -> bool {
     map.remove(key).is_some()
 }
 
-/// 让某一族（`rule` / `plan`）被放着的行全部回来，返回放回来几条。
-pub fn release_kind_in(map: &mut ClaimMap, kind: &str) -> usize {
-    let prefix = format!("{kind}:");
-    let keys: Vec<String> = map
-        .keys()
-        .filter(|key| key.starts_with(&prefix))
-        .cloned()
-        .collect();
-    for key in &keys {
-        map.remove(key);
-    }
-    keys.len()
-}
-
-/// 让所有被放着的行回来，返回放回来几条。
-pub fn release_all(app: &AppHandle) -> Result<usize, String> {
-    let mut map = load(app);
-    let count = map.len();
-    map.clear();
-    save(app, &map)?;
-    Ok(count)
-}
-
 /// 一批一起认领并落盘，返回新认下的条数。
 pub fn claim_many(
     app: &AppHandle,
@@ -184,14 +161,6 @@ pub fn release(app: &AppHandle, key: &str) -> Result<bool, String> {
     let had = release_in(&mut map, key);
     save(app, &map)?;
     Ok(had)
-}
-
-/// 让某一族被放着的行全部回来并落盘。
-pub fn release_kind(app: &AppHandle, kind: &str) -> Result<usize, String> {
-    let mut map = load(app);
-    let count = release_kind_in(&mut map, kind);
-    save(app, &map)?;
-    Ok(count)
 }
 
 #[cfg(test)]
@@ -329,19 +298,6 @@ mod tests {
         assert!(claimed_in(&map, "rule:r2", "waiting", NOW).is_some());
         // 再撤一次：本来就不在，如实报 false。
         assert!(!release_in(&mut map, "rule:r1"));
-    }
-
-    /// 族级撤销只放本族，别顺手把另一族也放回来。
-    #[test]
-    fn releasing_a_family_spares_the_other_family() {
-        let mut map = ClaimMap::new();
-        claim_in(&mut map, "rule:r1", "waiting", NOW, 0);
-        claim_in(&mut map, "rule:r2", "blind", NOW, 0);
-        claim_in(&mut map, "plan:p1", "fired_fail", NOW, 0);
-        assert_eq!(release_kind_in(&mut map, "rule"), 2);
-        assert_eq!(map.len(), 1);
-        assert!(claimed_in(&map, "plan:p1", "fired_fail", NOW).is_some());
-        assert_eq!(release_kind_in(&mut map, "rule"), 0);
     }
 
     /// 挤爆上限时先扔最早到期的那条：它本来就最接近自己回来。

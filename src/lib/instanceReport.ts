@@ -60,6 +60,18 @@ export function buildInstanceReport(state: InstanceState, appVersion: string): s
   out.push(
     `- handoff_waited_ms: ${state.handoff_waited_ms === null ? "none" : state.handoff_waited_ms}`,
   );
+  // 端点接管与静默失败：这两行是「点了图标却没弹窗」唯一能查的地方。
+  const inherited = state.inherited_endpoint;
+  out.push(
+    `- inherited_endpoint: ${inherited.state}` +
+      (inherited.state === "none" ? "" : ` (pid=${inherited.pid} port=${inherited.port})`),
+  );
+  out.push(
+    `- unreached_7d: ${state.unreached_7d}` +
+      (state.unreached_last_ms === null
+        ? ""
+        : ` last=${reportStamp(state.unreached_last_ms)}`),
+  );
   out.push("", `## recent (${state.recent.length}, newest first)`, "");
   if (state.recent.length === 0) {
     out.push("- none");
