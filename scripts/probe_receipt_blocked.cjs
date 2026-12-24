@@ -514,6 +514,29 @@ for (const dead of ["procKillLeft,"]) {
   if (en.includes(dead)) problems.push("en-US.ts 仍有废键 " + dead);
 }
 
+// 端口释放是异步的：固定睡一觉再数，会把「还在释放」数成「没放掉」。这里钉住有界轮询 + 实测事实，
+// 免得有人再换回一个 sleep。
+need("port_usage/mod.rs", portFile, "const PORT_SETTLE_BUDGET_MS: u64 = 1500;");
+need("port_usage/mod.rs", portFile, "const PORT_SETTLE_STEP_MS: u64 = 150;");
+need("port_usage/mod.rs", portFile, "fn settle_time(samples: &[(u64, usize)]) -> Option<u64>");
+need("port_usage/mod.rs", portFile, "pub settled: bool");
+need("port_usage/mod.rs", portFile, "pub release_waited_ms: u64");
+need("port_usage/mod.rs", portFile, "settled: settled_ms.is_some()");
+need("tauri.ts", bridge, "settled: boolean;");
+need("tauri.ts", bridge, "release_waited_ms: number;");
+need("Tools.tsx", tools, "out.settled");
+need("Tools.tsx", tools, 't("tools.portsReleasedPartial"');
+need("Tools.tsx", tools, "(out.release_waited_ms / 1000).toFixed(1)");
+for (const key of ["portsReleasedPartial"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+// 只查生产代码那半：单测里等子进程退出时睡一觉是正常写法。
+const portLive = portFile.split("#[cfg(test)]")[0];
+if (portLive.includes("from_millis(300)")) {
+  problems.push("port_usage 又退回固定睡 300ms 数一次端口");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

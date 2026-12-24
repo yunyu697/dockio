@@ -350,6 +350,20 @@ pub struct TerminateOutcome {
     pub state: String,
     /// 为了确认这件事等了多少毫秒。界面把它念出来，用户才知道「3 秒」不是凭空说的。
     pub waited_ms: u64,
+    /// 端口在预算内是不是全部放掉了：`true` 表示 `ports_after` 是实测的 0，
+    /// `false` 表示还剩 `ports_after` 个在释放（多半是 TIME_WAIT，不需要再点）。
+    pub settled: bool,
+    /// 从进程退掉到端口数归零用了多少毫秒；没归零时是实际等到的预算。
+    pub release_waited_ms: u64,
+}
+
+/// 端口释放的观察预算：太短会把 TIME_WAIT 数成「没放掉」，太长又让按钮显得没反应。
+const PORT_SETTLE_BUDGET_MS: u64 = 1500;
+const PORT_SETTLE_STEP_MS: u64 = 150;
+
+/// 从采样里找出「第一个归零的时刻」。抽成纯函数，没有真进程也验得了。
+fn settle_time(samples: &[(u64, usize)]) -> Option<u64> {
+    samples.iter().find(|(_, n)| *n == 0).map(|(ms, _)| *ms)
 }
 
 /// Terminate `pid`, but only if it still is `expected_process`.
@@ -368,14 +382,32 @@ pub fn terminate_owner(pid: u32, expected_process: &str) -> Result<TerminateOutc
     // 「请求发了但没退」不再是一句中文异常：那是结局之一，跟真退了并列回给界面。
     let report = kill::end_and_confirm(pid, expected_process, 3000, 50)?;
 
-    // The snapshot says the process is gone; give the table one more moment so
-    // sockets that are mid-teardown are not counted as still owned.
-    if report.state == kill::EndState::Gone {
-        std::thread::sleep(std::time::Duration::from_millis(300));
+    // 进程表说它退了，端口却不一定立刻放：内核拆 socket 是异步的，固定睡 300 ms 数一次
+    // 会把「还在释放」数成「没放掉」，用户看到少了几个端口就以为白点了。这里改成有界
+    // 轮询，把「归零用了多久 / 还剩几个」都作为实测事实带回去。
+    let owned = || {
+        query()
+            .map(|v| v.iter().filter(|r| r.pid == pid).count())
+            .unwrap_or(0)
+    };
+
+    let mut samples: Vec<(u64, usize)> = Vec::new();
+    let mut waited = 0u64;
+    // 进程还在跑时端口当然还归它——那种情况下不必等，也不该说「在释放」，所以循环条件里
+    // 带了 `state == Gone`。
+    let mut ports_after = owned();
+    samples.push((0, ports_after));
+    while report.state == kill::EndState::Gone
+        && ports_after > 0
+        && waited < PORT_SETTLE_BUDGET_MS
+    {
+        std::thread::sleep(std::time::Duration::from_millis(PORT_SETTLE_STEP_MS));
+        waited += PORT_SETTLE_STEP_MS;
+        ports_after = owned();
+        samples.push((waited, ports_after));
     }
-    let ports_after = query()
-        .map(|v| v.iter().filter(|r| r.pid == pid).count())
-        .unwrap_or(0);
+
+    let settled_ms = settle_time(&samples);
 
     Ok(TerminateOutcome {
         pid,
@@ -386,6 +418,8 @@ pub fn terminate_owner(pid: u32, expected_process: &str) -> Result<TerminateOutc
         ports_after,
         state: report.state.key().to_string(),
         waited_ms: report.waited_ms,
+        settled: settled_ms.is_some(),
+        release_waited_ms: settled_ms.unwrap_or(waited),
     })
 }
 #[cfg(test)]
@@ -566,5 +600,15 @@ mod tests {
             err.contains("Dockio") || err.contains("已经被别的进程复用"),
             "unexpected: {err}"
         );
+    }
+
+    #[test]
+    fn settle_time_is_the_first_zero_sample() {
+        // 一开始就没有端口：0 ms 就算放掉了，不该白等一个预算。
+        assert_eq!(settle_time(&[(0, 0)]), Some(0));
+        // 释放是异步的：中途还占着，第三个采样归零——报的是那一刻，不是预算。
+        assert_eq!(settle_time(&[(0, 3), (150, 1), (300, 0), (450, 0)]), Some(300));
+        // 等满预算都没归零：没有「放掉了」这个事实，界面要靠 ports_after 说还剩几个。
+        assert_eq!(settle_time(&[(0, 2), (150, 2), (300, 1)]), None);
     }
 }

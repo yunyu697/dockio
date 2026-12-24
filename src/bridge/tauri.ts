@@ -806,6 +806,10 @@ export interface TerminateOutcome {
   state: string;
   /** 为了确认这件事等了多少毫秒。 */
   waited_ms: number;
+  /** 端口在预算内是否全部放掉：true 表示 ports_after 是实测的 0。 */
+  settled: boolean;
+  /** 从进程退掉到端口归零用了多少毫秒（没归零时是实际等到的预算）。 */
+  release_waited_ms: number;
   /** 这次结束的是不是「可能还有没保存的东西」那一类进程。 */
   risky: boolean;
   /** 哪一类：browser | editor | office | creative | media。 */

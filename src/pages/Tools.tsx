@@ -828,11 +828,20 @@ export function Tools() {
           : {
               ok: true,
               text:
-                t("tools.portsKilled", {
-                  process: out.process,
-                  pid: out.pid,
-                  freed: Math.max(0, out.ports_before - out.ports_after),
-                }) +
+                (out.settled
+                  ? t("tools.portsKilled", {
+                      process: out.process,
+                      pid: out.pid,
+                      freed: Math.max(0, out.ports_before - out.ports_after),
+                      seconds: (out.release_waited_ms / 1000).toFixed(1),
+                    })
+                  : t("tools.portsReleasedPartial", {
+                      process: out.process,
+                      pid: out.pid,
+                      freed: Math.max(0, out.ports_before - out.ports_after),
+                      left: out.ports_after,
+                      seconds: (out.release_waited_ms / 1000).toFixed(1),
+                    })) +
                 (out.risky
                   ? t("tools.riskyKilledFor", { kind: riskyKindLabel(out.risky_kind) })
                   : ""),
