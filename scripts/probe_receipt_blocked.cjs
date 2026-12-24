@@ -604,11 +604,11 @@ need("single_instance/mod.rs", inst, 'filled("--topup-plan=") || filled("--retry
 need("single_instance/mod.rs", inst, "pub fn with_restart_marker(intent: Intent, restarting: bool) -> Intent");
 need("single_instance/mod.rs", inst, "pub fn enter(intent: Intent) -> Gate");
 need("single_instance/mod.rs", inst, "fn parse_endpoint(text: &str) -> Option<(u32, u16)>");
-need("single_instance/mod.rs", inst, "fn is_raise_request(line: &str) -> bool");
+need("single_instance/mod.rs", inst, "fn parse_request(line: &str) -> Option<MergeKind>");
 need("single_instance/mod.rs", inst, "pub fn serve(listener: TcpListener, app: tauri::AppHandle)");
 need("single_instance/mod.rs", inst, "let waited = wait_for_handoff();");
 need("main.rs", mainRs, "let primary_listener = match modules::single_instance::enter(intent) {");
-need("main.rs", mainRs, "modules::single_instance::Gate::Merged { raised } => {");
+need("main.rs", mainRs, "modules::single_instance::Gate::Merged { reached } => {");
 need("main.rs", mainRs, "modules::single_instance::serve(listener, handle.clone());");
 need("bridge/mod.rs", bridgeRs, "pub fn get_instance_state()");
 need("bridge/mod.rs", bridgeRs, 'launch_elevated_with(&["--elevated-restart".to_string()])');
@@ -642,6 +642,69 @@ for (const key of [
   "singleInstanceHint",
   "singleInstanceMerged",
   "singleInstanceQuiet",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 重复启动的可见回执：合并这件事必须能看见，否则「只允许一个实例」跟软件抽风同形。
+const receiptUi = read("src/components/MergeReceipt.tsx");
+const layoutUi = read("src/components/Layout.tsx");
+need("single_instance/mod.rs", inst, 'const REQUEST_LOGIN: &str = "login\\n";');
+need("single_instance/mod.rs", inst, "const RECENT_LIMIT: usize");
+need("single_instance/mod.rs", inst, 'const MERGED_EVENT: &str = "instance://merged";');
+need("single_instance/mod.rs", inst, "static MERGES: Mutex<VecDeque<(MergeKind, Instant)>>");
+need("single_instance/mod.rs", inst, "pub fn source(self) -> &'static str");
+need("single_instance/mod.rs", inst, "fn request_of(intent: Intent) -> MergeKind");
+need("single_instance/mod.rs", inst, "fn note_merged(kind: MergeKind, at: Instant)");
+need("single_instance/mod.rs", inst, "fn push_recent(log: &mut VecDeque<(MergeKind, Instant)>");
+need("single_instance/mod.rs", inst, "let Some(kind) = parse_request(&line)");
+need("single_instance/mod.rs", inst, "pub struct MergedEvent");
+need("single_instance/mod.rs", inst, "pub struct MergeRecord");
+need("single_instance/mod.rs", inst, "pub recent: Vec<MergeRecord>");
+need("tauri.ts", bridge, "export interface MergedEvent");
+need("tauri.ts", bridge, "export function onInstanceMerged(");
+need("tauri.ts", bridge, 'export const INSTANCE_MERGED_EVENT = "instance://merged";');
+need("tauri.ts", bridge, "recent: MergeRecord[];");
+need("MergeReceipt.tsx", receiptUi, "data-merge-receipt=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-total=");
+need("MergeReceipt.tsx", receiptUi, "onInstanceMerged(");
+need("MergeReceipt.tsx", receiptUi, "t(\"settings.instanceDismiss\")");
+need("Layout.tsx", layoutUi, "<MergeReceipt />");
+need("Settings.tsx", settingsUi, "data-instance-recent=");
+need("Settings.tsx", settingsUi, "data-merge-source=");
+need("Settings.tsx", settingsUi, "instance.recent.slice(0, RECENT_SHOWN)");
+need("Settings.tsx", settingsUi, "const RECENT_SHOWN = 3;");
+
+// 事件必须真的发出去，否则界面那一行永远是空的。
+if (!inst.includes("app.emit(") || !inst.includes("MERGED_EVENT")) {
+  problems.push("合并了却没发回执事件：界面顶部那一行永远不出现，用户只看到窗口莫名跳出来");
+}
+// 登录自启那一份只记账不抢焦点：show_main 必须落在 User 分支里。
+const serveAt = inst.indexOf("pub fn serve(listener: TcpListener, app: tauri::AppHandle)");
+const userOnlyAt = inst.indexOf("if kind == MergeKind::User {", serveAt);
+const showAt = inst.indexOf("show_main(&handle)", serveAt);
+if (!(serveAt > -1 && userOnlyAt > serveAt && showAt > userOnlyAt)) {
+  problems.push("登录自启也会叫窗口：用户正在别处干活，窗口被拽到前台");
+}
+// 回执要能关掉：只弹不收的浮层比没有更烦。
+if (!receiptUi.includes("setEvent(null)")) {
+  problems.push("合并回执没有关掉的出口");
+}
+// 回执必须挂在主内容外层，否则换页就没了，用户在设置页时看不到刚发生的事。
+const layoutOutletAt = layoutUi.indexOf("<Outlet />");
+const layoutReceiptAt = layoutUi.indexOf("<MergeReceipt />");
+if (!(layoutReceiptAt > -1 && layoutOutletAt > layoutReceiptAt)) {
+  problems.push("合并回执不在主内容之外：一换页就丢，跨页看不到");
+}
+for (const key of [
+  "instanceSrcUser",
+  "instanceSrcLogin",
+  "instanceAgoSec",
+  "instanceAgoMin",
+  "instanceAgoHour",
+  "instanceMergedNow",
+  "instanceDismiss",
 ]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");

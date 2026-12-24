@@ -30,6 +30,9 @@ function toUpdateChannel(v: string): UpdateChannel {
   return v === "stable" ? "stable" : "test";
 }
 
+/** 设置页这一行只给三次：再多就成日志了，要查全的去看回执。 */
+const RECENT_SHOWN = 3;
+
 export function Settings() {
   const { t } = useTranslation();
   const { theme, locale, elevation, settings, patchPreference } = useAppStore();
@@ -183,6 +186,13 @@ export function Settings() {
     progress && progress.total && progress.total > 0
       ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
       : null;
+
+  // 距今多久：只给三档，够判断「刚才点的」还是「一小时前开机自启的」。
+  const ago = (ms: number) => {
+    if (ms < 60_000) return t("settings.instanceAgoSec", { n: Math.max(1, Math.round(ms / 1000)) });
+    if (ms < 3_600_000) return t("settings.instanceAgoMin", { n: Math.round(ms / 60_000) });
+    return t("settings.instanceAgoHour", { n: Math.round(ms / 3_600_000) });
+  };
 
   return (
     <div>
@@ -349,6 +359,22 @@ export function Settings() {
                   : t("settings.singleInstanceQuiet")}
             </div>
           </div>
+          {/* 最近三次：只报来源与距今，够回答「刚才那一下到底进没进来」。 */}
+          {instance && instance.recent.length > 0 && (
+            <div
+              className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-footnote text-tertiary"
+              data-instance-recent={instance.recent.length}
+            >
+              {instance.recent.slice(0, RECENT_SHOWN).map((record, index) => (
+                <span key={`${record.source}-${index}`} data-merge-source={record.source}>
+                  {t(
+                    record.source === "login" ? "settings.instanceSrcLogin" : "settings.instanceSrcUser",
+                  )}{" "}
+                  · {ago(record.ago_ms)}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="card">

@@ -476,10 +476,32 @@ export interface InstanceState {
   merged: number;
   last_merge_ago_ms: number | null;
   handoff_waited_ms: number | null;
+  /** 最近几次合并，按时间倒序。 */
+  recent: MergeRecord[];
+}
+
+/** 一次被合并掉的重复启动：从哪来、多久以前。 */
+export interface MergeRecord {
+  source: "user" | "login";
+  ago_ms: number;
 }
 
 export function getInstanceState(): Promise<InstanceState> {
   return invoke<InstanceState>("get_instance_state");
+}
+
+/** 合并回执：又一份启动被并到本窗口时推一次。`source` 与 `recent[].source` 同源。 */
+export interface MergedEvent {
+  source: "user" | "login";
+  total: number;
+}
+
+export const INSTANCE_MERGED_EVENT = "instance://merged";
+
+export function onInstanceMerged(
+  handler: (event: MergedEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<MergedEvent>(INSTANCE_MERGED_EVENT, (ev) => handler(ev.payload));
 }
 
 /** Result of asking Windows to relaunch Dockio elevated. */

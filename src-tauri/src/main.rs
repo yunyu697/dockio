@@ -84,8 +84,8 @@ fn main() {
     );
     let primary_listener = match modules::single_instance::enter(intent) {
         // 已经有一个 Dockio 在跑：这一份只负责把那个窗口叫出来，然后退出。
-        modules::single_instance::Gate::Merged { raised } => {
-            eprintln!("dockio: 已有实例在运行（窗口已叫出={raised}），本次启动不再继续");
+        modules::single_instance::Gate::Merged { reached } => {
+            eprintln!("dockio: 已有实例在运行（请求送达={reached}），本次启动不再继续");
             return;
         }
         // 带活来的提权副本：不占闸门，跑完就退。

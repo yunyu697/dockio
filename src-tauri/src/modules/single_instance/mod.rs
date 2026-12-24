@@ -17,6 +17,7 @@
 // 说一句 `raise` 就退出。连不上（对端是旧版本、或者刚被杀）也照样退出——宁可
 // 这一次什么都没开，也不开第二个。
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -24,9 +25,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// 合并请求只有这一行。端点只认它：探活、乱码、空连接一律不理，
+/// 第二次启动只有这两种请求。端点只认它们：探活、乱码、空连接一律不理，
 /// 免得随便谁连一下就把窗口拽到前台。
-const RAISE_REQUEST: &str = "raise\n";
+///
+/// 分成两句而不是一句：用户点开要把窗口叫出来，登录自启只该记一笔、不许抢焦点。
+const REQUEST_RAISE: &str = "raise\n";
+const REQUEST_LOGIN: &str = "login\n";
+
+/// 最近几次重复启动留几条。界面只读最近几条，留多了也显示不出来。
+const RECENT_LIMIT: usize = 10;
+
+/// 合并回执的事件名。界面顶部那一行靠它出现。
+const MERGED_EVENT: &str = "instance://merged";
 
 /// 第二次启动最多等这么久去叫已有窗口。叫不动也不再纠缠——它该退出了。
 const MERGE_CONNECT_MS: u64 = 500;
@@ -45,6 +55,8 @@ static HOLDER: OnceLock<usize> = OnceLock::new();
 static PRIMARY: AtomicBool = AtomicBool::new(false);
 static MERGED: AtomicU64 = AtomicU64::new(0);
 static LAST_MERGE: Mutex<Option<Instant>> = Mutex::new(None);
+/// 最近几次合并：给界面一个能回溯的流水，而不是只留一个总数。
+static MERGES: Mutex<VecDeque<(MergeKind, Instant)>> = Mutex::new(VecDeque::new());
 static HANDOFF_WAITED_MS: Mutex<Option<u64>> = Mutex::new(None);
 
 /// 这次启动想干什么。
@@ -162,9 +174,48 @@ fn parse_endpoint(text: &str) -> Option<(u32, u16)> {
     Some((pid, port))
 }
 
-/// 只认这一句：`raise`。多一个字就是不认识的请求。
-fn is_raise_request(line: &str) -> bool {
-    line.trim() == "raise"
+/// 第二次启动发来的请求。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeKind {
+    /// 用户点开的：把窗口叫出来
+    User,
+    /// 登录自启那一份：只记一笔，不许抢焦点
+    Login,
+}
+
+impl MergeKind {
+    /// 桥接与界面共用的来源名。别在两端各写一套字符串——写歪一处，界面就不认。
+    pub fn source(self) -> &'static str {
+        match self {
+            MergeKind::User => "user",
+            MergeKind::Login => "login",
+        }
+    }
+
+    fn line(self) -> &'static str {
+        match self {
+            MergeKind::User => REQUEST_RAISE,
+            MergeKind::Login => REQUEST_LOGIN,
+        }
+    }
+}
+
+/// 只认这两句，其余（探活、空连接、乱码）一律当没听见。
+fn parse_request(line: &str) -> Option<MergeKind> {
+    match line.trim() {
+        "raise" => Some(MergeKind::User),
+        "login" => Some(MergeKind::Login),
+        _ => None,
+    }
+}
+
+/// 这次启动该对已有实例说什么。
+fn request_of(intent: Intent) -> MergeKind {
+    if intent.raise {
+        MergeKind::User
+    } else {
+        MergeKind::Login
+    }
 }
 
 /// 拿闸门。拿到为 true。
@@ -222,10 +273,10 @@ fn publish_endpoint() -> std::io::Result<(TcpListener, String)> {
     Ok((listener, format!("127.0.0.1:{port}")))
 }
 
-/// 叫已有实例把窗口拿出来。返回是否真的送达。
+/// 把这次启动告诉已有实例。返回是否真的送达。
 ///
 /// 送不达也要退出：闸门已经被别人握着，这一份再开就是第二个 Dockio 了。
-fn ask_raise() -> bool {
+fn ask_holder(kind: MergeKind) -> bool {
     let Some(dir) = instance_dir() else {
         return false;
     };
@@ -241,13 +292,25 @@ fn ask_raise() -> bool {
         return false;
     };
     let _ = stream.set_write_timeout(Some(timeout));
-    stream.write_all(RAISE_REQUEST.as_bytes()).is_ok()
+    stream.write_all(kind.line().as_bytes()).is_ok()
 }
 
-fn note_merged() {
+/// 记一笔合并：总数、最近一次的时间、以及最近几次的来源。
+fn note_merged(kind: MergeKind, at: Instant) {
     MERGED.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut last) = LAST_MERGE.lock() {
-        *last = Some(Instant::now());
+        *last = Some(at);
+    }
+    if let Ok(mut log) = MERGES.lock() {
+        push_recent(&mut log, kind, at);
+    }
+}
+
+/// 最近几次按时间倒序，只留 `RECENT_LIMIT` 条（旧的从尾部丢）。
+fn push_recent(log: &mut VecDeque<(MergeKind, Instant)>, kind: MergeKind, at: Instant) {
+    log.push_front((kind, at));
+    while log.len() > RECENT_LIMIT {
+        log.pop_back();
     }
 }
 
@@ -261,7 +324,7 @@ pub enum Gate {
     /// 这一份就是唯一实例，`listener` 立起来后可以接受「叫窗口」的请求
     Primary(Primary),
     /// 已经有一个 Dockio 在跑，这一份该退出了
-    Merged { raised: bool },
+    Merged { reached: bool },
     /// 带活来的提权副本：不参与单实例
     Helper,
 }
@@ -275,9 +338,15 @@ pub fn enter(intent: Intent) -> Gate {
 
     if !take_gate() {
         if intent.kind != IntentKind::Handoff {
-            let raised = if intent.raise { ask_raise() } else { false };
-            eprintln!("dockio: 已有一个 Dockio 在运行（叫窗口={raised}），这一份退出");
-            return Gate::Merged { raised };
+            let kind = request_of(intent);
+            let reached = ask_holder(kind);
+            // 「送不达」和「送到了」在这里必须分开说：前者是静默退出（旧版本或刚被杀），
+            // 后者是窗口真的被叫出来了。日志混成一句，排障时就只能靠猜。
+            eprintln!(
+                "dockio: 已有一个 Dockio 在运行（送达={reached}，来源={}），这一份退出",
+                kind.source()
+            );
+            return Gate::Merged { reached };
         }
         // 旧进程还在退：等它交棒。等不到也得顶上——用户等的是提权后的窗口。
         let waited = wait_for_handoff();
@@ -307,8 +376,13 @@ pub fn enter(intent: Intent) -> Gate {
     }
 }
 
-/// 在后台接受「叫窗口」的请求。只认 `raise`，认到就把主窗口拿出来。
+/// 在后台接受第二次启动的请求：`raise` 把主窗口拿出来，`login` 只记账不抢焦点。
+///
+/// 两种情况都要发回执事件——用户点了图标、窗口被叫出来，界面得能在顶部说一句
+/// 「这次启动合并到这里了」，否则「只允许一个实例」跟软件抽风看起来一模一样。
 pub fn serve(listener: TcpListener, app: tauri::AppHandle) {
+    use tauri::Emitter;
+
     std::thread::spawn(move || loop {
         let Ok((mut stream, _)) = listener.accept() else {
             continue;
@@ -317,22 +391,49 @@ pub fn serve(listener: TcpListener, app: tauri::AppHandle) {
         let mut buf = [0u8; 64];
         let read = stream.read(&mut buf).unwrap_or(0);
         let line = String::from_utf8_lossy(&buf[..read]).to_string();
-        if !is_raise_request(&line) {
+        let Some(kind) = parse_request(&line) else {
             continue;
+        };
+        note_merged(kind, Instant::now());
+        let _ = app.emit(
+            MERGED_EVENT,
+            MergedEvent {
+                source: kind.source(),
+                total: MERGED.load(Ordering::Relaxed),
+            },
+        );
+        if kind == MergeKind::User {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || crate::platform::tray::show_main(&handle));
         }
-        note_merged();
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || crate::platform::tray::show_main(&handle));
     });
 }
 
-/// 界面要看的单实例状态：这一份是不是唯一的那个、本次运行合并过几次。
+/// 合并回执的载荷。`source` 与 `InstanceState.recent[].source` 用同一套名字。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MergedEvent {
+    /// `user` / `login`
+    pub source: &'static str,
+    /// 本次运行累计合并次数
+    pub total: u64,
+}
+
+/// 最近一次合并。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MergeRecord {
+    pub source: &'static str,
+    pub ago_ms: u64,
+}
+
+/// 界面要看的单实例状态：这一份是不是唯一的那个、本次运行合并过几次、最近几次从哪来。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct InstanceState {
     pub primary: bool,
     pub merged: u64,
     pub last_merge_ago_ms: Option<u64>,
     pub handoff_waited_ms: Option<u64>,
+    /// 最近几次合并，按时间倒序（最多 `RECENT_LIMIT` 条）。
+    pub recent: Vec<MergeRecord>,
 }
 
 pub fn instance_state() -> InstanceState {
@@ -340,11 +441,23 @@ pub fn instance_state() -> InstanceState {
         .lock()
         .ok()
         .and_then(|slot| slot.as_ref().map(|at| at.elapsed().as_millis() as u64));
+    let recent = MERGES
+        .lock()
+        .map(|log| {
+            log.iter()
+                .map(|(kind, at)| MergeRecord {
+                    source: kind.source(),
+                    ago_ms: u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     InstanceState {
         primary: PRIMARY.load(Ordering::Relaxed),
         merged: MERGED.load(Ordering::Relaxed),
         last_merge_ago_ms,
         handoff_waited_ms: HANDOFF_WAITED_MS.lock().ok().and_then(|slot| *slot),
+        recent,
     }
 }
 
@@ -440,13 +553,50 @@ mod tests {
     }
 
     #[test]
-    fn only_the_exact_raise_request_counts() {
-        assert!(is_raise_request("raise\n"));
-        assert!(is_raise_request("raise"));
-        // 探活和别的请求不能把窗口拽出来。
-        assert!(!is_raise_request(""));
-        assert!(!is_raise_request("raise-later"));
-        assert!(!is_raise_request("RAISE"));
+    fn only_the_two_requests_count() {
+        assert_eq!(parse_request("raise\n"), Some(MergeKind::User));
+        assert_eq!(parse_request("raise"), Some(MergeKind::User));
+        // 登录自启那一份也要被记住：它不该抢焦点，但不等于「没发生过」。
+        assert_eq!(parse_request("login\n"), Some(MergeKind::Login));
+        // 探活、别的请求、大小写不同一律不认。
+        assert_eq!(parse_request(""), None);
+        assert_eq!(parse_request("raise-later"), None);
+        assert_eq!(parse_request("RAISE"), None);
+        assert_eq!(parse_request("login user"), None);
+    }
+
+    #[test]
+    fn request_line_roundtrips_through_the_parser() {
+        // 发出去的每一句都必须能被自己认回来，否则第二份等于对着墙喊。
+        for kind in [MergeKind::User, MergeKind::Login] {
+            assert_eq!(parse_request(kind.line()), Some(kind));
+        }
+        assert_eq!(MergeKind::User.source(), "user");
+        assert_eq!(MergeKind::Login.source(), "login");
+        assert_eq!(request_of(intent(&[])), MergeKind::User);
+        assert_eq!(request_of(intent(&["--autostart"])), MergeKind::Login);
+    }
+
+    #[test]
+    fn recent_merges_keep_newest_first_and_stop_at_the_limit() {
+        let base = Instant::now();
+        let mut log: VecDeque<(MergeKind, Instant)> = VecDeque::new();
+        for i in 0..12u64 {
+            let kind = if i % 2 == 0 {
+                MergeKind::User
+            } else {
+                MergeKind::Login
+            };
+            push_recent(&mut log, kind, base + Duration::from_millis(i * 100));
+        }
+        assert_eq!(log.len(), RECENT_LIMIT, "只留最近 {RECENT_LIMIT} 条");
+        assert_eq!(log.front().map(|(k, _)| *k), Some(MergeKind::Login), "最新一条在最前");
+        // 丢的是最旧的：留下的是第 2..11 次（0 起算），尾部就是索引 2 那一条。
+        assert_eq!(
+            log.back().map(|(k, _)| *k),
+            Some(MergeKind::User),
+            "被丢掉的应该是最旧的那两条"
+        );
     }
 
     #[test]
