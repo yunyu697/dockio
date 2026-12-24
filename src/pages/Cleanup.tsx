@@ -151,16 +151,31 @@ export function Cleanup() {
     setNotice(null);
     try {
       let locked = 0;
+      // 排除规则放过的量和「删不掉」不是一件事：一个是我们按规则没删，
+      // 一个是删失败。混成一句话会让人以为规则没生效。
+      let ruleSkipped = 0;
+      let ruleBytes = 0;
       if (selected.recycleBin) await emptyRecycleBin();
       if (selected.thumbnail) await cleanupThumbnailCache();
       if (selected.temp) {
         const res = await cleanupTempFiles();
         locked += res.locked_count;
+        ruleSkipped += res.skipped_rule;
+        ruleBytes += res.skipped_rule_bytes;
       }
       await refresh();
       const refreshed = await queryTempFiles();
       setTemp(refreshed);
-      setNotice(locked > 0 ? t("cleanup.tempPartial", { locked }) : t("cleanup.done"));
+      setNotice(
+        locked > 0
+          ? t("cleanup.tempPartial", { locked })
+          : ruleSkipped > 0
+            ? t("cleanup.ruleSkipped", {
+                count: ruleSkipped,
+                size: formatBytes(ruleBytes),
+              })
+            : t("cleanup.done"),
+      );
     } catch (e) {
       setError(String(e));
     } finally {

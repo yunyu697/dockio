@@ -2873,11 +2873,18 @@ fn run_recycle_bin(dry: bool) -> ActionOutcome {
         return outcome("recycle_bin", before, true, "可清空（试运行，未删）");
     }
     match crate::modules::recycle_bin::empty() {
-        Ok(after) => outcome(
+        // 释放量认清前清后的差；有卷被拦时如实说「没清掉」，不报成功。
+        Ok(out) if out.partial => outcome(
             "recycle_bin",
-            (before - after.size_bytes).max(0),
+            out.freed_bytes,
+            false,
+            format!("清掉 {} 字节，{} 没清成", out.freed_bytes, out.blocked_drives.join(" ")),
+        ),
+        Ok(out) => outcome(
+            "recycle_bin",
+            out.freed_bytes,
             true,
-            format!("清空后剩 {} 项", after.item_count),
+            format!("清空 {} 项", out.freed_items),
         ),
         Err(err) => outcome("recycle_bin", 0, false, format!("清空失败：{err}")),
     }

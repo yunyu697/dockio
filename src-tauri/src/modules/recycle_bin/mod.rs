@@ -275,19 +275,6 @@ fn remember(drive: &BinDrive) {
     save_history(&guard);
 }
 
-/// 清空后让两级缓存和盘上快照一起作废：清空之后旧数字全错。
-pub fn invalidate() {
-    if let Ok(mut guard) = fresh().lock() {
-        guard.clear();
-    }
-    if let Some(path) = snapshot_path() {
-        let _ = fs::remove_file(path);
-    }
-    if let Ok(mut guard) = history().lock() {
-        guard.clear();
-    }
-}
-
 fn aggregate_measured_at(drives: &[BinDrive]) -> i64 {
     drives
         .iter()
@@ -402,15 +389,266 @@ pub fn warm_up() {
     });
 }
 
-/// 清空回收站（静默）。返回清空前的快照，供界面报「释放了多少」。
-pub fn empty() -> Result<RecycleBinInfo, RecycleBinError> {
-    let before = query_cached(false)?;
+// ---------------------------------------------------------------- 真清
 
+/// 单卷清空的等待预算。
+///
+/// 真机 2026-12-25 实测：装了火绒的机器上，程序化清空会被 HIPS 静默拒掉——
+/// `SHEmptyRecycleBinW` 要么直接回 `E_ACCESSDENIED`，要么**根本不返回**（一次
+/// 调用挂了两分多钟还拿不到 HRESULT）。界面不能陪它一起挂住，所以清空放线程里，
+/// 主线程只等这么久。
+const EMPTY_BUDGET: Duration = Duration::from_secs(90);
+
+/// 清完那一卷的复查预算。清空之后通常是空的，问一次很快；慢卷（E: 三分钟）
+/// 仍可能慢，量不到就如实说「没量到」，不要拿清前的数字冒充清后。
+const RECHECK_BUDGET: Duration = Duration::from_secs(30);
+
+/// `E_ACCESSDENIED`。安全软件拦程序化清空时就是这么回的。
+const HR_ACCESS_DENIED: i32 = 0x8007_0005u32 as i32;
+
+/// 一卷清空的结局。
+#[derive(Debug, Clone, Serialize)]
+pub struct EmptyDrive {
+    pub root: String,
+    pub before_bytes: i64,
+    pub before_items: i64,
+    /// 清空之后重新量到的数。`measured = false` 时这两个字段没有意义。
+    pub after_bytes: i64,
+    pub after_items: i64,
+    pub measured: bool,
+    /// `cleared` / `blocked` / `timeout` / `error`。
+    pub outcome: String,
+    /// 给人看的一句：失败时说清为什么，成功时为空。
+    pub note: String,
+}
+
+impl EmptyDrive {
+    /// 这一卷真实少掉的字节。没量到清后的数就是 0——宁可报 0，不能拿清前体积充数。
+    pub fn freed_bytes(&self) -> i64 {
+        if self.measured {
+            (self.before_bytes - self.after_bytes).max(0)
+        } else {
+            0
+        }
+    }
+
+    pub fn freed_items(&self) -> i64 {
+        if self.measured {
+            (self.before_items - self.after_items).max(0)
+        } else {
+            0
+        }
+    }
+}
+
+/// 一次清空的全部结局。
+#[derive(Debug, Clone, Serialize)]
+pub struct EmptyOutcome {
+    pub drives: Vec<EmptyDrive>,
+    /// 真实少掉的字节：是清前清后两次量出来的差，不是「清前有多少」。
+    pub freed_bytes: i64,
+    pub freed_items: i64,
+    /// 有卷没清成（被拦、超时、报错）：这次不算干净。
+    pub partial: bool,
+    pub blocked_drives: Vec<String>,
+}
+
+/// 清空一卷之后的判词。
+///
+/// 输入全是纯数据：真机最容易出错的那一类情况——`SHEmptyRecycleBinW` 回成功、
+/// 但回收站里的东西一个没少（被 HIPS 静默放过）——只有把「清前」「清后」两次
+/// 读数摆在一起才认得出来。判词要能在测试里复现，所以不在这里碰系统。
+fn verdict(
+    hr: Result<(), (i32, String)>,
+    before: Option<(i64, i64)>,
+    after: Option<(i64, i64)>,
+) -> (String, String) {
+    if let Err((code, msg)) = hr {
+        if code == HR_ACCESS_DENIED {
+            return (
+                "blocked".into(),
+                "系统拒绝访问：安全软件（HIPS/杀软）拦住了程序化清空".into(),
+            );
+        }
+        return ("error".into(), format!("系统返回 {code:#010x}：{msg}"));
+    }
+    match (before, after) {
+        // 清后比清前少：这是唯一能算「清掉了」的证据。
+        (Some((bb, bi)), Some((ab, ai))) if ab < bb || ai < bi => ("cleared".into(), String::new()),
+        // 清后一点没少：系统说成功也不算数。
+        (Some((bb, bi)), Some(_)) if bb > 0 || bi > 0 => (
+            "blocked".into(),
+            "系统回了成功，但回收站里的东西一个没少（多半被拦了）".into(),
+        ),
+        (Some(_), Some(_)) => ("cleared".into(), String::new()),
+        // 清前的数没量到（进不去那个 SID 目录）：系统说成就算清掉，但释放量只能是 0。
+        (None, Some(_)) => (
+            "cleared".into(),
+            "已清空，但清前的体积没量到，释放量按 0 记".into(),
+        ),
+        // 清后的体积没量到（慢卷超预算）：不能说清了多少，标清楚。
+        (_, None) => (
+            "cleared".into(),
+            "已清空，但清后的体积没量到（这卷太慢）".into(),
+        ),
+    }
+}
+
+/// 量一卷，最多等 `budget`：慢卷（真机 E: 一次三分钟）不能把整次清空拖死。
+/// 超预算就当没量到——宁可报「没量到」，不拿旧数冒充这次的结果。
+fn measure_within(root: &str, budget: Duration) -> Option<(i64, i64)> {
+    let (tx, rx) = mpsc::channel::<Option<(i64, i64)>>();
+    let owned = root.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(query_one(&owned).ok().map(|d| (d.size_bytes, d.item_count)));
+    });
+    rx.recv_timeout(budget).ok().flatten()
+}
+
+/// 清一卷：量清前 → 调系统清空 → 量清后 → 判词。全部在一条专属线程里跑，
+/// 因为它随时可能不返回。
+fn empty_one(root: &str) -> EmptyDrive {
+    let before = measure_within(root, DRIVE_BUDGET);
     let flags: u32 = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
-    check(unsafe { SHEmptyRecycleBinW(None, PCWSTR::null(), flags) })?;
-    invalidate();
+    let buf = wide(root);
+    let hr = unsafe { SHEmptyRecycleBinW(None, PCWSTR(buf.as_ptr()), flags) }
+        .map_err(|e| (e.code().0, e.message()));
+    let after = measure_within(root, RECHECK_BUDGET);
+    if let Some((bytes, items)) = after {
+        // 清后的读数直接落进快照：慢卷下次查询立刻看到新数，不必再等三分钟。
+        remember(&BinDrive {
+            root: root.to_string(),
+            size_bytes: bytes,
+            item_count: items,
+            measured_at: now_unix(),
+        });
+    }
+    let (outcome, note) = verdict(hr, before, after);
+    EmptyDrive {
+        root: root.to_string(),
+        before_bytes: before.map(|b| b.0).unwrap_or(0),
+        before_items: before.map(|b| b.1).unwrap_or(0),
+        after_bytes: after.map(|a| a.0).unwrap_or(0),
+        after_items: after.map(|a| a.1).unwrap_or(0),
+        measured: after.is_some(),
+        outcome,
+        note,
+    }
+}
 
-    Ok(before)
+/// 把一条外部输入收拾成卷根：只认「一个盘符」，大小写、斜杠、空格都不计较。
+fn normalize_root(raw: &str) -> Option<String> {
+    let letter = raw.trim().chars().next()?.to_ascii_uppercase();
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    Some(format!("{letter}:\\"))
+}
+
+/// 把外部传进来的卷根收拾成本机认得的形状：只认本机的固定卷。
+///
+/// 这里是「清哪个盘」的唯一入口，不能把任意字符串喂给 shell 接口；`roots` 为空
+/// 表示全部固定卷（老版本「清空回收站」就是这个语义）。
+fn resolve_roots(roots: &[String]) -> Vec<String> {
+    let fixed = fixed_drives();
+    if roots.is_empty() {
+        return fixed;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for raw in roots {
+        let Some(root) = normalize_root(raw) else {
+            continue;
+        };
+        if fixed.iter().any(|f| f == &root) && !out.contains(&root) {
+            out.push(root);
+        }
+    }
+    out
+}
+
+/// 按卷清空回收站（静默，不可逆）。
+///
+/// 和「一次清全部」的老做法比，这里有三处必须的差别：
+/// 1. **按卷**：真机上 D: 是 1.6 GB、E: 是 19.7 GB，用户往往只想清前者；
+/// 2. **限时**：被 HIPS 拦住时系统调用不返回，不能让界面跟着挂住；
+/// 3. **清前清后对账**：`freed_bytes` 是两次读数的差，不是「清前有多少」——
+///    老实现把清前的体积当成释放量记账，一旦被拦住就是一条假账。
+pub fn empty_drives(roots: &[String]) -> Result<EmptyOutcome, RecycleBinError> {
+    let targets = resolve_roots(roots);
+    if targets.is_empty() {
+        return Err(RecycleBinError::NoDrive);
+    }
+
+    let (tx, rx) = mpsc::channel::<(String, EmptyDrive)>();
+    for root in &targets {
+        let tx = tx.clone();
+        let owned = root.clone();
+        std::thread::spawn(move || {
+            let drive = empty_one(&owned);
+            let _ = tx.send((owned, drive));
+        });
+    }
+    drop(tx);
+
+    let deadline = Instant::now() + EMPTY_BUDGET;
+    let mut done: Vec<EmptyDrive> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for _ in 0..targets.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok((root, drive)) => {
+                seen.push(root);
+                done.push(drive);
+            }
+            Err(_) => break,
+        }
+    }
+    // 没答完的卷：线程可能还卡在系统调用里。如实报「超时」，别装作清完了。
+    for root in &targets {
+        if seen.iter().any(|s| s == root) {
+            continue;
+        }
+        done.push(EmptyDrive {
+            root: root.clone(),
+            before_bytes: 0,
+            before_items: 0,
+            after_bytes: 0,
+            after_items: 0,
+            measured: false,
+            outcome: "timeout".into(),
+            note: format!(
+                "系统 {} 秒没有返回：多半被安全软件拦住了",
+                EMPTY_BUDGET.as_secs()
+            ),
+        });
+    }
+    done.sort_by(|a, b| a.root.cmp(&b.root));
+
+    // 清后的读数已经逐卷 remember 过，这里只把内存缓存作废，让下一次查询重算。
+    if let Ok(mut guard) = fresh().lock() {
+        guard.clear();
+    }
+
+    let freed_bytes = done.iter().map(|d| d.freed_bytes()).sum();
+    let freed_items = done.iter().map(|d| d.freed_items()).sum();
+    let blocked_drives: Vec<String> = done
+        .iter()
+        .filter(|d| d.outcome != "cleared")
+        .map(|d| d.root.clone())
+        .collect();
+    Ok(EmptyOutcome {
+        partial: !blocked_drives.is_empty(),
+        blocked_drives,
+        freed_bytes,
+        freed_items,
+        drives: done,
+    })
+}
+
+/// 老入口：全部固定卷一起清。调度器和清理计划用的就是这个语义——
+/// 「清空回收站」这条规则本来就不该分盘。
+pub fn empty() -> Result<EmptyOutcome, RecycleBinError> {
+    empty_drives(&[])
 }
 
 /// 每条线程都会问同一个卷，测试里靠它把缓存状态摆干净。
@@ -587,6 +825,66 @@ mod tests {
         assert_eq!(back.len(), 2);
         assert!(dir.join("recycle-bin.json.tmp").exists() == false);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_root_takes_one_letter() {
+        // 外部输入只认一个盘符：`c:`、`D:\`、带空格都归一，别的形状一律不接。
+        assert_eq!(normalize_root("c:").as_deref(), Some("C:\\"));
+        assert_eq!(normalize_root(" D:\\ ").as_deref(), Some("D:\\"));
+        assert_eq!(normalize_root("e:/").as_deref(), Some("E:\\"));
+        assert_eq!(normalize_root("\\\\server\\share"), None);
+        assert_eq!(normalize_root(""), None);
+    }
+
+    #[test]
+    fn verdict_needs_the_bin_to_actually_shrink() {
+        // 真机最容易骗过人的一种：系统回成功、回收站里一个没少（HIPS 静默放过）。
+        // 只有清前清后两次读数摆在一起才认得出来，所以判词必须看差值。
+        let cleared = verdict(Ok(()), Some((1_000, 10)), Some((400, 4)));
+        assert_eq!(cleared.0, "cleared");
+        assert!(cleared.1.is_empty());
+
+        let not_moved = verdict(Ok(()), Some((1_000, 10)), Some((1_000, 10)));
+        assert_eq!(not_moved.0, "blocked");
+        assert!(not_moved.1.contains("一个没少"));
+
+        // 拒绝访问是最常见的一种：安全软件拦住了程序化清空。
+        let denied = verdict(Err((HR_ACCESS_DENIED, "Access is denied.".into())), Some((9, 1)), None);
+        assert_eq!(denied.0, "blocked");
+        assert!(denied.1.contains("安全软件"));
+
+        // 别的 HRESULT 照原样报，不冒充「被拦」。
+        let other = verdict(Err((0x8000_4005u32 as i32, "synthetic".into())), Some((9, 1)), None);
+        assert_eq!(other.0, "error");
+        assert!(other.1.contains("0x80004005"));
+
+        // 清后量不到（慢卷超预算）：认它清了，但要说清「没量到」。
+        let unmeasured = verdict(Ok(()), Some((9, 1)), None);
+        assert_eq!(unmeasured.0, "cleared");
+        assert!(unmeasured.1.contains("没量到"));
+    }
+
+    #[test]
+    fn freed_only_counts_the_measured_difference() {
+        // 账面只认两次读数的差：清后没量到就是 0，不许拿清前的体积冒充释放量。
+        let measured = EmptyDrive {
+            root: "C:\\".into(),
+            before_bytes: 1_000,
+            before_items: 10,
+            after_bytes: 250,
+            after_items: 3,
+            measured: true,
+            outcome: "cleared".into(),
+            note: String::new(),
+        };
+        assert_eq!((measured.freed_bytes(), measured.freed_items()), (750, 7));
+
+        let blind = EmptyDrive {
+            measured: false,
+            ..measured.clone()
+        };
+        assert_eq!((blind.freed_bytes(), blind.freed_items()), (0, 0));
     }
 
     /// 真机计时：`cargo test recycle_bin -- --ignored --nocapture`

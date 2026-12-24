@@ -17,6 +17,8 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use crate::modules::cleanup_skip::SkipSet;
+
 /// CREATE_NO_WINDOW：reg.exe 不许弹控制台窗口。
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -692,6 +694,9 @@ pub struct SafeClean {
     /// 「手动确认过的宽范围」才会非空，台账与体检行靠它回答「谨慎档清过没有」。
     pub careful: Vec<String>,
     pub careful_bytes: u64,
+    /// 被排除规则放过的项数与字节：这批本来是会被删的，规则说别动。
+    pub skipped_rule: u64,
+    pub skipped_rule_bytes: i64,
 }
 
 // 说明：清理只有一条正规入口——`Grant::clean`。范围、排除项、清单三件事在
@@ -710,6 +715,8 @@ fn clean_ids(elevated: bool, ids: Vec<&'static str>) -> SafeClean {
             skipped_admin: Vec::new(),
             careful: Vec::new(),
             careful_bytes: 0,
+            skipped_rule: 0,
+            skipped_rule_bytes: 0,
         };
     }
     let report = match delete(&ids, elevated) {
@@ -728,6 +735,8 @@ fn clean_ids(elevated: bool, ids: Vec<&'static str>) -> SafeClean {
                 skipped_admin: ids,
                 careful: Vec::new(),
                 careful_bytes: 0,
+                skipped_rule: 0,
+                skipped_rule_bytes: 0,
             };
         }
     };
@@ -750,11 +759,25 @@ fn clean_ids(elevated: bool, ids: Vec<&'static str>) -> SafeClean {
         skipped_admin: report.skipped_admin,
         careful,
         careful_bytes,
+        skipped_rule: report.skipped_rule,
+        skipped_rule_bytes: report.skipped_rule_bytes,
     }
 }
 
+/// 一路走下来被排除规则挡下的量。规则说别动的文件不能算进 `freed`，
+/// 但也不能当没看见——回执上要能说「规则放过 N 项、X 字节」。
+#[derive(Debug, Clone, Default)]
+pub struct SkipTally {
+    pub files: u64,
+    pub bytes: i64,
+}
+
 /// 尽力删除一棵树。锁着/没权限的条目跳过并计数，不因为一个文件就整批失败。
-fn purge(path: &Path) -> (u64, u64, u64) {
+///
+/// 排除规则在这条路径上同样生效：系统占用清理以前只认自己的清单，用户在规则里
+/// 点名「这个子目录别动」对它不起作用——清单里的大目录（`C:\Windows\Temp` 之类）
+/// 一进去就把规则声明的子路径也删了。目录级命中就整块不进，文件级命中就放过。
+fn purge(path: &Path, skips: &SkipSet, tally: &mut SkipTally) -> (u64, u64, u64) {
     let mut freed = 0u64;
     let mut removed = 0u64;
     let mut failed = 0u64;
@@ -762,9 +785,19 @@ fn purge(path: &Path) -> (u64, u64, u64) {
         Ok(m) => m,
         Err(_) => return (0, 0, 1),
     };
+    // 目录级规则在进门之前判：整块不进去，也不去算它的体积（那要另走一遍盘）。
+    if meta.is_dir() && !meta.file_type().is_symlink() && skips.hit(path).is_some() {
+        tally.files += 1;
+        return (0, 0, 0);
+    }
     // 联接点与符号链接只删链接本身，绝不跟进去——跟进去就是删到别人的目录。
     if meta.file_type().is_file() || meta.file_type().is_symlink() {
         let size = meta.len();
+        if skips.hit(path).is_some() {
+            tally.files += 1;
+            tally.bytes += size as i64;
+            return (0, 0, 0);
+        }
         return match std::fs::remove_file(path) {
             Ok(()) => (size, 1, 0),
             Err(_) => (0, 0, 1),
@@ -782,10 +815,19 @@ fn purge(path: &Path) -> (u64, u64, u64) {
             continue;
         };
         if m.is_dir() && !m.file_type().is_symlink() {
+            if skips.hit(&child).is_some() {
+                tally.files += 1;
+                continue;
+            }
             subdirs.push(child);
             continue;
         }
         let size = m.len();
+        if skips.hit(&child).is_some() {
+            tally.files += 1;
+            tally.bytes += size as i64;
+            continue;
+        }
         match std::fs::remove_file(&child) {
             Ok(()) => {
                 freed += size;
@@ -795,7 +837,7 @@ fn purge(path: &Path) -> (u64, u64, u64) {
         }
     }
     for dir in subdirs {
-        let (f, r, fail) = purge(&dir);
+        let (f, r, fail) = purge(&dir, skips, tally);
         freed += f;
         removed += r;
         failed += fail;
@@ -814,6 +856,9 @@ pub struct PurgeOutcome {
     pub bytes: u64,
     pub removed: u64,
     pub failed: u64,
+    /// 这一项里被排除规则挡下的条目数与字节数（本来会删的那部分）。
+    pub skipped_rule: u64,
+    pub skipped_rule_bytes: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -824,6 +869,9 @@ pub struct PurgeReport {
     pub failed: u64,
     /// 因为没提权而整项跳过的 id（不报成失败——那是前提不满足，不是删不掉）。
     pub skipped_admin: Vec<String>,
+    /// 被排除规则挡下的总量：界面要能说「规则放过 N 项、X」。
+    pub skipped_rule: u64,
+    pub skipped_rule_bytes: i64,
     pub scan: JunkScan,
 }
 
@@ -831,6 +879,8 @@ pub struct PurgeReport {
 /// 让调用方拿到一句明确的拒绝，也不要它以为「点了没反应」。
 pub fn delete(ids: &[String], elevated: bool) -> Result<PurgeReport, String> {
     let specs = specs();
+    // 整批用同一份规则快照：中途改规则不该让同一批里前后判两套。
+    let skips = crate::modules::cleanup_skip::current();
     let mut outcomes = Vec::new();
     let mut skipped_admin = Vec::new();
     for id in ids {
@@ -844,17 +894,22 @@ pub fn delete(ids: &[String], elevated: bool) -> Result<PurgeReport, String> {
             skipped_admin.push(id.clone());
             continue;
         }
-        let (bytes, removed, failed) = purge(&spec.path);
+        let mut tally = SkipTally::default();
+        let (bytes, removed, failed) = purge(&spec.path, &skips, &mut tally);
         outcomes.push(PurgeOutcome {
             id: id.clone(),
             bytes,
             removed,
             failed,
+            skipped_rule: tally.files,
+            skipped_rule_bytes: tally.bytes,
         });
     }
     let freed = outcomes.iter().map(|o| o.bytes).sum();
     let removed = outcomes.iter().map(|o| o.removed).sum();
     let failed = outcomes.iter().map(|o| o.failed).sum();
+    let skipped_rule: u64 = outcomes.iter().map(|o| o.skipped_rule).sum();
+    let skipped_rule_bytes: i64 = outcomes.iter().map(|o| o.skipped_rule_bytes).sum();
     // 删完立刻作废缓存：体检行与这一页都读 `scan_cached`，不作废就要顶着
     // 五分钟前的旧数字说「还剩 447 MB」——明明刚清掉。这份 report 里的 scan
     // 是新扫的，但别的命令不会拿到它。
@@ -865,6 +920,8 @@ pub fn delete(ids: &[String], elevated: bool) -> Result<PurgeReport, String> {
         removed,
         failed,
         skipped_admin,
+        skipped_rule,
+        skipped_rule_bytes,
         scan: scan(elevated),
     })
 }
@@ -1088,10 +1145,13 @@ mod tests {
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         std::fs::write(root.join("a/one.bin"), vec![7u8; 1000]).unwrap();
         std::fs::write(root.join("a/b/two.bin"), vec![7u8; 2000]).unwrap();
-        let (freed, removed, failed) = purge(&root);
+        let mut tally = SkipTally::default();
+        let (freed, removed, failed) = purge(&root, &SkipSet::default(), &mut tally);
         assert_eq!(freed, 3000, "回收字节不对");
         assert!(removed >= 2, "至少删了两个文件，实际 {removed}");
         assert_eq!(failed, 0, "临时目录里不该有删不掉的东西");
+        // 没有规则时一条都不该算进「放过」。
+        assert_eq!((tally.files, tally.bytes), (0, 0));
         // 顶层目录本身保留（系统会重建同名目录，留着壳比删掉更省事），
         // 但里面必须是空的。
         let left: Vec<_> = std::fs::read_dir(&root).unwrap().flatten().collect();
@@ -1099,11 +1159,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 排除规则要在系统占用这条路径上真的生效：规则点名的子目录整块不进去，
+    /// 点名的扩展名一个都不删，且这两部分都不算进 `freed`。
+    #[test]
+    fn purge_honours_skip_rules_on_real_trees() {
+        let root = scratch("skip");
+        std::fs::create_dir_all(root.join("keep/sub")).unwrap();
+        std::fs::create_dir_all(root.join("go")).unwrap();
+        std::fs::write(root.join("keep/sub/deep.bin"), vec![7u8; 400]).unwrap();
+        std::fs::write(root.join("go/drop.bin"), vec![7u8; 100]).unwrap();
+        std::fs::write(root.join("go/image.iso"), vec![7u8; 900]).unwrap();
+
+        let rule = |id: &str, kind: &str, value: &str| crate::modules::cleanup_skip::SkipRule {
+            id: id.into(),
+            kind: kind.into(),
+            value: value.into(),
+            note: String::new(),
+            at: 0,
+        };
+        let skips = SkipSet::from_rules(&[
+            rule("skip-keep", "folder", &root.join("keep").to_string_lossy()),
+            rule("skip-iso", "ext", ".iso"),
+        ]);
+
+        let mut tally = SkipTally::default();
+        let (freed, _removed, failed) = purge(&root, &skips, &mut tally);
+        assert_eq!(failed, 0);
+        assert_eq!(freed, 100, "只该删掉 go/drop.bin 的 100 字节");
+        assert!(
+            root.join("keep/sub/deep.bin").exists(),
+            "目录规则点名的整块必须原样留着"
+        );
+        assert!(root.join("go/image.iso").exists(), "扩展名规则必须生效");
+        // 放过账要分得清：一个整目录 + 一个文件。
+        assert_eq!(tally.files, 2, "应当记下两处被规则放过");
+        assert_eq!(tally.bytes, 900, "只有 .iso 那 900 字节能量到体积");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 不存在的路径按失败计，不许当成「删了 0 字节」混过去。
     #[test]
     fn purging_a_missing_path_counts_as_a_failure() {
         let path = std::env::temp_dir().join("dockio-junk-missing-xyz");
-        let (freed, removed, failed) = purge(&path);
+        let mut tally = SkipTally::default();
+        let (freed, removed, failed) = purge(&path, &SkipSet::default(), &mut tally);
         assert_eq!((freed, removed), (0, 0));
         assert_eq!(failed, 1);
     }

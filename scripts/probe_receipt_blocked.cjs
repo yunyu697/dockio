@@ -1091,7 +1091,7 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   need("Dashboard.tsx", dash, "const binMixed =");
   need("Dashboard.tsx", dash, "loadBinLast");
   need("Dashboard.tsx", dash, 'data-bin-last={binLast.ok ? "ok" : "failed"}');
-  if (!/disabled=\{busy \|\| !bin \|\| binEmpty\}/.test(dash)) {
+  if (!/disabled=\{[^}]*binEmpty[^}]*\}/.test(dash)) {
     problems.push("回收站空着时「马上清空」还能点：那是一次纯破坏性动作，只会写一条「清空 0 项」");
   }
   for (const key of ["binEmpty", "binMixedAt", "binLastOk", "binLastFailed"]) {
@@ -1133,6 +1133,128 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   }
   need("CleanupAdvice.tsx", adviceUi, "data-advice-toggle={open ? \"open\" : \"closed\"}");
   for (const key of ["caShow", "caHide", "caCollapsed"]) {
+    need("zh-CN.ts", zh, key + ":");
+    need("en-US.ts", en, key + ":");
+  }
+}
+
+// B4 清理与体积。两块一套判据——
+//   ⑫ 回收站按卷真清：清前清后两次读数差才算释放，「系统回成功」不算；
+//   ⑬ 排除规则下沉：临时文件与系统占用两条固定动作路径也得认规则。
+{
+  const recy = read("src-tauri/src/modules/recycle_bin/mod.rs");
+  const tempRs = read("src-tauri/src/modules/temp_files/mod.rs");
+  const junkRs = read("src-tauri/src/modules/system_junk/mod.rs");
+  const schedRs = read("src-tauri/src/core/scheduler.rs");
+  const planRs = read("src-tauri/src/modules/cleanup_plan/mod.rs");
+
+  // ⑫ 三个「必须自己长出来」的能力：按卷、限时、前后对账。
+  need("recycle_bin/mod.rs", recy, "pub struct EmptyDrive");
+  need("recycle_bin/mod.rs", recy, "pub fn empty_drives(");
+  need("recycle_bin/mod.rs", recy, "fn normalize_root(");
+  need("recycle_bin/mod.rs", recy, "fn resolve_roots(");
+  need("recycle_bin/mod.rs", recy, "const EMPTY_BUDGET");
+  need("recycle_bin/mod.rs", recy, "const HR_ACCESS_DENIED");
+  need("recycle_bin/mod.rs", recy, "fn verdict(");
+  // 真机事实：装了 HIPS（火绒）的机器上只能走系统接口，删文件一律 Access denied。
+  if (!/SHEmptyRecycleBinW/.test(recy)) {
+    problems.push("回收站清空不走系统接口了：$RECYCLE.BIN 被 HIPS 拦死，逐个删文件只会全拒");
+  }
+  // 释放量必须是差值。老实现把「清前有多少」当释放量，被拦时就是一条假账。
+  if (!/\(self\.before_bytes - self\.after_bytes\)\.max\(0\)/.test(recy)) {
+    problems.push("释放量不是清前清后的差：被拦住时会把「本来有多少」记成「清掉多少」");
+  }
+  if (/freed_bytes[\s\S]{0,160}?self\.before_bytes\b(?!\s*-)/.test(recy)) {
+    problems.push("还有把清前体积当释放量的写法：清空失败也会记成回收了整站");
+  }
+  // 判词必须看差值：系统回 S_OK 但一个没少，是这台机器最常见的假成功。
+  if (!/ab < bb \|\| ai < bi/.test(recy)) {
+    problems.push("判词不看清后比清前少：系统回成功就直接算清掉，假成功认不出来");
+  }
+  // 没量到清后的数，不能说清了多少。
+  if (!/measured: after\.is_some\(\)/.test(recy)) {
+    problems.push("清后没量到也当量到了：慢卷会报一个凭空算出来的释放量");
+  }
+  // 外部传进来的卷根不能直接喂系统：只认本机固定卷。
+  if (!/fixed\.iter\(\)\.any\(\|f\| f == &root\)/.test(recy)) {
+    problems.push("按卷清空没校验卷根：任意字符串都能当清空目标传给系统接口");
+  }
+  // 超时必须如实报，不能装作清完了。
+  if (!/"timeout"\.into\(\)/.test(recy)) {
+    problems.push("没返回的卷不记超时：界面会显示「已清空」，实际一个字没动");
+  }
+
+  // bridge：命令要能吃「只清这几卷」，结果要把每卷结局带回去。
+  need("bridge/mod.rs", bridgeRs, "roots: Option<Vec<String>>");
+  need("bridge/mod.rs", bridgeRs, "pub struct EmptyBinResult");
+  need("bridge/mod.rs", bridgeRs, "pub partial: bool");
+  need("bridge/mod.rs", bridgeRs, "pub drives: Vec<recycle_bin::EmptyDrive>");
+  need("main.rs", mainRs, "bridge::empty_recycle_bin,");
+  if (!/recycle_bin::empty_drives\(&roots\)/.test(bridgeRs)) {
+    problems.push("bridge 没把用户选的卷传下去：界面勾了 C、D 也会清全部（含 19.7 GB 的 E）");
+  }
+  need("tauri.ts", bridge, "export interface EmptyBinDrive");
+  need("tauri.ts", bridge, "export interface EmptyBinResult");
+  need("tauri.ts", bridge, "export function emptyRecycleBin(");
+  need("tauri.ts", bridge, "roots?: string[]");
+
+  // 调度器与清理计划：没清干净就不许记成功（否则台账会攒一堆假账）。
+  if (!/Ok\(outcome\) if outcome\.partial => ActionResult::failed/.test(schedRs)) {
+    problems.push("调度器把「有卷没清成」记成成功：台账里会攒出一堆零释放的成功记录");
+  }
+  if (!/Ok\(out\) if out\.partial =>/.test(planRs)) {
+    problems.push("清理计划把「有卷没清成」记成成功：计划回执会报成已完成");
+  }
+
+  // 前端：按盘勾选 + 真实释放回执。
+  need("Dashboard.tsx", dash, "const [binUnpicked");
+  need("Dashboard.tsx", dash, "const binPicked =");
+  need("Dashboard.tsx", dash, "data-bin-drive=");
+  need("Dashboard.tsx", dash, "data-bin-drive-picked=");
+  need("Dashboard.tsx", dash, 'data-bin-outcome={binOutcome.partial ? "partial" : "ok"}');
+  if (!/emptyRecycleBin\(/.test(dash)) {
+    problems.push("回收站卡片没接按卷清空命令：勾了盘还是清全部");
+  }
+  for (const key of [
+    "binDrivePick",
+    "binOutcomeOk",
+    "binOutcomePartial",
+    "binBlockedHint",
+    "emptyPicked",
+    "emptyPickedConfirm",
+  ]) {
+    need("zh-CN.ts", zh, key + ":");
+    need("en-US.ts", en, key + ":");
+  }
+
+  // ⑬ 两条固定动作路径必须读同一份规则快照，且目录级命中要先于递归。
+  need("temp_files/mod.rs", tempRs, "skips: &SkipSet");
+  need("temp_files/mod.rs", tempRs, "pub skipped_rule: usize");
+  need("temp_files/mod.rs", tempRs, "pub skipped_rule_bytes: i64");
+  need("system_junk/mod.rs", junkRs, "fn purge(path: &Path, skips: &SkipSet, tally: &mut SkipTally)");
+  if (!/cleanup_skip::current\(\)/.test(tempRs)) {
+    problems.push("临时文件清理没读排除规则：用户点名「这个子目录别动」，走清理照样删干净");
+  }
+  if (!/cleanup_skip::current\(\)/.test(junkRs)) {
+    problems.push("系统占用清理没读排除规则：规则只对「目录目标」生效，固定目标不受约束");
+  }
+  // 一份快照贯穿整趟：中途改配置不该让同一趟里前后两半用不同规则。
+  if ((tempRs.match(/cleanup_skip::current\(\)/g) || []).length > 1) {
+    problems.push("临时文件清理取了两份规则快照：同一趟里前后两半可能用不同规则");
+  }
+  // 目录级必须先判：等递归进去再逐文件跳，空目录回收已经把它动了。
+  if (!/is_dir\(\)[\s\S]{0,120}?skips\.hit\(path\)\.is_some\(\)[\s\S]{0,200}?tally\.files \+= 1/.test(junkRs)) {
+    problems.push("系统占用没先判目录级规则：递归进去以后再跳过，目录本身已经被动过");
+  }
+  if (!/skips\.hit\(&path\)\.is_some\(\)/.test(tempRs)) {
+    problems.push("临时文件清理没在文件级判规则：本来会删的项没被记成「按规则放过」");
+  }
+  need("tauri.ts", bridge, "skipped_rule: number");
+  need("tauri.ts", bridge, "skipped_rule_bytes: number");
+  // 界面必须说出「按规则放过了多少」，否则用户看到「清了 0 字节」以为没生效。
+  need("SystemJunkView.tsx", read("src/components/SystemJunkView.tsx"), "data-junk-rule-skipped");
+  need("Cleanup.tsx", read("src/pages/Cleanup.tsx"), 't("cleanup.ruleSkipped"');
+  for (const key of ["ruleSkipped", "sysJunkRuleSkipped"]) {
     need("zh-CN.ts", zh, key + ":");
     need("en-US.ts", en, key + ":");
   }

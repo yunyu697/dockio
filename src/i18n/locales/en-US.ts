@@ -43,6 +43,11 @@ export const enUS: Messages = {
     binDriveItems: "{count} items",
     binDriveStaleAt: " (counted {time})",
     binSkipped: "{drives} still counting, the total will fill in shortly",
+    binDrivePick: "Whether {root} is emptied along with the others",
+    binOutcomeOk: "Freed {size} · {count} items removed",
+    binOutcomePartial: "Only freed {size} · {count} items; some drives did not clear",
+    binBlockedHint:
+      "{detail}. Security software (HIPS) blocks programmatic emptying; right-click the Recycle Bin in Explorer to bypass it.",
     binRecount: "Recount",
     indexStatus: "Index status",
     indexClean: "Index is up to date",
@@ -80,6 +85,8 @@ export const enUS: Messages = {
     rebuild: "Rebuild",
     emptyNow: "Empty Now",
     emptyConfirm: "Confirm empty",
+    emptyPicked: "Empty {count} picked drives",
+    emptyPickedConfirm: "Empty these {count} drives",
     clearThumb: "Clear",
     clearConfirm: "Confirm clear",
     indexItems: "{count} indexed",
@@ -121,6 +128,7 @@ export const enUS: Messages = {
     cleaning: "Cleaning…",
     done: "Cleanup complete",
     tempPartial: "Cleanup complete; {locked} file(s) are in use and were kept",
+    ruleSkipped: "Cleanup complete; {count} entries (~{size}) were left by your exclusion rules",
   },
   rules: {
     title: "Automation Rules",
@@ -1165,6 +1173,8 @@ export const enUS: Messages = {
     sysJunkDone: "{size} reclaimed, {count} entries removed",
     sysJunkDonePartial:
       "{size} reclaimed; {count} entries could not be removed (in use or not permitted), counted honestly",
+    sysJunkRuleSkipped:
+      "{count} more entries (~{size}) were left by your exclusion rules; they would otherwise have been removed",
     sysJunkSkippedAdmin: "{count} items need admin: skipped entirely this time, nothing was touched",
     sysJunkReceipt: "What actually happened",
     sysJunkLogged: "Recorded in the cleanup log, so the reclaimed total includes it",

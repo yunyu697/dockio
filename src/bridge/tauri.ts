@@ -21,9 +21,28 @@ export interface RecycleBinInfo {
   measured_at: number;
 }
 
+/** 单卷清空的结局。`after_*` 只有 `measured` 为真时才有意义。 */
+export interface EmptyBinDrive {
+  root: string;
+  before_bytes: number;
+  before_items: number;
+  after_bytes: number;
+  after_items: number;
+  measured: boolean;
+  /** `cleared` / `blocked` / `timeout` / `error`。 */
+  outcome: string;
+  /** 失败时的一句人话。 */
+  note: string;
+}
+
 export interface EmptyBinResult {
+  /** 真实少掉的字节：清前清后两次量出来的差。 */
   freed_bytes: number;
-  item_count: number;
+  freed_items: number;
+  /** 有卷没清成。 */
+  partial: boolean;
+  blocked_drives: string[];
+  drives: EmptyBinDrive[];
 }
 
 /** 台账里最近一次清空回收站：失败的那次也在，`bytes` 是 0。 */
@@ -68,9 +87,13 @@ export function queryRecycleBin(force = false): Promise<RecycleBinInfo> {
   return invoke<RecycleBinInfo>("query_recycle_bin", { force });
 }
 
-/** F-01 Empty the Recycle Bin silently. */
-export function emptyRecycleBin(): Promise<EmptyBinResult> {
-  return invoke<EmptyBinResult>("empty_recycle_bin");
+/**
+ * F-01 Empty the Recycle Bin silently.
+ *
+ * `roots` 省略表示全部固定卷；传了就只清这几卷（例如只要 `C:\`、`D:\`，不动 19.7 GB 的 `E:\`）。
+ */
+export function emptyRecycleBin(roots?: string[]): Promise<EmptyBinResult> {
+  return invoke<EmptyBinResult>("empty_recycle_bin", { roots: roots ?? null });
 }
 
 /** 上次清空回收站的结果（含失败），从台账里取最近一条。 */
@@ -1505,6 +1528,10 @@ export interface TempCleanupResult {
   skipped_age: number;
   /** Other entries skipped: symlinks, directories, unreadable metadata. */
   skipped_other: number;
+  /** 被排除规则放过的条目数（本来会删、规则说别动）。 */
+  skipped_rule: number;
+  /** 那部分占多少字节：不在 freed_bytes 里。 */
+  skipped_rule_bytes: number;
 }
 
 /** Safely clear eligible temp files, then refresh the cached snapshot. */
@@ -2923,6 +2950,9 @@ export interface JunkPurgeOutcome {
   bytes: number;
   removed: number;
   failed: number;
+  /** 这一项里被排除规则挡下的条目数与字节数。 */
+  skipped_rule: number;
+  skipped_rule_bytes: number;
 }
 
 /** 系统占用的清理回执。与 `PurgeReport`（大文件）同名不同事，所以叫 Junk*。 */
@@ -2933,6 +2963,9 @@ export interface JunkPurgeReport {
   failed: number;
   /** 没提权而整项跳过的 id：前提不满足，不是删不掉。 */
   skipped_admin: string[];
+  /** 被排除规则挡下的总量（本来会删、规则说别动）。 */
+  skipped_rule: number;
+  skipped_rule_bytes: number;
   scan: JunkScan;
 }
 

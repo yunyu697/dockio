@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::modules::cleanup_skip::SkipSet;
+
 /// Top-level entries kept for the UI breakdown.
 const MAX_ENTRIES: usize = 20;
 
@@ -57,6 +59,10 @@ pub struct TempCleanupResult {
     pub skipped_age: usize,
     /// Other entries skipped: symlinks, directories, unreadable metadata.
     pub skipped_other: usize,
+    /// 被排除规则放过的文件数（本来会被删、规则说别动的那部分）。
+    pub skipped_rule: usize,
+    /// 那部分文件占多少字节。它不在 `freed_bytes` 里，界面要能分开说。
+    pub skipped_rule_bytes: i64,
 }
 
 impl Default for TempCleanupResult {
@@ -67,6 +73,8 @@ impl Default for TempCleanupResult {
             locked_count: 0,
             skipped_age: 0,
             skipped_other: 0,
+            skipped_rule: 0,
+            skipped_rule_bytes: 0,
         }
     }
 }
@@ -320,9 +328,12 @@ fn old_enough(meta: &fs::Metadata) -> bool {
         .unwrap_or(false)
 }
 
-/// Recursively remove eligible files under one directory, then prune empty
-/// subdirectories best-effort. The root directory itself is never removed.
-fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult) {
+/// 递归删一个目录里够老、且没被排除规则挡下的文件，再尽力清空子目录。
+///
+/// 排除规则要在**这里**生效：临时文件是固定的两个根，用户能表达的「别动它」
+/// 只有一条路径——在规则里点名某个子目录或某类文件。以前只在「目录目标」里
+/// 认规则，同一个子目录配了规则，走临时文件这条路照样被删干净。
+fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult, skips: &SkipSet) {
     let Ok(read) = fs::read_dir(dir) else {
         return;
     };
@@ -340,6 +351,11 @@ fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult) {
         }
 
         if meta.is_dir() {
+            // 目录级规则在进门之前就判：整块不进去、也不参与空目录回收。
+            if skips.hit(&path).is_some() {
+                result.skipped_rule += 1;
+                continue;
+            }
             sub_dirs.push(path);
             continue;
         }
@@ -350,6 +366,13 @@ fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult) {
 
         if !old_enough(&meta) {
             result.skipped_age += 1;
+            continue;
+        }
+
+        // 年龄线先判：只有「本来会被删」的文件才记进放过账，否则这条数会虚高。
+        if skips.hit(&path).is_some() {
+            result.skipped_rule += 1;
+            result.skipped_rule_bytes += meta.len() as i64;
             continue;
         }
 
@@ -364,7 +387,7 @@ fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult) {
     }
 
     for sub in sub_dirs {
-        clean_dir(&sub, result);
+        clean_dir(&sub, result, skips);
         // Only succeeds when the directory is now empty; ignore otherwise.
         let _ = fs::remove_dir(&sub);
     }
@@ -374,12 +397,74 @@ fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult) {
 /// cached snapshot. Heavy: callers must run this on a blocking thread.
 pub fn cleanup() -> TempCleanupResult {
     let mut result = TempCleanupResult::default();
+    // 整趟用同一份规则快照：中途改规则不该让同一趟里前后判两套。
+    let skips = crate::modules::cleanup_skip::current();
 
     if let Some(user) = user_temp() {
-        clean_dir(&user, &mut result);
+        clean_dir(&user, &mut result, &skips);
     }
-    clean_dir(&windows_temp(), &mut result);
+    clean_dir(&windows_temp(), &mut result, &skips);
 
     refresh();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::cleanup_skip::SkipRule;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dockio-temp-{tag}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("建临时目录");
+        dir
+    }
+
+    /// 排除规则点名的子目录：临时文件清理不许进去，也不许把它的壳删掉。
+    ///
+    /// 这条以前是空白：规则只在「目录目标」那条路径上生效，同一个子目录配了
+    /// 「别动」，走临时文件这条路照样被清干净——用户配了规则却看着文件消失。
+    #[test]
+    fn rule_named_subdirectory_is_never_entered() {
+        let root = scratch("keep");
+        fs::create_dir_all(root.join("keep/inner")).unwrap();
+        fs::write(root.join("keep/inner/deep.bin"), vec![7u8; 10]).unwrap();
+        fs::write(root.join("plain.bin"), vec![7u8; 10]).unwrap();
+
+        let skips = SkipSet::from_rules(&[SkipRule {
+            id: "skip-keep".into(),
+            kind: "folder".into(),
+            value: root.join("keep").to_string_lossy().to_string(),
+            note: String::new(),
+            at: 0,
+        }]);
+
+        let mut result = TempCleanupResult::default();
+        clean_dir(&root, &mut result, &skips);
+
+        assert!(
+            root.join("keep/inner/deep.bin").exists(),
+            "规则点名的目录必须原样留着"
+        );
+        assert_eq!(result.skipped_rule, 1, "应当记下这一处被规则放过");
+        assert_eq!(result.removed_count, 0, "两个文件都是新的，一个也不该删");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 没有规则时不许凭空报「放过」：这条账会被回执引用，虚报就是假账。
+    #[test]
+    fn no_rules_means_no_skip_accounting() {
+        let root = scratch("norule");
+        fs::write(root.join("a.bin"), vec![7u8; 10]).unwrap();
+        let mut result = TempCleanupResult::default();
+        clean_dir(&root, &mut result, &SkipSet::default());
+        assert_eq!((result.skipped_rule, result.skipped_rule_bytes), (0, 0));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

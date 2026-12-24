@@ -312,22 +312,23 @@ impl ActionResult {
 fn execute_action(app: &AppHandle, rule: &RuleConfig) -> ActionResult {
     match rule.target.as_str() {
         "recycle_bin" => match recycle_bin::empty() {
-            Ok(before) => {
-                // `empty` 返回的是清空前的快照；清空后缓存已作废，再量一次才知道
-                // 真实回收量（有删不掉的项时，清前数字会高估）。规则一天最多动
-                // 一次手，多这一次扫盘值得。
-                let after = recycle_bin::query_cached(true)
-                    .map(|i| i.size_bytes)
-                    .unwrap_or(0);
-                let freed = (before.size_bytes - after).max(0);
-                ActionResult::done(
-                    format!(
-                        "emptied recycle bin: {} items, {} bytes freed",
-                        before.item_count, freed
-                    ),
-                    Some(ActionLog::plain("recycle_bin", freed, true)),
-                )
-            }
+            // 有卷被拦/超时：给了「成功」就是把假账写进流水，按失败记并把哪几卷
+            // 没清成写出来。
+            Ok(outcome) if outcome.partial => ActionResult::failed(
+                format!(
+                    "recycle bin partly cleared: {} bytes freed, blocked on {}",
+                    outcome.freed_bytes,
+                    outcome.blocked_drives.join(" ")
+                ),
+                Some(ActionLog::plain("recycle_bin", outcome.freed_bytes, false)),
+            ),
+            Ok(outcome) => ActionResult::done(
+                format!(
+                    "emptied recycle bin: {} items, {} bytes freed",
+                    outcome.freed_items, outcome.freed_bytes
+                ),
+                Some(ActionLog::plain("recycle_bin", outcome.freed_bytes, true)),
+            ),
             Err(e) => ActionResult::failed(e.to_string(), Some(ActionLog::plain("recycle_bin", 0, false))),
         },
         "thumbnail_cache" => match thumbnail_cache::cleanup() {

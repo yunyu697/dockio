@@ -42,6 +42,8 @@ export function SystemJunkView() {
   const [scan, setScan] = useState<JunkScan | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  /** 排除规则放过的那些：不是删失败，是按规则没删。 */
+  const [ruleNote, setRuleNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** 勾中的可删项。默认只勾「安全」档：谨慎档要用户自己动手才勾。 */
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -131,6 +133,7 @@ export function SystemJunkView() {
     setBusy(true);
     setFailure(null);
     setNote(null);
+    setRuleNote(null);
     setReport(null);
     try {
       const result = await systemJunkDelete([...picked]);
@@ -147,6 +150,16 @@ export function SystemJunkView() {
               size: formatBytes(result.freed),
               count: result.removed,
             }),
+      );
+      // 排除规则挡下的那些：不是删失败，是我们按规则没删。单独说一句，
+      // 否则「清了 0 字节」看着像没生效。
+      setRuleNote(
+        result.skipped_rule > 0
+          ? t("tools.sysJunkRuleSkipped", {
+              count: result.skipped_rule,
+              size: formatBytes(result.skipped_rule_bytes),
+            })
+          : null,
       );
       if (result.skipped_admin.length > 0) {
         setFailure(t("tools.sysJunkSkippedAdmin", { count: result.skipped_admin.length }));
@@ -165,6 +178,11 @@ export function SystemJunkView() {
           <div className="whitespace-pre-wrap break-all text-body text-danger">{failure}</div>
         )}
         {note && <div className="text-body text-success">{note}</div>}
+        {ruleNote && (
+          <div className="text-body text-tertiary" data-junk-rule-skipped>
+            {ruleNote}
+          </div>
+        )}
         <button
           className="btn btn-secondary btn-sm ml-auto"
           disabled={busy}

@@ -12,6 +12,7 @@ import {
   History,
   AlertTriangle,
   Sparkles,
+  Check,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -43,6 +44,7 @@ import {
   type NarrowReceipt,
   type RecycleBinInfo,
   type RecycleBinLast,
+  type EmptyBinResult,
   type SearchIndexInfo,
   type SystemMetrics,
   type TempFilesInfo,
@@ -135,6 +137,10 @@ export function Dashboard() {
   const [binError, setBinError] = useState<string | null>(null);
   // 上次清空的结果：卡片上必须能回看，否则清空失败的那次只剩一句 toast。
   const [binLast, setBinLast] = useState<RecycleBinLast | null>(null);
+  // 这一轮打算清哪几个盘：只记「被取消勾选」的卷，读数刷新后不会被顺手全选回来。
+  const [binUnpicked, setBinUnpicked] = useState<string[]>([]);
+  // 上一次清空的真实结果：哪几个盘清掉多少、哪几个盘没清成。
+  const [binOutcome, setBinOutcome] = useState<EmptyBinResult | null>(null);
   const [index, setIndex] = useState<SearchIndexInfo | null>(null);
   const [thumb, setThumb] = useState<ThumbnailCacheInfo | null>(null);
   const [sys, setSys] = useState<SystemMetrics | null>(null);
@@ -305,8 +311,15 @@ export function Dashboard() {
 
   const onEmpty = async () => {
     setBusy(true);
+    // 结果条先清空：上一轮的「已释放 X」不能留在这轮的等待过程里。
+    setBinOutcome(null);
     try {
-      await emptyRecycleBin();
+      // 只清勾上的盘。E: 单独就有 19.7 GB，全清的代价不该由一个按钮替用户决定。
+      const picked = (bin?.drives ?? [])
+        .filter((drive) => !binUnpicked.includes(drive.root))
+        .map((drive) => drive.root);
+      const result = await emptyRecycleBin(picked);
+      setBinOutcome(result);
       await refresh();
       // 刷新里的 loadBinLast 可能早于这次记账完成，清完再取一次。
       await loadBinLast();
@@ -360,6 +373,10 @@ export function Dashboard() {
     ? Math.max(bin.measured_at, ...bin.drives.map((d) => d.measured_at ?? 0))
     : 0;
   const binMixed = bin !== null && binNewest - bin.measured_at > 120;
+  // 这次要清哪几个盘：勾上的才算，一个都没勾或勾中的盘都是空的就别让按。
+  const binPicked = (bin?.drives ?? []).filter((drive) => !binUnpicked.includes(drive.root));
+  const binPickedItems = binPicked.reduce((sum, drive) => sum + Math.max(0, drive.item_count), 0);
+  const binPickBlocked = !bin || binPicked.length === 0 || binPickedItems === 0;
 
   // 首屏这一句只认两件事：最近一次断在半路还剩几项（欠账）、以及补完过没有。
   // 欠账优先：还差着的时候说「已补完」是假话。
@@ -698,11 +715,19 @@ export function Dashboard() {
             tone="teal"
             action={
               <ConfirmButton
-                label={t("dashboard.emptyNow")}
-                confirmLabel={t("dashboard.emptyConfirm")}
+                label={
+                  binPicked.length > 1
+                    ? t("dashboard.emptyPicked", { count: binPicked.length })
+                    : t("dashboard.emptyNow")
+                }
+                confirmLabel={
+                  binPicked.length > 1
+                    ? t("dashboard.emptyPickedConfirm", { count: binPicked.length })
+                    : t("dashboard.emptyConfirm")
+                }
                 cancelLabel={t("rules.cancel")}
                 onConfirm={onEmpty}
-                disabled={busy || !bin || binEmpty}
+                disabled={busy || binEmpty || binPickBlocked}
               />
             }
           />
@@ -745,7 +770,8 @@ export function Dashboard() {
               <Trash2 className="h-8 w-8 text-secondary" strokeWidth={1.4} />
             </div>
           </div>
-          {/* 每盘明细：哪个盘占了多少，用户能直接决定要不要清 */}
+          {/* 每盘明细 + 勾选：哪个盘占了多少、这次清不清它。默认全选（和「清空
+              回收站」的直觉一致），但 E 盘单独 19.7 GB 时用户能一键把它摘出去。 */}
           {bin && bin.drives.length > 0 && (
             <div className="mt-4 space-y-1 border-t border-border pt-3 text-caption">
               {bin.drives.map((drive) => {
@@ -757,12 +783,43 @@ export function Dashboard() {
                   ...bin.drives.map((d) => d.measured_at ?? 0),
                 );
                 const stale = newest - at > 120;
+                const picked = !binUnpicked.includes(drive.root);
+                const empty = drive.item_count === 0 && drive.size_bytes === 0;
                 return (
                   <div
                     key={drive.root}
-                    className="flex items-center justify-between gap-3 text-tertiary"
+                    className={`flex items-center justify-between gap-3 ${
+                      picked && !empty ? "text-secondary" : "text-tertiary"
+                    }`}
+                    data-bin-drive={drive.root}
+                    data-bin-drive-picked={picked ? "1" : "0"}
                   >
-                    <span>{drive.root}</span>
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={picked}
+                      aria-label={t("dashboard.binDrivePick", { root: drive.root })}
+                      disabled={empty}
+                      onClick={() =>
+                        setBinUnpicked((prev) =>
+                          picked
+                            ? [...prev, drive.root]
+                            : prev.filter((root) => root !== drive.root),
+                        )
+                      }
+                      className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <span
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+                          picked && !empty
+                            ? "border-accent bg-accent text-white"
+                            : "border-border text-transparent"
+                        }`}
+                      >
+                        <Check className="h-3 w-3" strokeWidth={3} />
+                      </span>
+                      <span>{drive.root}</span>
+                    </button>
                     <span>
                       {formatBytes(drive.size_bytes)} ·{" "}
                       {t("dashboard.binDriveItems", { count: drive.item_count })}
@@ -780,6 +837,45 @@ export function Dashboard() {
                   </div>
                 );
               })}
+            </div>
+          )}
+          {/* 上一次清空的真实结果：清了多少、哪几个盘没清成。账要认清前清后的差，
+              不能报「点了按钮就算清掉了」。 */}
+          {binOutcome && (
+            <div
+              className={`mt-2 flex items-start gap-1.5 text-caption ${
+                binOutcome.partial ? "text-warning" : "text-tertiary"
+              }`}
+              data-bin-outcome={binOutcome.partial ? "partial" : "ok"}
+            >
+              {binOutcome.partial ? (
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <CircleCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div>
+                  {binOutcome.partial
+                    ? t("dashboard.binOutcomePartial", {
+                        size: formatBytes(binOutcome.freed_bytes),
+                        count: binOutcome.freed_items,
+                      })
+                    : t("dashboard.binOutcomeOk", {
+                        size: formatBytes(binOutcome.freed_bytes),
+                        count: binOutcome.freed_items,
+                      })}
+                </div>
+                {binOutcome.partial && (
+                  <div className="mt-0.5 break-words text-tertiary">
+                    {t("dashboard.binBlockedHint", {
+                      detail: binOutcome.drives
+                        .filter((drive) => drive.outcome !== "cleared")
+                        .map((drive) => `${drive.root} ${drive.note}`)
+                        .join("；"),
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           )}
           {bin && bin.skipped.length > 0 && (

@@ -56,8 +56,13 @@ use crate::modules::wsl;
 
 #[derive(Debug, Serialize)]
 pub struct EmptyBinResult {
+    /// 真实少掉的字节（清前清后两次读数的差）。
     pub freed_bytes: i64,
-    pub item_count: i64,
+    pub freed_items: i64,
+    /// 有卷没清成：这次不算干净，界面别报「已清空」。
+    pub partial: bool,
+    pub blocked_drives: Vec<String>,
+    pub drives: Vec<recycle_bin::EmptyDrive>,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,22 +105,57 @@ pub async fn query_recycle_bin(force: Option<bool>) -> Result<RecycleBinInfo, St
 }
 
 /// F-01: Empty the Recycle Bin silently.
+///
+/// `roots` 为空表示全部固定卷；传了就只清那几卷（真机上 E: 单独 19.7 GB，用户
+/// 常常只想清 C/D）。`freed_*` 是清前清后两次量出来的差，不是「清前有多少」——
+/// 被 HIPS 拦住的机器上系统会回成功而一个文件没删，按清前体积记账就是假账。
 #[tauri::command]
-pub async fn empty_recycle_bin(app: AppHandle) -> Result<EmptyBinResult, String> {
-    run_blocking(move || match recycle_bin::empty() {
-        Ok(before) => {
-            let note = format!("清空 {} 项", before.item_count);
-            crate::modules::cleanup_log::record_one(&app, "recycle_bin", before.size_bytes, true, &note);
-            Ok(EmptyBinResult {
-                freed_bytes: before.size_bytes,
-                item_count: before.item_count,
+pub async fn empty_recycle_bin(
+    app: AppHandle,
+    roots: Option<Vec<String>>,
+) -> Result<EmptyBinResult, String> {
+    let roots = roots.unwrap_or_default();
+    run_blocking(move || {
+        let outcome = match recycle_bin::empty_drives(&roots) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                // 失败也留一条：界面只弹一句话，事后想知道「哪次没清掉、为什么」得有出处。
+                crate::modules::cleanup_log::record_one(
+                    &app,
+                    "recycle_bin",
+                    0,
+                    false,
+                    &err.to_string(),
+                );
+                return Err(err.to_string());
+            }
+        };
+        let note = outcome
+            .drives
+            .iter()
+            .map(|drive| {
+                if drive.outcome == "cleared" {
+                    format!("{} 释放 {} B", drive.root, drive.freed_bytes())
+                } else {
+                    format!("{} 没清成（{}）", drive.root, drive.note)
+                }
             })
-        }
-        Err(err) => {
-            // 失败也留一条：界面只弹一句话，事后想知道「哪次没清掉、为什么」得有出处。
-            crate::modules::cleanup_log::record_one(&app, "recycle_bin", 0, false, &err.to_string());
-            Err(err.to_string())
-        }
+            .collect::<Vec<_>>()
+            .join("；");
+        crate::modules::cleanup_log::record_one(
+            &app,
+            "recycle_bin",
+            outcome.freed_bytes,
+            !outcome.partial,
+            &note,
+        );
+        Ok(EmptyBinResult {
+            freed_bytes: outcome.freed_bytes,
+            freed_items: outcome.freed_items,
+            partial: outcome.partial,
+            blocked_drives: outcome.blocked_drives,
+            drives: outcome.drives,
+        })
     })
     .await
 }
@@ -2739,12 +2779,20 @@ pub async fn cleanup_target_run_now(
 ) -> Result<RunNowResult, String> {
     match target.as_str() {
         "recycle_bin" => {
-            let res = empty_recycle_bin(app).await?;
+            let res = empty_recycle_bin(app, None).await?;
             Ok(RunNowResult {
                 freed: res.freed_bytes,
-                removed: res.item_count,
+                removed: res.freed_items,
                 locked: 0,
-                note: format!("清空 {} 项", res.item_count),
+                note: if res.partial {
+                    format!(
+                        "清空 {} 项；{} 没清成（多半被安全软件拦了）",
+                        res.freed_items,
+                        res.blocked_drives.join("、")
+                    )
+                } else {
+                    format!("清空 {} 项", res.freed_items)
+                },
             })
         }
         "thumbnail_cache" => {
