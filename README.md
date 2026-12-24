@@ -123,7 +123,7 @@ dockio/
 与 Portio 同一套，细则见 [`docs/versioning.md`](docs/versioning.md)：
 
 - 格式：`MAJOR.MINOR.PATCH`；Alpha `…-AlphaN`；RC `…-RCN`（配置不带 `v`，展示加 `v`）。
-- `MINOR`/`PATCH` 取值 0–10，**不得出现 11**，满 10 向高位进位；预发布计数 1–10，满 10 进位到下一 `PATCH` 重新从 1 起。
+- `MINOR`/`PATCH` 取值 0–10，**不得出现 11**，满 10 向高位进位；预发布计数 **1–9**（不是 1–10），满 9 进位到下一 `PATCH` 重新从 1 起：`1.3.9-Alpha9` → `1.3.10-Alpha1`。上限是 9 是因为 semver 的字母段按 ASCII 逐字比较，`Alpha10` 会排在 `Alpha9` 前面，更新器就再也判不出新版本——与 [`docs/versioning.md`](docs/versioning.md) §2 一致，`scripts/check_versions.py` 按 1–9 拦。
 - 阶段单向：`Alpha → RC → Final`，`RC` 不可退回 `Alpha`。
 - `package.json`、`Cargo.toml`、`tauri.conf.json` 三处清单与 `Cargo.lock` 本包版本必须一致（共 4 处），`npm run version:check` 强制校验。
 
