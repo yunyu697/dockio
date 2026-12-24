@@ -19,6 +19,7 @@
     "probe:entry": "node scripts/probe_entry_word.cjs .",
     "probe:ledger": "node scripts/probe_ledger_timeline.cjs .",
     "probe:blocked": "node scripts/probe_receipt_blocked.cjs .",
+    "gate": "npm run typecheck && npm run i18n:check && npm run probe:entry && npm run probe:ledger && npm run probe:blocked",
     "tauri": "tauri"
   },
   "dependencies": {
