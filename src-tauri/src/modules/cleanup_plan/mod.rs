@@ -2062,6 +2062,21 @@ pub struct NarrowTrial {
     pub old_files: u64,
     pub old_bytes: i64,
     pub old_days: u32,
+    /// 自动退回的时刻（unix 秒）：0 表示还在追、没退过。
+    ///
+    /// 退了也不删这一笔：回执要回答「曾经换过什么、为什么退回来」。删掉就又变成
+    /// 「规则自己变了，没人知道为什么」。
+    #[serde(default)]
+    pub rolled_back_at: i64,
+    /// 退回后旧规则是否已被别的现行规则盖住（有就不再重复添加一条）。
+    #[serde(default)]
+    pub rollback_handover: Option<String>,
+    /// 退回那一刻新规则累计放过的量：回执要说清「退之前它挡了多少」。
+    #[serde(default)]
+    pub rollback_bytes: i64,
+    /// 退回那一刻新规则命中过的轮数。
+    #[serde(default)]
+    pub rollback_runs: u32,
 }
 
 /// 换规则之后的回执：新规则在接下来的轮次里放过了多少，这几轮一共清掉了多少。
@@ -2146,6 +2161,225 @@ pub fn narrow_outcomes_of(
         .collect()
 }
 
+/// 连跑几轮都更糟才算「换窄失败」。3 轮：一轮可能只是那天下来了几个大包，
+/// 两轮还可能是同一个包被算两次，第三轮仍然更宽就该退回去——再拖下去，挡住的
+/// 东西一直在长，而用户以为规则已经收窄了。
+pub const NARROW_WORSE_ROUNDS: u32 = 3;
+
+/// 一次自动退回的判定：谁该退、退到哪一条、凭什么退。
+#[derive(Debug, Clone, Serialize)]
+pub struct AutoRollback {
+    pub trial_id: String,
+    pub new_rule_id: String,
+    pub old_kind: String,
+    pub old_value: String,
+    pub new_kind: String,
+    pub new_value: String,
+    /// 旧规则换掉之前 7 天放过的量（基线）。
+    pub old_bytes: i64,
+    /// 判定那一刻新规则累计放过的量。
+    pub new_bytes: i64,
+    /// 判定那一刻新规则命中过的轮数。
+    pub runs: u32,
+    /// 末尾连续几轮都超过基线。
+    pub streak: u32,
+}
+
+/// 换完之后末尾连续几轮「这一轮自己放过的量就超过旧规则 7 天的基线」。
+///
+/// 逐轮判、不累计：某一轮新规则单独放过的量已经超过旧规则一整周放过的东西，这一轮
+/// 就是实打实的「更宽」；累计口径永远只增不减，涨上去就再也回不来，「连续」也就没意义了。
+/// 只数命中的轮（没命中说明那一刻没有东西可挡，不能当变宽的证据），中间有一轮回到
+/// 线下就清零——要看的是「越来越宽」的趋势，不是「一共宽过几次」。
+pub fn worse_streak_of(trial: &NarrowTrial, runs: &[CleanupRun]) -> (u32, i64, u32) {
+    let mut cum = 0i64;
+    let mut streak = 0u32;
+    let mut hit_runs = 0u32;
+    for run in runs {
+        if run.at < trial.at {
+            continue;
+        }
+        let mut hit = 0i64;
+        for h in &run.skips {
+            if h.rule_id == trial.new_rule_id {
+                hit = hit.saturating_add(h.bytes as i64);
+            }
+        }
+        if hit == 0 {
+            continue;
+        }
+        hit_runs += 1;
+        cum = cum.saturating_add(hit);
+        if trial.old_bytes > 0 && hit > trial.old_bytes {
+            streak += 1;
+        } else {
+            streak = 0;
+        }
+    }
+    (streak, cum, hit_runs)
+}
+
+/// 哪些换窄值得自动退回。纯函数：判定必须能用固定流水在测试里复现。
+pub fn auto_rollback_of(
+    trials: &[NarrowTrial],
+    runs: &[CleanupRun],
+    live: &[String],
+    need: u32,
+) -> Vec<AutoRollback> {
+    if need == 0 {
+        return Vec::new();
+    }
+    trials
+        .iter()
+        .filter(|t| t.rolled_back_at == 0)
+        // 新规则已经被用户删了：没有可退的东西，也不该把旧规则凭空加回来。
+        .filter(|t| live.iter().any(|id| id == &t.new_rule_id))
+        .filter_map(|trial| {
+            let (streak, new_bytes, hits) = worse_streak_of(trial, runs);
+            if streak < need {
+                return None;
+            }
+            Some(AutoRollback {
+                trial_id: trial.id.clone(),
+                new_rule_id: trial.new_rule_id.clone(),
+                old_kind: trial.old_kind.clone(),
+                old_value: trial.old_value.clone(),
+                new_kind: trial.new_kind.clone(),
+                new_value: trial.new_value.clone(),
+                old_bytes: trial.old_bytes,
+                new_bytes,
+                runs: hits,
+                streak,
+            })
+        })
+        .collect()
+}
+
+/// 自动退回的回执：仪表盘和规则页要说得出「它自己退回来了、凭什么」。
+#[derive(Debug, Clone, Serialize)]
+pub struct NarrowReceipt {
+    pub trial_id: String,
+    /// 退回时刻（unix 秒）。
+    pub at: i64,
+    pub old_kind: String,
+    pub old_value: String,
+    pub new_kind: String,
+    pub new_value: String,
+    pub old_bytes: i64,
+    pub new_bytes: i64,
+    pub runs: u32,
+    /// 旧规则已被哪条现行规则盖住（有就不重复添加）。
+    pub handover: Option<String>,
+}
+
+/// 已经退过的那些换窄，新的在前。
+pub fn narrow_receipts(app: &AppHandle) -> Vec<NarrowReceipt> {
+    let file = load_file(app);
+    let mut rows: Vec<NarrowReceipt> = file
+        .narrow_trials
+        .iter()
+        .filter(|t| t.rolled_back_at > 0)
+        .map(|t| NarrowReceipt {
+            trial_id: t.id.clone(),
+            at: t.rolled_back_at,
+            old_kind: t.old_kind.clone(),
+            old_value: t.old_value.clone(),
+            new_kind: t.new_kind.clone(),
+            new_value: t.new_value.clone(),
+            old_bytes: t.old_bytes,
+            new_bytes: t.rollback_bytes,
+            runs: t.rollback_runs,
+            handover: t.rollback_handover.clone(),
+        })
+        .collect();
+    rows.sort_by(|a, b| b.at.cmp(&a.at));
+    rows
+}
+
+/// 把该退的收窄退回去：撤新规则、按需把旧规则加回来、账本上写清「为什么退」。
+///
+/// 旧规则已经被同一条现行规则盖住就不再重复加——规则清单里冒出两条一模一样的，
+/// 用户第一反应是「怎么又多了这条」，而不是「它替我接管了」。
+pub fn auto_rollback(app: &AppHandle) -> Vec<NarrowReceipt> {
+    let mut file = load_file(app);
+    if file.narrow_trials.is_empty() {
+        return Vec::new();
+    }
+    let live: Vec<String> = crate::modules::cleanup_skip::list(app)
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    let pending = auto_rollback_of(&file.narrow_trials, &file.history, &live, NARROW_WORSE_ROUNDS);
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    let now = now_secs();
+    let mut done: Vec<NarrowReceipt> = Vec::new();
+    for row in pending {
+        if let Err(err) = crate::modules::cleanup_skip::remove(app, &row.new_rule_id) {
+            crate::core::scheduler::trace_step(
+                &format!("narrow-rollback-failed\trule={}\terr={err}", row.new_rule_id),
+                std::time::Duration::ZERO,
+            );
+            continue;
+        }
+        let handover = crate::modules::cleanup_skip::list(app)
+            .into_iter()
+            .find(|r| r.kind == row.old_kind && r.value.eq_ignore_ascii_case(&row.old_value))
+            .map(|r| r.id);
+        if handover.is_none() {
+            if let Err(err) =
+                crate::modules::cleanup_skip::add(app, &row.old_kind, &row.old_value, "")
+            {
+                // 旧规则加不回来就把新的加回去：宁可维持原样，也不留一块「什么都不挡」的真空。
+                let _ = crate::modules::cleanup_skip::add(app, &row.new_kind, &row.new_value, "");
+                crate::core::scheduler::trace_step(
+                    &format!("narrow-rollback-add-failed\tvalue={}\terr={err}", row.old_value),
+                    std::time::Duration::ZERO,
+                );
+                continue;
+            }
+        }
+        let receipt = NarrowReceipt {
+            trial_id: row.trial_id.clone(),
+            at: now,
+            old_kind: row.old_kind.clone(),
+            old_value: row.old_value.clone(),
+            new_kind: row.new_kind.clone(),
+            new_value: row.new_value.clone(),
+            old_bytes: row.old_bytes,
+            new_bytes: row.new_bytes,
+            runs: row.runs,
+            handover,
+        };
+        if let Some(t) = file.narrow_trials.iter_mut().find(|t| t.id == row.trial_id) {
+            t.rolled_back_at = now;
+            t.rollback_handover = receipt.handover.clone();
+            t.rollback_bytes = row.new_bytes;
+            t.rollback_runs = row.runs;
+        }
+        done.push(receipt);
+    }
+    if !done.is_empty() {
+        match save_file(app, &file) {
+            Ok(()) => {
+                crate::core::scheduler::trace_step(
+                    &format!("narrow-rollback\tdone={}", done.len()),
+                    std::time::Duration::ZERO,
+                );
+            }
+            Err(err) => {
+                crate::core::scheduler::trace_step(
+                    &format!("narrow-rollback-save-failed\terr={err}"),
+                    std::time::Duration::ZERO,
+                );
+                return Vec::new();
+            }
+        }
+    }
+    done
+}
+
 /// 换等价于「删旧的 + 加新的 + 记一笔账」的一次事务。
 ///
 /// 顺序是**先加新的、再删旧的**：反过来的话，新规则要是加不进去（值不合法、磁盘满），
@@ -2192,6 +2426,10 @@ pub fn begin_narrow(
         old_files,
         old_bytes,
         old_days,
+        rolled_back_at: 0,
+        rollback_handover: None,
+        rollback_bytes: 0,
+        rollback_runs: 0,
     };
     let mut file = load_file(app);
     file.narrow_trials.push(trial.clone());
@@ -2237,8 +2475,25 @@ pub fn rollback_narrow(app: &AppHandle, trial_id: &str) -> Result<bool, String> 
     if live.iter().any(|r| r.id == trial.new_rule_id) {
         crate::modules::cleanup_skip::remove(app, &trial.new_rule_id)?;
     }
-    crate::modules::cleanup_skip::add(app, &trial.old_kind, &trial.old_value, "")?;
-    file.narrow_trials.retain(|t| t.id != trial_id);
+    // 旧规则可能已经被别的现行规则盖住：那就沿用那一条，不再加一条一模一样的。
+    let handover = live
+        .iter()
+        .find(|r| r.kind == trial.old_kind && r.value.eq_ignore_ascii_case(&trial.old_value))
+        .map(|r| r.id.clone());
+    if handover.is_none() {
+        crate::modules::cleanup_skip::add(app, &trial.old_kind, &trial.old_value, "")?;
+    }
+    let live_ids: Vec<String> = live.iter().map(|r| r.id.clone()).collect();
+    let spent = narrow_outcomes_of(std::slice::from_ref(&trial), &file.history, &live_ids)
+        .into_iter()
+        .next();
+    // 账不删、只写「退过」：删了这笔，规则清单里就看不到「换过又退回来」的来路。
+    if let Some(row) = file.narrow_trials.iter_mut().find(|t| t.id == trial_id) {
+        row.rolled_back_at = now_secs();
+        row.rollback_handover = handover;
+        row.rollback_bytes = spent.as_ref().map(|o| o.new_bytes).unwrap_or(0);
+        row.rollback_runs = spent.as_ref().map(|o| o.runs).unwrap_or(0);
+    }
     save_file(app, &file)?;
     Ok(true)
 }
@@ -6259,6 +6514,10 @@ mod tests {
             old_files: 40,
             old_bytes,
             old_days: 7,
+            rolled_back_at: 0,
+            rollback_handover: None,
+            rollback_bytes: 0,
+            rollback_runs: 0,
         }
     }
 
@@ -6303,4 +6562,59 @@ mod tests {
         let gone = narrow_outcomes_of(&[trial], &[after], &[]);
         assert!(!gone[0].active);
     }
+
+    /// 自动退回只在「连续几轮都更糟」时发生：一次更宽可能是偶然，连宽三轮就是规则写错了。
+    #[test]
+    fn auto_rollback_needs_worse_rounds_in_a_row() {
+        let trial = narrow_trial(SKIP_STALE_BYTES);
+        let live = vec!["skip-narrow".to_string()];
+        let wide = |at: i64, bytes: i64| {
+            let mut run = run_at(at, false, false, vec![]);
+            run.skips = vec![skip_hit_of("skip-narrow", "ext", ".iso", 3, bytes as u64)];
+            run
+        };
+        // 每轮 1.2 GB：单轮就超过旧规则一周的 1 GB，三轮都算「更宽」。
+        let two = vec![wide(2000, 1229 * (1 << 20)), wide(3000, 1229 * (1 << 20))];
+        assert!(
+            auto_rollback_of(&[trial.clone()], &two, &live, NARROW_WORSE_ROUNDS).is_empty(),
+            "只宽了两轮还不够：偶然一次不算，得连宽三轮"
+        );
+        let three = vec![
+            wide(2000, 1229 * (1 << 20)),
+            wide(3000, 1229 * (1 << 20)),
+            wide(4000, 1229 * (1 << 20)),
+        ];
+        let got = auto_rollback_of(&[trial.clone()], &three, &live, NARROW_WORSE_ROUNDS);
+        assert_eq!(got.len(), 1, "连宽三轮该退");
+        assert_eq!(got[0].streak, 3);
+        assert_eq!(got[0].runs, 3);
+        assert!(got[0].new_bytes > trial.old_bytes);
+
+        // 中间有一轮回到线下 → 连续断了，重新数。
+        let mixed = vec![
+            wide(2000, 1229 * (1 << 20)),
+            wide(3000, 1229 * (1 << 20)),
+            wide(3500, 10 * (1 << 20)),
+            wide(4000, 1229 * (1 << 20)),
+        ];
+        assert!(
+            auto_rollback_of(&[trial.clone()], &mixed, &live, NARROW_WORSE_ROUNDS).is_empty(),
+            "中间有一轮没超线就不算连宽"
+        );
+
+        // 换之前那几轮再宽也不算：基线是那时取的。
+        let mut before = wide(500, 9 * SKIP_STALE_BYTES);
+        before.at = 500;
+        let flat = vec![before, wide(2000, 10 * (1 << 20)), wide(3000, 10 * (1 << 20))];
+        assert!(auto_rollback_of(&[trial.clone()], &flat, &live, NARROW_WORSE_ROUNDS).is_empty());
+
+        // 新规则已被删：没有可退的东西。
+        assert!(auto_rollback_of(&[trial.clone()], &three, &[], NARROW_WORSE_ROUNDS).is_empty());
+
+        // 已经退过的不再退第二次。
+        let mut done = trial.clone();
+        done.rolled_back_at = 5000;
+        assert!(auto_rollback_of(&[done], &three, &live, NARROW_WORSE_ROUNDS).is_empty());
+    }
 }
+

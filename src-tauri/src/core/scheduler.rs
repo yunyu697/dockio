@@ -1084,6 +1084,13 @@ pub fn spawn_scheduler(app: AppHandle) {
                         eprintln!("dockio: cleanup plan ran {ran}");
                     }
                     crate::modules::disk_guard::tick(&app);
+                    // 换窄之后连跑几轮都更糟的，自己退回去：判定在模块里，这里只负责按时问一次。
+                    for receipt in crate::modules::cleanup_plan::auto_rollback(&app) {
+                        eprintln!(
+                            "dockio: narrow rolled back\t{}\truns={}",
+                            receipt.old_value, receipt.runs
+                        );
+                    }
                 }
             }
         });

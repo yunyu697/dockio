@@ -1944,6 +1944,26 @@ export interface NarrowOutcome {
 }
 
 /**
+ * 自动退回的回执：换窄之后连跑几轮都更糟的，后端已经自己退回去了。
+ *
+ * `why` 不在这里：退回的原因只有一种（连宽 N 轮），写在文案里，别让界面自己判；
+ * `handover` 有值表示旧规则已经被同一条现行规则盖住，没有再重复添加。
+ */
+export interface NarrowReceipt {
+  trial_id: string;
+  /** 退回时刻（unix 秒）。 */
+  at: number;
+  old_kind: string;
+  old_value: string;
+  new_kind: string;
+  new_value: string;
+  old_bytes: number;
+  new_bytes: number;
+  runs: number;
+  handover: string | null;
+}
+
+/**
  * 排除规则的整体结论：`stale` 是「放过这么多还没清过，该问一句」的条数。
  *
  * `limit_bytes` 也由后端给，界面别自己写一个 1 GB 出来。
@@ -2166,6 +2186,16 @@ export function cleanupSkipNarrowState() {
 /** 换窄之后反而更糟时的回滚：撤新规则、把旧规则加回来。 */
 export function cleanupSkipNarrowRollback(trialId: string) {
   return invoke<boolean>("cleanup_skip_narrow_rollback", { trialId });
+}
+
+/** 自动退回的回执：新的在前。 */
+export function cleanupSkipNarrowReceipts() {
+  return invoke<NarrowReceipt[]>("cleanup_skip_narrow_receipts");
+}
+
+/** 立刻核对一次「有没有该退回去的」：不必等到下一个到点。 */
+export function cleanupSkipNarrowSweep() {
+  return invoke<NarrowReceipt[]>("cleanup_skip_narrow_sweep");
 }
 
 /** 每条排除规则最近实际放过了多少；`days` 缺省 7 天。 */

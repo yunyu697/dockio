@@ -1514,6 +1514,22 @@ pub fn cleanup_skip_narrow_rollback(app: AppHandle, trial_id: String) -> Result<
     crate::modules::cleanup_plan::rollback_narrow(&app, &trial_id)
 }
 
+/// 自动退回的回执：换窄之后连跑几轮都更糟的，已经自己退回去了。
+#[tauri::command]
+pub fn cleanup_skip_narrow_receipts(
+    app: AppHandle,
+) -> Vec<crate::modules::cleanup_plan::NarrowReceipt> {
+    crate::modules::cleanup_plan::narrow_receipts(&app)
+}
+
+/// 立刻核对一次「有没有该退回去的」：不必等下一个到点。
+#[tauri::command]
+pub fn cleanup_skip_narrow_sweep(
+    app: AppHandle,
+) -> Vec<crate::modules::cleanup_plan::NarrowReceipt> {
+    crate::modules::cleanup_plan::auto_rollback(&app)
+}
+
 /// 台账里的一项转成排除规则（只有目录项说得清边界）。
 #[tauri::command]
 pub fn cleanup_skip_from_key(

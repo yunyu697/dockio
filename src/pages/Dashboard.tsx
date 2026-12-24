@@ -33,11 +33,13 @@ import {
   cleanupLogList,
   cleanupLogSummary,
   cleanupPlanReceipts,
+  cleanupSkipNarrowReceipts,
   diskGuardStatus,
   type CleanupLogEntry,
   type CleanupLogSummary,
   type PlanReceipt,
   type CleanupStats,
+  type NarrowReceipt,
   type RecycleBinInfo,
   type SearchIndexInfo,
   type SystemMetrics,
@@ -145,6 +147,8 @@ export function Dashboard() {
   // 水位守卫的战绩：本周动了几次、拦在最前面的是哪块盘、盘回没回到线上。
   const [guard, setGuard] = useState<DiskGuardStatus | null>(null);
   const [lastRun, setLastRun] = useState<CleanupLogEntry | null>(null);
+  // 自动退回：换窄之后越换越宽的规则，后端自己退回来了没有。
+  const [rollbacks, setRollbacks] = useState<NarrowReceipt[]>([]);
   const [busy, setBusy] = useState(false);
   const [indexBusy, setIndexBusy] = useState(false);
   const [thumbBusy, setThumbBusy] = useState(false);
@@ -242,6 +246,12 @@ export function Dashboard() {
     cleanupPlanReceipts(30)
       .then((rows) => {
         if (!cancelled) setBreakRows(rows);
+      })
+      .catch(() => {});
+    // 自动退回的回执也在后端小 JSON 里：台账只记「清了什么」，说不出「规则退回去了」。
+    cleanupSkipNarrowReceipts()
+      .then((rows) => {
+        if (!cancelled) setRollbacks(rows);
       })
       .catch(() => {});
     // 守卫的流水只活在后端（`disk-guard.json`），台账里读不出「为什么动」。
@@ -584,6 +594,15 @@ export function Dashboard() {
               <span className="text-success" data-dashboard-break-settled>
                 {t("dashboard.cleanupBreakDone")}
               </span>
+            )}
+            {rollbacks.length > 0 && (
+              <button
+                className="text-warning underline-offset-2 hover:underline"
+                data-dashboard-narrow-rollback={rollbacks.length}
+                onClick={() => navigate("/tools", { state: { view: "cleanupPlan" } })}
+              >
+                {t("dashboard.narrowRollback", { n: rollbacks.length })}
+              </button>
             )}
             {guard && guard.report.fires > 0 && (
               <span data-dashboard-guard={guard.report.fires}>

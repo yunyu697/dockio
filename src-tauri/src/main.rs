@@ -273,6 +273,8 @@ fn main() {
     bridge::cleanup_skip_narrow,
     bridge::cleanup_skip_narrow_state,
     bridge::cleanup_skip_narrow_rollback,
+    bridge::cleanup_skip_narrow_receipts,
+    bridge::cleanup_skip_narrow_sweep,
             bridge::cleanup_log_rule_receipts,
     bridge::rule_watches,
     bridge::cleanup_checkup_union,

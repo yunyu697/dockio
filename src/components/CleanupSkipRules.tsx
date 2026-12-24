@@ -6,11 +6,14 @@ import {
   cleanupSkipAudit,
   cleanupSkipList,
   cleanupSkipNarrow,
+  cleanupSkipNarrowReceipts,
   cleanupSkipNarrowRollback,
   cleanupSkipNarrowState,
+  cleanupSkipNarrowSweep,
   cleanupSkipRemove,
   formatBytes,
   type NarrowOutcome,
+  type NarrowReceipt,
   type SkipAudit,
   type SkipAuditRow,
   type SkipNarrow,
@@ -40,25 +43,30 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
   const [rules, setRules] = useState<SkipRule[] | null>(null);
   const [audit, setAudit] = useState<SkipAudit | null>(null);
   const [narrows, setNarrows] = useState<NarrowOutcome[]>([]);
+  // 自动退回的回执：换窄之后连宽几轮的，后端已经自己退回去了，这里只报账。
+  const [receipts, setReceipts] = useState<NarrowReceipt[]>([]);
   const [kind, setKind] = useState<(typeof KINDS)[number]>("folder");
   const [value, setValue] = useState("");
   const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [list, aud, trials] = await Promise.all([
+      const [list, aud, trials, rolled] = await Promise.all([
         cleanupSkipList(),
         cleanupSkipAudit(AUDIT_DAYS),
         cleanupSkipNarrowState(),
+        cleanupSkipNarrowReceipts(),
       ]);
       setRules(list);
       setAudit(aud);
       setNarrows(trials);
+      setReceipts(rolled);
     } catch (err) {
       setNote(String(err));
       setRules([]);
       setAudit(null);
       setNarrows([]);
+      setReceipts([]);
     }
   }, []);
 
@@ -112,6 +120,22 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
     }
   };
 
+  /** 现在核对一次：跑过几轮之后不必等下一个到点，当场判、当场退。 */
+  const sweep = async () => {
+    setNote(null);
+    try {
+      const done = await cleanupSkipNarrowSweep();
+      await load();
+      setNote(
+        done.length > 0
+          ? t("tools.skRollbackSwept", { n: done.length })
+          : t("tools.skRollbackNothing"),
+      );
+    } catch (err) {
+      setNote(String(err));
+    }
+  };
+
   const outcomeOf = (ruleId: string): NarrowOutcome | undefined =>
     narrows.find((row) => row.new_rule_id === ruleId && row.active);
 
@@ -153,6 +177,39 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
                 limit: formatBytes(audit.limit_bytes),
               })
             : t("tools.skAuditNone", { days: audit.days })}
+        </div>
+      )}
+
+      {(receipts.length > 0 || narrows.length > 0) && (
+        <div className="mt-2 flex flex-col gap-1" data-skips-rollbacks={receipts.length}>
+          <div className="flex items-center gap-2">
+            <span className="text-caption text-tertiary">{t("tools.skRollbackTitle")}</span>
+            <button className="btn btn-ghost btn-sm" data-skips-sweep onClick={() => void sweep()}>
+              {t("tools.skRollbackSweep")}
+            </button>
+          </div>
+          {receipts.length === 0 && (
+            <div className="text-caption text-tertiary" data-skips-rollback-armed>
+              {t("tools.skRollbackArmed")}
+            </div>
+          )}
+          {receipts.slice(0, 5).map((row) => (
+            <div
+              key={row.trial_id}
+              className="text-caption text-secondary"
+              data-skip-rollback={row.trial_id}
+              data-skip-rollback-runs={row.runs}
+            >
+              {t("tools.skRollbackLine", {
+                value: row.old_value,
+                narrow: `${row.new_kind} ${row.new_value}`,
+                before: formatBytes(row.old_bytes),
+                after: formatBytes(row.new_bytes),
+                runs: row.runs,
+              })}
+              {row.handover ? ` · ${t("tools.skRollbackHandover")}` : ""}
+            </div>
+          ))}
         </div>
       )}
 

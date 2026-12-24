@@ -50,6 +50,7 @@ export const zhCN = {
   cleanupBreakOwed: "上次断在半路 · 还差 {left} 项",
   cleanupBreakDone: "上次断在半路 · 已补完",
   cleanupGuard: "水位守卫 {n} 次 · {size}",
+  narrowRollback: "自动退回 {n} 条越换越宽的规则",
   cleanupGuardTight: "拦在最前面：{root} 剩 {free}",
   cleanupGuardSettled: "盘已回落",
   cleanupGuardEmpty: "其中 {n} 次空手",
@@ -679,6 +680,15 @@ export const zhCN = {
   skNarrowWhy_parent: "样例都在同一个子目录",
   skNarrowApply: "改成这样",
   skNarrowDone: "已换成更窄的一条：{value}",
+  skRollbackTitle: "自动退回",
+  skRollbackArmed: "换窄之后按到点对账：连宽几轮就自己退回，不用盯着",
+
+  skRollbackSweep: "现在核对一次",
+  skRollbackSwept: "已退回 {n} 条：换成更窄的一条后连宽几轮，规则自己退回来了",
+  skRollbackNothing: "核对完成：没有需要退回的规则",
+  skRollbackLine:
+    "「{value}」换成 {narrow} 后连续 {runs} 轮更宽（{before} → {after}），已自动退回原规则",
+  skRollbackHandover: "原规则已被同一条现行规则接管，没有重复添加",
   skRemove: "删除",
   skEmpty: "还没有排除规则：计划会按年龄线清所有够老的文件。",
   pfSkipsHint: "被排除规则挡下的：规则设宽了，就点那条把它删掉。",

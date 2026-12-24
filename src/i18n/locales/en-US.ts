@@ -52,6 +52,7 @@ export const enUS: Messages = {
   cleanupBreakOwed: "A run was cut off · {left} still owed",
   cleanupBreakDone: "A run was cut off · all finished",
   cleanupGuard: "Low-disk guard {n}\u00d7 · {size}",
+  narrowRollback: "{n} rule(s) narrowed then rolled back automatically",
   cleanupGuardTight: "closest call: {root} at {free}",
   cleanupGuardSettled: "drive recovered",
   cleanupGuardEmpty: "{n} came up empty",
@@ -695,6 +696,15 @@ export const enUS: Messages = {
   skNarrowWhy_parent: "all samples sit in one subfolder",
   skNarrowApply: "Use this",
   skNarrowDone: "Replaced with a narrower rule: {value}",
+  skRollbackTitle: "Rolled back automatically",
+  skRollbackArmed: "After a narrowing switch the runs are checked: a rule that stays wider several runs in a row is reverted on its own",
+  skRollbackSweep: "Check now",
+  skRollbackSwept:
+    "Rolled back {n}: the narrower rule stayed wider for several runs, so it was reverted",
+  skRollbackNothing: "Checked: nothing needs rolling back",
+  skRollbackLine:
+    "\"{value}\" became {narrow} and stayed wider for {runs} run(s) ({before} \u2192 {after}); reverted to the previous rule",
+  skRollbackHandover: "the previous rule is already covered by an existing one, not added twice",
   skRemove: "Delete",
   skEmpty: "No exclusions yet: a plan cleans every file old enough to match.",
   pfSkipsHint: "Held back by exclusions — if a rule is too broad, delete it with its button.",
