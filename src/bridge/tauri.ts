@@ -791,6 +791,8 @@ export interface PortEntry {
   owner_gone: boolean;
   /** 这一行已经卡在「持有者已结束」多久（毫秒）；持有者还在时恒为 0。 */
   gone_for_ms: number;
+  /** 留下这个端口的程序名（它退出前最后一次看到的名字）；空串表示没见过它活着。 */
+  gone_owner_name: string;
 }
 
 /** List local TCP/UDP endpoints with their owning process. Read-only. */

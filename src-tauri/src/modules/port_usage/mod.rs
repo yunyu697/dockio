@@ -64,6 +64,9 @@ pub struct PortEntry {
     /// 这一行以 `owner_gone` 的状态持续了多久（毫秒）。第一次看见就是 0，
     /// 之后每次查询累加；持有者还在时恒为 0。卡太久说明端口没被交还。
     pub gone_for_ms: u64,
+    /// 留下这个端口的程序名——**它退出之前**最后一次看到的名字。进程表里已经
+    /// 查不到它了，所以这个信息只能靠记忆；空串表示 Dockio 从没见过它活着。
+    pub gone_owner_name: String,
 }
 
 /// Port numbers inside the MIB_*_OWNER_PID tables sit in network byte order in
@@ -194,6 +197,7 @@ fn collect_tcp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             risky_kind: String::new(),
             owner_gone: false,
             gone_for_ms: 0,
+            gone_owner_name: String::new(),
         });
     }
 }
@@ -235,6 +239,7 @@ fn collect_tcp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             risky_kind: String::new(),
             owner_gone: false,
             gone_for_ms: 0,
+            gone_owner_name: String::new(),
         });
     }
 }
@@ -268,6 +273,7 @@ fn collect_udp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             risky_kind: String::new(),
             owner_gone: false,
             gone_for_ms: 0,
+            gone_owner_name: String::new(),
         });
     }
 }
@@ -301,6 +307,7 @@ fn collect_udp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             risky_kind: String::new(),
             owner_gone: false,
             gone_for_ms: 0,
+            gone_owner_name: String::new(),
         });
     }
 }
@@ -334,6 +341,18 @@ pub(crate) fn sort_entries(rows: &mut [PortEntry]) {
 fn gone_since() -> &'static Mutex<HashMap<String, Instant>> {
     static GONE_SINCE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
     GONE_SINCE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// PID -> 进程名，只在这次运行里记。用来回答「这个端口是谁留下的」：
+/// 进程一退出，进程表里就查不到它了，但用户最想知道的恰恰是「谁没交还」。
+/// 和 `GONE_SINCE` 用同一条清理规则：进程表里还在的、或者还在卡着的才留着。
+fn seen_names() -> &'static Mutex<HashMap<u32, String>> {
+    static SEEN_NAMES: OnceLock<Mutex<HashMap<u32, String>>> = OnceLock::new();
+    SEEN_NAMES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn name_of(pid: u32, names: &HashMap<u32, String>) -> String {
+    names.get(&pid).cloned().unwrap_or_default()
 }
 
 /// 端点的身份：同一个端口换了持有者就是另一件事，不能继承上一条的计时。
@@ -378,6 +397,25 @@ pub fn query() -> Result<Vec<PortEntry>, String> {
         .filter(|r| r.owner_gone)
         .map(endpoint_key)
         .collect();
+    let gone_pids: HashSet<u32> = out
+        .iter()
+        .filter(|r| r.owner_gone)
+        .map(|r| r.pid)
+        .collect();
+    {
+        // 先记住这次看到的活进程名，再从记忆里取出「谁留下的」，最后清掉
+        // 既不在进程表里、也不在卡住清单里的旧名字（PID 复用也靠这条兜住）。
+        let mut names = seen_names().lock().unwrap_or_else(|e| e.into_inner());
+        for (pid, name) in &processes {
+            names.insert(*pid, name.clone());
+        }
+        let keep: HashSet<u32> = processes.keys().copied().chain(gone_pids).collect();
+        names.retain(|pid, _| keep.contains(pid));
+        for row in out.iter_mut().filter(|r| r.owner_gone) {
+            row.gone_owner_name = name_of(row.pid, &names);
+        }
+    }
+
     let now = Instant::now();
     {
         let mut seen = gone_since().lock().unwrap_or_else(|e| e.into_inner());
@@ -505,6 +543,7 @@ mod tests {
             risky_kind: risky::risky_key(process),
             owner_gone: false,
             gone_for_ms: 0,
+            gone_owner_name: String::new(),
         }
     }
 
@@ -665,6 +704,15 @@ mod tests {
             err.contains("Dockio") || err.contains("已经被别的进程复用"),
             "unexpected: {err}"
         );
+    }
+
+    #[test]
+    fn name_of_keeps_the_last_name_a_pid_carried() {
+        let mut names: HashMap<u32, String> = HashMap::new();
+        names.insert(4321, "chrome.exe".to_string());
+        // 进程退了，进程表里没有它，但记忆里还留着名字——这才是「谁留下的」。
+        assert_eq!(name_of(4321, &names), "chrome.exe");
+        assert_eq!(name_of(9999, &names), "");
     }
 
     #[test]

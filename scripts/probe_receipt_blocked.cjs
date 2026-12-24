@@ -575,6 +575,21 @@ if (!portFile.includes("HashMap<String, Instant>")) {
   problems.push("端口卡的时长没有跨查询记忆，界面只能从 0 开始");
 }
 
+// 「谁留下的」只能靠记忆：进程表里已经查不到它了。
+need("port_usage/mod.rs", portFile, "pub gone_owner_name: String");
+need("port_usage/mod.rs", portFile, "fn seen_names() -> &'static Mutex<HashMap<u32, String>>");
+need("port_usage/mod.rs", portFile, "fn name_of(pid: u32, names: &HashMap<u32, String>) -> String");
+need("port_usage/mod.rs", portFile, "names.retain(|pid, _| keep.contains(pid));");
+need("port_usage/mod.rs", portFile, "row.gone_owner_name = name_of(row.pid, &names);");
+need("tauri.ts", bridge, "gone_owner_name: string;");
+need("Tools.tsx", tools, "r.gone_owner_name || t(\"tools.portsGoneOwner\")");
+need("Tools.tsx", tools, "const portsStuckNames = (() => {");
+need("Tools.tsx", tools, 't("tools.portsStuckFrom"');
+for (const key of ["portsStuckOne", "portsStuckNoName", "portsStuckSep", "portsStuckFrom"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

@@ -3924,6 +3924,22 @@ export function Tools() {
     const portsOther = portRows.length - portsListening - portsConnected;
     const portsStuck = portRows.filter((r) => r.gone_for_ms >= PORT_STUCK_MS);
     const portsStuckMs = portsStuck.reduce((max, r) => Math.max(max, r.gone_for_ms), 0);
+    // 「谁留下的」：同一个程序反复漏才有意义，所以按名字归集，叫不出名字的单独一档。
+    const portsStuckNames = (() => {
+      const byName = new Map<string, number>();
+      for (const r of portsStuck) {
+        const key = r.gone_owner_name || "";
+        byName.set(key, (byName.get(key) ?? 0) + 1);
+      }
+      return [...byName.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([name, count]) =>
+          name
+            ? t("tools.portsStuckOne", { process: name, count })
+            : t("tools.portsStuckNoName", { count }),
+        )
+        .join(t("tools.portsStuckSep"));
+    })();
     const portStateRank = (state: string) =>
       state === "listen" ? 0 : state === "established" ? 1 : 2;
     const portsOrdered =
@@ -4449,6 +4465,8 @@ export function Tools() {
                         count: portsStuck.length,
                         seconds: Math.round(portsStuckMs / 1000),
                       })}
+                      {" "}
+                      {t("tools.portsStuckFrom", { names: portsStuckNames })}
                     </div>
                   )}
 
@@ -4625,7 +4643,7 @@ export function Tools() {
                                 >
                                   {r.process ||
                                     (r.owner_gone
-                                      ? t("tools.portsGoneOwner")
+                                      ? r.gone_owner_name || t("tools.portsGoneOwner")
                                       : t("tools.portsUnknownOwner"))}
                                 </span>
                                 <span className="shrink-0 text-tertiary">PID {r.pid}</span>
@@ -4713,7 +4731,8 @@ export function Tools() {
                                 >
                                   {g.process ||
                                     (g.rows.some((r) => r.owner_gone)
-                                      ? t("tools.portsGoneOwner")
+                                      ? g.rows.find((r) => r.gone_owner_name)?.gone_owner_name ||
+                                        t("tools.portsGoneOwner")
                                       : t("tools.portsUnknownOwner"))}
                                 </span>
                                 <span className="shrink-0 text-tertiary">PID {g.pid}</span>
