@@ -787,6 +787,8 @@ export interface PortEntry {
   risky: boolean;
   /** browser | editor | office | creative | media；空串表示不属于任何一类。 */
   risky_kind: string;
+  /** 持有者已经不在进程表里：这行的端口是它留下的，没有可结束的对象。 */
+  owner_gone: boolean;
 }
 
 /** List local TCP/UDP endpoints with their owning process. Read-only. */

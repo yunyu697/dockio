@@ -56,6 +56,9 @@ pub struct PortEntry {
     pub risky: bool,
     /// 哪一类：browser | editor | office | creative | media；空串表示不属于任何一类。
     pub risky_kind: String,
+    /// 持有者已经不在进程表里：这行的端口还有一个没交还给系统（TIME_WAIT 之外的
+    /// 残留）。它没有可以结束的对象，界面要把它和「真的有程序占着」区分开。
+    pub owner_gone: bool,
 }
 
 /// Port numbers inside the MIB_*_OWNER_PID tables sit in network byte order in
@@ -184,6 +187,7 @@ fn collect_tcp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             terminable: false,
             risky: false,
             risky_kind: String::new(),
+            owner_gone: false,
         });
     }
 }
@@ -223,6 +227,7 @@ fn collect_tcp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             terminable: false,
             risky: false,
             risky_kind: String::new(),
+            owner_gone: false,
         });
     }
 }
@@ -254,6 +259,7 @@ fn collect_udp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             terminable: false,
             risky: false,
             risky_kind: String::new(),
+            owner_gone: false,
         });
     }
 }
@@ -285,6 +291,7 @@ fn collect_udp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             terminable: false,
             risky: false,
             risky_kind: String::new(),
+            owner_gone: false,
         });
     }
 }
@@ -309,6 +316,12 @@ pub(crate) fn sort_entries(rows: &mut [PortEntry]) {
     });
 }
 
+/// 这个 PID 还在不在进程表里。抽成纯函数是为了能在没有真端口的地方验：
+/// PID 0 是「没有归属进程」而不是「进程已经没了」，两种情况在界面上说的话不一样。
+fn owner_gone(pid: u32, names: &HashMap<u32, String>) -> bool {
+    pid != 0 && !names.contains_key(&pid)
+}
+
 /// Enumerate every displayed TCP and UDP endpoint with its owning process.
 pub fn query() -> Result<Vec<PortEntry>, String> {
     let processes = kill::process_names();
@@ -323,6 +336,7 @@ pub fn query() -> Result<Vec<PortEntry>, String> {
         row.terminable = kill::is_terminable(row.pid, &row.process);
         row.risky = risky::is_risky_process(&row.process);
         row.risky_kind = risky::risky_key(&row.process);
+        row.owner_gone = owner_gone(row.pid, &processes);
     }
 
     sort_entries(&mut out);
@@ -440,6 +454,7 @@ mod tests {
             terminable: true,
             risky: risky::is_risky_process(process),
             risky_kind: risky::risky_key(process),
+            owner_gone: false,
         }
     }
 
@@ -600,6 +615,17 @@ mod tests {
             err.contains("Dockio") || err.contains("已经被别的进程复用"),
             "unexpected: {err}"
         );
+    }
+
+    #[test]
+    fn owner_gone_separates_no_owner_from_a_dead_owner() {
+        let mut names: HashMap<u32, String> = HashMap::new();
+        names.insert(4321, "node.exe".to_string());
+        // 端口表里 PID 0 表示「内核没告诉我们是谁」，不是「谁已经没了」。
+        assert!(!owner_gone(0, &names));
+        assert!(!owner_gone(4321, &names));
+        // 进程表里查不到 = 那个进程已经结束，端口是它留下的。
+        assert!(owner_gone(9999, &names));
     }
 
     #[test]

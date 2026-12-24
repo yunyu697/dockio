@@ -537,6 +537,25 @@ if (portLive.includes("from_millis(300)")) {
   problems.push("port_usage 又退回固定睡 300ms 数一次端口");
 }
 
+// 端口表里那一行到底还有没有人：持有者已结束的残留行要说出来，并且不能再给结束入口。
+need("port_usage/mod.rs", portFile, "pub owner_gone: bool");
+need("port_usage/mod.rs", portFile, "fn owner_gone(pid: u32, names: &HashMap<u32, String>) -> bool");
+need("port_usage/mod.rs", portFile, "row.owner_gone = owner_gone(row.pid, &processes);");
+need("tauri.ts", bridge, "owner_gone: boolean;");
+need("Tools.tsx", tools, "data-port-gone=\"1\"");
+need("Tools.tsx", tools, "data-group-gone=\"1\"");
+need("Tools.tsx", tools, "g.rows.some((r) => r.owner_gone)");
+need("Tools.tsx", tools, "!portsPicked.owner_gone");
+need("Tools.tsx", tools, 't("tools.portsGoneHint"');
+need("Tools.tsx", tools, 't("tools.portsGoneTag"');
+for (const key of ["portsGoneTag", "portsGoneOwner", "portsGoneHint"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+if ((tools.match(/t\("tools\.portsGoneOwner"\)/g) || []).length < 2) {
+  problems.push("按端口表和按进程表两处都要认「持有者已结束」，现在少了一处");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

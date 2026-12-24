@@ -4458,12 +4458,17 @@ export function Tools() {
                             listen: pickedListen,
                           })}
                         </div>
-                        <div className="text-footnote text-tertiary">
-                          {portsPicked.pid === 0
-                            ? t("tools.portsKillUnknown")
-                            : !portsPicked.terminable
-                              ? t("tools.portsKillBlocked")
-                              : t("tools.portsKillWarn")}
+                        <div
+                          className="text-footnote text-tertiary"
+                          data-ports-picked-note=""
+                        >
+                          {portsPicked.owner_gone
+                            ? t("tools.portsGoneHint")
+                            : portsPicked.pid === 0
+                              ? t("tools.portsKillUnknown")
+                              : !portsPicked.terminable
+                                ? t("tools.portsKillBlocked")
+                                : t("tools.portsKillWarn")}
                         </div>
                         {portsPicked.terminable && portsPicked.risky && (
                           <div
@@ -4475,7 +4480,9 @@ export function Tools() {
                           </div>
                         )}
                       </div>
-                      {portsPicked.pid !== 0 && portsPicked.terminable && (
+                      {portsPicked.pid !== 0 &&
+                        portsPicked.terminable &&
+                        !portsPicked.owner_gone && (
                         <EndProcessConfirm
                           name={portsPicked.process || t("tools.portsUnknownOwner")}
                           pid={portsPicked.pid}
@@ -4599,9 +4606,20 @@ export function Tools() {
                                     r.process ? "text-primary" : "text-tertiary"
                                   }`}
                                 >
-                                  {r.process || t("tools.portsUnknownOwner")}
+                                  {r.process ||
+                                    (r.owner_gone
+                                      ? t("tools.portsGoneOwner")
+                                      : t("tools.portsUnknownOwner"))}
                                 </span>
                                 <span className="shrink-0 text-tertiary">PID {r.pid}</span>
+                                {r.owner_gone && (
+                                  <span
+                                    className="badge shrink-0 text-warning"
+                                    data-port-gone="1"
+                                  >
+                                    {t("tools.portsGoneTag")}
+                                  </span>
+                                )}
                               </div>
                               <span className={PORT_COL_STATE}>
                                 <span className={`badge ${portStateClass(r.state)}`}>
@@ -4676,9 +4694,20 @@ export function Tools() {
                                     g.process ? "text-primary" : "text-tertiary"
                                   }`}
                                 >
-                                  {g.process || t("tools.portsUnknownOwner")}
+                                  {g.process ||
+                                    (g.rows.some((r) => r.owner_gone)
+                                      ? t("tools.portsGoneOwner")
+                                      : t("tools.portsUnknownOwner"))}
                                 </span>
                                 <span className="shrink-0 text-tertiary">PID {g.pid}</span>
+                                {g.rows.some((r) => r.owner_gone) && (
+                                  <span
+                                    className="badge shrink-0 text-warning"
+                                    data-group-gone="1"
+                                  >
+                                    {t("tools.portsGoneTag")}
+                                  </span>
+                                )}
                               </div>
                               <span className={`${PORT_COL_PORT} font-mono text-body text-primary`}>
                                 {g.count}
