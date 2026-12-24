@@ -3026,6 +3026,34 @@ export interface BlockedItem {
   note: string;
   holders: string[];
   has_path: boolean;
+  /** 之后有没有真被清掉（Unix 秒，0 = 还卡着）。 */
+  cleared_at: number;
+}
+
+/** 跨计划的一句话：现在一共还有多少项没清掉、各卡在哪、哪些已补清。 */
+export interface BlockedSummary {
+  /** 还有没清掉的项的计划数。 */
+  plans: number;
+  /** 现在还卡着的项数（已补清的不算）。 */
+  total: number;
+  /** 之前被挡、之后清掉的项数：不催。 */
+  settled: number;
+  /** 逐档计数，固定六档顺序，零也照出。 */
+  counts: BlockedCount[];
+  rows: BlockedRow[];
+}
+
+export interface BlockedCount {
+  /** `locked` / `denied` / `missing` / `other` / `held` / `unknown`。 */
+  cause: string;
+  n: number;
+}
+
+export interface BlockedRow {
+  plan_id: string;
+  plan_name: string;
+  key: string;
+  cause: string;
 }
 
 export interface PlanReceipt {
@@ -3252,6 +3280,10 @@ export function cleanupPlanRunLeft(id: string): Promise<CleanupRun> {
 
 export function cleanupPlanBlockedItems(id: string): Promise<BlockedItem[]> {
   return invoke<BlockedItem[]>("cleanup_plan_blocked_items", { id });
+}
+
+export function cleanupPlanBlockedSummary(): Promise<BlockedSummary> {
+  return invoke<BlockedSummary>("cleanup_plan_blocked_summary");
 }
 
 export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {

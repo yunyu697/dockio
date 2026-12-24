@@ -147,6 +147,13 @@ pub struct BlockedItem {
     pub holders: Vec<String>,
     /// 盘上有没有一个可查、可重做的落点（回收站、缩略图缓存这类不是一个文件）。
     pub has_path: bool,
+    /// 之后有没有真被清掉（Unix 秒，0 = 还卡着）。
+    ///
+    /// 运行痕迹记的是「那一轮欠什么」——事实，但会过期：用户按了
+    /// 「结束占用并重试」、单条重试也成了之后，那一条不会自己消失。
+    /// 不跟台账对一次账，界面就会把已经做完的事一遍遍再催。
+    #[serde(default)]
+    pub cleared_at: i64,
 }
 
 /// 这一项为什么没清掉。
@@ -163,19 +170,38 @@ fn blocked_cause(side: &str, note: &str) -> &'static str {
     crate::modules::cleanup_log::cause_of(note)
 }
 
-/// 最近一轮没清到的项，逐项说清楚：差什么、谁占着。
+/// 这一轮之后，台账里这一项真清掉过吗？清掉过就给出那一刻。
 ///
-/// 「谁占着」只有病根是占用时才有意义：没权限的项问 Restart Manager 一样是空，
-/// 那时空列表会被误读成「没人占着」，所以宁可不问。
-pub fn blocked_items_of(app: &AppHandle, plan_id: &str) -> Vec<BlockedItem> {
-    let history = load_file(app).history;
-    let Some(run) = history
+/// 计划行记的是「那一轮欠什么」——事实，但会过期。用户按了「结束占用并重试」
+/// 或单条重试成功之后，运行痕迹里那一条不会自己消失。不对账，界面就在催一件
+/// 已经做完的事——而用户手上恰恰是「照你说的做了」。
+fn cleared_after(entries: &[LogEntry], after: i64, key: &str) -> i64 {
+    entries
         .iter()
-        .rev()
-        .find(|r| r.plan_id == plan_id && !r.dry_run && !r.leftover.is_empty())
-    else {
-        return Vec::new();
-    };
+        .filter(|e| {
+            e.at > after
+                && e.key == key
+                && !crate::core::tally::is_run_marker(&e.run_state)
+                && crate::core::tally::counts_as_reclaim(e.ok, e.skipped, e.dry_run)
+        })
+        .map(|e| e.at)
+        .max()
+        .unwrap_or(0)
+}
+
+/// 最近一轮真跑的轮次：试运行什么也没动、被门槛挡的一步没走，都不算。
+///
+/// 这里**不**筛「有没有欠项」：上一版从最近一轮欠项往回找，用户把那一轮
+/// 欠的补清之后，若之后那一轮全清、历史里最新一条欠项又还在更早，
+/// 界面就一直指着旧账说「还差 3 项」。清干净就该没有。
+fn latest_real_run<'a>(runs: &'a [CleanupRun], plan_id: &str) -> Option<&'a CleanupRun> {
+    runs.iter()
+        .filter(|r| r.plan_id == plan_id && !r.dry_run && !r.gated)
+        .max_by_key(|r| r.at)
+}
+
+/// 把一轮的欠项摊成逐项清单。`cleared` 给这一项「之后清掉过没有」的时刻。
+fn blocked_of_run<F: Fn(&str) -> i64>(run: &CleanupRun, cleared: F) -> Vec<BlockedItem> {
     let mut out: Vec<BlockedItem> = Vec::new();
     for (side, keys) in [
         ("admin", &run.leftover.skipped_admin),
@@ -188,29 +214,138 @@ pub fn blocked_items_of(app: &AppHandle, plan_id: &str) -> Vec<BlockedItem> {
                 .find(|o| &o.key == key)
                 .map(|o| o.note.clone())
                 .unwrap_or_default();
-            let cause = blocked_cause(side, &note);
-            let path = key_path(key);
-            let holders: Vec<String> = if cause == "locked" {
-                path.as_deref()
-                    .map(crate::modules::file_holders::holders_of)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .take(3)
-                    .map(|h| h.name)
-                    .collect()
-            } else {
-                Vec::new()
-            };
             out.push(BlockedItem {
                 key: key.clone(),
                 side: side.to_string(),
-                cause: cause.to_string(),
+                cause: blocked_cause(side, &note).to_string(),
                 note,
-                holders,
-                has_path: path.is_some(),
+                holders: Vec::new(),
+                has_path: key_path(key).is_some(),
+                cleared_at: cleared(key),
             });
         }
     }
+    out
+}
+
+/// 「现在占着它的进程名」。只有病根是占用、且还没清掉时才问 Restart Manager。
+///
+/// 已经清掉的项去查占用者，只会查出一个空名单，再被读成「没人占着」——
+/// 那时这个答案已经没有意义了。
+fn holders_of_item(item: &BlockedItem) -> Vec<String> {
+    if item.cause != "locked" || item.cleared_at > 0 {
+        return Vec::new();
+    }
+    key_path(&item.key)
+        .as_deref()
+        .map(crate::modules::file_holders::holders_of)
+        .unwrap_or_default()
+        .into_iter()
+        .take(3)
+        .map(|h| h.name)
+        .collect()
+}
+
+/// 一轮欠项在一份历史 + 一份台账上的结果：带「之后有没有补清」，不去问占用者。
+fn blocked_items_in(
+    history: &[CleanupRun],
+    entries: &[LogEntry],
+    plan_id: &str,
+) -> Vec<BlockedItem> {
+    let Some(run) = latest_real_run(history, plan_id).filter(|r| !r.leftover.is_empty()) else {
+        return Vec::new();
+    };
+    blocked_of_run(run, |key| cleared_after(entries, run.at, key))
+}
+
+/// 最近一轮没清到的项，逐项说清楚：差什么、谁占着、后来补清了没有。
+///
+/// 「谁占着」只有病根是占用时才有意义：没权限的项问 Restart Manager 一样是空，
+/// 那时空列表会被误读成「没人占着」，所以宁可不问。
+pub fn blocked_items_of(app: &AppHandle, plan_id: &str) -> Vec<BlockedItem> {
+    let history = load_file(app).history;
+    let entries = cleanup_log::list(app, 365, None, None);
+    let mut items = blocked_items_in(&history, &entries, plan_id);
+    for item in items.iter_mut() {
+        item.holders = holders_of_item(item);
+    }
+    items
+}
+
+/// 病根固定六档：界面按枚举逐档取键，后端少一档就少一行。
+const CAUSES: [&str; 6] = ["locked", "denied", "missing", "other", "held", "unknown"];
+
+/// 跨计划的一句话：现在一共还有多少项没清掉、各卡在哪、哪些已经补清过。
+///
+/// 单条计划的清单只能回答「这条计划卡在哪」；计划一多，用户还是要一条一条点开
+/// 才知道「今天到底有多少东西没清」——而这恰恰是他要不要现在动手的唯一依据。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BlockedSummary {
+    /// 还有没清掉的项的计划数。
+    pub plans: usize,
+    /// 现在还卡着的项数（已补清的不算）。
+    pub total: usize,
+    /// 之前被挡、之后清掉的项数：不催，也不拿它们撑数。
+    pub settled: usize,
+    /// 逐档计数，固定按 `CAUSES` 顺序出，零也照出——探针才能逐档核对双语键。
+    pub counts: Vec<BlockedCount>,
+    /// 还卡着的项，按病根排序（能立即处理的在前）。
+    pub rows: Vec<BlockedRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockedCount {
+    pub cause: String,
+    pub n: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockedRow {
+    pub plan_id: String,
+    pub plan_name: String,
+    pub key: String,
+    pub cause: String,
+}
+
+/// 所有计划「现在还没清掉」的项，一次给全。
+pub fn blocked_summary(app: &AppHandle) -> BlockedSummary {
+    let history = load_file(app).history;
+    let entries = cleanup_log::list(app, 365, None, None);
+    let mut out = BlockedSummary {
+        counts: CAUSES
+            .iter()
+            .map(|cause| BlockedCount {
+                cause: cause.to_string(),
+                n: 0,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut plan_ids: Vec<String> = Vec::new();
+    for plan in list(app) {
+        for item in blocked_items_in(&history, &entries, &plan.id) {
+            if item.cleared_at > 0 {
+                out.settled += 1;
+                continue;
+            }
+            out.total += 1;
+            if let Some(slot) = out.counts.iter_mut().find(|c| c.cause == item.cause) {
+                slot.n += 1;
+            }
+            if !plan_ids.iter().any(|id| id == &plan.id) {
+                plan_ids.push(plan.id.clone());
+            }
+            out.rows.push(BlockedRow {
+                plan_id: plan.id.clone(),
+                plan_name: plan.name.clone(),
+                key: item.key,
+                cause: item.cause,
+            });
+        }
+    }
+    out.plans = plan_ids.len();
+    let weight = |cause: &str| CAUSES.iter().position(|c| *c == cause).unwrap_or(CAUSES.len());
+    out.rows.sort_by_key(|row| weight(&row.cause));
     out
 }
 
@@ -5783,6 +5918,74 @@ topup: false,
         assert_eq!(streak.at, 400);
         // 别的计划借同一份历史，不能串味。
         assert_eq!(leftover_streak_of("p2", &runs, 500).rounds, 0);
+    }
+
+    /// 一条台账流水：默认「真清掉了」。
+    fn log_at(at: i64, key: &str, ok: bool) -> LogEntry {
+        serde_json::from_value(serde_json::json!({
+            "at": at,
+            "key": key,
+            "ok": ok,
+            "source": "manual"
+        }))
+        .expect("log json")
+    }
+
+    /// 已经补清过的项要认账：不能拿一张过期的欠条一遍遍催。
+    #[test]
+    fn a_settled_item_stops_being_urged() {
+        let run = blocked_run(
+            100,
+            "p1",
+            &["temp_files", "recycle_bin"],
+            &["system_logs"],
+        );
+        // 台账：120 秒那一条真把临时文件清掉了；回收站那条失败不算。
+        let entries = vec![
+            log_at(80, "temp_files", true),  // 轮次之前，不算
+            log_at(120, "temp_files", true),
+            log_at(150, "recycle_bin", false),
+        ];
+        let items = blocked_of_run(&run, |key| cleared_after(&entries, run.at, key));
+        let by = |k: &str| items.iter().find(|i| i.key == k).expect("项在");
+        assert_eq!(by("temp_files").cleared_at, 120, "之后清掉了，要认");
+        assert_eq!(by("recycle_bin").cleared_at, 0, "失败那条不能当清掉");
+        assert_eq!(by("system_logs").cleared_at, 0, "从没清过的还卡着");
+        assert_eq!(items.len(), 3, "两侧都要出来，不能因为一项清掉就少一行");
+    }
+
+    /// 基准轮是最近一轮真跑的：后面那轮全清了，就不该还指着旧账。
+    #[test]
+    fn a_clean_latest_round_clears_the_list() {
+        let mut clean = run_at(300, false, false, Vec::new());
+        clean.plan_id = "p1".into();
+        let drama = blocked_run(200, "p1", &["temp_files"], &[]);
+        let mut dry = blocked_run(400, "p1", &["temp_files"], &[]);
+        dry.dry_run = true;
+        let mut gated = blocked_run(500, "p1", &["temp_files"], &[]);
+        gated.gated = true;
+        // 300 那一轮真跑、什么也没欠；后面的试运行与门槛轮不能把它挤掉。
+        let runs = vec![drama, clean, dry, gated];
+        assert!(
+            blocked_items_in(&runs, &[], "p1").is_empty(),
+            "最近一轮真跑全清了，清单就该空"
+        );
+    }
+
+    /// 逐档计数要把已清掉的排除在外，否则汇总数会一直虚高。
+    #[test]
+    fn the_summary_separates_settled_from_open() {
+        let run = blocked_run(100, "p1", &["temp_files", "recycle_bin"], &[]);
+        let entries = vec![log_at(200, "temp_files", true)];
+        let items = blocked_of_run(&run, |key| cleared_after(&entries, run.at, key));
+        let settled = items.iter().filter(|i| i.cleared_at > 0).count();
+        assert_eq!(settled, 1);
+        assert_eq!(items.iter().filter(|i| i.cleared_at == 0).count(), 1);
+        // 病根只能是这六档：界面按枚举取键，多一档就是一个显示键名的坑。
+        assert_eq!(CAUSES.len(), 6);
+        for item in &items {
+            assert!(CAUSES.contains(&item.cause.as_str()), "未知病根 {}", item.cause);
+        }
     }
 
     /// 提权补清认账：拿补清前欠的项，和补清后仍欠的项对差。

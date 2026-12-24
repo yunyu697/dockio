@@ -553,7 +553,13 @@ export const enUS: Messages = {
   cpBlockedHolders: "Held by {list}",
   cpBlockedNoPath: "Not a single file — nothing to look up",
   cpBlockedRelease: "End holder and retry",
-  cpBlockedAdmin: "Retry as admin",  cpCarefulHandOnly:
+  cpBlockedAdmin: "Retry as admin",
+  cpSumOpen: "{n} item(s) still not cleared",
+  cpSumPlans: "across {n} plan(s)",
+  cpSumSettled: "{n} more cleared since",
+  cpSumGo: "Open",
+  cpSettled: "cleared since",
+  cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:
       "Handed “{name}” to the elevated copy; this line goes away once it is done.",

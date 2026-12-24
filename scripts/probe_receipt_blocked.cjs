@@ -20,6 +20,9 @@ const bridge = read("src/bridge/tauri.ts");
 const ui = read("src/components/CleanupPlanView.tsx");
 const zh = read("src/i18n/locales/zh-CN.ts");
 const en = read("src/i18n/locales/en-US.ts");
+// 病根六档。这里写一份、后端写一份，两份顺序必须一致：界面按枚举取键，
+// 探针又不逐档核对双语，多出一档就是一个显示键名的坑（DT-1778）。
+const CAUSES = ["locked", "denied", "missing", "other", "held", "unknown"];
 
 // 1) Rust 侧：结构体、往回数的函数、回执字段、填值的地方。
 need("cleanup_plan/mod.rs", rust, "pub struct LeftoverStreak");
@@ -117,11 +120,50 @@ for (const mark of [
 ]) {
   need("CleanupPlanView.tsx", ui, mark);
 }
-for (const cause of ["locked", "denied", "held", "unknown"]) {
+for (const cause of CAUSES) {
   need("zh-CN.ts", zh, `cpBlockedCause_${cause}:`);
   need("en-US.ts", en, `cpBlockedCause_${cause}:`);
 }
 for (const key of ["cpBlockedShow", "cpBlockedHolders", "cpBlockedNoPath", "cpBlockedRelease", "cpBlockedAdmin"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 8) 对账与汇总：被挡项要跟着后来的补清走，并且跨计划要能一句话说清。
+//
+// 这一段最容易出的错是「已经清掉了还在催」：计划行记的是那一轮欠什么，用户照着做完之后
+// 那一条不会自己消失。只要台账对账这一步被拆掉，界面就会一直指着旧账。
+need("cleanup_plan/mod.rs", rust, "fn cleared_after(");
+need("cleanup_plan/mod.rs", rust, "fn latest_real_run<");
+need("cleanup_plan/mod.rs", rust, "pub cleared_at: i64");
+need(
+  "cleanup_plan/mod.rs",
+  rust,
+  'const CAUSES: [&str; 6] = ["locked", "denied", "missing", "other", "held", "unknown"];',
+);
+need("cleanup_plan/mod.rs", rust, "pub fn blocked_summary(");
+need("cleanup_plan/mod.rs", rust, "pub struct BlockedSummary");
+need("cleanup_plan/mod.rs", rust, "pub counts: Vec<BlockedCount>");
+need("cleanup_plan/mod.rs", rust, "pub rows: Vec<BlockedRow>");
+// 基准轮不能再筛「有没有欠项」：全清了就该没有。
+need("cleanup_plan/mod.rs", rust, ".filter(|r| r.plan_id == plan_id && !r.dry_run && !r.gated)");
+need("tauri.ts", bridge, "export interface BlockedSummary");
+need("tauri.ts", bridge, "cleanup_plan_blocked_summary");
+need("tauri.ts", bridge, "cleared_at: number;");
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_blocked_summary,");
+for (const mark of [
+  "data-plan-blocked-sum=",
+  "data-plan-blocked-sum-plans=",
+  "data-plan-blocked-sum-settled=",
+  "data-plan-blocked-sum-cause=",
+  "data-plan-blocked-sum-row=",
+  "data-plan-blocked-sum-go=",
+  "data-plan-blocked-cleared=",
+  "data-plan-blocked-settled=",
+]) {
+  need("CleanupPlanView.tsx", ui, mark);
+}
+for (const key of ["cpSumOpen", "cpSumPlans", "cpSumSettled", "cpSumGo", "cpSettled"]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");
 }

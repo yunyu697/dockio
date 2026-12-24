@@ -329,6 +329,18 @@ pub async fn cleanup_plan_blocked_items(
     run_blocking(move || Ok(crate::modules::cleanup_plan::blocked_items_of(&handle, &id))).await
 }
 
+/// 所有计划「现在还没清掉」的项：一句汇总 + 逐项明细。
+///
+/// 只读。单条计划的清单只能回答「这条计划卡在哪」，计划一多就得一条
+/// 一条点开；要不要现在动手，靠的就是这一句。这里不去问占用者（那是
+/// 单条计划的展开里的事），一条计划也不该因为要出汇总而去扫一遍进程。
+#[tauri::command]
+pub fn cleanup_plan_blocked_summary(
+    app: AppHandle,
+) -> crate::modules::cleanup_plan::BlockedSummary {
+    crate::modules::cleanup_plan::blocked_summary(&app)
+}
+
 /// 以管理员身份补清一条计划里「缺管理员」的那部分。
 ///
 /// 不装服务、不留常驻任务：用户点一次，UAC 一次，提权后的进程带着计划 id 起来，

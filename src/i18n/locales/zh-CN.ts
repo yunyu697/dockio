@@ -541,7 +541,13 @@ export const zhCN = {
   cpBlockedHolders: "占着它的是 {list}",
   cpBlockedNoPath: "这一项不是一个文件，查不到谁占着",
   cpBlockedRelease: "结束占用并重试",
-  cpBlockedAdmin: "以管理员重试",  cpCarefulHandOnly:
+  cpBlockedAdmin: "以管理员重试",
+  cpSumOpen: "现在还有 {n} 项没清掉",
+  cpSumPlans: "分布在 {n} 条计划",
+  cpSumSettled: "另有 {n} 项后来补清过",
+  cpSumGo: "去看",
+  cpSettled: "之后已清掉",
+  cpCarefulHandOnly:
     "这条计划到点自己跑只清安全档；谨慎档要在这里手动确认，删的就是这条计划自己的范围与排除项。",
     cpLeftoverStarted: "已交给管理员那一份去补清「{name}」，补完这行提示会自己消失。",
     cpLeftoverDenied: "你取消了管理员授权，那几项还留着。",

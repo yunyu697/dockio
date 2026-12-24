@@ -38,9 +38,11 @@ import {
   cleanupPlanRunPreview,
   cleanupPlanTopupAdmin,
   cleanupPlanBlockedItems,
+  cleanupPlanBlockedSummary,
   cleanupPlanReleaseAndRetry,
   cleanupPlanRetryKeyAdmin,
   type BlockedItem,
+  type BlockedSummary,
   cleanupPlanSave,
   cleanupPlanSetEnabled,
   folderKey,
@@ -619,7 +621,7 @@ function BlockedItems({
     }
   };
 
-  const nameOf = (key: string) => t(`tools.${JUNK_LABEL[key] ?? "sysJunkUnknown"}`);
+  const nameOf = (key: string) => blockedName(key, t);
 
   return (
     <div className="mt-2" data-plan-blocked-items={plan.id}>
@@ -642,6 +644,7 @@ function BlockedItems({
                 className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border/60 py-1 last:border-b-0"
                 data-plan-blocked-key={item.key}
                 data-plan-blocked-cause={item.cause}
+                data-plan-blocked-cleared={item.cleared_at}
               >
                 <span className="min-w-0 flex-1 truncate text-footnote text-primary">
                   {nameOf(item.key)}
@@ -654,16 +657,23 @@ function BlockedItems({
                   {t(`tools.cpBlockedCause_${item.cause}`)}
                 </span>
                 <span className="text-caption text-tertiary">
-                  {item.cause === "held"
+                  {item.cleared_at > 0
                     ? ""
-                    : item.holders.length > 0
-                      ? t("tools.cpBlockedHolders", { list: item.holders.join("、") })
-                      : item.has_path
-                        ? t("tools.ftNoHolders")
-                        : t("tools.cpBlockedNoPath")}
+                    : item.cause === "held"
+                      ? ""
+                      : item.holders.length > 0
+                        ? t("tools.cpBlockedHolders", { list: item.holders.join("、") })
+                        : item.has_path
+                          ? t("tools.ftNoHolders")
+                          : t("tools.cpBlockedNoPath")}
                 </span>
                 <span className="flex items-center gap-2">
-                  {item.cause === "locked" && (
+                  {item.cleared_at > 0 && (
+                    <span className="text-caption text-success" data-plan-blocked-settled={item.key}>
+                      {t("tools.cpSettled")}
+                    </span>
+                  )}
+                  {item.cleared_at === 0 && item.cause === "locked" && (
                     <button
                       className="btn btn-secondary btn-sm"
                       data-plan-blocked-release={item.key}
@@ -674,7 +684,7 @@ function BlockedItems({
                       {t("tools.cpBlockedRelease")}
                     </button>
                   )}
-                  {item.cause === "denied" && (
+                  {item.cleared_at === 0 && item.cause === "denied" && (
                     <button
                       className="btn btn-secondary btn-sm"
                       data-plan-blocked-admin={item.key}
@@ -700,6 +710,104 @@ function BlockedItems({
           {items !== null && items.length === 0 && (
             <div className="text-caption text-tertiary">{t("tools.cpBlockedEmpty")}</div>
           )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 一项的人话名字。单条清单与跨计划汇总用同一份：两处各译一遍，总有一边先漏。 */
+function blockedName(key: string, t: (k: string) => string): string {
+  return t(`tools.${JUNK_LABEL[key] ?? "sysJunkUnknown"}`);
+}
+
+/**
+ * 所有计划「现在还没清掉」的项：一句话在前，逐项在后。
+ *
+ * 单条计划的清单只能回答「这条计划卡在哪」；计划一多，要不要现在动手就得
+ * 一条一条点开才知道。已经补清过的单独说一句（另有 N 项），不撑数也不催。
+ */
+function BlockedSummaryBar({
+  sum,
+  onGo,
+}: {
+  sum: BlockedSummary;
+  onGo: (planId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  if (sum.total === 0 && sum.settled === 0) return null;
+  return (
+    <div
+      className="border-b border-border/60 px-4 py-2"
+      data-plan-blocked-sum={sum.total}
+      data-plan-blocked-sum-plans={sum.plans}
+      data-plan-blocked-sum-settled={sum.settled}
+    >
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        {sum.total > 0 && (
+          <span className="text-caption text-secondary" data-plan-blocked-sum-head>
+            {t("tools.cpSumOpen", { n: sum.total })}
+          </span>
+        )}
+        {sum.total > 0 && sum.plans > 1 && (
+          <span className="text-caption text-tertiary" data-plan-blocked-sum-plans-line>
+            {t("tools.cpSumPlans", { n: sum.plans })}
+          </span>
+        )}
+        {sum.total > 0 &&
+          sum.counts
+            .filter((c) => c.n > 0)
+            .map((c) => (
+              <span
+                key={c.cause}
+                className="text-caption text-tertiary"
+                data-plan-blocked-sum-cause={c.cause}
+                data-plan-blocked-sum-cause-n={c.n}
+              >
+                {t(`tools.cpBlockedCause_${c.cause}`)} {c.n}
+              </span>
+            ))}
+        {sum.settled > 0 && (
+          <span className="text-caption text-success" data-plan-blocked-sum-settled-line>
+            {t("tools.cpSumSettled", { n: sum.settled })}
+          </span>
+        )}
+        {sum.total > 0 && (
+          <button
+            className="btn-ghost btn-sm"
+            onClick={() => setOpen((v) => !v)}
+            data-plan-blocked-sum-toggle={open ? "1" : "0"}
+          >
+            {open ? t("tools.cpBlockedHide") : t("tools.cpBlockedShow")}
+          </button>
+        )}
+      </div>
+      {open && sum.total > 0 && (
+        <div className="mt-1 flex flex-col gap-1">
+          {sum.rows.map((row) => (
+            <div
+              key={`${row.plan_id}-${row.key}-${row.cause}`}
+              className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border/60 py-1 last:border-b-0"
+              data-plan-blocked-sum-row={row.key}
+              data-plan-blocked-sum-plan={row.plan_id}
+              data-plan-blocked-sum-row-cause={row.cause}
+            >
+              <span className="min-w-0 flex-1 truncate text-footnote text-primary">
+                {row.plan_name || row.plan_id} · {blockedName(row.key, t)}
+              </span>
+              <span className="text-caption text-secondary">
+                {t(`tools.cpBlockedCause_${row.cause}`)}
+              </span>
+              <button
+                className="btn-ghost btn-sm"
+                onClick={() => onGo(row.plan_id)}
+                data-plan-blocked-sum-go={row.plan_id}
+              >
+                {t("tools.cpSumGo")}
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -764,6 +872,8 @@ export function CleanupPlanView({
   const [rollup, setRollup] = useState<Record<string, CleanupFolderHistory>>({});
   /** 每条计划过去 30 天到点跑成了什么：配置说的是预期，这里说的是事实。 */
   const [receipts, setReceipts] = useState<Record<string, PlanReceipt>>({});
+  /** 跨计划的「现在还有多少项没清」：单条计划回答不了这个问题。 */
+  const [blockedSum, setBlockedSum] = useState<BlockedSummary | null>(null);
   /** 每条处置过的计划：上次改的那一下到底生效了没有。 */
   const [watches, setWatches] = useState<Record<string, PlanWatch>>({});
   const [trials, setTrials] = useState<Record<string, PlanTrialOutcome>>({});
@@ -773,7 +883,7 @@ export function CleanupPlanView({
   const load = useCallback(async () => {
     setFailure(null);
     try {
-      const [list, runs, aggregate, waiting, folders, receipts, watches, trialRows] =
+      const [list, runs, aggregate, waiting, folders, receipts, watches, trialRows, blocked] =
         await Promise.all([
         cleanupPlanList(),
         cleanupPlanHistory(),
@@ -783,7 +893,9 @@ export function CleanupPlanView({
         cleanupPlanReceipts(30).catch(() => [] as PlanReceipt[]),
         cleanupPlanWatches().catch(() => [] as PlanWatch[]),
         cleanupPlanTrials().catch(() => [] as PlanTrialOutcome[]),
+        cleanupPlanBlockedSummary().catch(() => null),
       ]);
+      setBlockedSum(blocked);
       setPlans(list);
       setHistory(runs);
       setStats(aggregate);
@@ -1590,6 +1702,9 @@ export function CleanupPlanView({
       )}
 
       <div className="card">
+        {blockedSum && (
+          <BlockedSummaryBar sum={blockedSum} onGo={(planId) => setExpanded(planId)} />
+        )}
         {Object.keys(trials).length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 text-caption text-tertiary">
             <span data-plan-trials-head>{t("tools.cpTrialHead")}</span>
