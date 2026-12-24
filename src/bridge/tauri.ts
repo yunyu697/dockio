@@ -3070,6 +3070,8 @@ export interface ElevateReceipt {
   failed: number;
   freed_bytes: number;
   rows: ElevateReceiptRow[];
+  /** 已经试满次数、该由人看一眼的项：这些不再给「再试」。 */
+  manual: ManualItem[];
 }
 
 export interface ElevateReceiptRow {
@@ -3077,6 +3079,23 @@ export interface ElevateReceiptRow {
   ok: boolean;
   freed_bytes: number;
   note: string;
+  /** 到这一次为止一共试过几次（管理员那一份也算）。 */
+  attempts: number;
+}
+
+/**
+ * 反复失败以后摊给用户看的一条：哪一件、在哪、谁占着、试过几次。
+ *
+ * 只报「失败」不够用：用户按了两次都失败，下一步要么关掉占着它的进程，要么把这
+ * 个目录移出计划——得先看见路径与占用者才能决定。
+ */
+export interface ManualItem {
+  key: string;
+  path: string;
+  /** 占着它的进程（去重），`chrome.exe(1234)`；空数组表示没有进程占着。 */
+  holders: string[];
+  note: string;
+  attempts: number;
 }
 
 /**
@@ -3103,6 +3122,8 @@ export interface BlockedBatch {
   ended: string[];
   /** 逐项结果：成没成、没成的原话。 */
   rows: BlockedBatchRow[];
+  /** 试满次数、这一轮没动、该由人看一眼的项。 */
+  manual: ManualItem[];
 }
 
 export interface BlockedBatchPlan {

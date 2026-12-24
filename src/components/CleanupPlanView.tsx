@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlarmClock, ArrowLeft, FolderOpen, Loader2, RefreshCw, ShieldCheck, X } from "lucide-react";
+import {
+  AlarmClock,
+  AlertTriangle,
+  ArrowLeft,
+  FolderOpen,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
@@ -71,6 +80,9 @@ import {
 
 const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 type DayKey = (typeof DAY_KEYS)[number];
+
+/** 与后端 `ELEVATE_MANUAL_AFTER` 同一口径：试满这么多次没成，就别再给「再试」。 */
+const ELEV_MANUAL_AFTER = 2;
 
 const ACTION_KEYS = [
   "temp_files",
@@ -1085,23 +1097,33 @@ export function CleanupPlanView({
       .catch(() => setElevReceipt(null));
   }, []);
 
-  /** 回执上「再试这 N 项」：按回执里没成的键重做，不重新归类整档。 */
+  /** 回执上「再试这 N 项」：只重做回执里没成、且还没试满次数的那些键。 */
   const retryElevated = useCallback(async () => {
     if (!elevReceipt) return;
-    const keys = elevReceipt.rows.filter((r) => !r.ok).map((r) => r.key);
+    const keys = elevReceipt.rows
+      .filter((r) => !r.ok && r.attempts < ELEV_MANUAL_AFTER)
+      .map((r) => r.key);
     if (keys.length === 0) return;
     setBusy("elev:retry");
     setFailure(null);
     try {
       const out = await cleanupPlanElevateRetry(keys);
+      const manual = out.manual.length;
       setMessage(
         out.elevating
           ? t("tools.cpElevRetryElevating", { n: out.tried })
-          : t("tools.cpElevRetryDone", {
-              ok: out.ok,
-              fail: out.failed,
-              size: formatBytes(out.freed_bytes),
-            }),
+          : [
+              t("tools.cpElevRetryDone", {
+                ok: out.ok,
+                fail: out.failed,
+                size: formatBytes(out.freed_bytes),
+              }),
+              // 这一轮里被闸挡下来的项要跟着说一句，不然用户只看到「没成」，
+              // 不知道还有几项已经不该再按了。
+              manual > 0 ? t("tools.cpElevRetryManual", { n: manual }) : "",
+            ]
+              .filter(Boolean)
+              .join(" "),
       );
       setElevReceipt(null);
       await load();
@@ -1881,39 +1903,79 @@ export function CleanupPlanView({
 
       <div className="card">
         {elevReceipt && (
-          <div
-            className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 text-caption"
-            data-plan-elevate-receipt={elevReceipt.tried}
-          >
-            <ShieldCheck className="h-3.5 w-3.5 text-success" />
-            <span className="text-secondary" data-plan-elevate-text>
-              {t("tools.cpElevDone", {
-                ok: elevReceipt.ok,
-                fail: elevReceipt.failed,
-                size: formatBytes(elevReceipt.freed_bytes),
-              })}
-            </span>
-            <span className="text-tertiary">{stamp(Math.round(elevReceipt.at / 1000))}</span>
-            {elevReceipt.failed > 0 && (
-              <button
-                className="btn btn-secondary btn-sm"
-                onClick={() => void retryElevated()}
-                disabled={busy !== null}
-                data-plan-elevate-retry
-              >
-                {busy === "elev:retry" && <Loader2 className="h-3 w-3 animate-spin" />}
-                {t("tools.cpElevRetry", { n: elevReceipt.failed })}
-              </button>
-            )}
-            <button
-              className="btn-ghost btn-sm ml-auto"
-              onClick={() => setElevReceipt(null)}
-              title={t("tools.cpElevDismiss")}
-              data-plan-elevate-close
+          <>
+            <div
+              className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 text-caption"
+              data-plan-elevate-receipt={elevReceipt.tried}
             >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
+              <ShieldCheck className="h-3.5 w-3.5 text-success" />
+              <span className="text-secondary" data-plan-elevate-text>
+                {t("tools.cpElevDone", {
+                  ok: elevReceipt.ok,
+                  fail: elevReceipt.failed,
+                  size: formatBytes(elevReceipt.freed_bytes),
+                })}
+              </span>
+              <span className="text-tertiary">{stamp(Math.round(elevReceipt.at / 1000))}</span>
+              {elevReceipt.rows.some((r) => !r.ok && r.attempts < ELEV_MANUAL_AFTER) && (
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void retryElevated()}
+                  disabled={busy !== null}
+                  data-plan-elevate-retry
+                >
+                  {busy === "elev:retry" && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {t("tools.cpElevRetry", {
+                    n: elevReceipt.rows.filter((r) => !r.ok && r.attempts < ELEV_MANUAL_AFTER)
+                      .length,
+                  })}
+                </button>
+              )}
+              <button
+                className="btn-ghost btn-sm ml-auto"
+                onClick={() => setElevReceipt(null)}
+                title={t("tools.cpElevDismiss")}
+                data-plan-elevate-close
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            {/* 试满次数的项摊开给人看：再按「再试」不会有别的结果，得去看路径和占用者。 */}
+            {elevReceipt.manual.length > 0 && (
+              <div
+                className="border-b border-border/60 px-4 py-2 text-caption"
+                data-plan-elevate-manual={elevReceipt.manual.length}
+              >
+                <div className="flex items-center gap-2 text-warning">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span data-plan-elevate-manual-head>
+                    {t("tools.cpElevManualHead", { n: elevReceipt.manual.length })}
+                  </span>
+                </div>
+                <ul className="mt-1 space-y-1">
+                  {elevReceipt.manual.map((m) => (
+                    <li
+                      key={m.key}
+                      className="flex flex-wrap items-baseline gap-x-3 gap-y-1"
+                      data-plan-elevate-manual-row
+                    >
+                      <span className="break-all font-mono text-tertiary" title={m.path || m.key}>
+                        {m.path || m.key}
+                      </span>
+                      <span className="text-tertiary">
+                        {m.holders.length > 0
+                          ? t("tools.cpElevManualHolder", { holders: m.holders.join("、") })
+                          : t("tools.cpElevManualFree")}
+                      </span>
+                      <span className="text-tertiary">
+                        {t("tools.cpElevManualTried", { n: m.attempts })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
         )}
         {blockedSum && (
           <BlockedSummaryBar

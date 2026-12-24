@@ -574,6 +574,11 @@ export const enUS: Messages = {
   cpElevRetry: "retry these {n}",
   cpElevRetryElevating: "handed them to the elevated copy; approve once",
   cpElevRetryDone: "retried: {ok} done, {fail} still blocked, {size} freed",
+  cpElevManualHead: "these {n} have been tried enough — someone needs to look:",
+  cpElevManualHolder: "held by {holders}",
+  cpElevManualFree: "no process holds it — the path itself needs a look",
+  cpElevManualTried: "tried {n}×",
+  cpElevRetryManual: "{n} more have been tried enough; someone needs to look",
   cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:

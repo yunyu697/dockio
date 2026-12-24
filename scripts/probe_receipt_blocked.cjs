@@ -258,7 +258,7 @@ need("cleanup_plan/mod.rs", rust, "pub fn save_elevate_receipt(");
 need("cleanup_plan/mod.rs", rust, "pub fn take_elevate_receipt(");
 // 读到就删：同一件事反复报，用户会以为又发生了一次。
 need("cleanup_plan/mod.rs", rust, "std::fs::remove_file(&path)");
-need("cleanup_plan/mod.rs", rust, "receipt_is_fresh(receipt.at, now_ms()).then_some(receipt)");
+need("cleanup_plan/mod.rs", rust, "if !receipt_is_fresh(receipt.at, now_ms()) {");
 need(
   "bridge/mod.rs",
   read("src-tauri/src/bridge/mod.rs"),
@@ -291,8 +291,50 @@ need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_elevate_ret
 need("tauri.ts", bridge, "export function cleanupPlanElevateRetry(");
 need("CleanupPlanView.tsx", ui, "cleanupPlanElevateRetry(keys)");
 need("CleanupPlanView.tsx", ui, "data-plan-elevate-retry");
-need("CleanupPlanView.tsx", ui, "elevReceipt.rows.filter((r) => !r.ok)");
+need("CleanupPlanView.tsx", ui, "!r.ok && r.attempts < ELEV_MANUAL_AFTER");
 for (const key of ["cpElevRetry", "cpElevRetryElevating", "cpElevRetryDone"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 「再试」按第二遍还是同一句没成，就不该再让用户按第三遍：同一种办法试到次数上限，
+// 改口把路径、占用者、试过几次摊给人看——否则按钮在事实等于装饰。
+need("cleanup_plan/mod.rs", rust, "pub const ELEVATE_MANUAL_AFTER: u32");
+need("cleanup_plan/mod.rs", rust, "const ELEVATE_ATTEMPTS: &str");
+need("cleanup_plan/mod.rs", rust, "pub struct ElevateAttempts");
+need("cleanup_plan/mod.rs", rust, "pub struct ManualItem");
+// 成功要划掉失败史：不划掉，下次一失败就被算成第二次，人还没按就被判去人工看。
+need("cleanup_plan/mod.rs", rust, "fn note_attempts(");
+need("cleanup_plan/mod.rs", rust, "fn prune_attempts(");
+need("cleanup_plan/mod.rs", rust, "fn split_manual(");
+need("cleanup_plan/mod.rs", rust, "pub fn record_elevate_attempts(");
+need("cleanup_plan/mod.rs", rust, "pub fn retry_gate(");
+need("cleanup_plan/mod.rs", rust, "apply_attempts(receipt: &mut ElevateReceipt");
+need("cleanup_plan/mod.rs", rust, "receipt.manual = manual_items(&receipt.rows)");
+need("cleanup_plan/mod.rs", rust, "out.manual.push(manual_item(key, *n,");
+need("cleanup_plan/mod.rs", rust, "_ = record_elevate_attempts(app, &pairs)");
+// 一项都不剩时不许再弹 UAC：白输一次密码，看到的还是同一句没成。
+need(
+  "bridge/mod.rs",
+  read("src-tauri/src/bridge/mod.rs"),
+  "crate::modules::cleanup_plan::retry_gate(&app, &wanted)",
+);
+need("bridge/mod.rs", read("src-tauri/src/bridge/mod.rs"), "if go.is_empty() {");
+need("tauri.ts", bridge, "export interface ManualItem");
+need("tauri.ts", bridge, "manual: ManualItem[]");
+need("tauri.ts", bridge, "attempts: number;");
+need("CleanupPlanView.tsx", ui, "const ELEV_MANUAL_AFTER = 2;");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-manual=");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-manual-head");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-manual-row");
+need("CleanupPlanView.tsx", ui, "m.holders.length > 0");
+for (const key of [
+  "cpElevManualHead",
+  "cpElevManualHolder",
+  "cpElevManualFree",
+  "cpElevManualTried",
+  "cpElevRetryManual",
+]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");
 }

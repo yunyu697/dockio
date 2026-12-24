@@ -461,6 +461,8 @@ pub struct BlockedBatch {
     pub ended: Vec<String>,
     /// 逐项结果：成没成、没成的原话。
     pub rows: Vec<BlockedBatchRow>,
+    /// 试满次数、这一轮没动、该由人看一眼的项。
+    pub manual: Vec<ManualItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5058,6 +5060,13 @@ const ELEVATE_RECEIPT: &str = "elevate-retry.json";
 /// 回执放太久就作废：一周前的「刚处理完」在今天弹出来，比不弹更糟。
 const ELEVATE_RECEIPT_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
+/// 「再试」也得有个头：同一项同一种办法试到这么多次还没成，就不该再按第四遍。
+/// 到线以后改口——把这一件在哪、谁占着摊给用户看，让人去看一眼。
+pub const ELEVATE_MANUAL_AFTER: u32 = 2;
+
+/// 每项试过几次。回执读完就删（同一件事不反复报），次数不能跟着回执一起消失：
+/// 否则「再试」永远从第一次算起，用户按多久都在原地转。
+const ELEVATE_ATTEMPTS: &str = "elevate-attempts.json";
 /// 回执里的一行：哪一项、成没成、原话。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevateReceiptRow {
@@ -5067,6 +5076,9 @@ pub struct ElevateReceiptRow {
     pub freed_bytes: i64,
     #[serde(default)]
     pub note: String,
+    /// 到这一次为止一共试过几次（管理员那一份也算）。
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 /// 管理员那一份处理完留下的凭证。
@@ -5082,6 +5094,9 @@ pub struct ElevateReceipt {
     pub freed_bytes: i64,
     #[serde(default)]
     pub rows: Vec<ElevateReceiptRow>,
+    /// 已经试满次数、该由人看一眼的项：这些不再给「再试」。
+    #[serde(default)]
+    pub manual: Vec<ManualItem>,
 }
 
 /// 把逐项结果折成一份回执：成几项、没成几项、回收多少，都由行说话。
@@ -5093,6 +5108,7 @@ pub fn elevate_receipt_of(outcomes: &[RetryOutcome], at: i64) -> ElevateReceipt 
             ok: o.ok,
             freed_bytes: o.freed_bytes,
             note: o.note.clone(),
+            attempts: 0,
         })
         .collect();
     let ok = outcomes.iter().filter(|o| o.ok).count();
@@ -5103,7 +5119,106 @@ pub fn elevate_receipt_of(outcomes: &[RetryOutcome], at: i64) -> ElevateReceipt 
         failed: outcomes.len() - ok,
         freed_bytes: outcomes.iter().filter(|o| o.ok).map(|o| o.freed_bytes).sum(),
         rows,
+        manual: Vec::new(),
     }
+}
+
+/// 反复失败以后要摊给用户看的一条：是哪一件、在哪、谁占着、试过几次。
+///
+/// 留给界面的不该只是「失败」两个字——用户按了两次都失败，下一步要么关掉占用它的
+/// 进程，要么把这个目录挪出计划，得先看得见这两样东西才能决定。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ManualItem {
+    pub key: String,
+    pub path: String,
+    pub holders: Vec<String>,
+    pub note: String,
+    pub attempts: u32,
+}
+
+/// 一项试过几次、最后一次是什么时候。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ElevateAttempt {
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub at: i64,
+}
+
+/// 次数账：键 → 试过几次。放太久的不再算数（与回执同一套 TTL）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ElevateAttempts {
+    #[serde(default)]
+    pub at: i64,
+    #[serde(default)]
+    pub entries: std::collections::BTreeMap<String, ElevateAttempt>,
+}
+
+/// 把这一次的结果记进次数账：成了就把这一项划掉，没成就加一次。
+///
+/// 成功要划掉，是因为「这次成了」之后这一项的失败史不再有意义——留着它，下次
+/// 同一键再失败一次就被算成第二次，用户还没按过第二遍就被判去人工看。
+fn note_attempts(book: &mut ElevateAttempts, outcomes: &[(String, bool)], now: i64) {
+    for (key, ok) in outcomes {
+        if *ok {
+            book.entries.remove(key);
+            continue;
+        }
+        let entry = book.entries.entry(key.clone()).or_default();
+        entry.count = entry.count.saturating_add(1);
+        entry.at = now;
+    }
+    book.at = now;
+}
+
+/// 掉过期的条目：一周前的失败不该让今天的第一次重试就变成「第三次」。
+fn prune_attempts(book: &mut ElevateAttempts, now: i64) {
+    book.entries.retain(|_, e| receipt_is_fresh(e.at, now));
+}
+
+/// 这一批里哪些还能再试、哪些该交给人：够次数的原地不动。
+fn split_manual(
+    keys: &[String],
+    counts: &std::collections::BTreeMap<String, u32>,
+) -> (Vec<String>, Vec<(String, u32)>) {
+    let mut go = Vec::new();
+    let mut held = Vec::new();
+    for key in keys {
+        let n = counts.get(key).copied().unwrap_or(0);
+        if n >= ELEVATE_MANUAL_AFTER {
+            held.push((key.clone(), n));
+        } else {
+            go.push(key.clone());
+        }
+    }
+    (go, held)
+}
+
+/// 摊成一条人看的东西：路径与占着它的进程名。
+fn manual_item(key: &str, attempts: u32, note: &str) -> ManualItem {
+    let path = key_path(key).unwrap_or_default();
+    let holders = if path.is_empty() {
+        Vec::new()
+    } else {
+        crate::modules::file_holders::holders_of(&path)
+            .iter()
+            .map(|h| format!("{}({})", h.name, h.pid))
+            .collect()
+    };
+    ManualItem {
+        key: key.to_string(),
+        path,
+        holders,
+        note: note.to_string(),
+        attempts,
+    }
+}
+
+fn manual_items(rows: &[ElevateReceiptRow]) -> Vec<ManualItem> {
+    rows.iter()
+        .filter(|r| !r.ok && r.attempts >= ELEVATE_MANUAL_AFTER)
+        .map(|r| manual_item(&r.key, r.attempts, &r.note))
+        .collect()
 }
 
 /// 回执还值不值得念：没有时间戳的、放太久的都不算。
@@ -5112,6 +5227,77 @@ fn receipt_is_fresh(at_ms: i64, now_ms: i64) -> bool {
         return false;
     }
     now_ms.saturating_sub(at_ms) <= ELEVATE_RECEIPT_TTL_MS
+}
+
+fn elevate_attempts_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join(ELEVATE_ATTEMPTS))
+}
+
+fn read_elevate_attempts(app: &AppHandle) -> ElevateAttempts {
+    let Some(path) = elevate_attempts_path(app) else {
+        return ElevateAttempts::default();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return ElevateAttempts::default();
+    };
+    let Ok(mut book) = serde_json::from_str::<ElevateAttempts>(&text) else {
+        return ElevateAttempts::default();
+    };
+    prune_attempts(&mut book, now_ms());
+    book
+}
+
+fn write_elevate_attempts(app: &AppHandle, book: &ElevateAttempts) -> Result<(), String> {
+    let path = elevate_attempts_path(app).ok_or_else(|| "拿不到数据目录，次数没地方放".to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string(book).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())
+}
+
+/// 记这一次的结果。管理员的、就地做的，都从这一个口进——两处各写一份，迟早不同步。
+pub fn record_elevate_attempts(app: &AppHandle, outcomes: &[(String, bool)]) -> Result<(), String> {
+    if outcomes.is_empty() {
+        return Ok(());
+    }
+    let mut book = read_elevate_attempts(app);
+    note_attempts(&mut book, outcomes, now_ms());
+    write_elevate_attempts(app, &book)
+}
+
+fn attempt_counts(app: &AppHandle) -> std::collections::BTreeMap<String, u32> {
+    read_elevate_attempts(app)
+        .entries
+        .into_iter()
+        .map(|(k, v)| (k, v.count))
+        .collect()
+}
+
+/// 回执行按次数账补齐「试过几次」，并把满次数的项另摊一份。
+fn apply_attempts(receipt: &mut ElevateReceipt, counts: &std::collections::BTreeMap<String, u32>) {
+    for row in &mut receipt.rows {
+        row.attempts = counts.get(&row.key).copied().unwrap_or(0);
+    }
+    receipt.manual = manual_items(&receipt.rows);
+}
+
+/// 「再试」之前先问一句：这一批里还有几项值得试、几项该交给人。
+///
+/// 界面与管理员那一份都先过这道闸：没有值得试的项就不该再弹一次 UAC——用户按了
+/// 也是白按，还要多输一次密码。
+pub fn retry_gate(app: &AppHandle, keys: &[String]) -> (Vec<String>, Vec<ManualItem>, usize) {
+    let (taken, more) = retry_batch_scope(keys);
+    let counts = attempt_counts(app);
+    let (go, held) = split_manual(&taken, &counts);
+    let manual = held
+        .into_iter()
+        .map(|(key, n)| manual_item(&key, n, ""))
+        .collect();
+    (go, manual, more)
 }
 
 fn elevate_receipt_path(app: &AppHandle) -> Option<std::path::PathBuf> {
@@ -5127,7 +5313,11 @@ pub fn save_elevate_receipt(app: &AppHandle, outcomes: &[RetryOutcome]) -> Resul
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let receipt = elevate_receipt_of(outcomes, now_ms());
+    let pairs: Vec<(String, bool)> = outcomes.iter().map(|o| (o.key.clone(), o.ok)).collect();
+    // 先记账再落回执：回执里要写「这一项试过几次」，读的正是刚记下的这本账。
+    let _ = record_elevate_attempts(app, &pairs);
+    let mut receipt = elevate_receipt_of(outcomes, now_ms());
+    apply_attempts(&mut receipt, &attempt_counts(app));
     let text = serde_json::to_string(&receipt).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| e.to_string())
 }
@@ -5156,13 +5346,21 @@ fn retry_batch_scope(keys: &[String]) -> (Vec<String>, usize) {
 /// 里没成的那几条取项——用户看到的是「这 2 项没成」，按下去就必须正好是这 2 项。
 pub fn retry_batch(app: &AppHandle, keys: &[String]) -> BlockedBatch {
     let (taken, more) = retry_batch_scope(keys);
+    let counts = attempt_counts(app);
+    let (go, held) = split_manual(&taken, &counts);
     let mut out = BlockedBatch {
         cause: "elevate".into(),
         more,
         ..Default::default()
     };
-    out.tried = taken.len();
-    for key in &taken {
+    // 试满次数的项不进这一轮：同一种办法再按一遍不会有别的结果，只会把同一句
+    // 「没成」再报一次。它们改走 manual，由用户去看路径和占用者。
+    for (key, n) in &held {
+        out.manual.push(manual_item(key, *n, ""));
+    }
+    out.tried = go.len();
+    let mut pairs: Vec<(String, bool)> = Vec::with_capacity(go.len());
+    for key in &go {
         let one = match retry_key(app, key) {
             Ok(o) => o,
             Err(err) => RetryOutcome {
@@ -5178,12 +5376,14 @@ pub fn retry_batch(app: &AppHandle, keys: &[String]) -> BlockedBatch {
         } else {
             out.failed += 1;
         }
+        pairs.push((one.key.clone(), one.ok));
         out.rows.push(BlockedBatchRow {
             key: one.key,
             ok: one.ok,
             note: one.note,
         });
     }
+    let _ = record_elevate_attempts(app, &pairs);
     out
 }
 
@@ -5192,8 +5392,12 @@ pub fn take_elevate_receipt(app: &AppHandle) -> Option<ElevateReceipt> {
     let path = elevate_receipt_path(app)?;
     let text = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(&path);
-    let receipt: ElevateReceipt = serde_json::from_str(&text).ok()?;
-    receipt_is_fresh(receipt.at, now_ms()).then_some(receipt)
+    let mut receipt: ElevateReceipt = serde_json::from_str(&text).ok()?;
+    if !receipt_is_fresh(receipt.at, now_ms()) {
+        return None;
+    }
+    apply_attempts(&mut receipt, &attempt_counts(app));
+    Some(receipt)
 }
 
 /// 把补清的结果并回上一轮：只换系统占用那一条，别的动作不重跑。
@@ -6500,6 +6704,42 @@ topup: false,
         assert_eq!(taken.len(), BATCH_LIMIT);
         assert_eq!(more, 3);
         assert!(retry_batch_scope(&[]).0.is_empty());
+    }
+
+    /// 试满次数的项不再进「再试」：同一种办法按第三遍不会有别的结果。
+    #[test]
+    fn split_manual_holds_what_was_tried_enough() {
+        let mut counts = std::collections::BTreeMap::new();
+        counts.insert("folder:C:/a".to_string(), ELEVATE_MANUAL_AFTER);
+        counts.insert("folder:C:/b".to_string(), 1);
+        let keys: Vec<String> = ["folder:C:/a", "folder:C:/b", "folder:C:/c"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (go, held) = split_manual(&keys, &counts);
+        assert_eq!(go, vec!["folder:C:/b".to_string(), "folder:C:/c".to_string()]);
+        assert_eq!(held, vec![("folder:C:/a".to_string(), ELEVATE_MANUAL_AFTER)]);
+        // 一次都没试过的项必须能试：次数账没有它时不等于「试满了」。
+        assert!(go.contains(&"folder:C:/c".to_string()));
+    }
+
+    /// 成了就划掉失败史、一周前的失败过期：不能让人还没按就被判去人工看。
+    #[test]
+    fn a_win_clears_the_history_and_stale_failures_expire() {
+        let now = 1_700_000_000_000;
+        let week = ELEVATE_RECEIPT_TTL_MS + 1;
+        let mut book = ElevateAttempts::default();
+        note_attempts(&mut book, &[("folder:C:/old".to_string(), false)], now - week);
+        note_attempts(&mut book, &[("folder:C:/new".to_string(), false)], now - 60_000);
+        assert_eq!(book.entries.len(), 2);
+        prune_attempts(&mut book, now);
+        assert!(
+            !book.entries.contains_key("folder:C:/old"),
+            "一周前的失败不该让今天的第一次重试就被当成试满"
+        );
+        assert_eq!(book.entries.get("folder:C:/new").map(|e| e.count), Some(1));
+        note_attempts(&mut book, &[("folder:C:/new".to_string(), true)], now);
+        assert!(book.entries.is_empty(), "成了就该把这一项的失败史划掉");
     }
 
     /// 回执有保鲜期：没有时间戳、或放了一周以上，就不该在今天弹出来。

@@ -414,12 +414,23 @@ pub async fn cleanup_plan_elevate_retry(
             ..Default::default()
         });
     }
+    // 先过闸：试满次数的项不再重试。一项都不剩时连 UAC 都不弹——弹了也是白按，
+    // 用户还得多输一次密码，最后看到的还是同一句「没成」。
+    let (go, manual, more) = crate::modules::cleanup_plan::retry_gate(&app, &wanted);
+    if go.is_empty() {
+        return Ok(crate::modules::cleanup_plan::BlockedBatch {
+            cause: "elevate".into(),
+            manual,
+            more,
+            ..Default::default()
+        });
+    }
     if !is_elevated() {
-        let args: Vec<String> = wanted
+        let args: Vec<String> = go
             .iter()
             .map(|key| format!("--retry-key={key}"))
             .collect();
-        let tried = wanted.len();
+        let tried = go.len();
         let elevated = run_blocking(move || launch_elevated_with(&args)).await?;
         if elevated {
             app.exit(0);
@@ -428,11 +439,19 @@ pub async fn cleanup_plan_elevate_retry(
             cause: "elevate".into(),
             elevating: elevated,
             tried,
+            manual,
+            more,
             ..Default::default()
         });
     }
     let handle = app.clone();
-    run_blocking(move || Ok(crate::modules::cleanup_plan::retry_batch(&handle, &wanted))).await
+    let mut out = run_blocking(move || {
+        Ok::<_, String>(crate::modules::cleanup_plan::retry_batch(&handle, &go))
+    })
+    .await?;
+    out.manual.extend(manual);
+    out.more = out.more.max(more);
+    Ok(out)
 }
 
 /// 上一次由管理员那份处理完的结果：只给普通权限的窗口看。

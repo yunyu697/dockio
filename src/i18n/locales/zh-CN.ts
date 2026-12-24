@@ -562,6 +562,11 @@ export const zhCN = {
   cpElevRetry: "再试这 {n} 项",
   cpElevRetryElevating: "已把这几项交给管理员那一份，按次授权即可",
   cpElevRetryDone: "再试完了：成 {ok} 项、没成 {fail} 项，回收 {size}",
+  cpElevManualHead: "这 {n} 项已经试到头了，要人看一眼：",
+  cpElevManualHolder: "占着它的是 {holders}",
+  cpElevManualFree: "没有进程占着，得看路径本身",
+  cpElevManualTried: "已试 {n} 次",
+  cpElevRetryManual: "另有 {n} 项试到头了，得人看一眼",
   cpCarefulHandOnly:
     "这条计划到点自己跑只清安全档；谨慎档要在这里手动确认，删的就是这条计划自己的范围与排除项。",
     cpLeftoverStarted: "已交给管理员那一份去补清「{name}」，补完这行提示会自己消失。",
