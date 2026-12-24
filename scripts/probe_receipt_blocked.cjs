@@ -556,6 +556,25 @@ if ((tools.match(/t\("tools\.portsGoneOwner"\)/g) || []).length < 2) {
   problems.push("按端口表和按进程表两处都要认「持有者已结束」，现在少了一处");
 }
 
+// 「卡了多久」要跨查询累计，才说得清端口是不是没交还。
+need("port_usage/mod.rs", portFile, "pub gone_for_ms: u64");
+need("port_usage/mod.rs", portFile, "fn gone_since() -> &'static Mutex<HashMap<String, Instant>>");
+need("port_usage/mod.rs", portFile, "fn endpoint_key(row: &PortEntry) -> String");
+need("port_usage/mod.rs", portFile, "fn gone_for_ms(first_seen: Instant, now: Instant) -> u64");
+need("port_usage/mod.rs", portFile, "seen.retain(|key, _| live.contains(key));");
+need("tauri.ts", bridge, "gone_for_ms: number;");
+need("Tools.tsx", tools, "const PORT_STUCK_MS = 30000;");
+need("Tools.tsx", tools, "const portsStuck = portRows.filter((r) => r.gone_for_ms >= PORT_STUCK_MS);");
+need("Tools.tsx", tools, "data-ports-stuck=\"\"");
+need("Tools.tsx", tools, 't("tools.portsStuck"');
+for (const key of ["portsStuck"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+if (!portFile.includes("HashMap<String, Instant>")) {
+  problems.push("端口卡的时长没有跨查询记忆，界面只能从 0 开始");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

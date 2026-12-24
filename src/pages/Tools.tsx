@@ -248,6 +248,8 @@ type PortGroupSortState = { key: PortGroupSortKey; dir: "asc" | "desc" };
  * padding; the two text columns split what is left by ratio, so slack lands to
  * the right of the last text column instead of punching a hole mid-table.
  */
+/** 端口交还正常只要几秒；卡过这个时长就是留了个尾巴，值得在表头上说一句。 */
+const PORT_STUCK_MS = 30000;
 const PORT_COL_PORT = "w-[72px] shrink-0";
 const PORT_COL_PROTO = "w-[52px] shrink-0";
 const PORT_COL_STATE = "w-[84px] shrink-0";
@@ -3920,6 +3922,8 @@ export function Tools() {
     const portsListening = portRows.filter((r) => r.state === "listen").length;
     const portsConnected = portRows.filter((r) => r.state === "established").length;
     const portsOther = portRows.length - portsListening - portsConnected;
+    const portsStuck = portRows.filter((r) => r.gone_for_ms >= PORT_STUCK_MS);
+    const portsStuckMs = portsStuck.reduce((max, r) => Math.max(max, r.gone_for_ms), 0);
     const portStateRank = (state: string) =>
       state === "listen" ? 0 : state === "established" ? 1 : 2;
     const portsOrdered =
@@ -4434,6 +4438,19 @@ export function Tools() {
                 <div className="text-body text-secondary">{t("tools.portsEmpty")}</div>
               ) : (
                 <div className="flex min-h-0 flex-auto flex-col gap-2">
+
+                  {portsStuck.length > 0 && (
+                    <div
+                      className="text-footnote text-warning"
+                      data-ports-stuck=""
+                      data-ports-stuck-count={portsStuck.length}
+                    >
+                      {t("tools.portsStuck", {
+                        count: portsStuck.length,
+                        seconds: Math.round(portsStuckMs / 1000),
+                      })}
+                    </div>
+                  )}
 
                   {portsKillMsg && (
                     <div

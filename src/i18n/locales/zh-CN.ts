@@ -1277,6 +1277,7 @@ export const zhCN = {
     portsKillUnknown: "该行没有归属进程，无法结束。",
     portsGoneTag: "持有者已结束",
     portsGoneOwner: "已结束的进程",
+    portsStuck: "有 {count} 个端口还卡在已结束的进程手里，最久 {seconds} 秒——这些是它们退出时没交还的，重启那个程序或重启电脑能收回来",
     portsGoneHint: "持有者已经结束，这个端口是它留下的、正在交还系统，没有可结束的对象；刷新一下看它有没有消失。",
     portsKill: "结束进程",
     portsKillCancel: "取消",

@@ -21,7 +21,9 @@ use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use crate::core::kill;
 use crate::core::risky;
@@ -59,6 +61,9 @@ pub struct PortEntry {
     /// 持有者已经不在进程表里：这行的端口还有一个没交还给系统（TIME_WAIT 之外的
     /// 残留）。它没有可以结束的对象，界面要把它和「真的有程序占着」区分开。
     pub owner_gone: bool,
+    /// 这一行以 `owner_gone` 的状态持续了多久（毫秒）。第一次看见就是 0，
+    /// 之后每次查询累加；持有者还在时恒为 0。卡太久说明端口没被交还。
+    pub gone_for_ms: u64,
 }
 
 /// Port numbers inside the MIB_*_OWNER_PID tables sit in network byte order in
@@ -188,6 +193,7 @@ fn collect_tcp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             risky: false,
             risky_kind: String::new(),
             owner_gone: false,
+            gone_for_ms: 0,
         });
     }
 }
@@ -228,6 +234,7 @@ fn collect_tcp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             risky: false,
             risky_kind: String::new(),
             owner_gone: false,
+            gone_for_ms: 0,
         });
     }
 }
@@ -260,6 +267,7 @@ fn collect_udp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             risky: false,
             risky_kind: String::new(),
             owner_gone: false,
+            gone_for_ms: 0,
         });
     }
 }
@@ -292,6 +300,7 @@ fn collect_udp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             risky: false,
             risky_kind: String::new(),
             owner_gone: false,
+            gone_for_ms: 0,
         });
     }
 }
@@ -316,6 +325,29 @@ pub(crate) fn sort_entries(rows: &mut [PortEntry]) {
     });
 }
 
+/// 每个「持有者已结束的端点」第一次被看见的时刻。键是端点身份（协议 +
+/// 地址 + 端口 + 已经消失的 PID），值第一次看见的时间。
+///
+/// 为什么要记：一次查询只能说明「现在没人」，说明不了「已经没人多久」。
+/// 端口正常情况下几秒内就交还了，卡住几十秒才是异常——那需要一段跨查询的记忆，
+/// 否则界面每次都从 0 开始，永远说不清「卡了多久」。
+fn gone_since() -> &'static Mutex<HashMap<String, Instant>> {
+    static GONE_SINCE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    GONE_SINCE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 端点的身份：同一个端口换了持有者就是另一件事，不能继承上一条的计时。
+fn endpoint_key(row: &PortEntry) -> String {
+    format!(
+        "{}|{}|{}|{}|{}",
+        row.protocol, row.family, row.local_addr, row.local_port, row.pid
+    )
+}
+
+fn gone_for_ms(first_seen: Instant, now: Instant) -> u64 {
+    now.saturating_duration_since(first_seen).as_millis() as u64
+}
+
 /// 这个 PID 还在不在进程表里。抽成纯函数是为了能在没有真端口的地方验：
 /// PID 0 是「没有归属进程」而不是「进程已经没了」，两种情况在界面上说的话不一样。
 fn owner_gone(pid: u32, names: &HashMap<u32, String>) -> bool {
@@ -337,6 +369,23 @@ pub fn query() -> Result<Vec<PortEntry>, String> {
         row.risky = risky::is_risky_process(&row.process);
         row.risky_kind = risky::risky_key(&row.process);
         row.owner_gone = owner_gone(row.pid, &processes);
+    }
+
+    // 「卡了多久」要跨查询累计：先清掉已经消失的端点（端口交还了就该忘记它），
+    // 再给还在的端点算时长。
+    let live: HashSet<String> = out
+        .iter()
+        .filter(|r| r.owner_gone)
+        .map(endpoint_key)
+        .collect();
+    let now = Instant::now();
+    {
+        let mut seen = gone_since().lock().unwrap_or_else(|e| e.into_inner());
+        seen.retain(|key, _| live.contains(key));
+        for row in out.iter_mut().filter(|r| r.owner_gone) {
+            let first = *seen.entry(endpoint_key(row)).or_insert(now);
+            row.gone_for_ms = gone_for_ms(first, now);
+        }
     }
 
     sort_entries(&mut out);
@@ -455,6 +504,7 @@ mod tests {
             risky: risky::is_risky_process(process),
             risky_kind: risky::risky_key(process),
             owner_gone: false,
+            gone_for_ms: 0,
         }
     }
 
@@ -615,6 +665,26 @@ mod tests {
             err.contains("Dockio") || err.contains("已经被别的进程复用"),
             "unexpected: {err}"
         );
+    }
+
+    #[test]
+    fn gone_for_ms_counts_from_the_first_sighting() {
+        let now = Instant::now();
+        // 第一次看见：还没卡住。
+        assert_eq!(gone_for_ms(now, now), 0);
+        // 45 秒后再看：这段时间就是「卡了多久」。
+        assert_eq!(gone_for_ms(now, now + std::time::Duration::from_secs(45)), 45_000);
+    }
+
+    #[test]
+    fn endpoint_key_separates_port_and_pid() {
+        let a = row("TCP", 8080, "listen", "node.exe");
+        let b = row("TCP", 8081, "listen", "node.exe");
+        let mut c = row("TCP", 8080, "listen", "node.exe");
+        c.pid = 4321;
+        assert_ne!(endpoint_key(&a), endpoint_key(&b));
+        assert_ne!(endpoint_key(&a), endpoint_key(&c));
+        assert_eq!(endpoint_key(&a), endpoint_key(&a.clone()));
     }
 
     #[test]

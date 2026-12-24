@@ -789,6 +789,8 @@ export interface PortEntry {
   risky_kind: string;
   /** 持有者已经不在进程表里：这行的端口是它留下的，没有可结束的对象。 */
   owner_gone: boolean;
+  /** 这一行已经卡在「持有者已结束」多久（毫秒）；持有者还在时恒为 0。 */
+  gone_for_ms: number;
 }
 
 /** List local TCP/UDP endpoints with their owning process. Read-only. */
