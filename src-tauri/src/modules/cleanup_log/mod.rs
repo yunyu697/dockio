@@ -4398,6 +4398,7 @@ mod tests {
             forecast_blind: 1,
             forecast_ok: true,
             skips: Vec::new(),
+            topup: false,
         };
         let entries = entries_of_run(Source::Plan, "p1", "夜间清理", &run);
         assert_eq!(entries.len(), 2);

@@ -594,6 +594,8 @@ export const enUS: Messages = {
   cpRcFailed: "{n} had a failing action",
   cpRcBlockedAdmin: "{n} rounds in a row left the same items: {keys} needs admin — elevate",
   cpRcBlockedHeld: "{n} rounds in a row left the same items: {keys} needs a watched run",
+  cpTopupCleared: "{at} admin top-up cleared {n} items ({keys})",
+  cpTopupNothing: "{at} admin top-up cleared nothing: {keys} still needs admin — check whether it is in use",
   cpWatchWaiting: "Changed {at}, waiting for the next run",
   cpWatchOk: "Ran {at}, freed {size}",
   cpWatchFail: "Ran {at}, freed nothing",

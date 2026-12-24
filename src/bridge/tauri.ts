@@ -3047,6 +3047,27 @@ export interface PlanReceipt {
   covered: boolean;
   /** 连着几轮「到点跑了、但有项没清到」：谁在挡、从哪天起。 */
   blocked: LeftoverStreak;
+  /** 上一次「以管理员补清」认的账：补清前欠的、这次清掉的、还欠的。没有就为空。 */
+  topup_answer?: TopupAnswer | null;
+}
+
+/**
+ * 「上次提权补清」到底补上了没有。
+ *
+ * 补清不是新的一轮：它并回上一轮，`at` 换成补清时刻、`outcomes` 保留上一轮那几项。
+ * 所以只能拿补清前欠的项，和补清后仍欠的项对差。
+ */
+export interface TopupAnswer {
+  /** 补清发生在什么时候（Unix 秒）。 */
+  at: number;
+  /** 补清前那一轮因为没提权整项跳过的项数。 */
+  planned: number;
+  /** 这次真清掉的项。 */
+  cleared: string[];
+  /** 补清之后仍然要管理员的项。 */
+  still: string[];
+  /** 补清之后仍被谨慎档按住的项：提权管不了这些。 */
+  held: string[];
 }
 
 /**

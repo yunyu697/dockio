@@ -578,6 +578,8 @@ export const zhCN = {
   cpRcFailed: "{n} 轮有动作失败",
   cpRcBlockedAdmin: "{n} 轮都是同一批没清到：{keys} 要管理员，点我提权",
   cpRcBlockedHeld: "{n} 轮都是同一批没清到：{keys} 得有人看着才清",
+  cpTopupCleared: "{at} 提权补清：清掉 {n} 项（{keys}）",
+  cpTopupNothing: "{at} 提权补清一项没清掉：{keys} 仍要管理员，得看它是不是被占用着",
   cpWatchWaiting: "自 {at} 改动，等下一轮到点",
   cpWatchOk: "{at} 到点真清了 {size}",
   cpWatchFail: "{at} 到点没删到",

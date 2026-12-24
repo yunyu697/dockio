@@ -170,6 +170,10 @@ pub struct CleanupRun {
     /// 过一周再问「是 `.iso` 还是我自己那个备份目录」，谁都答不上来。
     #[serde(default)]
     pub skips: Vec<SkipHit>,
+    /// 这一轮是「以管理员补清」补出来的：它并回了上一轮的结果，`at` 换成了补清的
+    /// 时刻、`outcomes` 还是上一轮那几项各加一条新的系统占用。老记录一律不是补清。
+    #[serde(default)]
+    pub topup: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -941,6 +945,9 @@ pub struct PlanReceipt {
     /// 连着第五轮的时候才说明这是每天白跑一趟——把这个数摆出来，才有理由去点一下提权。
     #[serde(default)]
     pub blocked: LeftoverStreak,
+    /// 上一次「以管理员补清」认的账：补清前欠的、这次清掉的、还欠的。
+    #[serde(default)]
+    pub topup_answer: Option<TopupAnswer>,
 }
 
 /// 一轮的执行，按 `at` 归并多条动作条目。
@@ -1091,6 +1098,63 @@ pub fn leftover_streak_of(plan_id: &str, runs: &[CleanupRun], now: i64) -> Lefto
     out
 }
 
+/// 「上次提权补清」到底补上了没有。
+///
+/// 补清不是新的一轮：它并回上一轮，`at` 换成补清时刻、`outcomes` 保留上一轮那几项。
+/// 所以从历史里看不出「清掉了什么」，只能拿补清**前**那一轮欠的项，和补清**后**仍欠的项对差。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TopupAnswer {
+    /// 补清发生在什么时候（Unix 秒）。
+    pub at: i64,
+    /// 补清前那一轮因为没提权整项跳过的项数。
+    pub planned: usize,
+    /// 这次真清掉的项。
+    pub cleared: Vec<String>,
+    /// 补清之后仍然要管理员的项。
+    pub still: Vec<String>,
+    /// 补清之后仍被谨慎档按住的项：提权管不了这些，要说清是另一码事。
+    pub held: Vec<String>,
+}
+
+/// 找最近一次补清，并把它跟补清前那一轮对上账。
+///
+/// 补清前没欠东西（没什么可补）、或历史里没有补清轮，都返回 `None`——
+/// 没有账可认的时候不要造一句「补清了 0 项」出来。
+pub fn topup_answer_of(plan_id: &str, runs: &[CleanupRun], now: i64) -> Option<TopupAnswer> {
+    let mut mine: Vec<&CleanupRun> = runs
+        .iter()
+        .filter(|r| r.plan_id == plan_id && r.at <= now)
+        .collect();
+    mine.sort_by(|a, b| a.at.cmp(&b.at));
+    let idx = mine.iter().rposition(|r| r.topup)?;
+    let topup = mine[idx];
+    // 补清是上一轮的续：欠什么由上一轮说了算，不看补清那一轮自己。
+    let prev = mine[..idx].iter().rev().find(|r| !r.topup)?;
+    let planned = &prev.leftover.skipped_admin;
+    if planned.is_empty() {
+        return None;
+    }
+    let still: Vec<String> = topup
+        .leftover
+        .skipped_admin
+        .iter()
+        .filter(|k| planned.iter().any(|p| p == *k))
+        .cloned()
+        .collect();
+    let cleared: Vec<String> = planned
+        .iter()
+        .filter(|k| !still.iter().any(|s| s == *k))
+        .cloned()
+        .collect();
+    Some(TopupAnswer {
+        at: topup.at,
+        planned: planned.len(),
+        cleared,
+        still,
+        held: topup.leftover.withheld.clone(),
+    })
+}
+
 /// 计划页读的回执：每条计划一份。台账取满 365 天，覆盖判定才不是瞎猜。
 pub fn receipts(app: &AppHandle, days: u32) -> Vec<PlanReceipt> {
     let days = days.clamp(1, 365);
@@ -1106,6 +1170,7 @@ pub fn receipts(app: &AppHandle, days: u32) -> Vec<PlanReceipt> {
             let mut receipt = receipt_of(&plan.id, &entries, days, now);
             // 回执只读台账；「连着几轮被挡」要的是逐轮 leftover，那东西只在运行痕迹里。
             receipt.blocked = leftover_streak_of(&plan.id, &history, now);
+            receipt.topup_answer = topup_answer_of(&plan.id, &history, now);
             receipt
         })
         .collect()
@@ -4212,6 +4277,7 @@ fn execute_with_plan(
         forecast_blind: 0,
         forecast_ok: false,
         skips: Vec::new(),
+topup: false,
     };
     (run, forecast)
 }
@@ -4517,6 +4583,7 @@ fn merge_topup(
         forecast_blind: 0,
         forecast_ok: false,
         skips: Vec::new(),
+topup: false,
     });
     run.outcomes.retain(|o| o.key != "system_junk");
     run.outcomes.push(fresh);
@@ -4573,6 +4640,9 @@ pub fn topup_admin(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
     let (fresh, left) = run_system_junk(false, true, &grant, &held);
     let mut run = merge_topup(plan.last_run.clone(), fresh, left, held.withheld, now_ms() / 1000);
     run.plan_id = plan.id.clone();
+    // 补清的轮次在历史里长得和普通轮次一样（它并回了上一轮的结果），必须自己说出来，
+    // 否则「这次提权到底补上了什么」永远答不了。
+    run.topup = true;
 
     file.plans[idx].last_run = Some(run.clone());
     file.history.push(run.clone());
@@ -4947,6 +5017,7 @@ fn execute_batch(batch: &PendingBatch) -> CleanupRun {
         forecast_blind: 0,
         forecast_ok,
         skips,
+topup: false,
     }
 }
 
@@ -4989,6 +5060,7 @@ pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
         forecast_blind: 0,
         forecast_ok: false,
         skips: Vec::new(),
+topup: false,
     };
     if let Some(plan) = file.plans.iter_mut().find(|p| p.id == batch.plan_id) {
         plan.last_run = Some(run.clone());
@@ -5524,6 +5596,7 @@ mod tests {
             forecast_blind: 0,
             forecast_ok: false,
             skips: Vec::new(),
+topup: false,
         }
     }
 
@@ -5593,6 +5666,49 @@ mod tests {
         assert_eq!(streak.at, 400);
         // 别的计划借同一份历史，不能串味。
         assert_eq!(leftover_streak_of("p2", &runs, 500).rounds, 0);
+    }
+
+    /// 提权补清认账：拿补清前欠的项，和补清后仍欠的项对差。
+    #[test]
+    fn a_topup_answers_what_it_actually_cleared() {
+        let mut topup = blocked_run(500, "p1", &["windows_old"], &["system_logs"]);
+        topup.topup = true;
+        let runs = vec![
+            blocked_run(
+                100,
+                "p1",
+                &["windows_old", "system_logs", "temp_files"],
+                &[],
+            ),
+            topup,
+        ];
+        let ans = topup_answer_of("p1", &runs, 600).expect("有补清轮");
+        assert_eq!(ans.planned, 3);
+        assert_eq!(
+            ans.cleared,
+            vec!["system_logs".to_string(), "temp_files".to_string()]
+        );
+        assert_eq!(ans.still, vec!["windows_old".to_string()]);
+        assert_eq!(ans.held, vec!["system_logs".to_string()]);
+        assert_eq!(ans.at, 500);
+    }
+
+    /// 补清一项没清掉要照实说；补清前没欠东西、或根本没有补清轮，都不出这句话。
+    #[test]
+    fn a_topup_that_cleared_nothing_says_so() {
+        let mut topup = blocked_run(500, "p1", &["windows_old"], &[]);
+        topup.topup = true;
+        let runs = vec![blocked_run(100, "p1", &["windows_old"], &[]), topup.clone()];
+        let ans = topup_answer_of("p1", &runs, 600).expect("有补清轮");
+        assert_eq!(ans.planned, 1);
+        assert!(ans.cleared.is_empty(), "一项没清掉不许写成清了");
+        assert_eq!(ans.still, vec!["windows_old".to_string()]);
+        // 补清前那一轮全清到了：没有该补的，就不该造一句「补清了 0 项」。
+        let mut clean = run_at(100, false, false, Vec::new());
+        clean.plan_id = "p1".into();
+        assert!(topup_answer_of("p1", &[clean, topup.clone()], 600).is_none());
+        // 没有补清轮也一样。
+        assert!(topup_answer_of("p1", &runs[..1], 600).is_none());
     }
 
     /// 处置前跑的那几轮不算回执：回执只认「改完之后」的第一轮。

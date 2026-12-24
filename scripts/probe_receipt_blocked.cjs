@@ -54,6 +54,23 @@ for (const key of ["cpRcBlockedAdmin", "cpRcBlockedHeld"]) {
   need("en-US.ts", en, key + ":");
 }
 
+// 5) 补清认账：补清那一轮要自己带标记，账要从「补清前欠的」与「补清后仍欠的」对差得来。
+need("cleanup_plan/mod.rs", rust, "pub struct TopupAnswer");
+need("cleanup_plan/mod.rs", rust, "fn topup_answer_of(");
+need("cleanup_plan/mod.rs", rust, "pub topup: bool");
+need("cleanup_plan/mod.rs", rust, "run.topup = true;");
+need("cleanup_plan/mod.rs", rust, "pub topup_answer: Option<TopupAnswer>");
+need("cleanup_plan/mod.rs", rust, "receipt.topup_answer = topup_answer_of(");
+need("tauri.ts", bridge, "export interface TopupAnswer");
+need("tauri.ts", bridge, "topup_answer?: TopupAnswer | null;");
+for (const mark of ["data-plan-topup-answer=", "data-plan-topup-nothing="]) {
+  need("CleanupPlanView.tsx", ui, mark);
+}
+for (const key of ["cpTopupCleared", "cpTopupNothing"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

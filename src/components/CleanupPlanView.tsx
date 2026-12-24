@@ -293,6 +293,32 @@ function PlanReceiptLine({
             })}
           </span>
         ))}
+      {receipt.topup_answer &&
+        (() => {
+          // 提权补清要认账：「点了提权之后到底清掉了什么」没答案，下次还是没人点。
+          // 一项都没清掉也是结论——那说明不是权限不够，是别的东西挡着。
+          const ans = receipt.topup_answer;
+          const nothing = ans.planned > 0 && ans.cleared.length === 0;
+          return (
+            <span
+              className={nothing ? "text-warning" : "text-tertiary"}
+              data-plan-topup-answer={ans.cleared.length}
+              data-plan-topup-planned={ans.planned}
+              data-plan-topup-nothing={nothing ? "1" : "0"}
+            >
+              {nothing
+                ? t("tools.cpTopupNothing", {
+                    at: dayStamp(ans.at),
+                    keys: blockedKeys(ans.still),
+                  })
+                : t("tools.cpTopupCleared", {
+                    at: dayStamp(ans.at),
+                    n: ans.cleared.length,
+                    keys: blockedKeys(ans.cleared),
+                  })}
+            </span>
+          );
+        })()}
       {brkLive && brkPending.length > 0 && (
         <span className="text-tertiary" data-plan-receipt-left={brkPending.length}>
           {t("tools.cpRcBreakLeft", {
