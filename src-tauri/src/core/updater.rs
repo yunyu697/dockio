@@ -156,6 +156,9 @@ pub async fn update_install(app: AppHandle, channel: String) -> Result<(), Strin
         .map_err(|e| e.to_string())?;
 
     // 安装器已启动；重启把控制权交回新版本（安装器自身也会结束旧进程）。
+    // 命令行走的是「先起新的、旧的后退」，新的那份正好撞上单实例闸门：不打这个
+    // 标记就会被判成「第二个用户」合并退出，用户装完更新发现 Dockio 没了。
+    std::env::set_var("DOCKIO_HANDOFF", "1");
     app.restart();
 }
 

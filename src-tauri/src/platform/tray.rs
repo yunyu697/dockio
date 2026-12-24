@@ -24,7 +24,8 @@ pub fn is_ready() -> bool {
     TRAY_READY.load(Ordering::Relaxed)
 }
 
-fn show_main(app: &AppHandle) {
+/// 把主窗口拿出来（托盘点一下、以及第二次启动的合并请求都走这里）。
+pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();

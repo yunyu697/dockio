@@ -590,6 +590,63 @@ for (const key of ["portsStuckOne", "portsStuckNoName", "portsStuckSep", "portsS
   need("en-US.ts", en, key + ":");
 }
 
+// 单实例闸门：三种「第二个进程」必须分开认，只认一条就会把提权链路焊死。
+const inst = read("src-tauri/src/modules/single_instance/mod.rs");
+const settingsUi = read("src/pages/Settings.tsx");
+const mainRs = read("src-tauri/src/main.rs");
+const bridgeRs = read("src-tauri/src/bridge/mod.rs");
+const updRs = read("src-tauri/src/core/updater.rs");
+need("single_instance/mod.rs", inst, 'const MUTEX_NAME: &str = "Local\\\\Dockio.SingleInstance.v1";');
+need("single_instance/mod.rs", inst, "pub fn launch_intent<I: IntoIterator<Item = String>>(args: I) -> Intent");
+need("single_instance/mod.rs", inst, "fn carried_work(arg: &str) -> bool");
+need("single_instance/mod.rs", inst, 'if arg == "--careful-batch"');
+need("single_instance/mod.rs", inst, 'filled("--topup-plan=") || filled("--retry-key=")');
+need("single_instance/mod.rs", inst, "pub fn with_restart_marker(intent: Intent, restarting: bool) -> Intent");
+need("single_instance/mod.rs", inst, "pub fn enter(intent: Intent) -> Gate");
+need("single_instance/mod.rs", inst, "fn parse_endpoint(text: &str) -> Option<(u32, u16)>");
+need("single_instance/mod.rs", inst, "fn is_raise_request(line: &str) -> bool");
+need("single_instance/mod.rs", inst, "pub fn serve(listener: TcpListener, app: tauri::AppHandle)");
+need("single_instance/mod.rs", inst, "let waited = wait_for_handoff();");
+need("main.rs", mainRs, "let primary_listener = match modules::single_instance::enter(intent) {");
+need("main.rs", mainRs, "modules::single_instance::Gate::Merged { raised } => {");
+need("main.rs", mainRs, "modules::single_instance::serve(listener, handle.clone());");
+need("bridge/mod.rs", bridgeRs, "pub fn get_instance_state()");
+need("bridge/mod.rs", bridgeRs, 'launch_elevated_with(&["--elevated-restart".to_string()])');
+need("updater.rs", updRs, 'std::env::set_var("DOCKIO_HANDOFF", "1");');
+
+// 带活副本的放行必须排在拿闸门之前：排在后面等于「先撞墙再解释」，提权副本一样被挡。
+const enterAt = inst.indexOf("pub fn enter(intent: Intent) -> Gate");
+const helperAt = inst.indexOf("if intent.kind == IntentKind::Helper", enterAt);
+const gateAt = inst.indexOf("if !take_gate()", enterAt);
+if (!(enterAt > -1 && helperAt > enterAt && gateAt > helperAt)) {
+  problems.push("带活副本必须是进闸门的第一件事，否则提权补清会被当成第二个用户挡掉");
+}
+// 提权重启裸着参数起的那一份，和用户双击没有任何区别，闸门一定把它判成第二个用户。
+if (bridgeRs.includes("launch_elevated_with(&[])")) {
+  problems.push("提权重启还带着空参数：闸门会把它当成第二个用户，提权后一个窗口都不开");
+}
+// 更新重启同理：命令行认不出来，只能靠环境变量，缺了这一句装完更新 Dockio 就没了。
+if (!updRs.includes('std::env::set_var("DOCKIO_HANDOFF", "1");')) {
+  problems.push("更新装完重启没打换手标记，新进程会被闸门合并掉");
+}
+
+// 界面侧与桥接：状态要能核对，不能只是一句承诺。
+need("tauri.ts", bridge, "export interface InstanceState");
+need("tauri.ts", bridge, "export function getInstanceState(): Promise<InstanceState>");
+need("Settings.tsx", settingsUi, "data-single-instance=");
+need("Settings.tsx", settingsUi, "data-instance-merged=");
+need("Settings.tsx", settingsUi, 't("settings.singleInstanceMerged", { count: instance.merged })');
+for (const key of [
+  "singleInstance",
+  "singleInstanceOnly",
+  "singleInstanceHint",
+  "singleInstanceMerged",
+  "singleInstanceQuiet",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

@@ -76,6 +76,23 @@ fn main() {
 
     install_panic_hook();
 
+    // 单实例闸门：第二个 Dockio 不许起来。三种「第二个进程」必须分开对待，
+    // 分不清就会把提权链路一起焊死，见 single_instance 模块头。
+    let intent = modules::single_instance::with_restart_marker(
+        modules::single_instance::launch_intent(std::env::args().skip(1)),
+        modules::single_instance::restart_marker_set(),
+    );
+    let primary_listener = match modules::single_instance::enter(intent) {
+        // 已经有一个 Dockio 在跑：这一份只负责把那个窗口叫出来，然后退出。
+        modules::single_instance::Gate::Merged { raised } => {
+            eprintln!("dockio: 已有实例在运行（窗口已叫出={raised}），本次启动不再继续");
+            return;
+        }
+        // 带活来的提权副本：不占闸门，跑完就退。
+        modules::single_instance::Gate::Helper => None,
+        modules::single_instance::Gate::Primary(primary) => primary.listener,
+    };
+
     tauri::Builder::default()
         .plugin(tauri_plugin_log::Builder::default().build())
         .manage(modules::disk_usage::DiskUsageState::default())
@@ -102,6 +119,11 @@ fn main() {
                 } else if let Err(err) = fit_shell_window(&window) {
                     eprintln!("dockio: could not fit the shell window: {err}");
                 }
+            }
+
+            // 闸门立住之后就开始接「叫窗口」的请求：第二次启动靠它把窗口拿出来。
+            if let Some(listener) = primary_listener {
+                modules::single_instance::serve(listener, handle.clone());
             }
 
             core::metrics::load_history(handle);
@@ -200,6 +222,7 @@ fn main() {
             bridge::cleanup_plan_elevate_retry,
             bridge::cleanup_plan_manual_release,
             bridge::cleanup_plan_manual_release_plan,
+            bridge::get_instance_state,
             bridge::get_autostart,
             bridge::set_autostart,
             bridge::get_metric_history,

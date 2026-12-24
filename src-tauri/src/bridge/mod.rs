@@ -254,12 +254,17 @@ pub fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
-/// Start a new copy of this executable through the UAC prompt.
-fn launch_elevated() -> Result<bool, String> {
-    launch_elevated_with(&[])
+/// 单实例闸门的状态：这一份是不是唯一的那个、本次运行合并过几次重复启动。
+///
+/// 只读。合并本身不弹窗——窗口被叫到前台就是反馈；但界面要有一个能核对的地方，
+/// 否则「只允许一个实例」永远只是一句承诺。
+#[tauri::command]
+pub fn get_instance_state() -> crate::modules::single_instance::InstanceState {
+    crate::modules::single_instance::instance_state()
 }
 
-/// Same, but carries command-line arguments into the elevated copy.
+/// Start a new copy of this executable through the UAC prompt, carrying
+/// command-line arguments into the elevated copy.
 ///
 /// 提权后的进程是另一条启动路径，唯一能带过去的就是命令行：要让它知道
 /// 「起来之后替谁补清」，只能把计划 id 拼进参数里。
@@ -308,7 +313,9 @@ fn launch_elevated_with(args: &[String]) -> Result<bool, String> {
 /// UAC prompt returns `elevated: false` and leaves the app running as-is.
 #[tauri::command]
 pub async fn relaunch_elevated(app: AppHandle) -> Result<ElevationResult, String> {
-    let elevated = run_blocking(launch_elevated).await?;
+    // 必须带 `--elevated-restart`：提权副本和用户双击长得一样，单实例闸门会
+    // 把它当成「第二个用户」直接挡掉，提权后一个窗口都不开。
+    let elevated = run_blocking(|| launch_elevated_with(&["--elevated-restart".to_string()])).await?;
     if elevated {
         app.exit(0);
     }

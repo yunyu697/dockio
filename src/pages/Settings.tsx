@@ -6,6 +6,7 @@ import { useAppStore, type ElevationMode, type Locale } from "@/stores/app.store
 import {
   getAutostart,
   getInstallScope,
+  getInstanceState,
   isElevated,
   relaunchElevated,
   setAutostart,
@@ -16,6 +17,7 @@ import {
   formatBytes,
   UPDATE_CHANNELS,
   type BuildInfo,
+  type InstanceState,
   type InstallScope,
   type UpdateChannel,
   type UpdateInfo,
@@ -36,6 +38,8 @@ export function Settings() {
   const [elevatedNow, setElevatedNow] = useState<boolean | null>(null);
   // The persisted flag is a mirror; the OS entry is the source of truth.
   const [autostartOn, setAutostartOn] = useState<boolean | null>(null);
+  // 单实例闸门的状态：这一份是不是唯一的那个、本次运行合并过几次重复启动。
+  const [instance, setInstance] = useState<InstanceState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [restartPrompt, setRestartPrompt] = useState(false);
@@ -67,6 +71,9 @@ export function Settings() {
     void getAutostart()
       .then((s) => setAutostartOn(s.enabled))
       .catch(() => setAutostartOn(false));
+    void getInstanceState()
+      .then(setInstance)
+      .catch(() => setInstance(null));
     void getBuildInfo()
       .then(setBuild)
       .catch(() => undefined);
@@ -308,6 +315,39 @@ export function Settings() {
               disabled={busy || autostartOn === null}
               label={t("settings.autostart")}
             />
+          </div>
+        </div>
+
+        {/* 单实例：不是开关，是事实。重复启动走的是合并，界面只报「开没开、合了几次」。 */}
+        <div className="card" data-single-instance={instance?.primary ? "1" : "0"}>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-body text-primary">{t("settings.singleInstance")}</span>
+                <span
+                  className="cursor-help text-footnote text-tertiary"
+                  title={t("settings.singleInstanceHint")}
+                >
+                  ?
+                </span>
+              </div>
+              <div className="mt-1 flex items-center gap-1.5 text-footnote text-secondary">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${instance?.primary ? "bg-success" : "bg-white/25"}`}
+                />
+                {t("settings.singleInstanceOnly")}
+              </div>
+            </div>
+            <div
+              className="shrink-0 text-footnote text-secondary"
+              data-instance-merged={instance?.merged ?? 0}
+            >
+              {instance === null
+                ? "—"
+                : instance.merged > 0
+                  ? t("settings.singleInstanceMerged", { count: instance.merged })
+                  : t("settings.singleInstanceQuiet")}
+            </div>
           </div>
         </div>
 

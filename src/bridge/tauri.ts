@@ -470,6 +470,18 @@ export function isElevated(): Promise<boolean> {
   return invoke<boolean>("is_elevated");
 }
 
+/** 单实例闸门的状态：这一份是不是唯一的那个、本次运行合并过几次重复启动。 */
+export interface InstanceState {
+  primary: boolean;
+  merged: number;
+  last_merge_ago_ms: number | null;
+  handoff_waited_ms: number | null;
+}
+
+export function getInstanceState(): Promise<InstanceState> {
+  return invoke<InstanceState>("get_instance_state");
+}
+
 /** Result of asking Windows to relaunch Dockio elevated. */
 export interface ElevationResult {
   /** False when the UAC prompt was dismissed; this instance keeps running. */
