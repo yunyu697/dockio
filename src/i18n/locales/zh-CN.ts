@@ -1283,6 +1283,8 @@ export const zhCN = {
     riskyWarnFor: "这是{kind}：结束它会连带把里面没保存的内容一起带走，无法撤回。",
     endAsk: "确认结束 {process}（PID {pid}）？它里面没保存的内容会一起没掉。",
     endRiskyGo: "仍要结束",
+    endStillRunning: "{process}（PID {pid}）收到了结束请求，但等了 {seconds} 秒它还在跑——可能在等你确认（比如有没保存的内容），也可能权限不够。可以再点一次，或先手动关掉它。",
+    ftStuck: "已请求结束但没退 {list}。",
     riskyKilledFor: "（结束的是{kind}，里面没保存的内容已随之丢失）",
     riskyKind: {
       browser: "浏览器",
@@ -1301,7 +1303,6 @@ export const zhCN = {
     procKillCancel: "取消",
     procKillBusy: "正在结束…",
     procKilled: "已结束 {process}（PID {pid}）",
-    procKillLeft: "已发出结束请求，但 3 秒内 PID {pid} 仍在运行",
     procKillFailed: "结束失败：{reason}",
     procDeselect: "取消选择",
     powerPicked: "已选择 {name}",

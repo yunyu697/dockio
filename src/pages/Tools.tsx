@@ -813,19 +813,32 @@ export function Tools() {
     setPortsKillMsg(null);
     try {
       const out = await terminatePortOwner(portsPicked.pid, portsPicked.process);
-      setPortsKillMsg({
-        ok: true,
-        text:
-          t("tools.portsKilled", {
-            process: out.process,
-            pid: out.pid,
-            freed: Math.max(0, out.ports_before - out.ports_after),
-          }) +
-          (out.risky
-            ? t("tools.riskyKilledFor", { kind: riskyKindLabel(out.risky_kind) })
-            : ""),
-      });
-      setPortsPicked(null);
+      // 「请求发了但没退」不是失败，也不是成功：它有自己的那句话，三个入口同一句。
+      const stillRunning = out.state !== "gone";
+      setPortsKillMsg(
+        stillRunning
+          ? {
+              ok: false,
+              text: t("tools.endStillRunning", {
+                process: out.process,
+                pid: out.pid,
+                seconds: (out.waited_ms / 1000).toFixed(1),
+              }),
+            }
+          : {
+              ok: true,
+              text:
+                t("tools.portsKilled", {
+                  process: out.process,
+                  pid: out.pid,
+                  freed: Math.max(0, out.ports_before - out.ports_after),
+                }) +
+                (out.risky
+                  ? t("tools.riskyKilledFor", { kind: riskyKindLabel(out.risky_kind) })
+                  : ""),
+            },
+      );
+      if (!stillRunning) setPortsPicked(null);
       await loadPorts();
     } catch (e) {
       setPortsKillMsg({ ok: false, text: t("tools.portsKillFailed", { reason: String(e) }) });
@@ -840,19 +853,27 @@ export function Tools() {
     setProcMsg(null);
     try {
       const out = await terminateProcess(procPicked.pid, procPicked.name);
+      const stillRunning = out.state !== "gone";
       setProcMsg(
-        out.gone
+        stillRunning
           ? {
+              ok: false,
+              text: t("tools.endStillRunning", {
+                process: out.process,
+                pid: out.pid,
+                seconds: (out.waited_ms / 1000).toFixed(1),
+              }),
+            }
+          : {
               ok: true,
               text:
                 t("tools.procKilled", { process: out.process, pid: out.pid }) +
                 (out.risky
                   ? t("tools.riskyKilledFor", { kind: riskyKindLabel(out.risky_kind) })
                   : ""),
-            }
-          : { ok: false, text: t("tools.procKillLeft", { pid: out.pid }) },
+            },
       );
-      setProcPicked(null);
+      if (!stillRunning) setProcPicked(null);
       await loadProcesses();
     } catch (e) {
       setProcMsg({ ok: false, text: t("tools.procKillFailed", { reason: String(e) }) });

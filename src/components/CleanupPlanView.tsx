@@ -609,6 +609,7 @@ function BlockedItems({
       const out = await cleanupPlanReleaseAndRetry(item.key);
       const parts: string[] = [];
       if (out.ended.length > 0) parts.push(t("tools.ftEnded", { list: out.ended.join("、") }));
+      if (out.stuck.length > 0) parts.push(t("tools.ftStuck", { list: out.stuck.join("、") }));
       if (out.left.length > 0)
         parts.push(t("tools.ftLeftHolders", { list: out.left.join("、") }));
       parts.push(
@@ -1150,6 +1151,8 @@ export function CleanupPlanView({
         const parts: string[] = [];
         if (out.ended.length > 0)
           parts.push(t("tools.cpBatchEnded", { list: out.ended.join("、") }));
+        if (out.stuck.length > 0)
+          parts.push(t("tools.ftStuck", { list: out.stuck.join("、") }));
         parts.push(
           out.ok
             ? t("tools.cpElevManualReleasedOk", { size: formatBytes(out.freed_bytes) })

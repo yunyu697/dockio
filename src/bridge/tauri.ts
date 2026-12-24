@@ -226,8 +226,8 @@ export function queryProcesses(): Promise<ProcessInfo[]> {
 export interface ProcessTerminateOutcome {
   pid: number;
   process: string;
-  /** True only when the PID has left the process table again. */
-  gone: boolean;
+  /** `gone` 真退了 / `running` 请求发了但没退。三处入口同一套词。 */
+  state: string;
   /** How long the backend waited before deciding; 0 when it never appeared. */
   waited_ms: number;
   /** 这次结束的是不是「可能还有没保存的东西」那一类进程。 */
@@ -802,6 +802,10 @@ export interface TerminateOutcome {
   ports_before: number;
   /** Endpoints still owned by that PID right after the kill (usually 0). */
   ports_after: number;
+  /** `gone` 真退了 / `running` 请求发了但没退。 */
+  state: string;
+  /** 为了确认这件事等了多少毫秒。 */
+  waited_ms: number;
   /** 这次结束的是不是「可能还有没保存的东西」那一类进程。 */
   risky: boolean;
   /** 哪一类：browser | editor | office | creative | media。 */
@@ -2246,6 +2250,8 @@ export interface ReleaseOutcome {
   ok: boolean;
   note: string;
   ended: string[];
+  /** 请求发出去了、预算内没退的：既不是「结束了」，也不是「没动」。 */
+  stuck: string[];
   left: string[];
 }
 

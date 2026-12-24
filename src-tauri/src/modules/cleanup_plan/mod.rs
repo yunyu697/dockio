@@ -4229,6 +4229,8 @@ pub struct ReleaseOutcome {
     pub note: String,
     /// 真结束掉的进程：`chrome.exe(1234)`。
     pub ended: Vec<String>,
+    /// 请求发出去了、但预算内没退的：`chrome.exe(1234)`。既不是「结束了」，也不是「没动」。
+    pub stuck: Vec<String>,
     /// 想结束但没动的（系统进程、结束失败），带原因。
     pub left: Vec<String>,
 }
@@ -4242,20 +4244,23 @@ pub fn release_and_retry(app: &AppHandle, key: &str) -> Result<ReleaseOutcome, S
         .ok_or_else(|| "这一项没有可查的具体路径，结束占用帮不上忙（回收站、缓存类不适用）".to_string())?;
     let holders = crate::modules::file_holders::holders_of(&path);
     let mut ended: Vec<String> = Vec::new();
+    let mut stuck: Vec<String> = Vec::new();
     let mut left: Vec<String> = Vec::new();
     for holder in &holders {
         if !holder.may_end {
             left.push(format!("{}({})", holder.name, holder.pid));
             continue;
         }
-        match crate::core::kill::guard(holder.pid, &holder.name) {
-            Ok(name) => match crate::core::kill::terminate(holder.pid, &name) {
-                Ok(()) => {
-                    // 结束是异步的：不等它真退出就重试，等于什么都没做。
-                    let _ = crate::core::kill::wait_until_gone(holder.pid, 1500, 150);
-                    ended.push(format!("{name}({})", holder.pid));
+        // 结束是异步的：不等它真退出就重试，等于什么都没做；而等了之后还说「结束了」，
+        // 就是这条流水在骗人。所以按回执分三栏：退了 / 请求了没退 / 没动。
+        match crate::core::kill::end_and_confirm(holder.pid, &holder.name, 1500, 150) {
+            Ok(report) => match report.state {
+                crate::core::kill::EndState::Gone => {
+                    ended.push(format!("{}({})", report.name, report.pid))
                 }
-                Err(err) => left.push(format!("{name}({})：{err}", holder.pid)),
+                crate::core::kill::EndState::Running => {
+                    stuck.push(format!("{}({})", report.name, report.pid))
+                }
             },
             Err(err) => left.push(format!("{}({})：{err}", holder.name, holder.pid)),
         }
@@ -4265,6 +4270,13 @@ pub fn release_and_retry(app: &AppHandle, key: &str) -> Result<ReleaseOutcome, S
     let mut note = String::new();
     if !ended.is_empty() {
         note.push_str(&format!("先结束 {} 个占用进程（{}）；", ended.len(), ended.join("、")));
+    }
+    if !stuck.is_empty() {
+        note.push_str(&format!(
+            "{} 个收到了结束请求但没退（{}）；",
+            stuck.len(),
+            stuck.join("、")
+        ));
     }
     if !left.is_empty() {
         note.push_str(&format!("{} 个没动（{}）；", left.len(), left.join("、")));
@@ -4284,6 +4296,7 @@ pub fn release_and_retry(app: &AppHandle, key: &str) -> Result<ReleaseOutcome, S
         ok: outcome.ok,
         note,
         ended,
+        stuck,
         left,
     })
 }

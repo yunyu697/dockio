@@ -418,8 +418,8 @@ need("processes/mod.rs", proc, "pub risky_kind: String");
 need("processes/mod.rs", proc, "risky: risky::is_risky_process(&name)");
 need("processes/mod.rs", proc, "risky_kind: risky::risky_key(&name)");
 // 回执也要带：事后对账要能看出「那次关掉的是浏览器」。
-need("port_usage/mod.rs", port, "risky_kind: risky::risky_key(&current)");
-need("processes/mod.rs", proc, "risky_kind: risky::risky_key(&current)");
+need("port_usage/mod.rs", port, "risky_kind: risky::risky_key(&report.name)");
+need("processes/mod.rs", proc, "risky_kind: risky::risky_key(&report.name)");
 need("tauri.ts", bridge, "risky: boolean;");
 need("tauri.ts", bridge, "risky_kind: string;");
 const tools = read("src/pages/Tools.tsx");
@@ -473,6 +473,45 @@ for (const dead of ["portsConfirmKill:", "procConfirmKill:"]) {
 }
 for (const dead of ['confirmLabel={t("tools.portsConfirmKill")}', 'confirmLabel={t("tools.procConfirmKill")}']) {
   if (tools.includes(dead)) problems.push("Tools.tsx 仍在用旧确认按钮 " + dead);
+}
+
+// 结束一次进程只有两种结局：退了、请求发了但没退。三个入口原来各说各的——端口页
+// 把没退当异常抛成一串中文、进程表压成布尔、清理计划干脆记成「已结束」。这里把
+// 「一处判定 + 三处同词」钉住，谁再自己拼句子或自己算结局就会红。
+const killmod = read("src-tauri/src/core/kill.rs");
+const portFile = read("src-tauri/src/modules/port_usage/mod.rs");
+const procFile = read("src-tauri/src/modules/processes/mod.rs");
+need("core/kill.rs", killmod, "pub enum EndState");
+need("core/kill.rs", killmod, "pub fn key(self) -> &'static str");
+need("core/kill.rs", killmod, "pub struct EndReport");
+need("core/kill.rs", killmod, "pub fn end_and_confirm(");
+need("core/kill.rs", killmod, 'EndState::Gone => "gone"');
+need("core/kill.rs", killmod, 'EndState::Running => "running"');
+need("port_usage/mod.rs", portFile, "kill::end_and_confirm(pid, expected_process, 3000, 50)?");
+need("port_usage/mod.rs", portFile, "pub state: String");
+need("port_usage/mod.rs", portFile, "pub waited_ms: u64");
+need("processes/mod.rs", procFile, "kill::end_and_confirm(pid, expected_process, 3000, 50)?");
+need("processes/mod.rs", procFile, "pub state: String");
+need("cleanup_plan/mod.rs", rust, "crate::core::kill::end_and_confirm(holder.pid, &holder.name, 1500, 150)");
+need("cleanup_plan/mod.rs", rust, "pub stuck: Vec<String>");
+need("cleanup_plan/mod.rs", rust, "crate::core::kill::EndState::Running =>");
+need("cleanup_plan/mod.rs", rust, "个收到了结束请求但没退");
+// 旧口径必须消失：各自拼的中文句子、被压成布尔的结局。
+if (portFile.includes("3 秒内仍在进程表里")) problems.push("port_usage 仍在自己拼「3 秒内仍在进程表里」");
+if (procFile.includes("pub gone: bool")) problems.push("processes 仍把结局压成 gone 布尔");
+if (tools.includes("out.gone")) problems.push("Tools.tsx 仍在读 out.gone");
+need("tauri.ts", bridge, "stuck: string[];");
+need("Tools.tsx", tools, 't("tools.endStillRunning"');
+need("Tools.tsx", tools, 'out.state !== "gone"');
+need("CleanupFailureTally.tsx", read("src/components/CleanupFailureTally.tsx"), 't("tools.ftStuck"');
+need("CleanupPlanView.tsx", ui, 't("tools.ftStuck"');
+for (const key of ["endStillRunning", "ftStuck"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+for (const dead of ["procKillLeft,"]) {
+  if (zh.includes(dead)) problems.push("zh-CN.ts 仍有废键 " + dead);
+  if (en.includes(dead)) problems.push("en-US.ts 仍有废键 " + dead);
 }
 
 if (problems.length) {

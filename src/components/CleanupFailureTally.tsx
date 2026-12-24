@@ -98,6 +98,9 @@ export function CleanupFailureTally({
         if (out.ended.length > 0) {
           parts.push(t("tools.ftEnded", { list: out.ended.join("、") }));
         }
+        if (out.stuck.length > 0) {
+          parts.push(t("tools.ftStuck", { list: out.stuck.join("、") }));
+        }
         if (out.left.length > 0) {
           parts.push(t("tools.ftLeftHolders", { list: out.left.join("、") }));
         }

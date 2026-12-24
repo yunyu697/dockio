@@ -55,8 +55,8 @@ pub struct ProcessInfo {
 pub struct ProcessTerminateOutcome {
     pub pid: u32,
     pub process: String,
-    /// Whether the PID left the snapshot inside the wait budget.
-    pub gone: bool,
+    /// 结局：`gone` 真退了 / `running` 请求发了没退。三处入口同一套词。
+    pub state: String,
     /// How long the wait actually took, in milliseconds.
     pub waited_ms: u64,
     /// 这个进程属于「可能还有没保存的东西」那一类：回执留一笔，事后能对上账。
@@ -134,20 +134,17 @@ pub fn query() -> Result<Vec<ProcessInfo>, String> {
 /// PID reuse). What is added here is the receipt: the kill is only reported as
 /// done once the snapshot no longer lists the PID.
 pub fn terminate_process(pid: u32, expected_process: &str) -> Result<ProcessTerminateOutcome, String> {
-    let current = kill::guard(pid, expected_process)?;
-    kill::terminate(pid, &current)?;
-
-    // 3s covers a process with a slow exit; a refusal to exit (or a handle we
-    // cannot wait on) is reported as such instead of being papered over.
-    let (gone, waited_ms) = kill::wait_until_gone(pid, 3000, 50);
+    // 3s covers a process with a slow exit; a refusal to exit is reported as
+    // `running` — the same word the port table and the cleanup plan use.
+    let report = kill::end_and_confirm(pid, expected_process, 3000, 50)?;
 
     Ok(ProcessTerminateOutcome {
         pid,
-        process: current.clone(),
-        risky: risky::is_risky_process(&current),
-        risky_kind: risky::risky_key(&current),
-        gone,
-        waited_ms,
+        process: report.name.clone(),
+        risky: risky::is_risky_process(&report.name),
+        risky_kind: risky::risky_key(&report.name),
+        state: report.state.key().to_string(),
+        waited_ms: report.waited_ms,
     })
 }
 
@@ -186,10 +183,10 @@ mod tests {
 
         let out = terminate_process(pid, "powershell.exe").expect("terminate");
         println!(
-            "ended pid={} process={} gone={} waited={}ms",
-            out.pid, out.process, out.gone, out.waited_ms
+            "ended pid={} process={} state={} waited={}ms",
+            out.pid, out.process, out.state, out.waited_ms
         );
-        assert!(out.gone);
+        assert_eq!(out.state, "gone");
         assert!(child.try_wait().expect("wait").is_some());
     }
 }

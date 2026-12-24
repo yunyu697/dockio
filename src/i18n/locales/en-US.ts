@@ -1332,6 +1332,8 @@ export const enUS: Messages = {
     riskyWarnFor: "This is a {kind}: ending it takes whatever inside was not saved with it, and it cannot be undone.",
     endAsk: "End {process} (PID {pid})? Whatever inside was not saved goes with it.",
     endRiskyGo: "End it anyway",
+    endStillRunning: "{process} (PID {pid}) accepted the end request but is still running after {seconds}s — it may be waiting on you (something unsaved), or it needs more rights. Click again, or close it by hand.",
+    ftStuck: "asked to end, still running: {list}.",
     riskyKilledFor: " (ended a {kind}; whatever was unsaved went with it)",
     riskyKind: {
       browser: "browser",
@@ -1350,7 +1352,6 @@ export const enUS: Messages = {
     procKillCancel: "Cancel",
     procKillBusy: "Ending…",
     procKilled: "Ended {process} (PID {pid})",
-    procKillLeft: "End was requested, but PID {pid} is still running after 3 s",
     procKillFailed: "Could not end it: {reason}",
     procDeselect: "Clear selection",
     powerPicked: "Selected {name}",

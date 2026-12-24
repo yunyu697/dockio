@@ -346,6 +346,10 @@ pub struct TerminateOutcome {
     /// rows were already filtered out, so a lingering count means the socket
     /// outlived the process for a moment or the PID was reused).
     pub ports_after: usize,
+    /// 结局：`gone` 真退了 / `running` 请求发了没退。同一件事三个入口说法一致。
+    pub state: String,
+    /// 为了确认这件事等了多少毫秒。界面把它念出来，用户才知道「3 秒」不是凭空说的。
+    pub waited_ms: u64,
 }
 
 /// Terminate `pid`, but only if it still is `expected_process`.
@@ -355,37 +359,33 @@ pub struct TerminateOutcome {
 /// still owned after. The kernel tears sockets down asynchronously, so the
 /// second read happens only after the process is confirmed gone.
 pub fn terminate_owner(pid: u32, expected_process: &str) -> Result<TerminateOutcome, String> {
-    let current = kill::guard(pid, expected_process)?;
-
     let ports_before = query()
         .map(|v| v.iter().filter(|r| r.pid == pid).count())
         .unwrap_or(0);
 
-    kill::terminate(pid, &current)?;
-
     // 3s is generous on purpose: a process with hundreds of sockets still
     // finishes teardown well inside it, and the wait is bounded either way.
-    let (gone, _waited) = kill::wait_until_gone(pid, 3000, 50);
-    if !gone {
-        return Err(format!(
-            "{current}（PID {pid}）收到了结束请求，但 3 秒内仍在进程表里，请刷新后再看"
-        ));
-    }
+    // 「请求发了但没退」不再是一句中文异常：那是结局之一，跟真退了并列回给界面。
+    let report = kill::end_and_confirm(pid, expected_process, 3000, 50)?;
 
     // The snapshot says the process is gone; give the table one more moment so
     // sockets that are mid-teardown are not counted as still owned.
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    if report.state == kill::EndState::Gone {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     let ports_after = query()
         .map(|v| v.iter().filter(|r| r.pid == pid).count())
         .unwrap_or(0);
 
     Ok(TerminateOutcome {
         pid,
-        process: current.clone(),
-        risky: risky::is_risky_process(&current),
-        risky_kind: risky::risky_key(&current),
+        process: report.name.clone(),
+        risky: risky::is_risky_process(&report.name),
+        risky_kind: risky::risky_key(&report.name),
         ports_before,
         ports_after,
+        state: report.state.key().to_string(),
+        waited_ms: report.waited_ms,
     })
 }
 #[cfg(test)]

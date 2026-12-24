@@ -166,9 +166,75 @@ pub fn wait_until_gone(pid: u32, budget_ms: u64, step_ms: u64) -> (bool, u64) {
     }
 }
 
+/// 一次结束请求的结局。
+///
+/// 三个入口原来各说各的：端口页把「请求发了但没退」当异常抛成一串中文，进程表把它压成
+/// 一个布尔，清理计划干脆不当回事、照样记成「已结束」。同一个事实三种说法，用户没法
+/// 判断「是我的操作没生效，还是它真的没退」。这里只留两种事实——退了、没退——句子交给界面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndState {
+    /// 进程表里已经没有了。
+    Gone,
+    /// 请求发出去了、内核也收下了，但预算内它仍在进程表里（在等自己确认、或权限不够）。
+    Running,
+}
+
+impl EndState {
+    /// 过桥线用的键，界面按它取词——不要在中途换成自然语言。
+    pub fn key(self) -> &'static str {
+        match self {
+            EndState::Gone => "gone",
+            EndState::Running => "running",
+        }
+    }
+}
+
+/// 一次结束的完整回执：谁、最后怎样、等了多久。
+#[derive(Debug, Clone)]
+pub struct EndReport {
+    pub pid: u32,
+    pub name: String,
+    pub state: EndState,
+    pub waited_ms: u64,
+}
+
+/// 结束并确认：守卫 → 请求 → 等一个预算，然后如实说出结局。
+///
+/// 三个调用方（端口占用、进程表、清理计划结束占用）都走这一条，谁也别再自己拼
+/// 「3 秒内仍在进程表里」这类句子——那种句子既不可翻译，也会在另一处被漏掉。
+pub fn end_and_confirm(
+    pid: u32,
+    expected_process: &str,
+    budget_ms: u64,
+    step_ms: u64,
+) -> Result<EndReport, String> {
+    let name = guard(pid, expected_process)?;
+    terminate(pid, &name)?;
+    let (gone, waited_ms) = wait_until_gone(pid, budget_ms, step_ms);
+    Ok(EndReport {
+        pid,
+        name,
+        state: if gone { EndState::Gone } else { EndState::Running },
+        waited_ms,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_states_have_stable_keys() {
+        assert_eq!(EndState::Gone.key(), "gone");
+        assert_eq!(EndState::Running.key(), "running");
+    }
+
+    #[test]
+    fn end_and_confirm_keeps_the_guard_in_front() {
+        // 守卫在前：没结束对象的请求连「请求」都不该发出去。
+        assert!(end_and_confirm(0, "", 10, 1).is_err());
+        assert!(end_and_confirm(std::process::id(), "dockio.exe", 10, 1).is_err());
+    }
 
     #[test]
     fn protected_list_is_lowercase() {
