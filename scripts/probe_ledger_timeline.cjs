@@ -26,12 +26,19 @@ need("cleanup_plan/mod.rs", rust, "pub const CHANGE_ROUNDS_SHOWN");
 for (const fn of ["plan_rounds_of", "narrow_rounds_of", "weak_tail", "tail_rounds"]) {
   need("cleanup_plan/mod.rs", rust, `fn ${fn}(`);
 }
-for (const field of ["rounds", "rounds_total", "weak_streak", "rollback_by"]) {
+for (const field of ["rounds", "rounds_total", "weak_streak", "rollback_by", "unvoted"]) {
+  need("cleanup_plan/mod.rs", rust, `pub ${field}:`);
+}
+// 每轮的语境：为什么这一轮不算数，四个数都要在。
+for (const field of ["idle", "planned", "blocked", "failed"]) {
   need("cleanup_plan/mod.rs", rust, `pub ${field}:`);
 }
 
 // 2) 桥接侧：字段名必须与序列化名逐字一致。
-for (const field of ["rounds", "rounds_total", "weak_streak", "rollback_by"]) {
+for (const field of ["rounds", "rounds_total", "weak_streak", "rollback_by", "unvoted"]) {
+  need("tauri.ts", bridge, `${field}:`);
+}
+for (const field of ["idle", "planned", "blocked", "failed"]) {
   need("tauri.ts", bridge, `${field}:`);
 }
 need("tauri.ts", bridge, "export interface ChangeRound");
@@ -42,8 +49,13 @@ for (const mark of [
   "data-change-rounds",
   "data-change-round=",
   "data-change-round-weak",
+  "data-change-round-idle",
+  "data-change-round-blocked",
+  "data-change-round-failed",
+  "data-change-round-planned",
   "data-change-tail",
   "data-change-rounds-more",
+  "data-change-waiting",
 ]) {
   need("CleanupChangeLedger.tsx", ui, mark);
 }
@@ -55,6 +67,11 @@ for (const key of [
   "ledTailWeak",
   "ledByAuto",
   "ledByManual",
+  "ledIdleRound",
+  "ledBlockedRound",
+  "ledFailedRound",
+  "ledPlanned",
+  "ledWaiting",
 ]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");
@@ -70,4 +87,4 @@ if (problems.length) {
   for (const p of problems) console.log("  - " + p);
   process.exit(1);
 }
-console.log("探针绿：Rust 字段 / 桥接类型 / 界面标记 / 双语词 四层同名，时间轴可取证。");
+console.log("探针绿：Rust 字段 / 桥接类型 / 界面标记 / 双语词 四层同名，时间轴与每轮语境可取证。");

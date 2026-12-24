@@ -1337,7 +1337,13 @@ pub fn plan_trial_outcomes_of(
     trials
         .iter()
         .map(|trial| {
+            let before_avg = if trial.before_runs == 0 {
+                0
+            } else {
+                trial.before_bytes / trial.before_runs as i64
+            };
             // 改完之后真跑的轮次：试运行与被门槛挡掉的不算（它们证明不了计划在干活）。
+            // 闲置 / 没提权 / 失败的一轮也不算——它们清得少与配置无关，算进均量会把结论拉偏。
             let mut new_runs = 0u32;
             let mut new_bytes = 0i64;
             for run in runs {
@@ -1347,14 +1353,13 @@ pub fn plan_trial_outcomes_of(
                 if run.dry_run || run.gated {
                     continue;
                 }
+                let (blocked, failed) = run_leftovers(run);
+                if !run_votes(round_is_idle(run, before_avg), blocked, failed) {
+                    continue;
+                }
                 new_runs += 1;
                 new_bytes = new_bytes.saturating_add(run.freed_bytes);
             }
-            let before_avg = if trial.before_runs == 0 {
-                0
-            } else {
-                trial.before_bytes / trial.before_runs as i64
-            };
             let new_avg = if new_runs == 0 { 0 } else { new_bytes / new_runs as i64 };
             let verdict = if new_runs == 0 {
                 "pending"
@@ -1408,6 +1413,12 @@ pub fn plan_weak_streak_of(trial: &PlanTrial, runs: &[CleanupRun]) -> (u32, u32,
         }
         count += 1;
         bytes = bytes.saturating_add(run.freed_bytes);
+        let (blocked, failed) = run_leftovers(run);
+        if !run_votes(round_is_idle(run, before_avg), blocked, failed) {
+            // 不投票的一轮把连弱打断：三次连弱要三次「有活却没干好」，不是三次「没活」。
+            streak = 0;
+            continue;
+        }
         if before_avg > 0 && run.freed_bytes.saturating_mul(2) < before_avg {
             streak += 1;
         } else {
@@ -1569,6 +1580,8 @@ pub struct ChangeRow {
     pub rounds_total: u32,
     /// 末尾连续几轮算弱——「为什么退」要能一眼看出来。
     pub weak_streak: u32,
+    /// 改完之后有几轮没算数（没活 / 没提权 / 失败）：结论还悬着时得说清在等什么。
+    pub unvoted: u32,
     /// 退回是谁干的：`auto` / `manual`，空 = 没退过。
     pub rollback_by: String,
 }
@@ -1583,10 +1596,34 @@ pub struct ChangeRound {
     /// 这一轮的产出：规则是「新规则这一轮放过了多少」，计划是「这一轮清了多少」。
     pub bytes: i64,
     pub weak: bool,
+    /// 这一轮本来就没多少可清（开跑前的预演不到改前一半）：是日子没东西给，不是配置坏了。
+    pub idle: bool,
+    /// 开跑前预演到的可回收量；没做预演（`forecast_ok` 为假）时是 0。
+    pub planned: i64,
+    /// 这一轮有几项因为没提权 / 谨慎档没动。
+    pub blocked: u32,
+    /// 这一轮有几项动作真失败了。
+    pub failed: u32,
 }
 
 /// 时间轴最多摆几轮。再多就不是「看为什么」，而是翻流水了——那有台账页。
 pub const CHANGE_ROUNDS_SHOWN: usize = 8;
+
+/// 这一轮的旁证：有几项被权限挡住、有几项真失败。
+fn run_leftovers(run: &CleanupRun) -> (u32, u32) {
+    let blocked = run.leftover.total() as u32;
+    let failed = run.outcomes.iter().filter(|o| !o.ok && !o.skipped).count() as u32;
+    (blocked, failed)
+}
+
+/// 这一轮算不算在给配置投票：有活可干、没被挡住、没有失败。
+///
+/// 只有这种轮次能拿来说「改完之后清得少了」。反过来说，闲置的日子、没提权而
+/// 整项跳过的日子、动作报错的日子都不投票——它们清得少是因为条件不齐，
+/// 拿它们去攒连弱，退回去就是把好好的配置改坏（DT-1751）。
+fn run_votes(idle: bool, blocked: u32, failed: u32) -> bool {
+    !idle && blocked == 0 && failed == 0
+}
 
 /// 计划：改完之后每一轮。试运行与被门槛挡掉的不算（它们证明不了计划在干活）。
 fn plan_rounds_of(trial: &PlanTrial, runs: &[CleanupRun]) -> Vec<ChangeRound> {
@@ -1603,14 +1640,30 @@ fn plan_rounds_of(trial: &PlanTrial, runs: &[CleanupRun]) -> Vec<ChangeRound> {
         if run.dry_run || run.gated {
             continue;
         }
+        let (blocked, failed) = run_leftovers(run);
+        let idle = round_is_idle(run, before_avg);
         rows.push(ChangeRound {
             at: run.at,
             bytes: run.freed_bytes,
-            weak: before_avg > 0 && run.freed_bytes.saturating_mul(2) < before_avg,
+            weak: run_votes(idle, blocked, failed)
+                && before_avg > 0
+                && run.freed_bytes.saturating_mul(2) < before_avg,
+            idle,
+            planned: if run.forecast_ok { run.forecast_bytes } else { 0 },
+            blocked,
+            failed,
         });
     }
     rows.sort_by(|a, b| a.at.cmp(&b.at));
     rows
+}
+
+/// 这一轮开跑前就没多少可清：预演（门槛判据同源的那份）不到改前一半。
+///
+/// 没做预演的轮次一律不判闲置——目录目标不在预演内，硬判会把「量不准」
+/// 当成「没活」，那又会把真退化的轮次洗白。
+fn round_is_idle(run: &CleanupRun, before_avg: i64) -> bool {
+    run.forecast_ok && before_avg > 0 && run.forecast_bytes.saturating_mul(2) < before_avg
 }
 
 /// 规则：改完之后每一轮，取新规则这一轮放过的量。
@@ -1634,10 +1687,15 @@ fn narrow_rounds_of(trial: &NarrowTrial, runs: &[CleanupRun]) -> Vec<ChangeRound
         if !hit {
             continue;
         }
+        let (blocked, failed) = run_leftovers(run);
         rows.push(ChangeRound {
             at: run.at,
             bytes,
             weak: trial.old_bytes > 0 && bytes >= trial.old_bytes,
+            idle: false,
+            planned: 0,
+            blocked,
+            failed,
         });
     }
     rows.sort_by(|a, b| a.at.cmp(&b.at));
@@ -1689,6 +1747,10 @@ fn change_row_of_narrow(
         rounds: tail_rounds(&all),
         rounds_total: all.len() as u32,
         weak_streak: weak_tail(&all),
+        unvoted: all
+            .iter()
+            .filter(|r| !run_votes(r.idle, r.blocked, r.failed))
+            .count() as u32,
         rollback_by: trial.rollback_by.clone(),
     }
 }
@@ -1715,6 +1777,10 @@ fn change_row_of_plan(outcome: &PlanTrialOutcome, trial: &PlanTrial, runs: &[Cle
         rounds: tail_rounds(&all),
         rounds_total: all.len() as u32,
         weak_streak: weak_tail(&all),
+        unvoted: all
+            .iter()
+            .filter(|r| !run_votes(r.idle, r.blocked, r.failed))
+            .count() as u32,
         rollback_by: trial.rollback_by.clone(),
     }
 }
@@ -7589,6 +7655,86 @@ mod tests {
         assert_eq!(tail.len(), CHANGE_ROUNDS_SHOWN, "只摆最近 8 轮");
         assert_eq!(tail[0].at, 2002, "摆的是最近那段，不是最早那段");
         assert_eq!(all.len(), 10, "总数照实留着");
+    }
+
+    /// 开跑前预演就说没多少可清的一轮不算在给配置投票：清得少是日子的事。
+    #[test]
+    fn an_idle_round_does_not_count_as_weak() {
+        let trial = plan_trial_fixture(4, 4 * (1 << 30)); // 改前每轮 1 GB
+        let mut runs: Vec<CleanupRun> = Vec::new();
+        for i in 0..3i64 {
+            let mut run = run_at(1100 + i, false, false, Vec::new());
+            run.plan_id = "plan-1".into();
+            run.forecast_ok = true;
+            run.forecast_bytes = 50 * (1 << 20); // 预演说只有 50 MB 可清
+            run.freed_bytes = 50 * (1 << 20);
+            runs.push(run);
+        }
+
+        let rows = plan_rounds_of(&trial, &runs);
+        assert_eq!(rows.len(), 3, "闲置的轮次要留在时间轴上，只是不投票");
+        assert!(rows.iter().all(|r| r.idle && !r.weak), "怎么就三连弱了：这三天本来没东西可清");
+        assert_eq!(rows[0].planned, 50 * (1 << 20), "预演量要摆出来，人才看得懂为什么不算弱");
+        assert_eq!(weak_tail(&rows), 0);
+
+        // 连弱门禁与时间轴同源：同样不攒。
+        assert_eq!(plan_weak_streak_of(&trial, &runs).0, 0);
+
+        // 结论也不能拿闲置日算均量：三轮都没算数 = 还没轮到有活的日子。
+        let live = vec!["plan-1".to_string()];
+        let outs = plan_trial_outcomes_of(std::slice::from_ref(&trial), &runs, &live, 9999);
+        assert_eq!(outs[0].new_runs, 0, "闲置的轮次不进均量");
+        assert_eq!(outs[0].verdict, "pending", "等有活的日子，不是判它不如改前");
+
+        let row = change_row_of_plan(&outs[0], &trial, &runs);
+        assert_eq!(row.unvoted, 3, "界面要说清这 3 轮为什么没结论");
+        assert_eq!(row.rounds_total, 3);
+    }
+
+    /// 没提权整项跳过、动作报错的轮次也不投票：清得少与配置无关。
+    #[test]
+    fn blocked_or_failed_rounds_do_not_vote() {
+        let trial = plan_trial_fixture(4, 4 * (1 << 30));
+
+        // 有活（预演 2 GB）、但整项因没提权跳过：不判弱。
+        let mut blocked = run_at(1100, false, false, Vec::new());
+        blocked.plan_id = "plan-1".into();
+        blocked.forecast_ok = true;
+        blocked.forecast_bytes = 2 * (1 << 30);
+        blocked.freed_bytes = 100 * (1 << 20);
+        blocked.leftover.skipped_admin = vec!["temp_files".into()];
+
+        // 有活、但这一轮的动作真失败了：也不判弱。
+        let mut failed = run_at(1200, false, false, vec![failure("recycle_bin")]);
+        failed.plan_id = "plan-1".into();
+        failed.forecast_ok = true;
+        failed.forecast_bytes = 2 * (1 << 30);
+        failed.freed_bytes = 100 * (1 << 20);
+
+        // 该清的清到了、条件也齐，就是清得少：这一轮才真算弱。
+        let mut thin = run_at(1300, false, false, Vec::new());
+        thin.plan_id = "plan-1".into();
+        thin.forecast_ok = true;
+        thin.forecast_bytes = 2 * (1 << 30);
+        thin.freed_bytes = 100 * (1 << 20);
+
+        let rows = plan_rounds_of(&trial, &[blocked, failed, thin]);
+        assert_eq!(rows.len(), 3);
+        assert!(!rows[0].weak && rows[0].blocked == 1, "没提权的那轮不算弱");
+        assert!(!rows[1].weak && rows[1].failed == 1, "动作失败的那轮不算弱");
+        assert!(rows[2].weak, "条件齐、有活、清得少：这轮才是真的弱");
+        assert_eq!(weak_tail(&rows), 1);
+    }
+
+    fn failure(key: &str) -> ActionOutcome {
+        ActionOutcome {
+            key: key.into(),
+            bytes: 0,
+            ok: false,
+            note: "被占用".into(),
+            skipped: false,
+            careful: None,
+        }
     }
 
     fn dry_again(at: i64) -> CleanupRun {

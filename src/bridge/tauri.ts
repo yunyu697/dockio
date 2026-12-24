@@ -3291,15 +3291,25 @@ export interface ChangeRow {
   rounds_total: number;
   /** 时间轴末尾连弱几轮——退回的依据。 */
   weak_streak: number;
+  /** 改完之后有几轮没算数（没活 / 没提权 / 失败）：结论悬着时说明在等什么。 */
+  unvoted: number;
   /** 退回到谁手上：`auto`（连弱到门槛）/ `manual`（用户按的）/ 空串（没退过）。 */
   rollback_by: string;
 }
 
-/** 改动之后的一轮：什么时候、这一轮多少、算不算弱。 */
+/** 改动之后的一轮：什么时候、这一轮多少、算不算弱，以及为什么不算。 */
 export interface ChangeRound {
   at: number;
   bytes: number;
   weak: boolean;
+  /** 这一轮开跑前就没多少可清：是日子没东西给，不是配置坏了。 */
+  idle: boolean;
+  /** 开跑前预演到的可回收量；没做预演时是 0。 */
+  planned: number;
+  /** 这一轮有几项因为没提权 / 谨慎档没动。 */
+  blocked: number;
+  /** 这一轮有几项动作真失败了。 */
+  failed: number;
 }
 
 export function cleanupChangeRows(): Promise<ChangeRow[]> {

@@ -149,13 +149,27 @@ export function CleanupChangeLedger() {
         {row.rounds.map((r) => (
           <span
             key={`${r.at}:${r.bytes}`}
-            className="flex items-center gap-2"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1"
             data-change-round={`${dayStamp(r.at)}:${r.bytes}`}
             data-change-round-weak={r.weak ? "1" : "0"}
+            data-change-round-idle={r.idle ? "1" : "0"}
+            data-change-round-blocked={r.blocked}
+            data-change-round-failed={r.failed}
+            data-change-round-planned={r.planned}
           >
             <span className="w-12 font-mono text-tertiary">{dayStamp(r.at)}</span>
             <span className="tabular-nums text-secondary">{formatBytes(r.bytes)}</span>
+            {r.planned > 0 && (
+              <span className="text-tertiary">{t("tools.ledPlanned", { size: formatBytes(r.planned) })}</span>
+            )}
             {r.weak && <span className="badge text-warning">{t("tools.ledWeak")}</span>}
+            {r.idle && <span className="badge text-tertiary">{t("tools.ledIdleRound")}</span>}
+            {r.blocked > 0 && (
+              <span className="badge text-tertiary">{t("tools.ledBlockedRound", { n: r.blocked })}</span>
+            )}
+            {r.failed > 0 && (
+              <span className="badge text-danger">{t("tools.ledFailedRound", { n: r.failed })}</span>
+            )}
           </span>
         ))}
         {(row.weak_streak > 0 || by) && (
@@ -219,7 +233,15 @@ export function CleanupChangeLedger() {
                   </span>
                   <span className={`min-w-0 flex-1 ${tone(row)}`}>{line(row)}</span>
                   {row.rolled_back_at === 0 && (
-                    <span className="text-tertiary">{t(`tools.cpTrialVerdict_${row.verdict}`)}</span>
+                    <span className="text-tertiary">
+                      {t(`tools.cpTrialVerdict_${row.verdict}`)}
+                      {row.verdict === "pending" && row.unvoted > 0 && (
+                        <span data-change-waiting={row.unvoted}>
+                          {" · "}
+                          {t("tools.ledWaiting", { n: row.unvoted })}
+                        </span>
+                      )}
+                    </span>
                   )}
                   {row.rounds_total > 0 && (
                     <button
