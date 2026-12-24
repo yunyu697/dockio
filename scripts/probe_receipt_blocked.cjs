@@ -1,0 +1,62 @@
+// 计划回执「连着几轮被挡」的契约探针：四层同一套字段名，少一处就红。
+//
+// 这一段最容易出的错是「算了但没接到界面」：后端 `blocked.rounds` 算得对，
+// 桥接类型漏一个字段，页面就永远不显示那一行，谁也不报错。所以把 Rust 结构体、
+// 桥接类型、组件标记、双语词一次性对一遍。
+const fs = require("fs");
+const path = require("path");
+
+const root = process.argv[2] || ".";
+const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
+
+const problems = [];
+const need = (name, haystack, token) => {
+  if (!haystack.includes(token)) problems.push(`${name} 缺 ${token}`);
+};
+
+const rust = read("src-tauri/src/modules/cleanup_plan/mod.rs");
+const bridge = read("src/bridge/tauri.ts");
+const ui = read("src/components/CleanupPlanView.tsx");
+const zh = read("src/i18n/locales/zh-CN.ts");
+const en = read("src/i18n/locales/en-US.ts");
+
+// 1) Rust 侧：结构体、往回数的函数、回执字段、填值的地方。
+need("cleanup_plan/mod.rs", rust, "pub struct LeftoverStreak");
+need("cleanup_plan/mod.rs", rust, "fn leftover_streak_of(");
+need("cleanup_plan/mod.rs", rust, "pub blocked: LeftoverStreak");
+need("cleanup_plan/mod.rs", rust, "receipt.blocked = leftover_streak_of(");
+for (const field of ["rounds", "admin", "withheld", "since", "at"]) {
+  need("cleanup_plan/mod.rs", rust, `pub ${field}:`);
+}
+// 只认真跑的轮次：这两个判断少了任何一条，试运行和被门槛挡的轮次都会被算成「被挡」。
+need("cleanup_plan/mod.rs", rust, "!r.dry_run && !r.gated");
+
+// 2) 桥接侧：字段名必须与序列化名逐字一致。
+need("tauri.ts", bridge, "export interface LeftoverStreak");
+need("tauri.ts", bridge, "blocked: LeftoverStreak;");
+for (const field of ["rounds", "admin", "withheld", "since", "at"]) {
+  need("tauri.ts", bridge, `${field}:`);
+}
+
+// 3) 界面侧：两种挡法各有一个可取证的标记，且提权按钮就在原地。
+for (const mark of [
+  "data-plan-receipt-blocked=",
+  'data-plan-receipt-blocked-by="admin"',
+  'data-plan-receipt-blocked-by="held"',
+  "onElevate",
+]) {
+  need("CleanupPlanView.tsx", ui, mark);
+}
+
+// 4) 双语：两种挡法各一句，两侧都要有。
+for (const key of ["cpRcBlockedAdmin", "cpRcBlockedHeld"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+if (problems.length) {
+  console.log("探针红：");
+  for (const p of problems) console.log("  - " + p);
+  process.exit(1);
+}
+console.log("探针绿：Rust 结构 / 桥接类型 / 界面标记 / 双语词 四层同名，「连着几轮被挡」可取证。");

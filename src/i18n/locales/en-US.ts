@@ -592,6 +592,8 @@ export const enUS: Messages = {
   cpRcGated: "{n} blocked by the threshold",
   cpRcDry: "{n} measured only",
   cpRcFailed: "{n} had a failing action",
+  cpRcBlockedAdmin: "{n} rounds in a row left the same items: {keys} needs admin — elevate",
+  cpRcBlockedHeld: "{n} rounds in a row left the same items: {keys} needs a watched run",
   cpWatchWaiting: "Changed {at}, waiting for the next run",
   cpWatchOk: "Ran {at}, freed {size}",
   cpWatchFail: "Ran {at}, freed nothing",

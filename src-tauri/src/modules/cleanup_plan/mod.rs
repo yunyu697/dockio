@@ -935,6 +935,12 @@ pub struct PlanReceipt {
     pub since: Option<i64>,
     /// 记录是否真的覆盖满整个窗口。为假时「过去 30 天 0 轮」是假话。
     pub covered: bool,
+    /// 连着几轮「到点跑了、但有项没清到」：谁在挡、从哪天起。
+    ///
+    /// 单看「上一轮有没清到的项」是一句常驻提示：用户早知道自己没提权，提示再响也不动。
+    /// 连着第五轮的时候才说明这是每天白跑一趟——把这个数摆出来，才有理由去点一下提权。
+    #[serde(default)]
+    pub blocked: LeftoverStreak,
 }
 
 /// 一轮的执行，按 `at` 归并多条动作条目。
@@ -1035,6 +1041,56 @@ pub fn receipt_of(
     receipt
 }
 
+/// 连着几轮「有项没清到」：这些项是被权限挡的，还是谨慎档按下的。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct LeftoverStreak {
+    /// 末尾连续几轮有没清到的项。中间有一轮全清到了就归零（那一轮证明挡的东西没了）。
+    pub rounds: u32,
+    /// 这几轮里「提一次权就能清」的动作名（并集，去重）。
+    pub admin: Vec<String>,
+    /// 这几轮里被谨慎档按下的动作名（并集，去重）。
+    pub withheld: Vec<String>,
+    /// 这一段连着的头一轮 / 最近一轮（Unix 秒；没挡过都是 0）。
+    pub since: i64,
+    pub at: i64,
+}
+
+/// 从运行痕迹往回数：连着几轮到点跑完还留着没清到的项。
+///
+/// 只认真跑的轮次：试运行本来就不动手，被门槛挡的轮次一个文件都没碰，
+/// 它们出现 leftover 不说明权限有问题。
+pub fn leftover_streak_of(plan_id: &str, runs: &[CleanupRun], now: i64) -> LeftoverStreak {
+    let mut picked: Vec<&CleanupRun> = runs
+        .iter()
+        .filter(|r| r.plan_id == plan_id && r.at <= now && !r.dry_run && !r.gated)
+        .collect();
+    picked.sort_by(|a, b| b.at.cmp(&a.at));
+    let mut out = LeftoverStreak::default();
+    for run in picked {
+        if run.leftover.total() == 0 {
+            break;
+        }
+        out.rounds += 1;
+        if out.at == 0 {
+            out.at = run.at;
+        }
+        out.since = run.at;
+        for key in &run.leftover.skipped_admin {
+            if !out.admin.iter().any(|k| k == key) {
+                out.admin.push(key.clone());
+            }
+        }
+        for key in &run.leftover.withheld {
+            if !out.withheld.iter().any(|k| k == key) {
+                out.withheld.push(key.clone());
+            }
+        }
+    }
+    out.admin.sort();
+    out.withheld.sort();
+    out
+}
+
 /// 计划页读的回执：每条计划一份。台账取满 365 天，覆盖判定才不是瞎猜。
 pub fn receipts(app: &AppHandle, days: u32) -> Vec<PlanReceipt> {
     let days = days.clamp(1, 365);
@@ -1043,9 +1099,15 @@ pub fn receipts(app: &AppHandle, days: u32) -> Vec<PlanReceipt> {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     let entries = cleanup_log::list(app, 365, Some("plan"), None);
+    let history = load_file(app).history;
     list(app)
         .iter()
-        .map(|plan| receipt_of(&plan.id, &entries, days, now))
+        .map(|plan| {
+            let mut receipt = receipt_of(&plan.id, &entries, days, now);
+            // 回执只读台账；「连着几轮被挡」要的是逐轮 leftover，那东西只在运行痕迹里。
+            receipt.blocked = leftover_streak_of(&plan.id, &history, now);
+            receipt
+        })
         .collect()
 }
 
@@ -5476,6 +5538,61 @@ mod tests {
                 cleanup_log::entries_of_run(Source::Plan, plan_id, "p", &run_at(at, dry, gated, outcomes))
             })
             .collect()
+    }
+
+    /// 有 leftover 的一轮：`admin` 是没提权跳过的，`held` 是谨慎档按下的。
+    fn blocked_run(at: i64, plan_id: &str, admin: &[&str], held: &[&str]) -> CleanupRun {
+        let mut run = run_at(at, false, false, Vec::new());
+        run.plan_id = plan_id.into();
+        run.leftover = JunkLeftover {
+            skipped_admin: admin.iter().map(|k| k.to_string()).collect(),
+            withheld: held.iter().map(|k| k.to_string()).collect(),
+        };
+        run
+    }
+
+    /// 「连着几轮被挡」要从最近一轮往回数，数到第一轮全清到为止——那一轮证明挡的东西没了。
+    #[test]
+    fn leftover_streak_counts_back_until_a_clean_round() {
+        let mut clean = run_at(300, false, false, Vec::new());
+        clean.plan_id = "p1".into();
+        let runs = vec![
+            blocked_run(100, "p1", &["temp_files"], &[]),
+            blocked_run(200, "p1", &["temp_files", "recycle_bin"], &["system_logs"]),
+            clean,
+            blocked_run(400, "p1", &["recycle_bin"], &[]),
+            blocked_run(500, "p1", &["temp_files"], &[]),
+        ];
+        let streak = leftover_streak_of("p1", &runs, 600);
+        assert_eq!(streak.rounds, 2, "300 那轮全清到了，再往前不算");
+        assert_eq!(
+            streak.admin,
+            vec!["recycle_bin".to_string(), "temp_files".to_string()]
+        );
+        assert!(streak.withheld.is_empty(), "300 之前的谨慎档不该带进来");
+        assert_eq!(streak.since, 400);
+        assert_eq!(streak.at, 500);
+    }
+
+    /// 试运行、被门槛挡住的轮次一个文件都没碰，它们留着 leftover 不代表权限有问题。
+    #[test]
+    fn dry_and_gated_rounds_do_not_count_as_blocked() {
+        let mut dry = blocked_run(200, "p1", &["temp_files"], &[]);
+        dry.dry_run = true;
+        let mut gated = blocked_run(300, "p1", &["temp_files"], &[]);
+        gated.gated = true;
+        let runs = vec![
+            blocked_run(100, "p1", &["temp_files"], &[]),
+            dry,
+            gated,
+            blocked_run(400, "p1", &["temp_files"], &[]),
+        ];
+        let streak = leftover_streak_of("p1", &runs, 500);
+        assert_eq!(streak.rounds, 2, "中间那两轮不算一起，连着的是 400 和 100");
+        assert_eq!(streak.since, 100);
+        assert_eq!(streak.at, 400);
+        // 别的计划借同一份历史，不能串味。
+        assert_eq!(leftover_streak_of("p2", &runs, 500).rounds, 0);
     }
 
     /// 处置前跑的那几轮不算回执：回执只认「改完之后」的第一轮。

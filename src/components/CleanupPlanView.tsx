@@ -190,6 +190,7 @@ function PlanReceiptLine({
   onTune,
   onGoLog,
   onRunLeft,
+  onElevate,
 }: {
   receipt: PlanReceipt;
   t: (key: string, vars?: Record<string, unknown>) => string;
@@ -197,7 +198,18 @@ function PlanReceiptLine({
   onTune: () => void;
   onGoLog?: () => void;
   onRunLeft?: () => void;
+  onElevate?: () => void;
 }) {
+  // 被挡的那几项说人话：键名不是给用户看的；目录键至少把路径露出来。
+  const blockedKeys = (keys: string[]) =>
+    keys
+      .slice(0, 3)
+      .map((id) => {
+        const label = JUNK_LABEL[id];
+        if (label) return t(`tools.${label}`);
+        return id.startsWith("folder:") ? id.slice(7) : id;
+      })
+      .join(" · ");
   const head = receipt.covered
     ? t("tools.cpRcRounds", { days: receipt.days, n: receipt.rounds })
     : receipt.since
@@ -253,6 +265,34 @@ function PlanReceiptLine({
           {t("tools.cpRcBrokenRepeat", { times: receipt.interrupt_streak })}
         </span>
       )}
+      {receipt.blocked?.rounds > 1 &&
+        (receipt.blocked.admin.length > 0 ? (
+          // 反复被同一批权限挡住时，「上一轮还剩几项」是句常驻提示；连着第 N 轮才说明
+          // 这是每跑到点都白跑一趟——把数摆出来，并在原地给提权入口。
+          <button
+            className="btn-ghost btn-sm text-warning"
+            onClick={onElevate}
+            title={t("tools.cpLeftoverElevate")}
+            data-plan-receipt-blocked={receipt.blocked.rounds}
+            data-plan-receipt-blocked-by="admin"
+          >
+            {t("tools.cpRcBlockedAdmin", {
+              n: receipt.blocked.rounds,
+              keys: blockedKeys(receipt.blocked.admin),
+            })}
+          </button>
+        ) : (
+          <span
+            className="text-warning"
+            data-plan-receipt-blocked={receipt.blocked.rounds}
+            data-plan-receipt-blocked-by="held"
+          >
+            {t("tools.cpRcBlockedHeld", {
+              n: receipt.blocked.rounds,
+              keys: blockedKeys(receipt.blocked.withheld),
+            })}
+          </span>
+        ))}
       {brkLive && brkPending.length > 0 && (
         <span className="text-tertiary" data-plan-receipt-left={brkPending.length}>
           {t("tools.cpRcBreakLeft", {
@@ -1391,6 +1431,7 @@ export function CleanupPlanView({
                           }}
                           onGoLog={onGoLog}
                           onRunLeft={() => void runLeft(plan)}
+                          onElevate={() => void topupAdmin(plan)}
                         />
                       )}
                       {trials[plan.id] && (

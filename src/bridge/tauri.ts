@@ -3045,6 +3045,26 @@ export interface PlanReceipt {
   since: number | null;
   /** 记录是否覆盖满整个窗口。为假时不能说「过去 30 天 0 轮」。 */
   covered: boolean;
+  /** 连着几轮「到点跑了、但有项没清到」：谁在挡、从哪天起。 */
+  blocked: LeftoverStreak;
+}
+
+/**
+ * 连着几轮「有项没清到」：这些项是被权限挡的，还是谨慎档按下的。
+ *
+ * 只认真跑的轮次：试运行不动手、被门槛挡的一轮一个文件都没碰，
+ * 它们留着 leftover 不说明权限有问题。
+ */
+export interface LeftoverStreak {
+  /** 末尾连续几轮有没清到的项。中间有一轮全清到了就归零。 */
+  rounds: number;
+  /** 这几轮里「提一次权就能清」的动作名（并集）。 */
+  admin: string[];
+  /** 这几轮里被谨慎档按下的动作名（并集）。 */
+  withheld: string[];
+  /** 这一段连着的头一轮 / 最近一轮（Unix 秒；没挡过都是 0）。 */
+  since: number;
+  at: number;
 }
 
 /** 连着断、还欠着余量的一条计划，挂在它盯的那处目录那一行上。 */
