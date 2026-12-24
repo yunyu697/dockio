@@ -490,13 +490,15 @@ export interface PreviousRun {
   started_ms: number;
   /** 按时间倒序，最多 10 条。 */
   records: PrevRecord[];
-  /** 上次是怎么结束的；null 表示没来得及记——被强制结束、崩溃、断电都长这样。 */
+  /** 上次是怎么结束的；null 表示没来得及记——被强制结束、断电都长这样。 */
   ended: PrevEnd | null;
+  /** 上次跑了多久；没有收尾（或墙钟被改过算不出正数）就是 null。 */
+  duration_ms: number | null;
 }
 
 /** 上次运行的收尾方式。 */
 export interface PrevEnd {
-  kind: "normal" | "update" | "elevated";
+  kind: "normal" | "update" | "elevated" | "panic";
   at_ms: number;
 }
 

@@ -6,7 +6,7 @@ import {
   type InstanceState,
   type MergedEvent,
 } from "@/bridge/tauri";
-import { clockStamp, exitKindKey } from "@/lib/instanceReport";
+import { clockStamp, exitKindKey, spanParts } from "@/lib/instanceReport";
 
 /** 折叠态自己留这么久。展开态不收——用户正在看，收掉就是取消他的动作。 */
 const RECEIPT_MS = 8000;
@@ -142,6 +142,9 @@ export function MergeReceipt() {
                   {detail.previous.ended
                     ? `${t(exitKindKey(detail.previous.ended.kind))} · ${clockStamp(detail.previous.ended.at_ms)}`
                     : t("settings.instanceExitUnknown")}
+                  {/* 跑了多久：有收尾才有。没有就不写，别拿「现在」去凑一个数。 */}
+                  {detail.previous.duration_ms !== null &&
+                    ` · ${t("settings.instanceSpanLabel")} ${t(spanParts(detail.previous.duration_ms).key, { n: spanParts(detail.previous.duration_ms).n })}`}
                 </div>
               )}
               {detail.previous === null ? (

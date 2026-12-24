@@ -10,10 +10,18 @@ export function clockStamp(ms: number): string {
  * 「上次怎么结束的」对应的双语键。回执、设置页、诊断共用这一处映射——
  * 三处各写一套三元表达式，早晚会有一处漏掉新结局。
  */
-export function exitKindKey(kind: "normal" | "update" | "elevated"): string {
+export function exitKindKey(kind: "normal" | "update" | "elevated" | "panic"): string {
   if (kind === "normal") return "settings.instanceExitNormal";
   if (kind === "update") return "settings.instanceExitUpdate";
+  if (kind === "panic") return "settings.instanceExitPanic";
   return "settings.instanceExitElevated";
+}
+
+/** 「跑了多久」：切成秒/分/小时三档，超过一天按小时给——这里不需要更细的单位。 */
+export function spanParts(ms: number): { key: string; n: number } {
+  if (ms < 60_000) return { key: "settings.instanceSpanSec", n: Math.max(1, Math.round(ms / 1000)) };
+  if (ms < 3_600_000) return { key: "settings.instanceSpanMin", n: Math.round(ms / 60_000) };
+  return { key: "settings.instanceSpanHour", n: Math.round(ms / 3_600_000) };
 }
 
 /**
@@ -56,6 +64,11 @@ export function buildInstanceReport(state: InstanceState, appVersion: string): s
       state.previous.ended === null
         ? "- last_exit=none"
         : `- last_exit=${state.previous.ended.kind} at=${reportStamp(state.previous.ended.at_ms)}`,
+    );
+    out.push(
+      state.previous.duration_ms === null
+        ? "- duration_ms=none"
+        : `- duration_ms=${state.previous.duration_ms}`,
     );
     for (const record of state.previous.records) {
       out.push(

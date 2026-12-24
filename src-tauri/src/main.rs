@@ -41,6 +41,9 @@ fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let line = format!("panic: {info}");
         eprintln!("dockio: {line}");
+        // 先记结局再写细节：abort 之前只有这一小段代码会执行，落盘顺序反了就可能
+        // 只留下 panic.log 而没有 E 行，下次开机又变成「没记上收尾」。
+        modules::single_instance::note_exit(modules::single_instance::ExitKind::Panic);
         let Some(local) = std::env::var_os("LOCALAPPDATA") else {
             return;
         };

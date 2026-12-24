@@ -384,7 +384,7 @@ pub struct RunEntry {
     pub kind: MergeKind,
 }
 
-/// 运行是怎么结束的。三种正常收尾各自成类，剩下的全归「没记上」。
+/// 运行是怎么结束的。四种正常收尾各自成类，剩下的全归「没记上」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitKind {
     /// 用户自己关窗口 / 托盘里退出。
@@ -393,6 +393,8 @@ pub enum ExitKind {
     Update,
     /// 提权重启：交出闸门，新的一份带管理员权限顶上。
     Elevated,
+    /// 自己崩了。发布构建 `panic = "abort"`，钩子是唯一还能留话的地方。
+    Panic,
 }
 
 impl ExitKind {
@@ -401,15 +403,17 @@ impl ExitKind {
             ExitKind::Normal => "normal",
             ExitKind::Update => "update",
             ExitKind::Elevated => "elevated",
+            ExitKind::Panic => "panic",
         }
     }
 
-    /// 只认这三种写法：别的都是手改或旧版本，当成「没有记录」比猜一个更诚实。
+    /// 只认这四种写法：别的都是手改或旧版本，当成「没有记录」比猜一个更诚实。
     fn parse(text: &str) -> Option<Self> {
         match text.trim() {
             "normal" => Some(ExitKind::Normal),
             "update" => Some(ExitKind::Update),
             "elevated" => Some(ExitKind::Elevated),
+            "panic" => Some(ExitKind::Panic),
             _ => None,
         }
     }
@@ -687,8 +691,11 @@ pub struct PreviousRun {
     pub started_ms: u64,
     /// 按时间倒序，最多 `PREV_DISPLAY_LIMIT` 条。
     pub records: Vec<PrevRecord>,
-    /// 上次是怎么结束的；null 表示没来得及记——被强制结束、崩溃、断电都长这样。
+    /// 上次是怎么结束的；null 表示没来得及记——被强制结束、断电都长这样。
     pub ended: Option<PrevEnd>,
+    /// 上次跑了多久（从起来到收尾）。没有收尾就是 null——结束时间不知道，
+    /// 时长也就无从谈起，宁可空着也不拿「现在」去凑。
+    pub duration_ms: Option<u64>,
 }
 
 /// 上次运行的收尾方式。
@@ -727,6 +734,11 @@ fn previous_run_view(block: &RunBlock) -> PreviousRun {
             kind: end.kind.source(),
             at_ms: end.wall_ms,
         }),
+        // 跨运行的时长只能靠墙钟：用户中途改过系统时间就会算出「负时长」，
+        // 那种情况不是「跑了 0 秒」，是算不出来——留空。
+        duration_ms: block
+            .ended
+            .and_then(|end| end.wall_ms.checked_sub(block.started_ms)),
     }
 }
 
@@ -1007,9 +1019,46 @@ mod tests {
                 kind: ExitKind::Elevated,
             }),
         };
-        let ended = previous_run_view(&block).ended.expect("结局要带出来");
+        let view = previous_run_view(&block);
+        let ended = view.ended.expect("结局要带出来");
         assert_eq!(ended.kind, "elevated");
         assert_eq!(ended.at_ms, 9_000);
+        assert_eq!(view.duration_ms, Some(4_000), "跑了四秒");
+    }
+
+    #[test]
+    fn a_crash_leaves_a_panic_ending() {
+        // 发布构建 abort 之前钩子照样跑：崩溃必须落成 panic，不能和「被掐掉」混成一团。
+        let blocks = parse_runs("R 1000\nE 1900\tpanic\n");
+        assert_eq!(blocks[0].ended.map(|e| e.kind), Some(ExitKind::Panic));
+        assert_eq!(previous_run_view(&blocks[0]).ended.map(|e| e.kind), Some("panic"));
+    }
+
+    #[test]
+    fn duration_is_unknown_without_an_ending() {
+        // 没写收尾 = 结束时间不明，时长不能拿「现在」去凑。
+        let block = RunBlock {
+            started_ms: 5_000,
+            entries: Vec::new(),
+            ended: None,
+        };
+        assert_eq!(previous_run_view(&block).duration_ms, None);
+    }
+
+    #[test]
+    fn a_clock_rewind_makes_the_duration_unknown_not_zero() {
+        // 用户中途把时间往回调过：算出来是负的，那种情况不是「跑了 0 秒」。
+        let block = RunBlock {
+            started_ms: 9_000,
+            entries: Vec::new(),
+            ended: Some(RunEnd {
+                wall_ms: 5_000,
+                kind: ExitKind::Normal,
+            }),
+        };
+        let view = previous_run_view(&block);
+        assert_eq!(view.duration_ms, None);
+        assert_eq!(view.ended.map(|e| e.at_ms), Some(5_000), "结局本身仍然照实说");
     }
 
     #[test]

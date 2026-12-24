@@ -852,7 +852,7 @@ need("main.rs", mainRs, "modules::single_instance::note_exit(");
 need("updater.rs", updaterRs, "single_instance::ExitKind::Update");
 need("bridge/mod.rs", bridgeRs, "single_instance::ExitKind::Elevated");
 need("tauri.ts", bridge, "ended: PrevEnd | null;");
-need("tauri.ts", bridge, 'kind: "normal" | "update" | "elevated";');
+need("tauri.ts", bridge, 'kind: "normal" | "update" | "elevated" | "panic";');
 need("instanceReport.ts", reportLib, "export function exitKindKey(");
 need("instanceReport.ts", reportLib, "last_exit=");
 need("MergeReceipt.tsx", receiptUi, "data-merge-prev-ended=");
@@ -886,6 +886,43 @@ for (const [name, src, token] of [
   ["bridge/mod.rs", bridgeRs, "ExitKind::Elevated"],
 ]) {
   if (!src.includes(token)) problems.push(`${name} 没接收尾记账：这条退出路径下次开机会显示成被强制结束`);
+}
+
+// 一次出包两块：①崩溃单独记账 ②上次运行跑了多久。
+// ①的判据是「崩溃不再混进『没记上』」——发布构建 panic=abort，钩子是唯一机会；
+// ②的判据是「算不出就别算」——墙钟倒退时写 0 等于替用户编一个时长。
+need("single_instance/mod.rs", inst, "ExitKind::Panic => \"panic\"");
+need("single_instance/mod.rs", inst, '"panic" => Some(ExitKind::Panic)');
+need("single_instance/mod.rs", inst, "pub duration_ms: Option<u64>");
+need("single_instance/mod.rs", inst, "end.wall_ms.checked_sub(block.started_ms)");
+need("main.rs", mainRs, "single_instance::note_exit(modules::single_instance::ExitKind::Panic)");
+need("tauri.ts", bridge, '"normal" | "update" | "elevated" | "panic"');
+need("tauri.ts", bridge, "duration_ms: number | null;");
+need("instanceReport.ts", reportLib, "export function spanParts(");
+need("instanceReport.ts", reportLib, "duration_ms=");
+need("MergeReceipt.tsx", receiptUi, "spanParts(detail.previous.duration_ms).key");
+need("Settings.tsx", settingsUi, "spanParts(instance.previous.duration_ms).key");
+for (const key of [
+  "instanceExitPanic",
+  "instanceSpanLabel",
+  "instanceSpanSec",
+  "instanceSpanMin",
+  "instanceSpanHour",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+// 崩溃这一笔必须在写 panic.log 之前：顺序反了就可能只有日志没有 E 行。
+if (!/note_exit\(modules::single_instance::ExitKind::Panic\);[\s\S]{0,600}?panic\.log/.test(mainRs)) {
+  problems.push("panic 钩子里先写日志再记结局：abort 后可能只剩日志，下次开机又变成「没记上」");
+}
+// 时长不许拿「现在」凑：没有收尾就没有时长。
+if (/duration_ms[\s\S]{0,200}?wall_ms_now\(\)/.test(inst)) {
+  problems.push("上次运行的时长用「现在」凑出来：没有收尾的那次会被算成跑到此刻");
+}
+// 墙钟倒退必须留空，不许 clamp 成 0 冒充「跑了 0 秒」。
+if (!/duration_ms: block[\s\S]{0,200}?checked_sub/.test(inst)) {
+  problems.push("时长没做「算不出就留空」：时钟被调早会报出假时长");
 }
 
 if (problems.length) {
