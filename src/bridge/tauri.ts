@@ -3372,6 +3372,16 @@ export function cleanupPlanElevateReceipt(): Promise<ElevateReceipt | null> {
   return invoke<ElevateReceipt | null>("cleanup_plan_elevate_receipt");
 }
 
+/**
+ * 回执上「再试这 N 项」：只重做回执里没成的那几条。
+ *
+ * 没权限时这里会提权把这几项带进去（`elevating=true`，本窗口随即退出）；
+ * 已经是管理员就当场做完并返回结果。
+ */
+export function cleanupPlanElevateRetry(keys: string[]): Promise<BlockedBatch> {
+  return invoke<BlockedBatch>("cleanup_plan_elevate_retry", { keys });
+}
+
 export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {
   return invoke<PlanReceipt[]>("cleanup_plan_receipts", { days });
 }

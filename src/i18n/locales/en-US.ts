@@ -571,6 +571,9 @@ export const enUS: Messages = {
   cpBatchElevating: "handed {n} items to the elevated copy; approve once and this list will update itself",
   cpElevDone: "the elevated copy just finished: {ok} done, {fail} still blocked, {size} freed",
   cpElevDismiss: "Got it",
+  cpElevRetry: "retry these {n}",
+  cpElevRetryElevating: "handed them to the elevated copy; approve once",
+  cpElevRetryDone: "retried: {ok} done, {fail} still blocked, {size} freed",
   cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:

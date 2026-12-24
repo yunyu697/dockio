@@ -40,6 +40,7 @@ import {
   cleanupPlanBlockedItems,
   cleanupPlanBlockedSummary,
   cleanupPlanElevateReceipt,
+  cleanupPlanElevateRetry,
   cleanupPlanBlockedBatch,
   cleanupPlanBlockedBatchPlan,
   cleanupPlanReleaseAndRetry,
@@ -1084,6 +1085,33 @@ export function CleanupPlanView({
       .catch(() => setElevReceipt(null));
   }, []);
 
+  /** 回执上「再试这 N 项」：按回执里没成的键重做，不重新归类整档。 */
+  const retryElevated = useCallback(async () => {
+    if (!elevReceipt) return;
+    const keys = elevReceipt.rows.filter((r) => !r.ok).map((r) => r.key);
+    if (keys.length === 0) return;
+    setBusy("elev:retry");
+    setFailure(null);
+    try {
+      const out = await cleanupPlanElevateRetry(keys);
+      setMessage(
+        out.elevating
+          ? t("tools.cpElevRetryElevating", { n: out.tried })
+          : t("tools.cpElevRetryDone", {
+              ok: out.ok,
+              fail: out.failed,
+              size: formatBytes(out.freed_bytes),
+            }),
+      );
+      setElevReceipt(null);
+      await load();
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  }, [elevReceipt, load, t]);
+
   // 倒计时只在有批次时才有意义；没有就停掉，别让页面每秒白跑一次渲染。
   useEffect(() => {
     if (pending.length === 0) return;
@@ -1866,6 +1894,17 @@ export function CleanupPlanView({
               })}
             </span>
             <span className="text-tertiary">{stamp(Math.round(elevReceipt.at / 1000))}</span>
+            {elevReceipt.failed > 0 && (
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => void retryElevated()}
+                disabled={busy !== null}
+                data-plan-elevate-retry
+              >
+                {busy === "elev:retry" && <Loader2 className="h-3 w-3 animate-spin" />}
+                {t("tools.cpElevRetry", { n: elevReceipt.failed })}
+              </button>
+            )}
             <button
               className="btn-ghost btn-sm ml-auto"
               onClick={() => setElevReceipt(null)}

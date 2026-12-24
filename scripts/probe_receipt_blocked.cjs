@@ -278,6 +278,25 @@ for (const key of ["cpElevDone", "cpElevDismiss"]) {
   need("en-US.ts", en, key + ":");
 }
 
+// 回执报了「没成 2 项」就得能接着处置：按回执里那几条重做，不重新归类整档。
+need("cleanup_plan/mod.rs", rust, "pub fn retry_batch(");
+need("cleanup_plan/mod.rs", rust, "fn retry_batch_scope(");
+need("cleanup_plan/mod.rs", rust, "taken.truncate(BATCH_LIMIT)");
+need(
+  "bridge/mod.rs",
+  read("src-tauri/src/bridge/mod.rs"),
+  "pub async fn cleanup_plan_elevate_retry(",
+);
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_elevate_retry,");
+need("tauri.ts", bridge, "export function cleanupPlanElevateRetry(");
+need("CleanupPlanView.tsx", ui, "cleanupPlanElevateRetry(keys)");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-retry");
+need("CleanupPlanView.tsx", ui, "elevReceipt.rows.filter((r) => !r.ok)");
+for (const key of ["cpElevRetry", "cpElevRetryElevating", "cpElevRetryDone"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

@@ -5132,6 +5132,61 @@ pub fn save_elevate_receipt(app: &AppHandle, outcomes: &[RetryOutcome]) -> Resul
     std::fs::write(&path, text).map_err(|e| e.to_string())
 }
 
+/// 「再试」要动的范围：去空、去重、按单次上限截断，多出来的报项数。
+///
+/// 与 `batch_take` 是同一套口径（一次最多 [`BATCH_LIMIT`] 项）：界面点的是「再试这
+/// 2 项」，就不能悄悄扩成整档，也不能因为超限把后面几项吞掉不说。
+fn retry_batch_scope(keys: &[String]) -> (Vec<String>, usize) {
+    let mut taken: Vec<String> = Vec::new();
+    for key in keys {
+        let key = key.trim();
+        if key.is_empty() || taken.iter().any(|k| k == key) {
+            continue;
+        }
+        taken.push(key.to_string());
+    }
+    let more = taken.len().saturating_sub(BATCH_LIMIT);
+    taken.truncate(BATCH_LIMIT);
+    (taken, more)
+}
+
+/// 回执上「再试这 N 项」：只重做用户点的那几项，不重新归类整档。
+///
+/// 与 `blocked_batch` 的区别在入口：那边按病根取项（这一档现在都有谁），这边按回执
+/// 里没成的那几条取项——用户看到的是「这 2 项没成」，按下去就必须正好是这 2 项。
+pub fn retry_batch(app: &AppHandle, keys: &[String]) -> BlockedBatch {
+    let (taken, more) = retry_batch_scope(keys);
+    let mut out = BlockedBatch {
+        cause: "elevate".into(),
+        more,
+        ..Default::default()
+    };
+    out.tried = taken.len();
+    for key in &taken {
+        let one = match retry_key(app, key) {
+            Ok(o) => o,
+            Err(err) => RetryOutcome {
+                key: key.clone(),
+                freed_bytes: 0,
+                ok: false,
+                note: err,
+            },
+        };
+        if one.ok {
+            out.ok += 1;
+            out.freed_bytes += one.freed_bytes;
+        } else {
+            out.failed += 1;
+        }
+        out.rows.push(BlockedBatchRow {
+            key: one.key,
+            ok: one.ok,
+            note: one.note,
+        });
+    }
+    out
+}
+
 /// 取走回执：**读一次就删**。同一件事反复报，用户会以为又发生了一次。
 pub fn take_elevate_receipt(app: &AppHandle) -> Option<ElevateReceipt> {
     let path = elevate_receipt_path(app)?;
@@ -6427,6 +6482,24 @@ topup: false,
         // 一项都没动也要留得下：那同样是一件必须说清的事。
         let empty = elevate_receipt_of(&[], 1);
         assert_eq!((empty.tried, empty.ok, empty.failed), (0, 0, 0));
+    }
+
+    /// 「再试」的范围只认回执里没成的那几条：去空、去重、超限报项数。
+    #[test]
+    fn retry_batch_scope_keeps_only_what_was_asked() {
+        let asked: Vec<String> = ["temp_files", " temp_files ", "", "recycle_bin"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let (taken, more) = retry_batch_scope(&asked);
+        assert_eq!(taken, vec!["temp_files".to_string(), "recycle_bin".to_string()]);
+        assert_eq!(more, 0);
+        // 超过单次上限的必须报「还有几项」，不许悄悄吞掉。
+        let many: Vec<String> = (0..BATCH_LIMIT + 3).map(|i| format!("k{i}")).collect();
+        let (taken, more) = retry_batch_scope(&many);
+        assert_eq!(taken.len(), BATCH_LIMIT);
+        assert_eq!(more, 3);
+        assert!(retry_batch_scope(&[]).0.is_empty());
     }
 
     /// 回执有保鲜期：没有时间戳、或放了一周以上，就不该在今天弹出来。

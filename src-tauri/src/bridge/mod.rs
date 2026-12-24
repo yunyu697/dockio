@@ -394,6 +394,47 @@ pub async fn cleanup_plan_blocked_batch(
     run_blocking(move || crate::modules::cleanup_plan::blocked_batch(&handle, &cause)).await
 }
 
+/// 回执上「再试这 N 项」：只重做回执里没成的那几条。
+///
+/// 没权限时仍走一次提权把这几项带进去（这一次只带用户点的，不是整档）；已经是管理员
+/// 就直接做，结果当场返回——这一份进程还活着，不需要靠回执回话。
+#[tauri::command]
+pub async fn cleanup_plan_elevate_retry(
+    app: AppHandle,
+    keys: Vec<String>,
+) -> Result<crate::modules::cleanup_plan::BlockedBatch, String> {
+    let wanted: Vec<String> = keys
+        .into_iter()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .collect();
+    if wanted.is_empty() {
+        return Ok(crate::modules::cleanup_plan::BlockedBatch {
+            cause: "elevate".into(),
+            ..Default::default()
+        });
+    }
+    if !is_elevated() {
+        let args: Vec<String> = wanted
+            .iter()
+            .map(|key| format!("--retry-key={key}"))
+            .collect();
+        let tried = wanted.len();
+        let elevated = run_blocking(move || launch_elevated_with(&args)).await?;
+        if elevated {
+            app.exit(0);
+        }
+        return Ok(crate::modules::cleanup_plan::BlockedBatch {
+            cause: "elevate".into(),
+            elevating: elevated,
+            tried,
+            ..Default::default()
+        });
+    }
+    let handle = app.clone();
+    run_blocking(move || Ok(crate::modules::cleanup_plan::retry_batch(&handle, &wanted))).await
+}
+
 /// 上一次由管理员那份处理完的结果：只给普通权限的窗口看。
 ///
 /// 提权那一份自己就是干活的那份，不用向自己汇报；读到就删，同一件事不反复报。

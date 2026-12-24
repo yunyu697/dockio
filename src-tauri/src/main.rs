@@ -197,6 +197,7 @@ fn main() {
             bridge::cleanup_plan_blocked_batch,
             bridge::cleanup_plan_blocked_batch_plan,
             bridge::cleanup_plan_elevate_receipt,
+            bridge::cleanup_plan_elevate_retry,
             bridge::get_autostart,
             bridge::set_autostart,
             bridge::get_metric_history,
