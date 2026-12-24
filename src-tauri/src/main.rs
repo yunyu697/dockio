@@ -85,7 +85,13 @@ fn main() {
         modules::single_instance::launch_intent(std::env::args().skip(1)),
         modules::single_instance::restart_marker_set(),
     );
-    let primary_listener = match modules::single_instance::enter(intent) {
+    // 这一份是谁拉起来的：合成放在模块里，判据（提权 > 更新 > 开机 > 手动）才测得到。
+    let launch_source = modules::single_instance::pick_launch_source(
+        launched_at_login,
+        modules::single_instance::restart_marker_set(),
+        std::env::args().any(|arg| arg == "--elevated-restart"),
+    );
+    let primary_listener = match modules::single_instance::enter(intent, launch_source) {
         // 已经有一个 Dockio 在跑：这一份只负责把那个窗口叫出来，然后退出。
         modules::single_instance::Gate::Merged { reached } => {
             eprintln!("dockio: 已有实例在运行（请求送达={reached}），本次启动不再继续");

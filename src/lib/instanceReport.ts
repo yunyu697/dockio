@@ -1,4 +1,4 @@
-import type { InstanceState } from "../bridge/tauri";
+import type { InstanceState, LaunchSourceName } from "../bridge/tauri";
 import { reportStamp } from "./diagReport";
 
 /** 行内只给「几点几分几秒」：同一次运行内的记录不会跨天，日期在这一行是噪音。 */
@@ -25,6 +25,17 @@ export function spanParts(ms: number): { key: string; n: number } {
 }
 
 /**
+ * 「这一份是谁拉起来的」对应的双语键。设置页、回执、诊断三处共用一处映射——
+ * 各写一套 switch，加第五种来源时必有一处漏掉。
+ */
+export function originKey(kind: LaunchSourceName): string {
+  if (kind === "boot") return "settings.instanceOriginBoot";
+  if (kind === "update") return "settings.instanceOriginUpdate";
+  if (kind === "elevated") return "settings.instanceOriginElevated";
+  return "settings.instanceOriginManual";
+}
+
+/**
  * 「复制诊断」要的那一段文本。
  *
  * 刻意写成 `key=value` 的英文块而不是中文句子：这段东西是拿去贴给别人看的，
@@ -38,6 +49,14 @@ export function buildInstanceReport(state: InstanceState, appVersion: string): s
   out.push(`- primary: ${state.primary}`);
   out.push(`- merged: ${state.merged}`);
   out.push(`- burst_10m: ${state.burst}`);
+  // 这一份是怎么起来的、一周被拉起几次：光看 merged 分不出「被点开」和「被系统拉起」。
+  out.push(`- origin: ${state.origin ?? "none"}`);
+  out.push(
+    `- origins_7d: ${state.origins_total}` +
+      (state.origins.length === 0
+        ? ""
+        : ` (${state.origins.map((row) => `${row.source}=${row.count}`).join(" ")})`),
+  );
   out.push(
     `- handoff_waited_ms: ${state.handoff_waited_ms === null ? "none" : state.handoff_waited_ms}`,
   );

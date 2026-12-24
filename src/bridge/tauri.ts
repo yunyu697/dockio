@@ -482,6 +482,21 @@ export interface InstanceState {
   previous: PreviousRun | null;
   /** 最近 10 分钟内你自己点开的次数——连点与「开机自启一次」靠这个分开。 */
   burst: number;
+  /** 这一份进程是谁拉起来的；问不到（非闸门持有者）为 null。 */
+  origin: LaunchSourceName | null;
+  /** 近 7 天各来源各几次，次数多的在前。 */
+  origins: OriginCount[];
+  /** 近 7 天一共起来几次。 */
+  origins_total: number;
+}
+
+/** 启动来源。与后端 `LaunchSource`、台账文件里的那一列同名。 */
+export type LaunchSourceName = "boot" | "manual" | "update" | "elevated";
+
+/** 近 7 天里某个来源起来了多少次。 */
+export interface OriginCount {
+  source: LaunchSourceName;
+  count: number;
 }
 
 /** 上一次运行的流水：那次几点起来的、合并过几次、每次从哪来。 */

@@ -61,6 +61,18 @@ const PREV_DISPLAY_LIMIT: usize = 10;
 /// 「点了没反应又点」的观察窗：10 分钟内同一个人点开几次。
 const BURST_WINDOW_MS: u64 = 10 * 60 * 1000;
 
+/// 启动来源台账：每起来一份（真持闸门的那一份）记一行。
+const ORIGIN_LOG_FILE: &str = "instance.origins.log";
+
+/// 台账留多少行。一天十来次也够看一个月，超了从最旧的丢。
+const ORIGIN_LOG_RECORDS: usize = 200;
+
+/// 「最近 7 天」那一栏的窗口。
+const ORIGIN_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// 比这更早的记录不再留着：它们既不在 7 天窗口里，也解释不了今天。
+const ORIGIN_KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
 /// 闸门句柄故意不关：进程活着就必须一直持有，进程退出由系统回收。
 static HOLDER: OnceLock<usize> = OnceLock::new();
 static PRIMARY: AtomicBool = AtomicBool::new(false);
@@ -71,6 +83,9 @@ static MERGES: Mutex<VecDeque<MergeEntry>> = Mutex::new(VecDeque::new());
 static HANDOFF_WAITED_MS: Mutex<Option<u64>> = Mutex::new(None);
 /// 上一次运行留下的流水。启动时从盘上读一次，之后只读不写。
 static PREV_RUN: Mutex<Option<RunBlock>> = Mutex::new(None);
+
+/// 这一份进程是谁拉起来的。闸门立住时写一次，之后只读——来源在运行中不会变。
+static LAUNCH_ORIGIN: Mutex<Option<LaunchSource>> = Mutex::new(None);
 
 /// 这次启动想干什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +174,140 @@ pub fn with_restart_marker(intent: Intent, restarting: bool) -> Intent {
 /// 这一份是不是 `app.restart()` 起的（更新装完那一刻）。
 pub fn restart_marker_set() -> bool {
     std::env::var_os("DOCKIO_HANDOFF").is_some()
+}
+
+/// 这一份 Dockio 是谁拉起来的。
+///
+/// 「被挡掉的第二次启动」有合并回执说得清，但「这台机器上的 Dockio 到底是怎么
+/// 起来的」以前只有一句 login/user——开机自启、更新重启、提权重启混在总数里，
+/// 用户问「它怎么老是自己弹出来」时，账上答不出来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchSource {
+    /// 开机自启（`--autostart`）。
+    Boot,
+    /// 用户自己点开：双击图标、托盘里重开。
+    Manual,
+    /// 装完更新后 `app.restart()` 顶上来的那一份。
+    Update,
+    /// 「以管理员重启」顶上来的那一份。
+    Elevated,
+}
+
+impl LaunchSource {
+    /// 桥接、界面、台账文件共用一个名字，写歪一处就有一处认不出。
+    pub fn source(self) -> &'static str {
+        match self {
+            LaunchSource::Boot => "boot",
+            LaunchSource::Manual => "manual",
+            LaunchSource::Update => "update",
+            LaunchSource::Elevated => "elevated",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "boot" => Some(LaunchSource::Boot),
+            "manual" => Some(LaunchSource::Manual),
+            "update" => Some(LaunchSource::Update),
+            "elevated" => Some(LaunchSource::Elevated),
+            _ => None,
+        }
+    }
+}
+
+/// 三个已经被别的模块认过的信号，在这里合成一个来源。
+///
+/// 提权最先判：用户点的是「以管理员重启」，按开机自启记就把人做的事记成了
+/// 系统做的事。更新其次——它同样会带着重启标记，但那是更新流程而不是开机。
+pub fn pick_launch_source(login: bool, update: bool, elevated: bool) -> LaunchSource {
+    if elevated {
+        LaunchSource::Elevated
+    } else if update {
+        LaunchSource::Update
+    } else if login {
+        LaunchSource::Boot
+    } else {
+        LaunchSource::Manual
+    }
+}
+
+fn origin_log_path(dir: &Path) -> PathBuf {
+    dir.join(ORIGIN_LOG_FILE)
+}
+
+fn format_origin(ms: u64, source: LaunchSource) -> String {
+    format!("{ms}\t{}\n", source.source())
+}
+
+/// 解析启动台账。认不出的行跳过——手改过、旧版本、半截写入都不该让程序开不了机。
+pub fn parse_origins(text: &str) -> Vec<(u64, LaunchSource)> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.trim().split('\t');
+        let (Some(ms), Some(src)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Ok(ms), Some(source)) = (ms.trim().parse::<u64>(), LaunchSource::parse(src)) else {
+            continue;
+        };
+        rows.push((ms, source));
+    }
+    rows
+}
+
+/// 记下这一份是怎么起来的。
+///
+/// 只记真持闸门的那一份：被合并掉的第二次启动不是「Dockio 起来了」，记进去就把
+/// 「一周被拉起几次」记成了点击次数。失败一律吞掉——这一栏坏了不该拖累开机。
+fn record_launch(source: LaunchSource) {
+    let Some(dir) = instance_dir() else {
+        return;
+    };
+    let path = origin_log_path(&dir);
+    let now = wall_ms_now();
+    let mut rows = parse_origins(&std::fs::read_to_string(&path).unwrap_or_default());
+    rows.push((now, source));
+    // 只留 30 天内、最多 ORIGIN_LOG_RECORDS 行：这是给人看一周的账，不是审计日志。
+    rows.retain(|(ms, _)| *ms <= now && now - *ms <= ORIGIN_KEEP_MS);
+    let keep = rows.len().saturating_sub(ORIGIN_LOG_RECORDS);
+    let mut out = String::new();
+    for (ms, src) in &rows[keep..] {
+        out.push_str(&format_origin(*ms, *src));
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&path, out);
+}
+
+/// 近 7 天各来源各几次。次数多的在前；同数按固定次序，界面才不会每次刷新都跳。
+pub fn origin_summary(rows: &[(u64, LaunchSource)], now_ms: u64) -> (u64, Vec<OriginCount>) {
+    const ORDER: [LaunchSource; 4] = [
+        LaunchSource::Boot,
+        LaunchSource::Manual,
+        LaunchSource::Update,
+        LaunchSource::Elevated,
+    ];
+    let mut counts = [0u64; 4];
+    for (ms, src) in rows {
+        // 时间被往回调过时记录会比「现在」还晚，算不出真实间隔，一律不计。
+        if *ms > now_ms || now_ms - *ms > ORIGIN_WINDOW_MS {
+            continue;
+        }
+        if let Some(idx) = ORDER.iter().position(|kind| kind == src) {
+            counts[idx] += 1;
+        }
+    }
+    let total = counts.iter().sum();
+    let mut mix: Vec<OriginCount> = ORDER
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| counts[*idx] > 0)
+        .map(|(idx, kind)| OriginCount {
+            source: kind.source(),
+            count: counts[idx],
+        })
+        .collect();
+    mix.sort_by(|a, b| b.count.cmp(&a.count));
+    (total, mix)
 }
 
 /// 程序自己的数据目录（与崩溃日志同一个根）。
@@ -578,7 +727,7 @@ pub enum Gate {
 }
 
 /// 过闸门。返回 `Merged` 就不要再往下启动了。
-pub fn enter(intent: Intent) -> Gate {
+pub fn enter(intent: Intent, source: LaunchSource) -> Gate {
     if intent.kind == IntentKind::Helper {
         eprintln!("dockio: 这一份带活来（提权副本），不占单实例闸门");
         return Gate::Helper;
@@ -609,6 +758,11 @@ pub fn enter(intent: Intent) -> Gate {
     }
 
     PRIMARY.store(true, Ordering::Relaxed);
+    // 来源先记：这是「这一份是谁拉起来的」，闸门立住之后界面就会来问。
+    if let Ok(mut slot) = LAUNCH_ORIGIN.lock() {
+        *slot = Some(source);
+    }
+    record_launch(source);
     // 唯一实例起来时换一块新的流水：上一块留下来给界面当「上次运行」。
     let previous = start_run_log();
     if let Ok(mut slot) = PREV_RUN.lock() {
@@ -758,6 +912,14 @@ fn burst_count(entries: &VecDeque<MergeEntry>, now_ms: u64) -> u64 {
         .count() as u64
 }
 
+/// 近 7 天里某个来源起来了多少次。
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct OriginCount {
+    /// `boot` / `manual` / `update` / `elevated`
+    pub source: &'static str,
+    pub count: u64,
+}
+
 /// 界面要看的单实例状态：这一份是不是唯一的那个、本次运行合并过几次、最近几次从哪来。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct InstanceState {
@@ -771,6 +933,12 @@ pub struct InstanceState {
     pub previous: Option<PreviousRun>,
     /// 10 分钟内用户自己点开的次数。
     pub burst: u64,
+    /// 这一份进程是谁拉起来的；除了闸门持有者之外不会有人问，问不到就是 null。
+    pub origin: Option<&'static str>,
+    /// 近 7 天各来源各几次，次数多的在前。
+    pub origins: Vec<OriginCount>,
+    /// 近 7 天一共起来几次。
+    pub origins_total: u64,
 }
 
 pub fn instance_state() -> InstanceState {
@@ -799,6 +967,15 @@ pub fn instance_state() -> InstanceState {
         .lock()
         .ok()
         .and_then(|slot| slot.as_ref().map(previous_run_view));
+    let origin = LAUNCH_ORIGIN.lock().ok().and_then(|slot| *slot);
+    // 一周的账每次读盘：文件最多 200 行，比在内存里另存一份再对时省心。
+    let (origins_total, origins) = match instance_dir() {
+        Some(dir) => {
+            let text = std::fs::read_to_string(origin_log_path(&dir)).unwrap_or_default();
+            origin_summary(&parse_origins(&text), now_ms)
+        }
+        None => (0, Vec::new()),
+    };
     InstanceState {
         primary: PRIMARY.load(Ordering::Relaxed),
         merged: MERGED.load(Ordering::Relaxed),
@@ -807,6 +984,9 @@ pub fn instance_state() -> InstanceState {
         recent,
         previous,
         burst,
+        origin: origin.map(|kind| kind.source()),
+        origins,
+        origins_total,
     }
 }
 
@@ -1147,5 +1327,81 @@ mod tests {
             entry(1, MergeKind::User, now - 60_000), // 窗口内
         ]);
         assert_eq!(burst_count(&log, now), 2);
+    }
+
+    #[test]
+    fn launch_source_roundtrips_through_the_tally() {
+        let rows = [
+            (1_000u64, LaunchSource::Boot),
+            (2_000, LaunchSource::Manual),
+            (3_000, LaunchSource::Update),
+            (4_000, LaunchSource::Elevated),
+        ];
+        let text: String = rows
+            .iter()
+            .map(|(ms, src)| format_origin(*ms, *src))
+            .collect();
+        assert_eq!(parse_origins(&text), rows.to_vec());
+    }
+
+    #[test]
+    fn unknown_launch_source_line_is_skipped_not_guessed() {
+        // 旧版本写的 `--autostart` 时代没有来源，手改过的行也不该让程序开不了机。
+        let text = "1000\tboot\n2000\n3000\twindows-service\n4000\tmanual\n";
+        assert_eq!(
+            parse_origins(text),
+            vec![(1_000, LaunchSource::Boot), (4_000, LaunchSource::Manual)]
+        );
+    }
+
+    #[test]
+    fn the_origin_mix_covers_the_last_seven_days_only() {
+        let now = 100 * ORIGIN_WINDOW_MS;
+        let rows = vec![
+            (now - 1_000, LaunchSource::Boot),
+            (now - ORIGIN_WINDOW_MS, LaunchSource::Boot), // 正好压线：算在内
+            (now - ORIGIN_WINDOW_MS - 1, LaunchSource::Boot), // 刚出窗口
+            (now - 2_000, LaunchSource::Manual),
+            (now - 3_000, LaunchSource::Manual),
+            (now - 4_000, LaunchSource::Manual),
+            (now + 5_000, LaunchSource::Update), // 时间被往回调过：算不出间隔
+        ];
+        let (total, mix) = origin_summary(&rows, now);
+        assert_eq!(total, 5);
+        assert_eq!(mix.len(), 2);
+        assert_eq!(mix[0].source, "manual", "次数多的在前");
+        assert_eq!(mix[0].count, 3);
+        assert_eq!(mix[1].source, "boot");
+        assert_eq!(mix[1].count, 2);
+    }
+
+    #[test]
+    fn same_count_origins_keep_a_stable_order() {
+        // 界面上这一行每次刷新都在换位置，比不显示更糟，所以同数按固定次序。
+        let now = 10 * ORIGIN_WINDOW_MS;
+        let rows = vec![
+            (now - 1, LaunchSource::Elevated),
+            (now - 2, LaunchSource::Boot),
+            (now - 3, LaunchSource::Update),
+            (now - 4, LaunchSource::Manual),
+        ];
+        let sources: Vec<&str> = origin_summary(&rows, now)
+            .1
+            .iter()
+            .map(|row| row.source)
+            .collect();
+        assert_eq!(sources, vec!["boot", "manual", "update", "elevated"]);
+    }
+
+    #[test]
+    fn the_source_picker_prefers_what_the_user_actually_did() {
+        // 提权 > 更新 > 开机 > 手动：前两个都是用户点的按钮，不该记成系统行为。
+        assert_eq!(
+            pick_launch_source(true, true, true),
+            LaunchSource::Elevated
+        );
+        assert_eq!(pick_launch_source(true, true, false), LaunchSource::Update);
+        assert_eq!(pick_launch_source(true, false, false), LaunchSource::Boot);
+        assert_eq!(pick_launch_source(false, false, false), LaunchSource::Manual);
     }
 }

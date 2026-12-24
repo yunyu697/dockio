@@ -24,7 +24,7 @@ import {
   type UpdateInfo,
   type UpdateProgress,
 } from "@/bridge/tauri";
-import { buildInstanceReport, clockStamp, exitKindKey, spanParts } from "@/lib/instanceReport";
+import { buildInstanceReport, clockStamp, exitKindKey, originKey, spanParts } from "@/lib/instanceReport";
 import i18n from "@/i18n";
 
 /** 旧版存过 alpha/beta/rc，一律归到测试版；只认 test / stable 两个值。 */
@@ -417,6 +417,25 @@ export function Settings() {
                           { n: spanParts(instance.previous.duration_ms).n },
                         )}`
                   }`}
+            </div>
+          )}
+          {/* 这一份是谁拉起来的、一周被拉起几次：合并数说不清「它怎么老是自己出来」。 */}
+          {instance && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-footnote text-tertiary">
+              <span data-instance-origin={instance.origin ?? "none"}>
+                {t("settings.instanceOriginLabel")} ·{" "}
+                {instance.origin === null ? "—" : t(originKey(instance.origin))}
+              </span>
+              <span data-instance-origins7d={instance.origins_total}>
+                {instance.origins_total === 0
+                  ? t("settings.instanceOriginsNone")
+                  : t("settings.instanceOrigins7d", { count: instance.origins_total })}
+              </span>
+              {instance.origins.map((row) => (
+                <span key={row.source} data-origin-source={row.source} className="text-secondary">
+                  {t(originKey(row.source))} {row.count}
+                </span>
+              ))}
             </div>
           )}
           {/* 摊开的回执说得清「刚才」，说不清「这半天」：要交给别人看时从这里复制全量。 */}

@@ -6,7 +6,7 @@ import {
   type InstanceState,
   type MergedEvent,
 } from "@/bridge/tauri";
-import { clockStamp, exitKindKey, spanParts } from "@/lib/instanceReport";
+import { clockStamp, exitKindKey, originKey, spanParts } from "@/lib/instanceReport";
 
 /** 折叠态自己留这么久。展开态不收——用户正在看，收掉就是取消他的动作。 */
 const RECEIPT_MS = 8000;
@@ -97,6 +97,12 @@ export function MergeReceipt() {
           {detail.burst >= BURST_SHOWN && (
             <div className="text-footnote text-secondary" data-merge-burst={detail.burst}>
               {t("settings.instanceBurst", { count: detail.burst })}
+            </div>
+          )}
+          {/* 这一份是谁拉起来的：回执只说「又被并进来一次」，说不清本窗口自己是哪来的。 */}
+          {detail.origin !== null && (
+            <div className="text-footnote text-tertiary" data-merge-origin={detail.origin}>
+              {t("settings.instanceOriginLabel")} · {t(originKey(detail.origin))}
             </div>
           )}
           <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">

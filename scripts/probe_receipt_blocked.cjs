@@ -602,12 +602,12 @@ need("single_instance/mod.rs", inst, "fn carried_work(arg: &str) -> bool");
 need("single_instance/mod.rs", inst, 'if arg == "--careful-batch"');
 need("single_instance/mod.rs", inst, 'filled("--topup-plan=") || filled("--retry-key=")');
 need("single_instance/mod.rs", inst, "pub fn with_restart_marker(intent: Intent, restarting: bool) -> Intent");
-need("single_instance/mod.rs", inst, "pub fn enter(intent: Intent) -> Gate");
+need("single_instance/mod.rs", inst, "pub fn enter(intent: Intent, source: LaunchSource) -> Gate");
 need("single_instance/mod.rs", inst, "fn parse_endpoint(text: &str) -> Option<(u32, u16)>");
 need("single_instance/mod.rs", inst, "fn parse_request(line: &str) -> Option<MergeKind>");
 need("single_instance/mod.rs", inst, "pub fn serve(listener: TcpListener, app: tauri::AppHandle)");
 need("single_instance/mod.rs", inst, "let waited = wait_for_handoff();");
-need("main.rs", mainRs, "let primary_listener = match modules::single_instance::enter(intent) {");
+need("main.rs", mainRs, "modules::single_instance::enter(intent, launch_source)");
 need("main.rs", mainRs, "modules::single_instance::Gate::Merged { reached } => {");
 need("main.rs", mainRs, "modules::single_instance::serve(listener, handle.clone());");
 need("bridge/mod.rs", bridgeRs, "pub fn get_instance_state()");
@@ -615,7 +615,7 @@ need("bridge/mod.rs", bridgeRs, 'launch_elevated_with(&["--elevated-restart".to_
 need("updater.rs", updRs, 'std::env::set_var("DOCKIO_HANDOFF", "1");');
 
 // 带活副本的放行必须排在拿闸门之前：排在后面等于「先撞墙再解释」，提权副本一样被挡。
-const enterAt = inst.indexOf("pub fn enter(intent: Intent) -> Gate");
+const enterAt = inst.indexOf("pub fn enter(intent: Intent, source: LaunchSource) -> Gate");
 const helperAt = inst.indexOf("if intent.kind == IntentKind::Helper", enterAt);
 const gateAt = inst.indexOf("if !take_gate()", enterAt);
 if (!(enterAt > -1 && helperAt > enterAt && gateAt > helperAt)) {
@@ -888,7 +888,67 @@ for (const [name, src, token] of [
   if (!src.includes(token)) problems.push(`${name} 没接收尾记账：这条退出路径下次开机会显示成被强制结束`);
 }
 
-// 一次出包两块：①崩溃单独记账 ②上次运行跑了多久。
+// B1：启动来源与频次。四块一套判据——
+// ①来源四档穷举、②台账只记持闸门那一份、③7 天窗口不许写成「全部」、④四处显示同源。
+need("single_instance/mod.rs", inst, "pub enum LaunchSource");
+for (const [variant, name] of [
+  ["Boot", "boot"],
+  ["Manual", "manual"],
+  ["Update", "update"],
+  ["Elevated", "elevated"],
+]) {
+  need("single_instance/mod.rs", inst, `LaunchSource::${variant} => "${name}"`);
+}
+need("single_instance/mod.rs", inst, "pub fn pick_launch_source(");
+need("single_instance/mod.rs", inst, "pub fn parse_origins(");
+need("single_instance/mod.rs", inst, "pub fn origin_summary(");
+need("single_instance/mod.rs", inst, "const ORIGIN_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;");
+need("single_instance/mod.rs", inst, "pub origin: Option<&'static str>");
+need("single_instance/mod.rs", inst, "pub origins: Vec<OriginCount>");
+need("single_instance/mod.rs", inst, "pub origins_total: u64");
+need("tauri.ts", bridge, "origins_total: number;");
+if (!/fn record_launch[\s\S]{0,900}?rows\.push\(\(now, source\)\)/.test(inst)) {
+  problems.push("启动台账没在闸门立住之后写：第二份被合并的启动也会被算成一次开机");
+}
+if (!/PRIMARY\.store\(true, Ordering::Relaxed\);[\s\S]{0,400}?record_launch\(source\);/.test(inst)) {
+  problems.push("record_launch 不在拿闸门之后：Helper 副本会往台账里加假行");
+}
+// 7 天窗口必须真按时间过筛，不许把台账整份当成「近 7 天」。
+if (!/now_ms - \*ms > ORIGIN_WINDOW_MS/.test(inst)) {
+  problems.push("启动频次没按 7 天过筛：一个月前的记录也会算进「近 7 天」");
+}
+// 时间被往回调过时不许把记录算成「刚发生」。
+if (!/if \*ms > now_ms \|\| now_ms - \*ms > ORIGIN_WINDOW_MS/.test(inst)) {
+  problems.push("启动频次没排掉「记录比现在还晚」的行：改过系统时间会算出假频次");
+}
+// main.rs 的三个信号必须都传进来：只传一个，提权重启会被记成「手动打开」。
+if (!/pick_launch_source\([\s\S]{0,200}?launched_at_login[\s\S]{0,200}?restart_marker_set\(\)[\s\S]{0,200}?--elevated-restart/.test(mainRs)) {
+  problems.push("main.rs 没把三个启动信号一起交给来源判定：提权/更新会被记成手动");
+}
+need("tauri.ts", bridge, 'export type LaunchSourceName = "boot" | "manual" | "update" | "elevated";');
+need("tauri.ts", bridge, "export interface OriginCount");
+need("tauri.ts", bridge, "origin: LaunchSourceName | null;");
+need("tauri.ts", bridge, "origins_total: number;");
+need("instanceReport.ts", reportLib, "export function originKey(");
+need("instanceReport.ts", reportLib, "origins_7d:");
+need("Settings.tsx", settingsUi, "data-instance-origin=");
+need("Settings.tsx", settingsUi, "data-instance-origins7d=");
+need("Settings.tsx", settingsUi, "data-origin-source=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-origin=");
+for (const key of [
+  "instanceOriginLabel",
+  "instanceOriginBoot",
+  "instanceOriginManual",
+  "instanceOriginUpdate",
+  "instanceOriginElevated",
+  "instanceOrigins7d",
+  "instanceOriginsNone",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 一次出包两块（1.5.0-Alpha1）：①崩溃单独记账 ②上次运行跑了多久。
 // ①的判据是「崩溃不再混进『没记上』」——发布构建 panic=abort，钩子是唯一机会；
 // ②的判据是「算不出就别算」——墙钟倒退时写 0 等于替用户编一个时长。
 need("single_instance/mod.rs", inst, "ExitKind::Panic => \"panic\"");
