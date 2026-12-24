@@ -23,7 +23,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 第二次启动只有这两种请求。端点只认它们：探活、乱码、空连接一律不理，
 /// 免得随便谁连一下就把窗口拽到前台。
@@ -56,7 +56,7 @@ static PRIMARY: AtomicBool = AtomicBool::new(false);
 static MERGED: AtomicU64 = AtomicU64::new(0);
 static LAST_MERGE: Mutex<Option<Instant>> = Mutex::new(None);
 /// 最近几次合并：给界面一个能回溯的流水，而不是只留一个总数。
-static MERGES: Mutex<VecDeque<(MergeKind, Instant)>> = Mutex::new(VecDeque::new());
+static MERGES: Mutex<VecDeque<MergeEntry>> = Mutex::new(VecDeque::new());
 static HANDOFF_WAITED_MS: Mutex<Option<u64>> = Mutex::new(None);
 
 /// 这次启动想干什么。
@@ -295,20 +295,48 @@ fn ask_holder(kind: MergeKind) -> bool {
     stream.write_all(kind.line().as_bytes()).is_ok()
 }
 
-/// 记一笔合并：总数、最近一次的时间、以及最近几次的来源。
-fn note_merged(kind: MergeKind, at: Instant) {
-    MERGED.fetch_add(1, Ordering::Relaxed);
+/// 一次被合并掉的重复启动。序号、来源、两个时间、有没有把窗口叫出来，
+/// 都留着：界面摊开看的就是这几项，缺一项就得回去翻日志。
+#[derive(Debug, Clone, Copy)]
+struct MergeEntry {
+    seq: u64,
+    kind: MergeKind,
+    at: Instant,
+    /// 墙钟毫秒。`Instant` 只能算「多久以前」，摊开时要能说「几点几分」。
+    wall_ms: u64,
+}
+
+/// 墙钟毫秒。系统时间被调早也不 panic（算不出来就当 0）。
+fn wall_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// 记一笔合并：总数、最近一次的时间、以及最近几次的来源。返回这是第几次。
+fn note_merged(kind: MergeKind, at: Instant) -> u64 {
+    let seq = MERGED.fetch_add(1, Ordering::Relaxed) + 1;
     if let Ok(mut last) = LAST_MERGE.lock() {
         *last = Some(at);
     }
     if let Ok(mut log) = MERGES.lock() {
-        push_recent(&mut log, kind, at);
+        push_recent(
+            &mut log,
+            MergeEntry {
+                seq,
+                kind,
+                at,
+                wall_ms: wall_ms_now(),
+            },
+        );
     }
+    seq
 }
 
 /// 最近几次按时间倒序，只留 `RECENT_LIMIT` 条（旧的从尾部丢）。
-fn push_recent(log: &mut VecDeque<(MergeKind, Instant)>, kind: MergeKind, at: Instant) {
-    log.push_front((kind, at));
+fn push_recent(log: &mut VecDeque<MergeEntry>, entry: MergeEntry) {
+    log.push_front(entry);
     while log.len() > RECENT_LIMIT {
         log.pop_back();
     }
@@ -421,8 +449,14 @@ pub struct MergedEvent {
 /// 最近一次合并。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct MergeRecord {
+    /// 本次运行的第几次（从 1 起）。界面上的序号与日志对得上。
+    pub seq: u64,
     pub source: &'static str,
     pub ago_ms: u64,
+    /// 墙钟毫秒，界面自己按本地格式成「几点几分」。
+    pub at_ms: u64,
+    /// 有没有把窗口叫到前台。登录自启那一份没有。
+    pub raised: bool,
 }
 
 /// 界面要看的单实例状态：这一份是不是唯一的那个、本次运行合并过几次、最近几次从哪来。
@@ -445,9 +479,12 @@ pub fn instance_state() -> InstanceState {
         .lock()
         .map(|log| {
             log.iter()
-                .map(|(kind, at)| MergeRecord {
-                    source: kind.source(),
-                    ago_ms: u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                .map(|entry| MergeRecord {
+                    seq: entry.seq,
+                    source: entry.kind.source(),
+                    ago_ms: u64::try_from(entry.at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    at_ms: entry.wall_ms,
+                    raised: entry.kind == MergeKind::User,
                 })
                 .collect()
         })
@@ -580,23 +617,33 @@ mod tests {
     #[test]
     fn recent_merges_keep_newest_first_and_stop_at_the_limit() {
         let base = Instant::now();
-        let mut log: VecDeque<(MergeKind, Instant)> = VecDeque::new();
+        let mut log: VecDeque<MergeEntry> = VecDeque::new();
         for i in 0..12u64 {
             let kind = if i % 2 == 0 {
                 MergeKind::User
             } else {
                 MergeKind::Login
             };
-            push_recent(&mut log, kind, base + Duration::from_millis(i * 100));
+            push_recent(
+                &mut log,
+                MergeEntry {
+                    seq: i + 1,
+                    kind,
+                    at: base + Duration::from_millis(i * 100),
+                    wall_ms: 1_000 * (i + 1),
+                },
+            );
         }
         assert_eq!(log.len(), RECENT_LIMIT, "只留最近 {RECENT_LIMIT} 条");
-        assert_eq!(log.front().map(|(k, _)| *k), Some(MergeKind::Login), "最新一条在最前");
-        // 丢的是最旧的：留下的是第 2..11 次（0 起算），尾部就是索引 2 那一条。
+        // 最新一条在最前：第 12 次（seq=12）是登录自启。
+        assert_eq!(log.front().map(|e| (e.seq, e.kind)), Some((12, MergeKind::Login)));
         assert_eq!(
-            log.back().map(|(k, _)| *k),
-            Some(MergeKind::User),
-            "被丢掉的应该是最旧的那两条"
+            log.back().map(|e| e.seq),
+            Some(3),
+            "被丢掉的应该是最旧的两条（seq 1、2）"
         );
+        // 序号与墙钟必须跟着条目走：摊开看时序号错位就等于把人指错。
+        assert_eq!(log.back().map(|e| e.wall_ms), Some(3_000));
     }
 
     #[test]

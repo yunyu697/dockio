@@ -480,10 +480,16 @@ export interface InstanceState {
   recent: MergeRecord[];
 }
 
-/** 一次被合并掉的重复启动：从哪来、多久以前。 */
+/** 一次被合并掉的重复启动：第几次、从哪来、多久以前、有没有把窗口叫出来。 */
 export interface MergeRecord {
+  /** 本次运行的第几次（从 1 起），与日志里的序号一致。 */
+  seq: number;
   source: "user" | "login";
   ago_ms: number;
+  /** 墙钟毫秒，界面自己按本地格式成「几点几分」。 */
+  at_ms: number;
+  /** 有没有把窗口叫到前台：登录自启那一份没有。 */
+  raised: boolean;
 }
 
 export function getInstanceState(): Promise<InstanceState> {

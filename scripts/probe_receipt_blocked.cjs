@@ -653,11 +653,11 @@ const layoutUi = read("src/components/Layout.tsx");
 need("single_instance/mod.rs", inst, 'const REQUEST_LOGIN: &str = "login\\n";');
 need("single_instance/mod.rs", inst, "const RECENT_LIMIT: usize");
 need("single_instance/mod.rs", inst, 'const MERGED_EVENT: &str = "instance://merged";');
-need("single_instance/mod.rs", inst, "static MERGES: Mutex<VecDeque<(MergeKind, Instant)>>");
+need("single_instance/mod.rs", inst, "static MERGES: Mutex<VecDeque<MergeEntry>>");
 need("single_instance/mod.rs", inst, "pub fn source(self) -> &'static str");
 need("single_instance/mod.rs", inst, "fn request_of(intent: Intent) -> MergeKind");
-need("single_instance/mod.rs", inst, "fn note_merged(kind: MergeKind, at: Instant)");
-need("single_instance/mod.rs", inst, "fn push_recent(log: &mut VecDeque<(MergeKind, Instant)>");
+need("single_instance/mod.rs", inst, "fn note_merged(kind: MergeKind, at: Instant) -> u64");
+need("single_instance/mod.rs", inst, "fn push_recent(log: &mut VecDeque<MergeEntry>");
 need("single_instance/mod.rs", inst, "let Some(kind) = parse_request(&line)");
 need("single_instance/mod.rs", inst, "pub struct MergedEvent");
 need("single_instance/mod.rs", inst, "pub struct MergeRecord");
@@ -705,6 +705,64 @@ for (const key of [
   "instanceAgoHour",
   "instanceMergedNow",
   "instanceDismiss",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 回执能摊开看：折叠时一句交代，展开后每一列都得是真的（序号 / 来源 / 几点 / 叫没叫窗口）。
+// 只报「合并了」等于让用户继续猜——这一段的判据就是「猜不动」。
+const reportLib = read("src/lib/instanceReport.ts");
+need("single_instance/mod.rs", inst, "struct MergeEntry");
+need("single_instance/mod.rs", inst, "fn wall_ms_now() -> u64");
+need("single_instance/mod.rs", inst, "pub seq: u64");
+need("single_instance/mod.rs", inst, "pub at_ms: u64");
+need("single_instance/mod.rs", inst, "pub raised: bool");
+need("single_instance/mod.rs", inst, "raised: entry.kind == MergeKind::User");
+need("tauri.ts", bridge, "seq: number;");
+need("tauri.ts", bridge, "at_ms: number;");
+need("tauri.ts", bridge, "raised: boolean;");
+need("instanceReport.ts", reportLib, "export function clockStamp(ms: number): string");
+need("instanceReport.ts", reportLib, "export function buildInstanceReport(");
+need("instanceReport.ts", reportLib, "source=${record.source} raised=${record.raised}");
+need("MergeReceipt.tsx", receiptUi, "data-merge-toggle");
+need("MergeReceipt.tsx", receiptUi, "data-merge-expanded=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-detail=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-detail-seq=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-detail-raised=");
+need("MergeReceipt.tsx", receiptUi, "clockStamp(record.at_ms)");
+need("Settings.tsx", settingsUi, "data-instance-report-copy");
+need("Settings.tsx", settingsUi, "data-instance-report-copied=");
+need("Settings.tsx", settingsUi, "await writeClipboardText(buildInstanceReport(instance");
+
+// 展开时不许自己收：用户正在读的那一屏被定时器收掉，比没有回执更糟。
+if (!receiptUi.includes("if (expandedRef.current) return;")) {
+  problems.push("回执的自动收没有看展开态：展开半秒就被收走");
+}
+if (!receiptUi.includes("if (expanded) window.clearTimeout(timer.current);")) {
+  problems.push("展开后没停表：还在跑的那个定时器会把摊开的流水收掉");
+}
+// 复制出去的是全量：这里把 recent 截断成三条，等于把「要追溯」变成「看个大概」。
+if (reportLib.includes("state.recent.slice(")) {
+  problems.push("复制诊断里截断了记录：要给别人看的时候只给出最近几条");
+}
+// raised 只能来自后端记账，前端不许用 source 猜——登录自启在某些路径下也可能叫窗口。
+if (/record\.source\s*===\s*["']user["']/.test(reportLib)) {
+  problems.push("复制诊断用来源猜「有没有叫窗口」：这一列必须取后端的 raised");
+}
+// 剪贴板走既有命令，不留一条没人维护的第二条通路。
+if (receiptUi.includes("navigator.clipboard") || settingsUi.includes("navigator.clipboard")) {
+  problems.push("界面绕过 write_clipboard_text 直接用 navigator.clipboard：权限模型不一样，会静默失败");
+}
+for (const key of [
+  "instanceExpand",
+  "instanceCollapse",
+  "instanceRaised",
+  "instanceKeptQuiet",
+  "instanceRecentTitle",
+  "instanceCopyReport",
+  "instanceCopied",
+  "instanceCopyFailed",
 ]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");

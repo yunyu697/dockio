@@ -1,28 +1,45 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { onInstanceMerged, type MergedEvent } from "@/bridge/tauri";
+import {
+  getInstanceState,
+  onInstanceMerged,
+  type InstanceState,
+  type MergedEvent,
+} from "@/bridge/tauri";
+import { clockStamp } from "@/lib/instanceReport";
 
-/** 回执自己留这么久。用户也可以立刻关掉——它不是要点，只是一句交代。 */
+/** 折叠态自己留这么久。展开态不收——用户正在看，收掉就是取消他的动作。 */
 const RECEIPT_MS = 8000;
 
 /**
- * 「重复启动已合并到本窗口」的一次性回执。
+ * 「重复启动已合并到本窗口」的回执。
  *
- * 单实例闸门的副作用是：用户点开图标，窗口跳出来，但看起来什么都没发生。
- * 这一行就是那句交代——谁被合并了、这是第几次。它不占位（没有触发就不渲染），
- * 也不解释原理，只给状态和一个关掉的出口。
+ * 折叠态是一句交代：谁被合并了、这是第几次。展开后摊开最近几次的流水——
+ * 序号、来源、几点、有没有真的把窗口叫到前台。用户真正会问的是「刚才那一下
+ * 到底算不算数」，而「叫没叫窗口」是唯一能回答它的那一列：登录自启那份故意不叫。
  */
 export function MergeReceipt() {
   const { t } = useTranslation();
   const [event, setEvent] = useState<MergedEvent | null>(null);
+  const [detail, setDetail] = useState<InstanceState | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const timer = useRef<number | undefined>(undefined);
+  // 定时器回调里读不到最新的 expanded，用 ref 兜住「展开时不许自己收」。
+  const expandedRef = useRef(false);
 
   useEffect(() => {
+    const arm = () => {
+      window.clearTimeout(timer.current);
+      if (expandedRef.current) return;
+      timer.current = window.setTimeout(() => setEvent(null), RECEIPT_MS);
+    };
     let unlisten: (() => void) | undefined;
     void onInstanceMerged((next) => {
       setEvent(next);
-      window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setEvent(null), RECEIPT_MS);
+      void getInstanceState()
+        .then(setDetail)
+        .catch(() => setDetail(null));
+      arm();
     }).then((fn) => {
       unlisten = fn;
     });
@@ -32,23 +49,71 @@ export function MergeReceipt() {
     };
   }, []);
 
+  useEffect(() => {
+    expandedRef.current = expanded;
+    // 一展开就停表；收起后不重新计时，用户已经知道了，别再来一次。
+    if (expanded) window.clearTimeout(timer.current);
+  }, [expanded]);
+
   if (!event) return null;
+
+  const sourceLabel = t(
+    event.source === "login" ? "settings.instanceSrcLogin" : "settings.instanceSrcUser",
+  );
 
   return (
     <div
-      className="mb-4 flex items-center gap-2 rounded-md bg-surface-hover px-3 py-2"
+      className="mb-4 rounded-md bg-surface-hover px-3 py-2"
       data-merge-receipt={event.source}
       data-merge-total={event.total}
+      data-merge-expanded={expanded ? "1" : "0"}
     >
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-      <span className="text-footnote text-primary">{t("settings.instanceMergedNow")}</span>
-      <span className="text-footnote text-tertiary">
-        {t(event.source === "login" ? "settings.instanceSrcLogin" : "settings.instanceSrcUser")} ·{" "}
-        {t("settings.singleInstanceMerged", { count: event.total })}
-      </span>
-      <button className="btn-ghost btn-sm ml-auto" onClick={() => setEvent(null)}>
-        {t("settings.instanceDismiss")}
-      </button>
+      <div className="flex items-center gap-2">
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+        <span className="text-footnote text-primary">{t("settings.instanceMergedNow")}</span>
+        <span className="text-footnote text-tertiary">
+          {sourceLabel} · {t("settings.singleInstanceMerged", { count: event.total })}
+        </span>
+        <button
+          className="btn-ghost btn-sm ml-auto"
+          data-merge-toggle
+          onClick={() => setExpanded((v) => !v)}
+        >
+          {expanded ? t("settings.instanceCollapse") : t("settings.instanceExpand")}
+        </button>
+        <button className="btn-ghost btn-sm" data-merge-dismiss onClick={() => setEvent(null)}>
+          {t("settings.instanceDismiss")}
+        </button>
+      </div>
+      {expanded && detail && (
+        <div className="mt-2 flex flex-col gap-1" data-merge-detail={detail.recent.length}>
+          <div className="text-footnote text-tertiary">
+            {t("settings.instanceRecentTitle", { count: detail.recent.length })}
+          </div>
+          {detail.recent.map((record) => (
+            <div
+              key={record.seq}
+              className="flex items-center gap-2 text-footnote"
+              data-merge-detail-seq={record.seq}
+              data-merge-detail-source={record.source}
+              data-merge-detail-raised={record.raised ? "1" : "0"}
+            >
+              <span className="w-7 shrink-0 text-tertiary">#{record.seq}</span>
+              <span className="text-secondary">
+                {t(
+                  record.source === "login"
+                    ? "settings.instanceSrcLogin"
+                    : "settings.instanceSrcUser",
+                )}
+              </span>
+              <span className="text-tertiary">{clockStamp(record.at_ms)}</span>
+              <span className={`ml-auto ${record.raised ? "text-secondary" : "text-tertiary"}`}>
+                {t(record.raised ? "settings.instanceRaised" : "settings.instanceKeptQuiet")}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

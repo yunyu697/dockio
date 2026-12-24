@@ -14,6 +14,7 @@ import {
   checkUpdate,
   installUpdate,
   onUpdateProgress,
+  writeClipboardText,
   formatBytes,
   UPDATE_CHANNELS,
   type BuildInfo,
@@ -23,6 +24,7 @@ import {
   type UpdateInfo,
   type UpdateProgress,
 } from "@/bridge/tauri";
+import { buildInstanceReport } from "@/lib/instanceReport";
 import i18n from "@/i18n";
 
 /** 旧版存过 alpha/beta/rc，一律归到测试版；只认 test / stable 两个值。 */
@@ -43,6 +45,8 @@ export function Settings() {
   const [autostartOn, setAutostartOn] = useState<boolean | null>(null);
   // 单实例闸门的状态：这一份是不是唯一的那个、本次运行合并过几次重复启动。
   const [instance, setInstance] = useState<InstanceState | null>(null);
+  // 「复制诊断」的结果只留 2 秒：按钮自己是回执，不需要第二行字。
+  const [copied, setCopied] = useState<"ok" | "fail" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [restartPrompt, setRestartPrompt] = useState(false);
@@ -192,6 +196,18 @@ export function Settings() {
     if (ms < 60_000) return t("settings.instanceAgoSec", { n: Math.max(1, Math.round(ms / 1000)) });
     if (ms < 3_600_000) return t("settings.instanceAgoMin", { n: Math.round(ms / 60_000) });
     return t("settings.instanceAgoHour", { n: Math.round(ms / 3_600_000) });
+  };
+
+  // 摊开的回执说得清「刚才」，说不清「这半天」：要交给别人看时点这里。
+  const copyInstanceReport = async () => {
+    if (!instance) return;
+    try {
+      await writeClipboardText(buildInstanceReport(instance, build?.version ?? ""));
+      setCopied("ok");
+    } catch {
+      setCopied("fail");
+    }
+    window.setTimeout(() => setCopied(null), 2000);
   };
 
   return (
@@ -365,8 +381,8 @@ export function Settings() {
               className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-footnote text-tertiary"
               data-instance-recent={instance.recent.length}
             >
-              {instance.recent.slice(0, RECENT_SHOWN).map((record, index) => (
-                <span key={`${record.source}-${index}`} data-merge-source={record.source}>
+              {instance.recent.slice(0, RECENT_SHOWN).map((record) => (
+                <span key={record.seq} data-merge-source={record.source}>
                   {t(
                     record.source === "login" ? "settings.instanceSrcLogin" : "settings.instanceSrcUser",
                   )}{" "}
@@ -375,6 +391,22 @@ export function Settings() {
               ))}
             </div>
           )}
+          {/* 摊开的回执说得清「刚才」，说不清「这半天」：要交给别人看时从这里复制全量。 */}
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              className="btn-ghost btn-sm"
+              data-instance-report-copy
+              disabled={!instance}
+              onClick={() => void copyInstanceReport()}
+            >
+              {t("settings.instanceCopyReport")}
+            </button>
+            {copied && (
+              <span className="text-footnote text-tertiary" data-instance-report-copied={copied}>
+                {t(copied === "ok" ? "settings.instanceCopied" : "settings.instanceCopyFailed")}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="card">
