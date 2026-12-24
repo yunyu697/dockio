@@ -768,6 +768,72 @@ for (const key of [
   need("en-US.ts", en, key + ":");
 }
 
+// 重复启动可对账：本次 + 上次运行两段。
+// 判据是「关机前那一笔还找得到」——流水必须落盘、必须能读坏文件、必须裁得住，
+// 界面上两段必须各自标出来源；缺任一条，两段就退化成一句「合并了 N 次」。
+need("single_instance/mod.rs", inst, 'const RUN_LOG_FILE: &str = "instance.runs.log"');
+need("single_instance/mod.rs", inst, "const RUN_LOG_BLOCKS: usize = 2");
+need("single_instance/mod.rs", inst, "const RUN_LOG_RECORDS: usize = 20");
+need("single_instance/mod.rs", inst, "const PREV_DISPLAY_LIMIT: usize");
+need("single_instance/mod.rs", inst, "const BURST_WINDOW_MS: u64");
+need("single_instance/mod.rs", inst, "pub struct RunBlock");
+need("single_instance/mod.rs", inst, "pub struct RunEntry");
+need("single_instance/mod.rs", inst, "pub fn parse_runs(text: &str) -> Vec<RunBlock>");
+need("single_instance/mod.rs", inst, "pub fn format_runs(blocks: &[RunBlock]) -> String");
+need("single_instance/mod.rs", inst, "fn start_run_log() -> Option<RunBlock>");
+need("single_instance/mod.rs", inst, "fn append_run_entry(entry: RunEntry)");
+need("single_instance/mod.rs", inst, "append_run_entry(RunEntry { wall_ms, kind });");
+need("single_instance/mod.rs", inst, "let previous = start_run_log();");
+need("single_instance/mod.rs", inst, "pub previous: Option<PreviousRun>");
+need("single_instance/mod.rs", inst, "pub burst: u64");
+need("single_instance/mod.rs", inst, "fn burst_count(entries: &VecDeque<MergeEntry>, now_ms: u64) -> u64");
+need("single_instance/mod.rs", inst, "fn previous_run_view(block: &RunBlock) -> PreviousRun");
+need("single_instance/mod.rs", inst, "saturating_sub(RUN_LOG_RECORDS)");
+need("single_instance/mod.rs", inst, "saturating_sub(RUN_LOG_BLOCKS)");
+need("tauri.ts", bridge, "export interface PreviousRun");
+need("tauri.ts", bridge, "export interface PrevRecord");
+need("tauri.ts", bridge, "previous: PreviousRun | null;");
+need("tauri.ts", bridge, "burst: number;");
+need("MergeReceipt.tsx", receiptUi, "const BURST_SHOWN = 3;");
+need("MergeReceipt.tsx", receiptUi, "data-merge-prev-run=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-prev-source=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-burst=");
+need("MergeReceipt.tsx", receiptUi, "detail.burst >= BURST_SHOWN");
+need("MergeReceipt.tsx", receiptUi, 't("settings.instancePrevRun")');
+need("Settings.tsx", settingsUi, "data-instance-prev=");
+need("Settings.tsx", settingsUi, "clockStamp(instance.previous.started_ms)");
+need("instanceReport.ts", reportLib, "## previous run");
+need("instanceReport.ts", reportLib, "burst_10m:");
+for (const key of [
+  "instanceThisRun",
+  "instancePrevRun",
+  "instancePrevEmpty",
+  "instancePrevMerged",
+  "singleInstanceQuietPrev",
+  "instanceBurst",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+// 读坏文件不能挡住开机：解析和读盘都不许把错误往上抛。
+if (/fn parse_runs[\s\S]{0,900}?\?;/.test(inst)) {
+  problems.push("读流水会因一行坏数据整块失败：手改过或半截写入就开不了机");
+}
+if (!inst.includes("std::fs::read_to_string(&path).unwrap_or_default()")) {
+  problems.push("首次运行（文件还不存在）被当成错误：上一块流水永远读不到");
+}
+// 登录自启不算「你点了没反应」：连点提示只认用户自己按的那一类。
+if (!/fn burst_count[\s\S]{0,600}?MergeKind::User/.test(inst)) {
+  problems.push("连点计数没按来源过滤：开机自启一次也会被说成「你点了三次」");
+}
+// 没有上次记录时不许编一张空表冒充——两段的区别就在「有没有」。
+if (!reportLib.includes("if (state.previous === null)")) {
+  problems.push("复制诊断里没有上次运行那一段：交出去以后又只剩本次");
+}
+if (!receiptUi.includes("detail.previous === null ?")) {
+  problems.push("回执的「上次运行」没有空态：第一次运行会显示一个空白栏");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

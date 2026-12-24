@@ -11,12 +11,16 @@ import { clockStamp } from "@/lib/instanceReport";
 /** 折叠态自己留这么久。展开态不收——用户正在看，收掉就是取消他的动作。 */
 const RECEIPT_MS = 8000;
 
+/** 10 分钟内点到这个数才值得说一句「你连点了」——两次还算正常操作。 */
+const BURST_SHOWN = 3;
+
 /**
  * 「重复启动已合并到本窗口」的回执。
  *
- * 折叠态是一句交代：谁被合并了、这是第几次。展开后摊开最近几次的流水——
- * 序号、来源、几点、有没有真的把窗口叫到前台。用户真正会问的是「刚才那一下
- * 到底算不算数」，而「叫没叫窗口」是唯一能回答它的那一列：登录自启那份故意不叫。
+ * 折叠态是一句交代：谁被合并了、这是第几次。展开后摊成两栏——本次运行、上次运行，
+ * 每行给来源、几点、有没有真的把窗口叫到前台。用户真正会问的是「刚才那一下到底
+ * 算不算数」，而「叫没叫窗口」是唯一能回答它的那一列：登录自启那份故意不叫。
+ * 上次那一栏来自盘上的流水，所以「关机前是不是也被合并过」也说得清。
  */
 export function MergeReceipt() {
   const { t } = useTranslation();
@@ -60,6 +64,8 @@ export function MergeReceipt() {
   const sourceLabel = t(
     event.source === "login" ? "settings.instanceSrcLogin" : "settings.instanceSrcUser",
   );
+  const sourceName = (source: "user" | "login") =>
+    t(source === "login" ? "settings.instanceSrcLogin" : "settings.instanceSrcUser");
 
   return (
     <div
@@ -86,32 +92,69 @@ export function MergeReceipt() {
         </button>
       </div>
       {expanded && detail && (
-        <div className="mt-2 flex flex-col gap-1" data-merge-detail={detail.recent.length}>
-          <div className="text-footnote text-tertiary">
-            {t("settings.instanceRecentTitle", { count: detail.recent.length })}
-          </div>
-          {detail.recent.map((record) => (
-            <div
-              key={record.seq}
-              className="flex items-center gap-2 text-footnote"
-              data-merge-detail-seq={record.seq}
-              data-merge-detail-source={record.source}
-              data-merge-detail-raised={record.raised ? "1" : "0"}
-            >
-              <span className="w-7 shrink-0 text-tertiary">#{record.seq}</span>
-              <span className="text-secondary">
-                {t(
-                  record.source === "login"
-                    ? "settings.instanceSrcLogin"
-                    : "settings.instanceSrcUser",
-                )}
-              </span>
-              <span className="text-tertiary">{clockStamp(record.at_ms)}</span>
-              <span className={`ml-auto ${record.raised ? "text-secondary" : "text-tertiary"}`}>
-                {t(record.raised ? "settings.instanceRaised" : "settings.instanceKeptQuiet")}
-              </span>
+        <div className="mt-2 flex flex-col gap-2" data-merge-detail={detail.recent.length}>
+          {/* 连点与「开机自启一次」在总数上长得一样，只有时间窗能分开。 */}
+          {detail.burst >= BURST_SHOWN && (
+            <div className="text-footnote text-secondary" data-merge-burst={detail.burst}>
+              {t("settings.instanceBurst", { count: detail.burst })}
             </div>
-          ))}
+          )}
+          <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+            <section data-merge-this-run={detail.recent.length}>
+              <div className="text-footnote text-tertiary">
+                {t("settings.instanceThisRun")}
+              </div>
+              {detail.recent.length === 0 ? (
+                <div className="text-footnote text-tertiary">{t("settings.singleInstanceQuiet")}</div>
+              ) : (
+                detail.recent.map((record) => (
+                  <div
+                    key={record.seq}
+                    className="flex items-center gap-2 text-footnote"
+                    data-merge-detail-seq={record.seq}
+                    data-merge-detail-source={record.source}
+                    data-merge-detail-raised={record.raised ? "1" : "0"}
+                  >
+                    <span className="w-7 shrink-0 text-tertiary">#{record.seq}</span>
+                    <span className="text-secondary">{sourceName(record.source)}</span>
+                    <span className="text-tertiary">{clockStamp(record.at_ms)}</span>
+                    <span className={`ml-auto ${record.raised ? "text-secondary" : "text-tertiary"}`}>
+                      {t(record.raised ? "settings.instanceRaised" : "settings.instanceKeptQuiet")}
+                    </span>
+                  </div>
+                ))
+              )}
+            </section>
+            {/* 上一次运行的那一段：关机前的账，只有盘上留着才说得出来。 */}
+            <section data-merge-prev-run={detail.previous ? detail.previous.records.length : "none"}>
+              <div className="text-footnote text-tertiary">
+                {t("settings.instancePrevRun")}
+                {detail.previous && ` · ${clockStamp(detail.previous.started_ms)}`}
+              </div>
+              {detail.previous === null ? (
+                <div className="text-footnote text-tertiary">{t("settings.instancePrevEmpty")}</div>
+              ) : detail.previous.records.length === 0 ? (
+                <div className="text-footnote text-tertiary">
+                  {t("settings.singleInstanceQuietPrev")}
+                </div>
+              ) : (
+                detail.previous.records.map((record, index) => (
+                  <div
+                    key={`${record.at_ms}-${index}`}
+                    className="flex items-center gap-2 text-footnote"
+                    data-merge-prev-source={record.source}
+                    data-merge-prev-raised={record.raised ? "1" : "0"}
+                  >
+                    <span className="text-secondary">{sourceName(record.source)}</span>
+                    <span className="text-tertiary">{clockStamp(record.at_ms)}</span>
+                    <span className={`ml-auto ${record.raised ? "text-secondary" : "text-tertiary"}`}>
+                      {t(record.raised ? "settings.instanceRaised" : "settings.instanceKeptQuiet")}
+                    </span>
+                  </div>
+                ))
+              )}
+            </section>
+          </div>
         </div>
       )}
     </div>

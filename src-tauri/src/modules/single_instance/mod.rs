@@ -50,6 +50,17 @@ const MUTEX_NAME: &str = "Local\\Dockio.SingleInstance.v1";
 
 const ENDPOINT_FILE: &str = "instance.endpoint";
 
+/// 跨运行的合并流水。只留「上次」与「本次」两块：它是回执的底稿，不是审计日志。
+const RUN_LOG_FILE: &str = "instance.runs.log";
+/// 文件里最多留几个运行块。留多了没人看，还会让每次读盘都变慢。
+const RUN_LOG_BLOCKS: usize = 2;
+/// 一个运行块最多留几条记录。
+const RUN_LOG_RECORDS: usize = 20;
+/// 上次运行最多给界面几条。
+const PREV_DISPLAY_LIMIT: usize = 10;
+/// 「点了没反应又点」的观察窗：10 分钟内同一个人点开几次。
+const BURST_WINDOW_MS: u64 = 10 * 60 * 1000;
+
 /// 闸门句柄故意不关：进程活着就必须一直持有，进程退出由系统回收。
 static HOLDER: OnceLock<usize> = OnceLock::new();
 static PRIMARY: AtomicBool = AtomicBool::new(false);
@@ -58,6 +69,8 @@ static LAST_MERGE: Mutex<Option<Instant>> = Mutex::new(None);
 /// 最近几次合并：给界面一个能回溯的流水，而不是只留一个总数。
 static MERGES: Mutex<VecDeque<MergeEntry>> = Mutex::new(VecDeque::new());
 static HANDOFF_WAITED_MS: Mutex<Option<u64>> = Mutex::new(None);
+/// 上一次运行留下的流水。启动时从盘上读一次，之后只读不写。
+static PREV_RUN: Mutex<Option<RunBlock>> = Mutex::new(None);
 
 /// 这次启动想干什么。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,6 +330,7 @@ fn wall_ms_now() -> u64 {
 /// 记一笔合并：总数、最近一次的时间、以及最近几次的来源。返回这是第几次。
 fn note_merged(kind: MergeKind, at: Instant) -> u64 {
     let seq = MERGED.fetch_add(1, Ordering::Relaxed) + 1;
+    let wall_ms = wall_ms_now();
     if let Ok(mut last) = LAST_MERGE.lock() {
         *last = Some(at);
     }
@@ -327,10 +341,12 @@ fn note_merged(kind: MergeKind, at: Instant) -> u64 {
                 seq,
                 kind,
                 at,
-                wall_ms: wall_ms_now(),
+                wall_ms,
             },
         );
     }
+    // 落盘是「下次开机还能对账」的唯一来源；写不进去也不影响这一次的界面。
+    append_run_entry(RunEntry { wall_ms, kind });
     seq
 }
 
@@ -339,6 +355,123 @@ fn push_recent(log: &mut VecDeque<MergeEntry>, entry: MergeEntry) {
     log.push_front(entry);
     while log.len() > RECENT_LIMIT {
         log.pop_back();
+    }
+}
+
+/// 盘上一次运行的一块流水。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunBlock {
+    /// 这次运行是什么时候起来的（墙钟毫秒）。
+    pub started_ms: u64,
+    /// 按发生顺序，最旧的在前。
+    pub entries: Vec<RunEntry>,
+}
+
+/// 一条落在盘上的合并记录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunEntry {
+    pub wall_ms: u64,
+    pub kind: MergeKind,
+}
+
+fn parse_source(text: &str) -> Option<MergeKind> {
+    match text.trim() {
+        "user" => Some(MergeKind::User),
+        "login" => Some(MergeKind::Login),
+        _ => None,
+    }
+}
+
+/// 解析流水文件。认不出的行一律跳过——半截写入、手改过、旧格式都不该让程序开不了机。
+pub fn parse_runs(text: &str) -> Vec<RunBlock> {
+    let mut blocks: Vec<RunBlock> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("R ") {
+            if let Ok(ms) = rest.trim().parse::<u64>() {
+                blocks.push(RunBlock {
+                    started_ms: ms,
+                    entries: Vec::new(),
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("M ") {
+            let mut parts = rest.split('\t');
+            let (Some(ms), Some(src)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let (Ok(ms), Some(kind)) = (ms.trim().parse::<u64>(), parse_source(src)) else {
+                continue;
+            };
+            // 记录落在所属的块里；没有块头的记录是残片，丢掉。
+            if let Some(block) = blocks.last_mut() {
+                block.entries.push(RunEntry {
+                    wall_ms: ms,
+                    kind,
+                });
+            }
+        }
+    }
+    blocks
+}
+
+/// 写回时的裁剪：只留最后 `RUN_LOG_BLOCKS` 块，每块只留最后 `RUN_LOG_RECORDS` 条。
+pub fn format_runs(blocks: &[RunBlock]) -> String {
+    let mut out = String::new();
+    let keep = blocks.len().saturating_sub(RUN_LOG_BLOCKS);
+    for block in &blocks[keep..] {
+        out.push_str(&format!("R {}\n", block.started_ms));
+        let start = block.entries.len().saturating_sub(RUN_LOG_RECORDS);
+        for entry in &block.entries[start..] {
+            out.push_str(&format!("M {}\t{}\n", entry.wall_ms, entry.kind.source()));
+        }
+    }
+    out
+}
+
+fn run_log_path(dir: &Path) -> PathBuf {
+    dir.join(RUN_LOG_FILE)
+}
+
+/// 读盘 → 取出「上次运行」那一块 → 把文件重写成「上一块 + 本次块头」。
+///
+/// 读失败、写失败都只影响「上次运行」这一栏，绝不能因此不开机：这里一律吞掉错误。
+fn start_run_log() -> Option<RunBlock> {
+    let dir = instance_dir()?;
+    let path = run_log_path(&dir);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut blocks = parse_runs(&text);
+    let prev = blocks.pop();
+    let started_ms = wall_ms_now();
+    let mut out = String::new();
+    if let Some(block) = &prev {
+        out.push_str(&format_runs(std::slice::from_ref(block)));
+    }
+    out.push_str(&format!("R {started_ms}\n"));
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&path, out);
+    prev
+}
+
+/// 追加一条合并记录，并把文件裁回「两块 × 每块 20 条」上限。
+fn append_run_entry(entry: RunEntry) {
+    let Some(dir) = instance_dir() else {
+        return;
+    };
+    let path = run_log_path(&dir);
+    let text = format!("M {}\t{}\n", entry.wall_ms, entry.kind.source());
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = file.write_all(text.as_bytes());
+    }
+    // 合并次数本身不多，但文件是追加写：不裁的话它会一直长。
+    if let Ok(current) = std::fs::read_to_string(&path) {
+        let capped = format_runs(&parse_runs(&current));
+        if capped.len() != current.len() {
+            let _ = std::fs::write(&path, capped);
+        }
     }
 }
 
@@ -389,6 +522,11 @@ pub fn enter(intent: Intent) -> Gate {
     }
 
     PRIMARY.store(true, Ordering::Relaxed);
+    // 唯一实例起来时换一块新的流水：上一块留下来给界面当「上次运行」。
+    let previous = start_run_log();
+    if let Ok(mut slot) = PREV_RUN.lock() {
+        *slot = previous;
+    }
     match publish_endpoint() {
         Ok((listener, endpoint)) => {
             eprintln!("dockio: 单实例闸门已就位（{endpoint}）");
@@ -459,6 +597,58 @@ pub struct MergeRecord {
     pub raised: bool,
 }
 
+/// 上次运行那一段流水，给界面「上次运行」那一栏用。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PreviousRun {
+    /// 上次运行是什么时候起来的。
+    pub started_ms: u64,
+    /// 按时间倒序，最多 `PREV_DISPLAY_LIMIT` 条。
+    pub records: Vec<PrevRecord>,
+}
+
+/// 上次运行里的一条合并。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PrevRecord {
+    pub source: &'static str,
+    pub at_ms: u64,
+    /// 与本次的 `raised` 同一个口径：登录自启为 false。
+    pub raised: bool,
+}
+
+fn previous_run_view(block: &RunBlock) -> PreviousRun {
+    let records = block
+        .entries
+        .iter()
+        .rev()
+        .take(PREV_DISPLAY_LIMIT)
+        .map(|entry| PrevRecord {
+            source: entry.kind.source(),
+            at_ms: entry.wall_ms,
+            raised: entry.kind == MergeKind::User,
+        })
+        .collect();
+    PreviousRun {
+        started_ms: block.started_ms,
+        records,
+    }
+}
+
+/// 最近 `BURST_WINDOW_MS` 内用户自己点开的次数。
+///
+/// 「点了没反应又点」和「开机自启一次」在总数上长得一样，只有按来源和时间窗看
+/// 才分得开：后者永远是 login，前者会在十分钟里连着来好几条 user。
+/// 时间被往回调时记录会比「现在」还晚，那种算不出来真实间隔，一律不计。
+fn burst_count(entries: &VecDeque<MergeEntry>, now_ms: u64) -> u64 {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.kind == MergeKind::User
+                && entry.wall_ms <= now_ms
+                && now_ms - entry.wall_ms <= BURST_WINDOW_MS
+        })
+        .count() as u64
+}
+
 /// 界面要看的单实例状态：这一份是不是唯一的那个、本次运行合并过几次、最近几次从哪来。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct InstanceState {
@@ -468,6 +658,10 @@ pub struct InstanceState {
     pub handoff_waited_ms: Option<u64>,
     /// 最近几次合并，按时间倒序（最多 `RECENT_LIMIT` 条）。
     pub recent: Vec<MergeRecord>,
+    /// 上一次运行的流水；没有（首次运行）就是 null。
+    pub previous: Option<PreviousRun>,
+    /// 10 分钟内用户自己点开的次数。
+    pub burst: u64,
 }
 
 pub fn instance_state() -> InstanceState {
@@ -475,10 +669,12 @@ pub fn instance_state() -> InstanceState {
         .lock()
         .ok()
         .and_then(|slot| slot.as_ref().map(|at| at.elapsed().as_millis() as u64));
-    let recent = MERGES
+    let now_ms = wall_ms_now();
+    let (recent, burst) = MERGES
         .lock()
         .map(|log| {
-            log.iter()
+            let recent = log
+                .iter()
                 .map(|entry| MergeRecord {
                     seq: entry.seq,
                     source: entry.kind.source(),
@@ -486,15 +682,22 @@ pub fn instance_state() -> InstanceState {
                     at_ms: entry.wall_ms,
                     raised: entry.kind == MergeKind::User,
                 })
-                .collect()
+                .collect();
+            (recent, burst_count(&log, now_ms))
         })
         .unwrap_or_default();
+    let previous = PREV_RUN
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().map(previous_run_view));
     InstanceState {
         primary: PRIMARY.load(Ordering::Relaxed),
         merged: MERGED.load(Ordering::Relaxed),
         last_merge_ago_ms,
         handoff_waited_ms: HANDOFF_WAITED_MS.lock().ok().and_then(|slot| *slot),
         recent,
+        previous,
+        burst,
     }
 }
 
@@ -650,5 +853,102 @@ mod tests {
     fn endpoint_file_lives_in_app_data() {
         let path = instance_file_path(Path::new(r"C:\data\com.dockio.desktop"));
         assert!(path.ends_with(ENDPOINT_FILE), "{path:?}");
+    }
+
+    #[test]
+    fn run_log_roundtrips_through_parse_and_format() {
+        let text = "R 1000\nM 1100\tuser\nM 1200\tlogin\nR 2000\nM 2100\tuser\n";
+        let blocks = parse_runs(text);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].started_ms, 1000);
+        assert_eq!(blocks[0].entries.len(), 2);
+        assert_eq!(blocks[1].entries, vec![RunEntry { wall_ms: 2100, kind: MergeKind::User }]);
+        // 写回去必须能被自己再读一遍：格式变了等于下次开机丢光。
+        assert_eq!(parse_runs(&format_runs(&blocks)), blocks);
+    }
+
+    #[test]
+    fn run_log_skips_garbage_instead_of_failing_to_start() {
+        // 半截写入、手改、旧格式、没有块头的孤立记录，全都只是「读不到」。
+        let text = "garbage\nR abc\nM 1200\nM 1300\tweird\nM 1400\tuser\nR 2000\nM 2100\tuser\n";
+        let blocks = parse_runs(text);
+        assert_eq!(blocks.len(), 1, "只有一个块头是合法的：{blocks:?}");
+        assert_eq!(blocks[0].started_ms, 2000);
+        assert_eq!(blocks[0].entries.len(), 1);
+        assert!(parse_runs("").is_empty());
+    }
+
+    #[test]
+    fn run_log_keeps_only_last_two_blocks_and_caps_entries() {
+        let mut blocks = Vec::new();
+        for run in 0..4u64 {
+            blocks.push(RunBlock {
+                started_ms: run * 1000,
+                entries: (0..(RUN_LOG_RECORDS as u64 + 5))
+                    .map(|i| RunEntry {
+                        wall_ms: run * 1000 + i,
+                        kind: if i % 2 == 0 {
+                            MergeKind::User
+                        } else {
+                            MergeKind::Login
+                        },
+                    })
+                    .collect(),
+            });
+        }
+        let kept = parse_runs(&format_runs(&blocks));
+        assert_eq!(kept.len(), RUN_LOG_BLOCKS, "文件里只该留最后两块");
+        assert_eq!(kept[1].started_ms, 3000);
+        assert_eq!(kept[1].entries.len(), RUN_LOG_RECORDS, "每块只留最后 20 条");
+        // 留下的是新的那 20 条，不是最旧的 20 条。
+        assert_eq!(kept[1].entries.last().map(|e| e.wall_ms), Some(3024));
+    }
+
+    #[test]
+    fn previous_run_view_is_newest_first_and_marks_focus() {
+        let block = RunBlock {
+            started_ms: 5_000,
+            entries: vec![
+                RunEntry { wall_ms: 5_100, kind: MergeKind::Login },
+                RunEntry { wall_ms: 5_200, kind: MergeKind::User },
+            ],
+        };
+        let view = previous_run_view(&block);
+        assert_eq!(view.started_ms, 5_000);
+        assert_eq!(view.records[0].at_ms, 5_200, "最新的在前");
+        assert_eq!(view.records[0].source, "user");
+        assert!(view.records[0].raised);
+        assert!(!view.records[1].raised, "登录自启那条不算叫了窗口");
+    }
+
+    #[test]
+    fn previous_run_view_stops_at_the_display_limit() {
+        let block = RunBlock {
+            started_ms: 1,
+            entries: (0..PREV_DISPLAY_LIMIT as u64 + 7)
+                .map(|i| RunEntry { wall_ms: 100 + i, kind: MergeKind::User })
+                .collect(),
+        };
+        assert_eq!(previous_run_view(&block).records.len(), PREV_DISPLAY_LIMIT);
+    }
+
+    #[test]
+    fn burst_counts_only_user_picks_inside_the_window() {
+        let base = Instant::now();
+        let now = 1_000_000u64;
+        let entry = |seq: u64, kind: MergeKind, wall_ms: u64| MergeEntry {
+            seq,
+            kind,
+            at: base,
+            wall_ms,
+        };
+        let log: VecDeque<MergeEntry> = VecDeque::from(vec![
+            entry(5, MergeKind::User, now + 10_000),
+            entry(4, MergeKind::User, now - BURST_WINDOW_MS - 1), // 刚出窗口
+            entry(3, MergeKind::Login, now - 1_000), // 登录自启不算「点了没反应」
+            entry(2, MergeKind::User, now - 5_000),  // 窗口内
+            entry(1, MergeKind::User, now - 60_000), // 窗口内
+        ]);
+        assert_eq!(burst_count(&log, now), 2);
     }
 }

@@ -478,6 +478,25 @@ export interface InstanceState {
   handoff_waited_ms: number | null;
   /** 最近几次合并，按时间倒序。 */
   recent: MergeRecord[];
+  /** 上一次运行的流水；第一次运行（盘上没记录）为 null。 */
+  previous: PreviousRun | null;
+  /** 最近 10 分钟内你自己点开的次数——连点与「开机自启一次」靠这个分开。 */
+  burst: number;
+}
+
+/** 上一次运行的流水：那次几点起来的、合并过几次、每次从哪来。 */
+export interface PreviousRun {
+  /** 上次运行起来的墙钟毫秒。 */
+  started_ms: number;
+  /** 按时间倒序，最多 10 条。 */
+  records: PrevRecord[];
+}
+
+/** 上次运行里的一条合并，口径与 `MergeRecord` 一致（只少了「多久以前」）。 */
+export interface PrevRecord {
+  source: "user" | "login";
+  at_ms: number;
+  raised: boolean;
 }
 
 /** 一次被合并掉的重复启动：第几次、从哪来、多久以前、有没有把窗口叫出来。 */

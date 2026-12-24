@@ -19,6 +19,7 @@ export function buildInstanceReport(state: InstanceState, appVersion: string): s
   out.push(`- version: ${appVersion || "unknown"}`);
   out.push(`- primary: ${state.primary}`);
   out.push(`- merged: ${state.merged}`);
+  out.push(`- burst_10m: ${state.burst}`);
   out.push(
     `- handoff_waited_ms: ${state.handoff_waited_ms === null ? "none" : state.handoff_waited_ms}`,
   );
@@ -31,6 +32,19 @@ export function buildInstanceReport(state: InstanceState, appVersion: string): s
       out.push(
         `- #${record.seq} source=${record.source} raised=${record.raised} ` +
           `at=${reportStamp(record.at_ms)} ago=${ago}s`,
+      );
+    }
+  }
+  // 上次运行那一段：要判断「是不是一关机就丢」只能靠它。
+  out.push("", `## previous run`, "");
+  if (state.previous === null) {
+    out.push("- none");
+  } else {
+    out.push(`- started=${reportStamp(state.previous.started_ms)}`);
+    out.push(`- merges=${state.previous.records.length}`);
+    for (const record of state.previous.records) {
+      out.push(
+        `- source=${record.source} raised=${record.raised} at=${reportStamp(record.at_ms)}`,
       );
     }
   }

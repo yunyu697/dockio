@@ -24,7 +24,7 @@ import {
   type UpdateInfo,
   type UpdateProgress,
 } from "@/bridge/tauri";
-import { buildInstanceReport } from "@/lib/instanceReport";
+import { buildInstanceReport, clockStamp } from "@/lib/instanceReport";
 import i18n from "@/i18n";
 
 /** 旧版存过 alpha/beta/rc，一律归到测试版；只认 test / stable 两个值。 */
@@ -389,6 +389,23 @@ export function Settings() {
                   · {ago(record.ago_ms)}
                 </span>
               ))}
+            </div>
+          )}
+          {/* 上次运行那一笔：关机前是不是也被合并过，只有盘上的流水说得清。 */}
+          {instance && (
+            <div
+              className="mt-2 text-footnote text-tertiary"
+              data-instance-prev={
+                instance.previous ? instance.previous.records.length : "none"
+              }
+            >
+              {instance.previous === null
+                ? t("settings.instancePrevEmpty")
+                : `${t("settings.instancePrevRun")} · ${clockStamp(instance.previous.started_ms)} · ${
+                    instance.previous.records.length > 0
+                      ? t("settings.instancePrevMerged", { count: instance.previous.records.length })
+                      : t("settings.singleInstanceQuietPrev")
+                  }`}
             </div>
           )}
           {/* 摊开的回执说得清「刚才」，说不清「这半天」：要交给别人看时从这里复制全量。 */}
