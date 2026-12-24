@@ -799,6 +799,13 @@ export function Tools() {
     );
   }
 
+  /** 后端给的类别键 → 一句话里的名词。键只可能来自 core::risky 的五个值，
+   *  兜底 other 是为了「万一哪天新增一类而这边没跟上」也不把键名端给用户。 */
+  function riskyKindLabel(kind: string) {
+    const known = ["browser", "editor", "office", "creative", "media"];
+    return t(`tools.riskyKind.${known.includes(kind) ? kind : "other"}`);
+  }
+
   async function killPickedOwner() {
     if (!portsPicked) return;
     setPortsKillBusy(true);
@@ -812,7 +819,10 @@ export function Tools() {
             process: out.process,
             pid: out.pid,
             freed: Math.max(0, out.ports_before - out.ports_after),
-          }) + (out.risky ? t("tools.riskyKilledSuffix") : ""),
+          }) +
+          (out.risky
+            ? t("tools.riskyKilledFor", { kind: riskyKindLabel(out.risky_kind) })
+            : ""),
       });
       setPortsPicked(null);
       await loadPorts();
@@ -835,7 +845,9 @@ export function Tools() {
               ok: true,
               text:
                 t("tools.procKilled", { process: out.process, pid: out.pid }) +
-                (out.risky ? t("tools.riskyKilledSuffix") : ""),
+                (out.risky
+                  ? t("tools.riskyKilledFor", { kind: riskyKindLabel(out.risky_kind) })
+                  : ""),
             }
           : { ok: false, text: t("tools.procKillLeft", { pid: out.pid }) },
       );
@@ -1919,8 +1931,12 @@ export function Tools() {
                             : t("tools.procKillBlocked")}
                       </div>
                       {procPicked.terminable && procPicked.risky && (
-                        <div className="text-footnote text-warning" data-proc-risky="">
-                          {t("tools.procRiskyWarn")}
+                        <div
+                          className="text-footnote text-warning"
+                          data-proc-risky=""
+                          data-risky-kind={procPicked.risky_kind}
+                        >
+                          {t("tools.riskyWarnFor", { kind: riskyKindLabel(procPicked.risky_kind) })}
                         </div>
                       )}
                     </div>
@@ -4416,8 +4432,12 @@ export function Tools() {
                               : t("tools.portsKillWarn")}
                         </div>
                         {portsPicked.terminable && portsPicked.risky && (
-                          <div className="text-footnote text-warning" data-ports-risky="">
-                            {t("tools.portsRiskyWarn")}
+                          <div
+                            className="text-footnote text-warning"
+                            data-ports-risky=""
+                            data-risky-kind={portsPicked.risky_kind}
+                          >
+                            {t("tools.riskyWarnFor", { kind: riskyKindLabel(portsPicked.risky_kind) })}
                           </div>
                         )}
                       </div>

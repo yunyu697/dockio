@@ -213,6 +213,8 @@ export interface ProcessInfo {
    * `core::risky`，界面不自己维护名单。
    */
   risky: boolean;
+  /** browser | editor | office | creative | media；空串表示不属于任何一类。 */
+  risky_kind: string;
 }
 
 /** List all running processes, sorted by working-set size descending. */
@@ -230,6 +232,8 @@ export interface ProcessTerminateOutcome {
   waited_ms: number;
   /** 这次结束的是不是「可能还有没保存的东西」那一类进程。 */
   risky: boolean;
+  /** 哪一类：browser | editor | office | creative | media。 */
+  risky_kind: string;
 }
 
 /**
@@ -781,6 +785,8 @@ export interface PortEntry {
   terminable: boolean;
   /** 结束它可能弄丢没保存的东西（浏览器、编辑器、Office）。判据在 `core::risky`。 */
   risky: boolean;
+  /** browser | editor | office | creative | media；空串表示不属于任何一类。 */
+  risky_kind: string;
 }
 
 /** List local TCP/UDP endpoints with their owning process. Read-only. */
@@ -798,6 +804,8 @@ export interface TerminateOutcome {
   ports_after: number;
   /** 这次结束的是不是「可能还有没保存的东西」那一类进程。 */
   risky: boolean;
+  /** 哪一类：browser | editor | office | creative | media。 */
+  risky_kind: string;
 }
 
 /**

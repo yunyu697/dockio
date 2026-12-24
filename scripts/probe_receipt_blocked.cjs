@@ -369,7 +369,10 @@ for (const key of [
 // 结束进程是唯一可能弄丢别人未保存内容的动作，不许一键就走：先看会结束谁，
 // 里面有浏览器 / 编辑器就停下来问一句。
 const risky = read("src-tauri/src/core/risky.rs");
-need("core/risky.rs", risky, "pub const RISKY_PROCESSES: &[&str]");
+need("core/risky.rs", risky, "pub const RISKY_PROCESSES: &[(&str, RiskyKind)]");
+need("core/risky.rs", risky, "pub enum RiskyKind");
+need("core/risky.rs", risky, "pub fn risky_kind(");
+need("core/risky.rs", risky, "pub fn risky_key(");
 need("core/risky.rs", risky, "pub fn is_risky_process(");
 // 判据只有一份：名单在 core::risky，本页只许引用。两处各写一份，迟早只改到一处。
 if (rust.includes("RISKY_PROCESSES: &[&str]")) {
@@ -407,24 +410,40 @@ for (const key of [
 const port = read("src-tauri/src/modules/port_usage/mod.rs");
 const proc = read("src-tauri/src/modules/processes/mod.rs");
 need("port_usage/mod.rs", port, "pub risky: bool");
+need("port_usage/mod.rs", port, "pub risky_kind: String");
 need("port_usage/mod.rs", port, "row.risky = risky::is_risky_process(&row.process)");
+need("port_usage/mod.rs", port, "row.risky_kind = risky::risky_key(&row.process)");
 need("processes/mod.rs", proc, "pub risky: bool");
+need("processes/mod.rs", proc, "pub risky_kind: String");
 need("processes/mod.rs", proc, "risky: risky::is_risky_process(&name)");
+need("processes/mod.rs", proc, "risky_kind: risky::risky_key(&name)");
 // 回执也要带：事后对账要能看出「那次关掉的是浏览器」。
-need("port_usage/mod.rs", port, "risky: risky::is_risky_process(&current)");
-need("processes/mod.rs", proc, "risky: risky::is_risky_process(&current)");
-for (const field of ["risky: boolean;"]) {
-  need("tauri.ts", bridge, field);
-}
+need("port_usage/mod.rs", port, "risky_kind: risky::risky_key(&current)");
+need("processes/mod.rs", proc, "risky_kind: risky::risky_key(&current)");
+need("tauri.ts", bridge, "risky: boolean;");
+need("tauri.ts", bridge, "risky_kind: string;");
 const tools = read("src/pages/Tools.tsx");
 need("Tools.tsx", tools, "data-ports-risky=");
 need("Tools.tsx", tools, "data-proc-risky=");
 need("Tools.tsx", tools, "portsPicked.terminable && portsPicked.risky");
-need("Tools.tsx", tools, "out.risky ? t(\"tools.riskyKilledSuffix\")");
 need("Tools.tsx", tools, "procPicked.terminable && procPicked.risky");
-for (const key of ["portsRiskyWarn", "procRiskyWarn", "riskyKilledSuffix"]) {
+need("Tools.tsx", tools, "data-risky-kind={portsPicked.risky_kind}");
+need("Tools.tsx", tools, "data-risky-kind={procPicked.risky_kind}");
+// 一句话里不许写死「一类进程」：类别由后端给，界面按类取词。
+need("Tools.tsx", tools, "t(\"tools.riskyWarnFor\", { kind: riskyKindLabel(");
+need("Tools.tsx", tools, "t(\"tools.riskyKilledFor\", { kind: riskyKindLabel(");
+for (const key of ["riskyWarnFor", "riskyKilledFor"]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");
+}
+for (const kind of ["browser", "editor", "office", "creative", "media", "other"]) {
+  need("zh-CN.ts", zh, "      " + kind + ":");
+  need("en-US.ts", en, "      " + kind + ":");
+}
+// 旧的「一类进程」两句已废：留着就是两条死键，还会被人再引一遍。
+for (const dead of ["portsRiskyWarn:", "procRiskyWarn:", "riskyKilledSuffix:"]) {
+  if (zh.includes(dead)) problems.push("zh-CN.ts 仍有废键 " + dead);
+  if (en.includes(dead)) problems.push("en-US.ts 仍有废键 " + dead);
 }
 
 if (problems.length) {

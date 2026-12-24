@@ -46,6 +46,8 @@ pub struct ProcessInfo {
     /// 结束它可能弄丢没保存的东西（浏览器、编辑器、Office）。判据在
     /// `core::risky`，这一页只负责带出来——「结束」不等于「无损」。
     pub risky: bool,
+    /// 哪一类：browser | editor | office | creative | media；空串表示不属于任何一类。
+    pub risky_kind: String,
 }
 
 /// What the caller got for its click: which process ended and the proof.
@@ -59,6 +61,8 @@ pub struct ProcessTerminateOutcome {
     pub waited_ms: u64,
     /// 这个进程属于「可能还有没保存的东西」那一类：回执留一笔，事后能对上账。
     pub risky: bool,
+    /// 哪一类：回执按它说清到底丢了什么。
+    pub risky_kind: String,
 }
 
 fn read_wide(buf: &[u16]) -> String {
@@ -112,6 +116,7 @@ pub fn query() -> Result<Vec<ProcessInfo>, String> {
                 memory_bytes,
                 terminable: kill::is_terminable(entry.th32ProcessID, &name),
                 risky: risky::is_risky_process(&name),
+                risky_kind: risky::risky_key(&name),
                 name,
             });
             next = Process32NextW(snapshot, &mut entry);
@@ -140,6 +145,7 @@ pub fn terminate_process(pid: u32, expected_process: &str) -> Result<ProcessTerm
         pid,
         process: current.clone(),
         risky: risky::is_risky_process(&current),
+        risky_kind: risky::risky_key(&current),
         gone,
         waited_ms,
     })
