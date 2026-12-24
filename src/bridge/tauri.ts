@@ -208,6 +208,11 @@ export interface ProcessInfo {
   memory_bytes: number;
   /** False for OS-critical processes, which get no end button. */
   terminable: boolean;
+  /**
+   * 结束它可能弄丢没保存的东西（浏览器、编辑器、Office）。判据在 Rust 的
+   * `core::risky`，界面不自己维护名单。
+   */
+  risky: boolean;
 }
 
 /** List all running processes, sorted by working-set size descending. */
@@ -223,6 +228,8 @@ export interface ProcessTerminateOutcome {
   gone: boolean;
   /** How long the backend waited before deciding; 0 when it never appeared. */
   waited_ms: number;
+  /** 这次结束的是不是「可能还有没保存的东西」那一类进程。 */
+  risky: boolean;
 }
 
 /**
@@ -772,6 +779,8 @@ export interface PortEntry {
   process: string;
   /** Whether the UI may offer to end this owner (the backend owns the rule). */
   terminable: boolean;
+  /** 结束它可能弄丢没保存的东西（浏览器、编辑器、Office）。判据在 `core::risky`。 */
+  risky: boolean;
 }
 
 /** List local TCP/UDP endpoints with their owning process. Read-only. */
@@ -787,6 +796,8 @@ export interface TerminateOutcome {
   ports_before: number;
   /** Endpoints still owned by that PID right after the kill (usually 0). */
   ports_after: number;
+  /** 这次结束的是不是「可能还有没保存的东西」那一类进程。 */
+  risky: boolean;
 }
 
 /**

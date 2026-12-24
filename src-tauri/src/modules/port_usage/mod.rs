@@ -24,6 +24,7 @@ use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use std::collections::HashMap;
 
 use crate::core::kill;
+use crate::core::risky;
 
 /// One TCP or UDP endpoint surfaced to the UI.
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +51,9 @@ pub struct PortEntry {
     /// Whether the UI may offer "end this process". Decided here so the rule
     /// lives in one place: no owner, Dockio itself, or an OS-critical image.
     pub terminable: bool,
+    /// Ending it may throw away work the user has not saved (browser, editor,
+    /// Office). The rule is `core::risky`, so every page says the same thing.
+    pub risky: bool,
 }
 
 /// Port numbers inside the MIB_*_OWNER_PID tables sit in network byte order in
@@ -176,6 +180,7 @@ fn collect_tcp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
             terminable: false,
+            risky: false,
         });
     }
 }
@@ -213,6 +218,7 @@ fn collect_tcp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
             terminable: false,
+            risky: false,
         });
     }
 }
@@ -242,6 +248,7 @@ fn collect_udp(buf: &[u8], family: &str, processes: &HashMap<u32, String>, out: 
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
             terminable: false,
+            risky: false,
         });
     }
 }
@@ -271,6 +278,7 @@ fn collect_udp6(buf: &[u8], processes: &HashMap<u32, String>, out: &mut Vec<Port
             pid,
             process: processes.get(&pid).cloned().unwrap_or_default(),
             terminable: false,
+            risky: false,
         });
     }
 }
@@ -307,6 +315,7 @@ pub fn query() -> Result<Vec<PortEntry>, String> {
 
     for row in &mut out {
         row.terminable = kill::is_terminable(row.pid, &row.process);
+        row.risky = risky::is_risky_process(&row.process);
     }
 
     sort_entries(&mut out);
@@ -319,6 +328,9 @@ pub fn query() -> Result<Vec<PortEntry>, String> {
 pub struct TerminateOutcome {
     pub pid: u32,
     pub process: String,
+    /// 这个进程属于「可能还有没保存的东西」那一类：回执里要留一笔，
+    /// 事后对账才能看出「那次关掉的是浏览器」。
+    pub risky: bool,
     /// Endpoints owned by that PID before the kill.
     pub ports_before: usize,
     /// Endpoints still owned by that PID after the kill (normally 0; TIME_WAIT
@@ -360,7 +372,8 @@ pub fn terminate_owner(pid: u32, expected_process: &str) -> Result<TerminateOutc
 
     Ok(TerminateOutcome {
         pid,
-        process: current,
+        process: current.clone(),
+        risky: risky::is_risky_process(&current),
         ports_before,
         ports_after,
     })
@@ -381,6 +394,7 @@ mod tests {
             pid: 1,
             process: process.into(),
             terminable: true,
+            risky: risky::is_risky_process(process),
         }
     }
 

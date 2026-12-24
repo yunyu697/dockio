@@ -807,11 +807,12 @@ export function Tools() {
       const out = await terminatePortOwner(portsPicked.pid, portsPicked.process);
       setPortsKillMsg({
         ok: true,
-        text: t("tools.portsKilled", {
-          process: out.process,
-          pid: out.pid,
-          freed: Math.max(0, out.ports_before - out.ports_after),
-        }),
+        text:
+          t("tools.portsKilled", {
+            process: out.process,
+            pid: out.pid,
+            freed: Math.max(0, out.ports_before - out.ports_after),
+          }) + (out.risky ? t("tools.riskyKilledSuffix") : ""),
       });
       setPortsPicked(null);
       await loadPorts();
@@ -830,7 +831,12 @@ export function Tools() {
       const out = await terminateProcess(procPicked.pid, procPicked.name);
       setProcMsg(
         out.gone
-          ? { ok: true, text: t("tools.procKilled", { process: out.process, pid: out.pid }) }
+          ? {
+              ok: true,
+              text:
+                t("tools.procKilled", { process: out.process, pid: out.pid }) +
+                (out.risky ? t("tools.riskyKilledSuffix") : ""),
+            }
           : { ok: false, text: t("tools.procKillLeft", { pid: out.pid }) },
       );
       setProcPicked(null);
@@ -1912,6 +1918,11 @@ export function Tools() {
                             ? t("tools.procKillWarn")
                             : t("tools.procKillBlocked")}
                       </div>
+                      {procPicked.terminable && procPicked.risky && (
+                        <div className="text-footnote text-warning" data-proc-risky="">
+                          {t("tools.procRiskyWarn")}
+                        </div>
+                      )}
                     </div>
                     {procPicked.pid !== 0 && procPicked.terminable && (
                       <ConfirmButton
@@ -4404,6 +4415,11 @@ export function Tools() {
                               ? t("tools.portsKillBlocked")
                               : t("tools.portsKillWarn")}
                         </div>
+                        {portsPicked.terminable && portsPicked.risky && (
+                          <div className="text-footnote text-warning" data-ports-risky="">
+                            {t("tools.portsRiskyWarn")}
+                          </div>
+                        )}
                       </div>
                       {portsPicked.pid !== 0 && portsPicked.terminable && (
                         <ConfirmButton

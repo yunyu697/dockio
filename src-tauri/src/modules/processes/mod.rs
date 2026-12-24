@@ -24,6 +24,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::core::kill;
+use crate::core::risky;
 
 /// One running process surfaced to the UI.
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +43,9 @@ pub struct ProcessInfo {
     /// by `core::kill::is_terminable` — the frontend never keeps its own copy
     /// of the protected list.
     pub terminable: bool,
+    /// 结束它可能弄丢没保存的东西（浏览器、编辑器、Office）。判据在
+    /// `core::risky`，这一页只负责带出来——「结束」不等于「无损」。
+    pub risky: bool,
 }
 
 /// What the caller got for its click: which process ended and the proof.
@@ -53,6 +57,8 @@ pub struct ProcessTerminateOutcome {
     pub gone: bool,
     /// How long the wait actually took, in milliseconds.
     pub waited_ms: u64,
+    /// 这个进程属于「可能还有没保存的东西」那一类：回执留一笔，事后能对上账。
+    pub risky: bool,
 }
 
 fn read_wide(buf: &[u16]) -> String {
@@ -105,6 +111,7 @@ pub fn query() -> Result<Vec<ProcessInfo>, String> {
                 threads: entry.cntThreads,
                 memory_bytes,
                 terminable: kill::is_terminable(entry.th32ProcessID, &name),
+                risky: risky::is_risky_process(&name),
                 name,
             });
             next = Process32NextW(snapshot, &mut entry);
@@ -131,7 +138,8 @@ pub fn terminate_process(pid: u32, expected_process: &str) -> Result<ProcessTerm
 
     Ok(ProcessTerminateOutcome {
         pid,
-        process: current,
+        process: current.clone(),
+        risky: risky::is_risky_process(&current),
         gone,
         waited_ms,
     })

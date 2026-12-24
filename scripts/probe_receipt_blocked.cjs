@@ -368,8 +368,14 @@ for (const key of [
 
 // 结束进程是唯一可能弄丢别人未保存内容的动作，不许一键就走：先看会结束谁，
 // 里面有浏览器 / 编辑器就停下来问一句。
-need("cleanup_plan/mod.rs", rust, "const RISKY_PROCESSES: &[&str]");
-need("cleanup_plan/mod.rs", rust, "fn is_risky_process(");
+const risky = read("src-tauri/src/core/risky.rs");
+need("core/risky.rs", risky, "pub const RISKY_PROCESSES: &[&str]");
+need("core/risky.rs", risky, "pub fn is_risky_process(");
+// 判据只有一份：名单在 core::risky，本页只许引用。两处各写一份，迟早只改到一处。
+if (rust.includes("RISKY_PROCESSES: &[&str]")) {
+  problems.push("cleanup_plan/mod.rs 又留了一份名单（应只引用 core::risky）");
+}
+need("cleanup_plan/mod.rs", rust, "crate::core::risky::is_risky_process(&holder.name)");
 need("cleanup_plan/mod.rs", rust, "pub struct ManualReleasePlan");
 need("cleanup_plan/mod.rs", rust, "pub fn manual_release_plan(");
 need("cleanup_plan/mod.rs", rust, "plan.risky.push(");
@@ -392,6 +398,31 @@ for (const key of [
   "cpElevReleaseConfirmGo",
   "cpElevReleaseConfirmCancel",
 ]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 结束进程有三个入口（清理计划结束占用、端口占用、系统占用），判据一份，
+// 「会弄丢什么」三处都要说出来；只在其中一处说，等于另外两处假装无损。
+const port = read("src-tauri/src/modules/port_usage/mod.rs");
+const proc = read("src-tauri/src/modules/processes/mod.rs");
+need("port_usage/mod.rs", port, "pub risky: bool");
+need("port_usage/mod.rs", port, "row.risky = risky::is_risky_process(&row.process)");
+need("processes/mod.rs", proc, "pub risky: bool");
+need("processes/mod.rs", proc, "risky: risky::is_risky_process(&name)");
+// 回执也要带：事后对账要能看出「那次关掉的是浏览器」。
+need("port_usage/mod.rs", port, "risky: risky::is_risky_process(&current)");
+need("processes/mod.rs", proc, "risky: risky::is_risky_process(&current)");
+for (const field of ["risky: boolean;"]) {
+  need("tauri.ts", bridge, field);
+}
+const tools = read("src/pages/Tools.tsx");
+need("Tools.tsx", tools, "data-ports-risky=");
+need("Tools.tsx", tools, "data-proc-risky=");
+need("Tools.tsx", tools, "portsPicked.terminable && portsPicked.risky");
+need("Tools.tsx", tools, "out.risky ? t(\"tools.riskyKilledSuffix\")");
+need("Tools.tsx", tools, "procPicked.terminable && procPicked.risky");
+for (const key of ["portsRiskyWarn", "procRiskyWarn", "riskyKilledSuffix"]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");
 }
