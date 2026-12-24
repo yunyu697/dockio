@@ -3259,6 +3259,48 @@ export function cleanupPlanTrialRevert(trialId: string): Promise<boolean> {
   return invoke<boolean>("cleanup_plan_trial_revert", { trialId });
 }
 
+/** 统一改动账上的一行：规则换窄与计划改配置压成同一种。 */
+export interface ChangeRow {
+  /** `skip`（规则换窄）/ `plan`（计划改配置）。 */
+  scope: string;
+  id: string;
+  /** 改的是谁：规则的新值 / 计划名。 */
+  subject: string;
+  at: number;
+  /** 改了哪几项（只有计划用；规则固定一个 `narrow`）。 */
+  changed: string[];
+  /** 改前是什么（只有规则用）。 */
+  before_text: string;
+  /** `pending` / `nobaseline` / `better` / `steady` / `worse`。 */
+  verdict: string;
+  runs: number;
+  bytes: number;
+  /** 改前那一档的量：规则是旧规则放过量，计划是改前每轮平均。 */
+  before_bytes: number;
+  before_runs: number;
+  rolled_back_at: number;
+  rollback_runs: number;
+  rollback_bytes: number;
+  /** 被改的那个东西还在不在。 */
+  live: boolean;
+  /** 能不能手动退回：只有「不如改前」才给。 */
+  can_revert: boolean;
+}
+
+export function cleanupChangeRows(): Promise<ChangeRow[]> {
+  return invoke<ChangeRow[]>("cleanup_change_rows");
+}
+
+/** 全部核对一次：两套连弱退回都跑，只回报这次真退掉的。 */
+export function cleanupChangeSweep(): Promise<ChangeRow[]> {
+  return invoke<ChangeRow[]>("cleanup_change_sweep");
+}
+
+/** 退回一次改动（`scope` = `skip` / `plan`）。 */
+export function cleanupChangeRevert(scope: string, id: string): Promise<boolean> {
+  return invoke<boolean>("cleanup_change_revert", { scope, id });
+}
+
 /** 归口表里一行属于哪一族。 */
 export type UnionKind = "rule" | "plan";
 

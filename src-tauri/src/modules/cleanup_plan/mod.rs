@@ -1519,6 +1519,143 @@ pub fn revert_plan_trial(app: &AppHandle, trial_id: &str) -> Result<bool, String
     Ok(true)
 }
 
+// ------------------------------------------------------------------ 改动账
+//
+// 到 Alpha6 为止，改完认没认散在三处：规则页的收窄试验、计划页的配置试验，
+// 各说各的。用户想知道「我最近改过什么、哪一处还不如改前」，得两边翻。
+// 这一段把两处压成一张账：一样的字段、一样的结论词、一样一个退回出口。
+
+/// 一次改动在统一账上的样子。
+///
+/// `scope` 只有两种：`skip`（规则换窄）与 `plan`（计划改配置）。两处的对账口径本来
+/// 就一致（只数改后真跑的轮次、结论五档、连弱几轮才退），所以能压成一行；差别只在
+/// 「改前是什么」怎么说——规则是一句话（旧规则），计划是一串键（改了几项）。
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangeRow {
+    /// `skip` / `plan`。
+    pub scope: String,
+    pub id: String,
+    /// 改的是谁：规则的新值 / 计划名。
+    pub subject: String,
+    pub at: i64,
+    /// 改了哪几项（只有计划用；规则固定一个 `narrow`）。
+    pub changed: Vec<String>,
+    /// 改前是什么（只有规则用：`kind value`）。
+    pub before_text: String,
+    /// `pending` / `nobaseline` / `better` / `steady` / `worse`。
+    pub verdict: String,
+    pub runs: u32,
+    pub bytes: i64,
+    /// 改前那一档的量：规则是旧规则放过量，计划是改前每轮平均。
+    pub before_bytes: i64,
+    pub before_runs: u32,
+    pub rolled_back_at: i64,
+    pub rollback_runs: u32,
+    pub rollback_bytes: i64,
+    /// 被改的那个东西还在不在：删掉的规则/计划不再给退回。
+    pub live: bool,
+    /// 能不能手动退：只有「不如改前」才给。
+    pub can_revert: bool,
+}
+
+fn change_row_of_narrow(trial: &NarrowTrial, outcome: &NarrowOutcome) -> ChangeRow {
+    ChangeRow {
+        scope: "skip".into(),
+        id: trial.id.clone(),
+        subject: format!("{} {}", trial.new_kind, trial.new_value),
+        at: trial.at,
+        changed: vec!["narrow".into()],
+        before_text: format!("{} {}", trial.old_kind, trial.old_value),
+        verdict: outcome.verdict.clone(),
+        runs: outcome.runs,
+        bytes: outcome.new_bytes,
+        before_bytes: trial.old_bytes,
+        before_runs: 0,
+        rolled_back_at: trial.rolled_back_at,
+        rollback_runs: trial.rollback_runs,
+        rollback_bytes: trial.rollback_bytes,
+        live: outcome.active,
+        can_revert: can_revert_change(&outcome.verdict, outcome.active, trial.rolled_back_at),
+    }
+}
+
+fn change_row_of_plan(outcome: &PlanTrialOutcome) -> ChangeRow {
+    ChangeRow {
+        scope: "plan".into(),
+        id: outcome.trial_id.clone(),
+        subject: outcome.plan_name.clone(),
+        at: outcome.at,
+        changed: outcome.changed.clone(),
+        before_text: String::new(),
+        verdict: outcome.verdict.clone(),
+        runs: outcome.new_runs,
+        bytes: outcome.new_bytes,
+        before_bytes: outcome.before_avg,
+        before_runs: outcome.before_runs,
+        rolled_back_at: outcome.rolled_back_at,
+        rollback_runs: 0,
+        rollback_bytes: 0,
+        live: outcome.active,
+        can_revert: can_revert_change(&outcome.verdict, outcome.active, outcome.rolled_back_at),
+    }
+}
+
+/// 什么时候给「退回」：只有「不如改前」、对象还在、还没退过。
+///
+/// 其余三档不给：还没跑够就退等于替用户拍板，更好/持平退了是往回改坏。
+fn can_revert_change(verdict: &str, live: bool, rolled_back_at: i64) -> bool {
+    verdict == "worse" && live && rolled_back_at == 0
+}
+
+/// 三处改动账合成一张，新的在前。
+pub fn change_rows(app: &AppHandle) -> Vec<ChangeRow> {
+    let file = load_file(app);
+    let live_rules: Vec<String> = crate::modules::cleanup_skip::list(app)
+        .iter()
+        .map(|rule| rule.id.clone())
+        .collect();
+    let live_plans: Vec<String> = file.plans.iter().map(|plan| plan.id.clone()).collect();
+    let mut rows: Vec<ChangeRow> = Vec::new();
+    for outcome in narrow_outcomes_of(&file.narrow_trials, &file.history, &live_rules) {
+        if let Some(trial) = file.narrow_trials.iter().find(|t| t.id == outcome.trial_id) {
+            rows.push(change_row_of_narrow(trial, &outcome));
+        }
+    }
+    for outcome in plan_trial_outcomes_of(&file.plan_trials, &file.history, &live_plans, now_secs()) {
+        rows.push(change_row_of_plan(&outcome));
+    }
+    rows.sort_by(|a, b| b.at.cmp(&a.at));
+    rows
+}
+
+/// 退回一次改动：按 `scope` 分派到规则或计划那套。
+pub fn revert_change(app: &AppHandle, scope: &str, id: &str) -> Result<bool, String> {
+    match scope {
+        "skip" => rollback_narrow(app, id),
+        "plan" => revert_plan_trial(app, id),
+        other => Err(format!("不认识的改动类型：{other}")),
+    }
+}
+
+/// 全部核对一次：两套连弱退回都跑，只回报「这一次真退掉了的」。
+///
+/// 必须只报这次退的：把历史退回记录一起报出来，用户会以为刚点一下退了七八处。
+pub fn sweep_changes(app: &AppHandle) -> Vec<ChangeRow> {
+    let before: Vec<String> = change_rows(app)
+        .into_iter()
+        .filter(|row| row.rolled_back_at > 0)
+        .map(|row| format!("{}:{}", row.scope, row.id))
+        .collect();
+    revert_plan_trials(app);
+    auto_rollback(app);
+    change_rows(app)
+        .into_iter()
+        .filter(|row| {
+            row.rolled_back_at > 0 && !before.iter().any(|key| *key == format!("{}:{}", row.scope, row.id))
+        })
+        .collect()
+}
+
 // ------------------------------------------------------------------ 按台账调整
 //
 // 趋势页只能指出「这个动作一直在空跑」，用户还得自己跑到计划页去关它。这一段把
@@ -7151,6 +7288,87 @@ mod tests {
         done.rolled_back_at = 5000;
         assert!(plan_trial_reverts_of(&[done], &three, &live, PLAN_TRIAL_ROUNDS).is_empty());
     }
+
+    /// 一次换窄与一次计划改动在同一张账上长得一样：同样的结论词、同样的退回口径。
+    #[test]
+    fn two_kinds_of_change_read_the_same_on_one_ledger() {
+        let trial = NarrowTrial {
+            id: "narrow-1".into(),
+            at: 1000,
+            old_kind: "folder".into(),
+            old_value: r"D:\Downloads".into(),
+            new_kind: "ext".into(),
+            new_value: ".zip".into(),
+            new_rule_id: "rule-new".into(),
+            old_files: 40,
+            old_bytes: 8 * (1 << 30),
+            old_days: 30,
+            rolled_back_at: 0,
+            rollback_handover: None,
+            rollback_bytes: 0,
+            rollback_runs: 0,
+        };
+        let mut plan = plan_trial_fixture(4, 4 * (1 << 30));
+        plan.changed = vec!["min_bytes".into()];
+
+        let skip_outcome = NarrowOutcome {
+            trial_id: trial.id.clone(),
+            new_rule_id: trial.new_rule_id.clone(),
+            old_kind: trial.old_kind.clone(),
+            old_value: trial.old_value.clone(),
+            new_kind: trial.new_kind.clone(),
+            new_value: trial.new_value.clone(),
+            old_files: trial.old_files,
+            old_bytes: trial.old_bytes,
+            new_files: 900,
+            new_bytes: 9 * (1 << 30),
+            runs: 2,
+            freed_bytes: 1 << 20,
+            verdict: "worse".into(),
+            active: true,
+        };
+        let plan_outcome = PlanTrialOutcome {
+            trial_id: plan.id.clone(),
+            plan_id: plan.plan_id.clone(),
+            plan_name: plan.plan_name.clone(),
+            at: plan.at,
+            changed: plan.changed.clone(),
+            before_runs: plan.before_runs,
+            before_bytes: plan.before_bytes,
+            before_avg: plan.before_bytes / plan.before_runs as i64,
+            new_runs: 3,
+            new_bytes: 300 * (1 << 20),
+            new_avg: 100 * (1 << 20),
+            verdict: "worse".into(),
+            rolled_back_at: 0,
+            active: true,
+        };
+
+        let a = change_row_of_narrow(&trial, &skip_outcome);
+        let b = change_row_of_plan(&plan_outcome);
+        assert_eq!(a.scope, "skip");
+        assert_eq!(b.scope, "plan");
+        assert_eq!(a.verdict, b.verdict, "两套结论词必须同一种");
+        assert!(a.can_revert && b.can_revert, "都是「不如改前」，都该给退回");
+        assert_eq!(a.before_text, r"folder D:\Downloads", "规则那行要说是从哪条换过来的");
+        assert_eq!(b.changed, vec!["min_bytes".to_string()]);
+
+        // 还没跑够 / 持平 / 更好 都不给退回：替用户拍板不是这一层的活。
+        for (verdict, live, rolled) in [
+            ("pending", true, 0),
+            ("steady", true, 0),
+            ("better", true, 0),
+            ("nobaseline", true, 0),
+            ("worse", false, 0),
+            ("worse", true, 1234),
+        ] {
+            assert!(
+                !can_revert_change(verdict, live, rolled),
+                "{verdict} live={live} rolled={rolled} 不该给退回"
+            );
+        }
+    }
 }
+
 
 

@@ -1514,6 +1514,24 @@ pub fn cleanup_skip_narrow_rollback(app: AppHandle, trial_id: String) -> Result<
     crate::modules::cleanup_plan::rollback_narrow(&app, &trial_id)
 }
 
+/// 三处改动账合成一张：规则换窄与计划改配置，同样的结论词、同样一个退回出口。
+#[tauri::command]
+pub fn cleanup_change_rows(app: AppHandle) -> Vec<crate::modules::cleanup_plan::ChangeRow> {
+    crate::modules::cleanup_plan::change_rows(&app)
+}
+
+/// 全部核对一次：两套连弱退回都跑，只回报这次真退掉的。
+#[tauri::command]
+pub fn cleanup_change_sweep(app: AppHandle) -> Vec<crate::modules::cleanup_plan::ChangeRow> {
+    crate::modules::cleanup_plan::sweep_changes(&app)
+}
+
+/// 退回一次改动（`scope` = `skip` / `plan`）。
+#[tauri::command]
+pub fn cleanup_change_revert(app: AppHandle, scope: String, id: String) -> Result<bool, String> {
+    crate::modules::cleanup_plan::revert_change(&app, &scope, &id)
+}
+
 /// 计划配置改动的账：改前每轮清多少、改后跑成什么样、认不认。
 #[tauri::command]
 pub fn cleanup_plan_trials(

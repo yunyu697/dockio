@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Download, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
+import { CleanupChangeLedger } from "@/components/CleanupChangeLedger";
 import { CleanupTrend } from "@/components/CleanupTrend";
 import { CleanupAdvice } from "@/components/CleanupAdvice";
 import { CleanupFolderCheckup } from "@/components/CleanupFolderCheckup";
@@ -150,6 +151,8 @@ export function CleanupLogView({
           </div>
         }
       />
+
+      <CleanupChangeLedger />
 
       {message && (
         <div className="card mb-3 whitespace-pre-wrap break-all border-success/40 text-body text-primary">
