@@ -570,6 +570,9 @@ export const zhCN = {
   cpElevManualCantRelease: "结束不掉，得关掉它",
   cpElevManualReleasedOk: "这一项这次清掉了，回收 {size}",
   cpElevManualReleasedFail: "占用者结束了，这一项还是没成",
+  cpElevReleaseConfirm: "要结束 {list}，它们可能还有没保存的内容。继续吗？",
+  cpElevReleaseConfirmGo: "仍要结束",
+  cpElevReleaseConfirmCancel: "取消",
   cpCarefulHandOnly:
     "这条计划到点自己跑只清安全档；谨慎档要在这里手动确认，删的就是这条计划自己的范围与排除项。",
     cpLeftoverStarted: "已交给管理员那一份去补清「{name}」，补完这行提示会自己消失。",

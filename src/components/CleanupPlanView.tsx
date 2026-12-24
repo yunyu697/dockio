@@ -51,6 +51,8 @@ import {
   cleanupPlanElevateReceipt,
   cleanupPlanElevateRetry,
   cleanupPlanManualRelease,
+  cleanupPlanManualReleasePlan,
+  type ManualReleasePlan,
   cleanupPlanBlockedBatch,
   cleanupPlanBlockedBatchPlan,
   cleanupPlanReleaseAndRetry,
@@ -1031,6 +1033,8 @@ export function CleanupPlanView({
   const [blockedSum, setBlockedSum] = useState<BlockedSummary | null>(null);
   /** 管理员那一份处理完留下的回执：它没法回话，只能靠这份说清成没成。 */
   const [elevReceipt, setElevReceipt] = useState<ElevateReceipt | null>(null);
+  /** 待确认的「结束占用」：会结束浏览器 / 编辑器时先停在这里等用户点头。 */
+  const [releaseConfirm, setReleaseConfirm] = useState<ManualReleasePlan | null>(null);
   /** 每条处置过的计划：上次改的那一下到底生效了没有。 */
   const [watches, setWatches] = useState<Record<string, PlanWatch>>({});
   const [trials, setTrials] = useState<Record<string, PlanTrialOutcome>>({});
@@ -1136,13 +1140,13 @@ export function CleanupPlanView({
     }
   }, [elevReceipt, load, t]);
 
-  /** 人看清单上的「结束占用并再试一次」：真结束掉占用者才算换办法，失败史作废。 */
-  const releaseManual = useCallback(
-    async (m: ManualItem) => {
-      setBusy(`elev:manual:${m.key}`);
+  /** 真正去结束占用并重试：真结束掉占用者才算换办法，失败史作废。 */
+  const releaseNow = useCallback(
+    async (key: string) => {
+      setBusy(`elev:manual:${key}`);
       setFailure(null);
       try {
-        const out = await cleanupPlanManualRelease(m.key);
+        const out = await cleanupPlanManualRelease(key);
         const parts: string[] = [];
         if (out.ended.length > 0)
           parts.push(t("tools.cpBatchEnded", { list: out.ended.join("、") }));
@@ -1161,6 +1165,25 @@ export function CleanupPlanView({
       }
     },
     [load, t],
+  );
+
+  /** 点「结束占用」时先问一句：会结束浏览器 / 编辑器就先告知，其余直接做。 */
+  const askReleaseManual = useCallback(
+    async (m: ManualItem) => {
+      setFailure(null);
+      setReleaseConfirm(null);
+      try {
+        const plan = await cleanupPlanManualReleasePlan(m.key);
+        if (plan.risky.length === 0) {
+          await releaseNow(m.key);
+          return;
+        }
+        setReleaseConfirm(plan);
+      } catch (err) {
+        setFailure(String(err));
+      }
+    },
+    [releaseNow],
   );
 
   // 倒计时只在有批次时才有意义；没有就停掉，别让页面每秒白跑一次渲染。
@@ -2002,7 +2025,7 @@ export function CleanupPlanView({
                       {m.can_release ? (
                         <button
                           className="btn btn-secondary btn-sm"
-                          onClick={() => void releaseManual(m)}
+                          onClick={() => void askReleaseManual(m)}
                           disabled={busy !== null}
                           data-plan-elevate-manual-release
                         >
@@ -2019,6 +2042,37 @@ export function CleanupPlanView({
                     </li>
                   ))}
                 </ul>
+                {/* 会结束浏览器 / 编辑器就先问一句：这一步在应用里是唯一可能弄丢别人
+                    没保存内容的地方，不能一键就走。 */}
+                {releaseConfirm && (
+                  <div
+                    className="mt-2 flex flex-wrap items-center gap-2 rounded border border-border/60 px-2 py-1"
+                    data-plan-elevate-confirm={releaseConfirm.risky.length}
+                  >
+                    <span className="text-warning" data-plan-elevate-confirm-text>
+                      {t("tools.cpElevReleaseConfirm", { list: releaseConfirm.risky.join("、") })}
+                    </span>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        const key = releaseConfirm.key;
+                        setReleaseConfirm(null);
+                        void releaseNow(key);
+                      }}
+                      disabled={busy !== null}
+                      data-plan-elevate-confirm-go
+                    >
+                      {t("tools.cpElevReleaseConfirmGo")}
+                    </button>
+                    <button
+                      className="btn-ghost btn-sm"
+                      onClick={() => setReleaseConfirm(null)}
+                      data-plan-elevate-confirm-cancel
+                    >
+                      {t("tools.cpElevReleaseConfirmCancel")}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </>

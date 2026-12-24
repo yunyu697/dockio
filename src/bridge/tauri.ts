@@ -2231,6 +2231,24 @@ export interface ReleaseOutcome {
 }
 
 /**
+ * 「结束占用并再试一次」之前先摊开：会结束谁、谁结束不掉、哪些要人点头。
+ *
+ * 只读，不动手。`risky` 非空时界面要先问一句——那里面是浏览器、编辑器、Office，
+ * 结束它们可能丢掉用户没保存的东西。
+ */
+export interface ManualReleasePlan {
+  key: string;
+  path: string;
+  endable: string[];
+  kept: string[];
+  risky: string[];
+}
+
+export function cleanupPlanManualReleasePlan(key: string): Promise<ManualReleasePlan> {
+  return invoke<ManualReleasePlan>("cleanup_plan_manual_release_plan", { key });
+}
+
+/**
  * 人看清单上的「结束占用并再试一次」。
  *
  * 与 `cleanupPlanReleaseAndRetry` 同一件事，区别在次数账：真结束掉占用者才算换了

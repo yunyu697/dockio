@@ -353,7 +353,7 @@ need(
 need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_manual_release,");
 need("tauri.ts", bridge, "export function cleanupPlanManualRelease(");
 need("tauri.ts", bridge, "can_release: boolean;");
-need("CleanupPlanView.tsx", ui, "cleanupPlanManualRelease(m.key)");
+need("CleanupPlanView.tsx", ui, "cleanupPlanManualRelease(key)");
 need("CleanupPlanView.tsx", ui, "data-plan-elevate-manual-release");
 need("CleanupPlanView.tsx", ui, "data-plan-elevate-manual-stuck");
 need("CleanupPlanView.tsx", ui, "m.can_release ?");
@@ -361,6 +361,36 @@ for (const key of [
   "cpElevManualCantRelease",
   "cpElevManualReleasedOk",
   "cpElevManualReleasedFail",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 结束进程是唯一可能弄丢别人未保存内容的动作，不许一键就走：先看会结束谁，
+// 里面有浏览器 / 编辑器就停下来问一句。
+need("cleanup_plan/mod.rs", rust, "const RISKY_PROCESSES: &[&str]");
+need("cleanup_plan/mod.rs", rust, "fn is_risky_process(");
+need("cleanup_plan/mod.rs", rust, "pub struct ManualReleasePlan");
+need("cleanup_plan/mod.rs", rust, "pub fn manual_release_plan(");
+need("cleanup_plan/mod.rs", rust, "plan.risky.push(");
+need(
+  "bridge/mod.rs",
+  read("src-tauri/src/bridge/mod.rs"),
+  "pub async fn cleanup_plan_manual_release_plan(",
+);
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_manual_release_plan,");
+need("tauri.ts", bridge, "export interface ManualReleasePlan");
+need("tauri.ts", bridge, "export function cleanupPlanManualReleasePlan(");
+need("CleanupPlanView.tsx", ui, "cleanupPlanManualReleasePlan(m.key)");
+need("CleanupPlanView.tsx", ui, "plan.risky.length === 0");
+need("CleanupPlanView.tsx", ui, "setReleaseConfirm(plan)");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-confirm=");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-confirm-go");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-confirm-cancel");
+for (const key of [
+  "cpElevReleaseConfirm",
+  "cpElevReleaseConfirmGo",
+  "cpElevReleaseConfirmCancel",
 ]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");

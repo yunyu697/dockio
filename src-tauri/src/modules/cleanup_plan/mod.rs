@@ -5227,6 +5227,80 @@ fn reset_elevate_attempt(app: &AppHandle, key: &str) {
     let _ = write_elevate_attempts(app, &book);
 }
 
+/// 结束它可能弄丢别人东西的进程：编辑器、浏览器、Office、设计/播放工具。
+///
+/// 结束一个 `chrome.exe` 不是「腾出这个文件」，是关掉用户开着的十几个标签页；结束
+/// `winword.exe` 可能丢掉一份没保存的文档。这类进程不许一键就走。
+const RISKY_PROCESSES: &[&str] = &[
+    "notepad.exe",
+    "notepad++.exe",
+    "code.exe",
+    "devenv.exe",
+    "idea64.exe",
+    "sublime_text.exe",
+    "winword.exe",
+    "excel.exe",
+    "powerpnt.exe",
+    "wps.exe",
+    "et.exe",
+    "acrobat.exe",
+    "acrord32.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "360se.exe",
+    "qqbrowser.exe",
+    "photoshop.exe",
+    "illustrator.exe",
+    "obs64.exe",
+    "vlc.exe",
+];
+
+fn is_risky_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    RISKY_PROCESSES.iter().any(|p| *p == lower)
+}
+
+/// 「结束占用并再试一次」之前先摊开：会结束谁、谁结束不掉、哪些要人点头。
+///
+/// 只读，不动手。界面拿它决定「直接就做」还是「先问一句」——问的不是「要不要清理」，
+/// 而是「这会把你的浏览器关掉，还有没保存的东西吗」。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ManualReleasePlan {
+    pub key: String,
+    pub path: String,
+    /// 会被结束的进程：`chrome.exe(1234)`。
+    pub endable: Vec<String>,
+    /// 想结束但动不了的（系统关键进程、Dockio 自己）。
+    pub kept: Vec<String>,
+    /// 上面那些里属于编辑器 / 浏览器 / Office 类、可能还有未保存内容的。
+    pub risky: Vec<String>,
+}
+
+pub fn manual_release_plan(key: &str) -> Result<ManualReleasePlan, String> {
+    let path = key_path(key)
+        .ok_or_else(|| "这一项没有可查的具体路径，结束占用帮不上忙".to_string())?;
+    let mut plan = ManualReleasePlan {
+        key: key.to_string(),
+        path: path.clone(),
+        ..Default::default()
+    };
+    for holder in crate::modules::file_holders::holders_of(&path) {
+        let label = format!("{}({})", holder.name, holder.pid);
+        if !holder.may_end {
+            plan.kept.push(label);
+            continue;
+        }
+        if is_risky_process(&holder.name) {
+            plan.risky.push(label.clone());
+        }
+        plan.endable.push(label);
+    }
+    Ok(plan)
+}
+
 /// 人看清单上的「结束占用并再试一次」。
 ///
 /// 与 `release_and_retry` 的差别只有一处：次数账跟着这件事走。真结束掉了占用者，
@@ -6783,6 +6857,17 @@ topup: false,
         assert!(!item.can_release, "没有能结束的占用者就不该给「结束占用」");
         assert_eq!(item.attempts, 2);
         assert_eq!(item.note, "被占用");
+    }
+
+    /// 结束浏览器 / 编辑器要问一句；结束 svchost 不用问（它也结束不掉）。
+    #[test]
+    fn risky_processes_are_recognized() {
+        assert!(is_risky_process("chrome.exe"));
+        assert!(is_risky_process("WinWord.EXE"), "大小写不该漏判");
+        assert!(is_risky_process("  code.exe  "), "两头空白不该漏判");
+        assert!(!is_risky_process("svchost.exe"), "系统进程不该被当成会丢数据的那种");
+        assert!(!is_risky_process("dockio.exe"));
+        assert!(!is_risky_process(""));
     }
 
     /// 回执有保鲜期：没有时间戳、或放了一周以上，就不该在今天弹出来。

@@ -1760,6 +1760,14 @@ pub async fn cleanup_plan_manual_release(
     run_blocking(move || cleanup_plan::release_manual(&handle, &key)).await
 }
 
+/// 「结束占用并再试一次」之前先看一眼会结束谁：只读，一个进程都不动。
+#[tauri::command]
+pub async fn cleanup_plan_manual_release_plan(
+    key: String,
+) -> Result<cleanup_plan::ManualReleasePlan, String> {
+    run_blocking(move || cleanup_plan::manual_release_plan(&key)).await
+}
+
 /// 一项「删不掉的」现在被谁占着。
 ///
 /// 空列表有两种含义，界面必须分开说：没人占着（那就是权限或路径问题），或者这一项

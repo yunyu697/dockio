@@ -199,6 +199,7 @@ fn main() {
             bridge::cleanup_plan_elevate_receipt,
             bridge::cleanup_plan_elevate_retry,
             bridge::cleanup_plan_manual_release,
+            bridge::cleanup_plan_manual_release_plan,
             bridge::get_autostart,
             bridge::set_autostart,
             bridge::get_metric_history,

@@ -582,6 +582,9 @@ export const enUS: Messages = {
   cpElevManualCantRelease: "can't be ended — close it yourself",
   cpElevManualReleasedOk: "this one went through this time, {size} freed",
   cpElevManualReleasedFail: "the holder is gone, this one still failed",
+  cpElevReleaseConfirm: "about to end {list} — they may hold unsaved work. go ahead?",
+  cpElevReleaseConfirmGo: "end anyway",
+  cpElevReleaseConfirmCancel: "cancel",
   cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:
