@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { EndProcessConfirm } from "@/components/EndProcessConfirm";
 import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
 import { LargeFilesView } from "@/components/LargeFilesView";
@@ -1941,12 +1942,15 @@ export function Tools() {
                       )}
                     </div>
                     {procPicked.pid !== 0 && procPicked.terminable && (
-                      <ConfirmButton
+                      <EndProcessConfirm
+                        name={procPicked.name}
+                        pid={procPicked.pid}
+                        riskyKind={procPicked.risky_kind}
+                        mark="proc"
                         label={procBusy ? t("tools.procKillBusy") : t("tools.procKill")}
-                        confirmLabel={t("tools.procConfirmKill")}
                         cancelLabel={t("tools.procKillCancel")}
+                        busy={procBusy}
                         onConfirm={() => void killPickedProcess()}
-                        disabled={procBusy}
                       />
                     )}
                     <button className="btn btn-ghost" onClick={() => setProcPicked(null)}>
@@ -4442,12 +4446,15 @@ export function Tools() {
                         )}
                       </div>
                       {portsPicked.pid !== 0 && portsPicked.terminable && (
-                        <ConfirmButton
+                        <EndProcessConfirm
+                          name={portsPicked.process || t("tools.portsUnknownOwner")}
+                          pid={portsPicked.pid}
+                          riskyKind={portsPicked.risky_kind}
+                          mark="ports"
                           label={portsKillBusy ? t("tools.portsKillBusy") : t("tools.portsKill")}
-                          confirmLabel={t("tools.portsConfirmKill")}
                           cancelLabel={t("tools.portsKillCancel")}
+                          busy={portsKillBusy}
                           onConfirm={() => void killPickedOwner()}
-                          disabled={portsKillBusy}
                         />
                       )}
                       <button className="btn btn-ghost" onClick={() => setPortsPicked(null)}>

@@ -446,6 +446,35 @@ for (const dead of ["portsRiskyWarn:", "procRiskyWarn:", "riskyKilledSuffix:"]) 
   if (en.includes(dead)) problems.push("en-US.ts 仍有废键 " + dead);
 }
 
+// 确认的摩擦要和代价相称：没有未保存内容的进程一步做完，浏览器/编辑器先问一句
+// 「确认结束 X（PID n）？」。两个入口各写一套就会走成两套口径，所以共用一份实现。
+const endCmp = read("src/components/EndProcessConfirm.tsx");
+need("EndProcessConfirm.tsx", endCmp, "export function EndProcessConfirm(");
+need("EndProcessConfirm.tsx", endCmp, 'const risky = riskyKind !== "";');
+need("EndProcessConfirm.tsx", endCmp, 'data-end-armed="0"');
+need("EndProcessConfirm.tsx", endCmp, 'data-end-armed="1"');
+need("EndProcessConfirm.tsx", endCmp, "data-end-ask=");
+need("EndProcessConfirm.tsx", endCmp, "data-end-risky-go=");
+need("EndProcessConfirm.tsx", endCmp, 'data-end-mark={mark}');
+need("EndProcessConfirm.tsx", endCmp, 't("tools.endAsk", { process: name, pid })');
+need("Tools.tsx", tools, "<EndProcessConfirm");
+need("Tools.tsx", tools, 'mark="ports"');
+need("Tools.tsx", tools, 'mark="proc"');
+need("Tools.tsx", tools, "riskyKind={portsPicked.risky_kind}");
+need("Tools.tsx", tools, "riskyKind={procPicked.risky_kind}");
+for (const key of ["endAsk", "endRiskyGo"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+// 改走共用组件后，页面自己那两句「确认结束」和它的键都成了死键。
+for (const dead of ["portsConfirmKill:", "procConfirmKill:"]) {
+  if (zh.includes(dead)) problems.push("zh-CN.ts 仍有废键 " + dead);
+  if (en.includes(dead)) problems.push("en-US.ts 仍有废键 " + dead);
+}
+for (const dead of ['confirmLabel={t("tools.portsConfirmKill")}', 'confirmLabel={t("tools.procConfirmKill")}']) {
+  if (tools.includes(dead)) problems.push("Tools.tsx 仍在用旧确认按钮 " + dead);
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);
