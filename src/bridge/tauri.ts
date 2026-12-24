@@ -3219,6 +3219,46 @@ export function cleanupPlanWatches(): Promise<PlanWatch[]> {
   return invoke<PlanWatch[]>("cleanup_plan_watches");
 }
 
+/** 一次计划配置改动：改前每轮清多少、改后跑成什么样。 */
+export interface PlanTrialOutcome {
+  trial_id: string;
+  plan_id: string;
+  plan_name: string;
+  /** 改动时刻（Unix 秒）。 */
+  at: number;
+  /** 改了哪几项（键：`min_bytes` / `dry_run` / `review` / `notify` / `junk` / `actions` / `targets`）。 */
+  changed: string[];
+  before_runs: number;
+  before_bytes: number;
+  /** 改前每轮平均（没有基线时为 0）。 */
+  before_avg: number;
+  new_runs: number;
+  new_bytes: number;
+  new_avg: number;
+  /** `pending` / `nobaseline` / `better` / `steady` / `worse`。 */
+  verdict: string;
+  /** 退回时刻（0 = 没退过）。 */
+  rolled_back_at: number;
+  rollback_runs: number;
+  rollback_bytes: number;
+  /** 计划还在不在：删掉的计划不再对账。 */
+  active: boolean;
+}
+
+export function cleanupPlanTrials(): Promise<PlanTrialOutcome[]> {
+  return invoke<PlanTrialOutcome[]>("cleanup_plan_trials");
+}
+
+/** 立刻核对一次：连弱三轮的改动当场退回改前配置。 */
+export function cleanupPlanTrialSweep(): Promise<PlanTrialOutcome[]> {
+  return invoke<PlanTrialOutcome[]>("cleanup_plan_trial_sweep");
+}
+
+/** 手动退回一次改动：用户自己看出来了，不必等三轮。 */
+export function cleanupPlanTrialRevert(trialId: string): Promise<boolean> {
+  return invoke<boolean>("cleanup_plan_trial_revert", { trialId });
+}
+
 /** 归口表里一行属于哪一族。 */
 export type UnionKind = "rule" | "plan";
 

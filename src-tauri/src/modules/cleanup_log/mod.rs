@@ -4387,6 +4387,7 @@ mod tests {
     fn run_becomes_one_entry_per_action() {
         let run = CleanupRun {
             at: 1_700_000_000,
+            plan_id: "plan-1".into(),
             dry_run: false,
             freed_bytes: 30,
             outcomes: vec![outcome("temp_files", 20, true), outcome("recycle_bin", 10, true)],

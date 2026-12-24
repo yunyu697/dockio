@@ -133,6 +133,10 @@ impl JunkLeftover {
 pub struct CleanupRun {
     /// Unix 秒。
     pub at: i64,
+    /// 这一轮属于哪条计划。老记录没有这个字段（那时候也没这个需求），
+    /// 缺省空串 = 归不了账；对账只认归得上账的轮次，绝不拿别人的轮次凑数。
+    #[serde(default)]
+    pub plan_id: String,
     pub dry_run: bool,
     pub freed_bytes: i64,
     pub outcomes: Vec<ActionOutcome>,
@@ -290,6 +294,11 @@ struct PlanFile {
     /// 只留最近 20 次：这是核对用的短期账，不是历史档案（历史在清理台账里）。
     #[serde(default)]
     narrow_trials: Vec<NarrowTrial>,
+    /// 计划配置改动的账：改前那份配置、基线，以及后来认没认。
+    ///
+    /// 只留最近 20 次：和收窄试验一样，这是核对用的短期账。
+    #[serde(default)]
+    plan_trials: Vec<PlanTrial>,
 }
 
 // ------------------------------------------------------------------ 时间
@@ -1105,7 +1114,42 @@ pub fn upsert(app: &AppHandle, mut plan: CleanupPlan) -> Result<CleanupPlan, Str
         // 保留运行痕迹，只改配置。
         plan.last_run = slot.last_run.clone();
         plan.last_key = slot.last_key;
+        let before = slot.clone();
+        let changed = changed_keys_of(&before, &plan);
         *slot = plan.clone();
+        if !changed.is_empty() {
+            // 基线取改之前那一刻的流水：写完就再也算不出「改之前什么样」。
+            let now = now_secs();
+            let (before_runs, before_bytes) = plan_baseline_of(&plan.id, &file.history, 7, now);
+            // 还没有基线就没有可比的东西，硬记一条只会长出一堆「无法判定」。
+            if before_runs > 0 {
+                // 同一条计划还没认账的旧试验作废：留着它，退回时会把更晚的改动一起抹掉。
+                file.plan_trials
+                    .retain(|t| !(t.plan_id == plan.id && t.rolled_back_at == 0));
+                let mut snapshot = before;
+                snapshot.last_run = None;
+                snapshot.last_key = 0;
+                snapshot.runs_as = None;
+                file.plan_trials.push(PlanTrial {
+                    id: format!("trial-{}", rand_suffix()),
+                    plan_id: plan.id.clone(),
+                    plan_name: plan.name.clone(),
+                    at: now,
+                    changed,
+                    before: snapshot,
+                    before_runs,
+                    before_bytes,
+                    before_days: 7,
+                    rolled_back_at: 0,
+                    rollback_runs: 0,
+                    rollback_bytes: 0,
+                });
+                if file.plan_trials.len() > 20 {
+                    let cut = file.plan_trials.len() - 20;
+                    file.plan_trials.drain(..cut);
+                }
+            }
+        }
     }
     save_file(app, &file)?;
     let effect = runs_as_of(&plan).to_string();
@@ -1143,6 +1187,336 @@ pub fn set_enabled(app: &AppHandle, id: &str, enabled: bool) -> Result<CleanupPl
     updated.runs_as = Some(runs_as_of(&updated).to_string());
     save_file(app, &file)?;
     Ok(updated)
+}
+
+// ------------------------------------------------------------------ 计划改动试验
+//
+// 「改完认没认」在计划这一层原先只到第一轮：处置回执（`watch_of`）说「没生效」，
+// 然后呢？用户得自己想起改之前是什么样，再手动改回去。这一段补上后半截：
+// 每次改配置留一份改动前的整份配置与基线，跑够几轮算平均对账，连弱几轮就自己退回去。
+
+/// 判定「改完还不如改前」要连弱几轮。与收窄试验同一个数：一轮可能是偶然，
+/// 三轮还是这样就是配置改错了。
+pub const PLAN_TRIAL_ROUNDS: u32 = 3;
+
+/// 一次计划配置改动：改前是什么、改前每轮清多少、改完跑成什么样。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanTrial {
+    pub id: String,
+    pub plan_id: String,
+    pub plan_name: String,
+    /// 改动时刻（unix 秒）。
+    pub at: i64,
+    /// 改了哪几项（键，界面按语言包翻）。
+    pub changed: Vec<String>,
+    /// 改动前的整份配置：判定不认时原样退回去。
+    ///
+    /// 只留配置，不留 `last_run`：那一轮流水已经在 `history` 里，快照再抄一份
+    /// 只会让账本肥两倍，而回退时用的是当前那轮，不是快照里那轮。
+    pub before: CleanupPlan,
+    /// 改动前 7 天这条计划的真实轮次与回收量（基线）。
+    pub before_runs: u32,
+    pub before_bytes: i64,
+    pub before_days: u32,
+    /// 退回的时刻（0 = 没退过）。
+    #[serde(default)]
+    pub rolled_back_at: i64,
+    /// 退回那一刻改后跑成的样子：回执要说得清「退之前它清了多少」。
+    #[serde(default)]
+    pub rollback_runs: u32,
+    #[serde(default)]
+    pub rollback_bytes: i64,
+}
+
+/// 一次改动的结论：改前每轮多少、改后每轮多少、认不认。
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanTrialOutcome {
+    pub trial_id: String,
+    pub plan_id: String,
+    pub plan_name: String,
+    pub at: i64,
+    pub changed: Vec<String>,
+    pub before_runs: u32,
+    pub before_bytes: i64,
+    /// 改前每轮平均；没有基线时为 0（界面只报数、不判）。
+    pub before_avg: i64,
+    pub new_runs: u32,
+    pub new_bytes: i64,
+    pub new_avg: i64,
+    /// `pending` 还没跑够 / `nobaseline` 改之前也没跑过 / `better` / `steady` / `worse`
+    pub verdict: String,
+    pub rolled_back_at: i64,
+    /// 计划是否还在：删掉的计划不再对账，也不会被「退回」复活。
+    pub active: bool,
+}
+
+/// 改了哪几项。纯函数：落账与界面共用同一份口径，别一处说「改了门槛」另一处说「没改」。
+///
+/// 只比「会让这一轮动什么」的字段。时间、星期、名字、启用开关决定**什么时候**跑，
+/// 不决定跑成什么样——为它们做试验只会把清单灌满噪声（而启用/停用本来就有自己的记账）。
+pub fn changed_keys_of(before: &CleanupPlan, after: &CleanupPlan) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    if before.min_bytes != after.min_bytes {
+        keys.push("min_bytes".into());
+    }
+    if before.dry_run != after.dry_run {
+        keys.push("dry_run".into());
+    }
+    if before.review_minutes != after.review_minutes {
+        keys.push("review".into());
+    }
+    if before.notify != after.notify {
+        keys.push("notify".into());
+    }
+    if before.junk_scope != after.junk_scope || before.junk_exclude != after.junk_exclude {
+        keys.push("junk".into());
+    }
+    if actions_key(&before.actions) != actions_key(&after.actions) {
+        keys.push("actions".into());
+    }
+    let targets = |plan: &CleanupPlan| {
+        let mut rows: Vec<String> = plan
+            .targets
+            .iter()
+            .map(|t| format!("{}@{}", t.path.trim_end_matches(['\\', '/']).to_lowercase(), t.days()))
+            .collect();
+        rows.sort();
+        rows.join(";")
+    };
+    if targets(before) != targets(after) {
+        keys.push("targets".into());
+    }
+    keys
+}
+
+fn actions_key(actions: &CleanupActions) -> String {
+    format!(
+        "{}{}{}{}{}",
+        actions.temp_files as u8,
+        actions.recycle_bin as u8,
+        actions.thumbnail_cache as u8,
+        actions.wsl_compact as u8,
+        actions.system_junk as u8
+    )
+}
+
+/// 一条计划在窗口里真跑过几轮、回收多少。
+///
+/// 试运行和被门槛挡掉的轮次不算：它们证明的是「配置说了什么」，不是「计划在干活」。
+fn plan_baseline_of(plan_id: &str, runs: &[CleanupRun], days: u32, now: i64) -> (u32, i64) {
+    let since = now - days as i64 * 86_400;
+    let mut count = 0u32;
+    let mut bytes = 0i64;
+    for run in runs {
+        if run.plan_id != plan_id || run.at < since || run.at > now {
+            continue;
+        }
+        if run.dry_run || run.gated {
+            continue;
+        }
+        count += 1;
+        bytes = bytes.saturating_add(run.freed_bytes);
+    }
+    (count, bytes)
+}
+
+/// 所有改动试验的结论。
+pub fn plan_trial_outcomes_of(
+    trials: &[PlanTrial],
+    runs: &[CleanupRun],
+    live: &[String],
+    now: i64,
+) -> Vec<PlanTrialOutcome> {
+    trials
+        .iter()
+        .map(|trial| {
+            // 改完之后真跑的轮次：试运行与被门槛挡掉的不算（它们证明不了计划在干活）。
+            let mut new_runs = 0u32;
+            let mut new_bytes = 0i64;
+            for run in runs {
+                if run.plan_id != trial.plan_id || run.at < trial.at || run.at > now {
+                    continue;
+                }
+                if run.dry_run || run.gated {
+                    continue;
+                }
+                new_runs += 1;
+                new_bytes = new_bytes.saturating_add(run.freed_bytes);
+            }
+            let before_avg = if trial.before_runs == 0 {
+                0
+            } else {
+                trial.before_bytes / trial.before_runs as i64
+            };
+            let new_avg = if new_runs == 0 { 0 } else { new_bytes / new_runs as i64 };
+            let verdict = if new_runs == 0 {
+                "pending"
+            } else if trial.before_runs == 0 || before_avg <= 0 {
+                "nobaseline"
+            } else if new_avg.saturating_mul(4) >= before_avg.saturating_mul(5) {
+                "better"
+            } else if new_avg.saturating_mul(2) >= before_avg {
+                "steady"
+            } else {
+                "worse"
+            };
+            PlanTrialOutcome {
+                trial_id: trial.id.clone(),
+                plan_id: trial.plan_id.clone(),
+                plan_name: trial.plan_name.clone(),
+                at: trial.at,
+                changed: trial.changed.clone(),
+                before_runs: trial.before_runs,
+                before_bytes: trial.before_bytes,
+                before_avg,
+                new_runs,
+                new_bytes,
+                new_avg,
+                verdict: verdict.to_string(),
+                rolled_back_at: trial.rolled_back_at,
+                active: live.iter().any(|id| id == &trial.plan_id),
+            }
+        })
+        .collect()
+}
+
+/// 换完之后末尾连续几轮「不到改前一半」。
+///
+/// 与收窄试验同一套口径：逐轮判、只数真跑的轮，中间有一轮回到线上就清零。
+pub fn plan_weak_streak_of(trial: &PlanTrial, runs: &[CleanupRun]) -> (u32, u32, i64) {
+    let before_avg = if trial.before_runs == 0 {
+        0
+    } else {
+        trial.before_bytes / trial.before_runs as i64
+    };
+    let mut streak = 0u32;
+    let mut count = 0u32;
+    let mut bytes = 0i64;
+    for run in runs {
+        if run.plan_id != trial.plan_id || run.at < trial.at {
+            continue;
+        }
+        if run.dry_run || run.gated {
+            continue;
+        }
+        count += 1;
+        bytes = bytes.saturating_add(run.freed_bytes);
+        if before_avg > 0 && run.freed_bytes.saturating_mul(2) < before_avg {
+            streak += 1;
+        } else {
+            streak = 0;
+        }
+    }
+    (streak, count, bytes)
+}
+
+/// 哪些改动该退回：连弱 N 轮、还没退过、计划还在。
+pub fn plan_trial_reverts_of(
+    trials: &[PlanTrial],
+    runs: &[CleanupRun],
+    live: &[String],
+    need: u32,
+) -> Vec<(PlanTrial, u32, i64)> {
+    if need == 0 {
+        return Vec::new();
+    }
+    trials
+        .iter()
+        .filter(|t| t.rolled_back_at == 0 && t.before_runs > 0)
+        .filter(|t| live.iter().any(|id| id == &t.plan_id))
+        .filter_map(|trial| {
+            let (streak, count, bytes) = plan_weak_streak_of(trial, runs);
+            if streak < need {
+                return None;
+            }
+            Some((trial.clone(), count, bytes))
+        })
+        .collect()
+}
+
+/// 所有还没退过的改动试验（含已有结论的）：界面按 `plan_id` 挂到计划行上。
+pub fn plan_trials(app: &AppHandle) -> Vec<PlanTrialOutcome> {
+    let file = load_file(app);
+    let live: Vec<String> = file.plans.iter().map(|p| p.id.clone()).collect();
+    let mut rows = plan_trial_outcomes_of(&file.plan_trials, &file.history, &live, now_secs());
+    rows.sort_by(|a, b| b.at.cmp(&a.at));
+    rows
+}
+
+/// 把配置退回到改动前那份，并记下「退的时候改后跑成什么样」。
+///
+/// 运行痕迹（`last_run` / `last_key`）用**当前**的：退的是配置，不是「那一轮跑过」这件事。
+fn restore_before(file: &mut PlanFile, trial: &PlanTrial, runs: u32, bytes: i64, at: i64) -> bool {
+    let Some(slot) = file.plans.iter_mut().find(|p| p.id == trial.plan_id) else {
+        return false;
+    };
+    let mut restored = trial.before.clone();
+    restored.id = trial.plan_id.clone();
+    restored.last_run = slot.last_run.clone();
+    restored.last_key = slot.last_key;
+    restored.runs_as = None;
+    *slot = restored;
+    if let Some(row) = file.plan_trials.iter_mut().find(|t| t.id == trial.id) {
+        row.rolled_back_at = at;
+        row.rollback_runs = runs;
+        row.rollback_bytes = bytes;
+    }
+    true
+}
+
+/// 该退的退回去。返回退成了哪些（用来给界面报账）。
+pub fn revert_plan_trials(app: &AppHandle) -> Vec<PlanTrialOutcome> {
+    let mut file = load_file(app);
+    if file.plan_trials.is_empty() {
+        return Vec::new();
+    }
+    let live: Vec<String> = file.plans.iter().map(|p| p.id.clone()).collect();
+    let pending = plan_trial_reverts_of(&file.plan_trials, &file.history, &live, PLAN_TRIAL_ROUNDS);
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    let now = now_secs();
+    let mut done = 0usize;
+    for (trial, runs, bytes) in pending {
+        if restore_before(&mut file, &trial, runs, bytes, now) {
+            done += 1;
+        }
+    }
+    if done == 0 {
+        return Vec::new();
+    }
+    if let Err(err) = save_file(app, &file) {
+        crate::core::scheduler::trace_step(
+            &format!("plan-trial-revert-save-failed\terr={err}"),
+            std::time::Duration::ZERO,
+        );
+        return Vec::new();
+    }
+    crate::core::scheduler::trace_step(
+        &format!("plan-trial-revert\tdone={done}"),
+        std::time::Duration::ZERO,
+    );
+    plan_trials(app)
+}
+
+/// 手动退回一次改动：用户自己看出来不对，先退，不等连弱三轮。
+pub fn revert_plan_trial(app: &AppHandle, trial_id: &str) -> Result<bool, String> {
+    let mut file = load_file(app);
+    let trial = file
+        .plan_trials
+        .iter()
+        .find(|t| t.id == trial_id)
+        .cloned()
+        .ok_or_else(|| format!("没有这次改动：{trial_id}"))?;
+    if trial.rolled_back_at != 0 {
+        return Err("这次改动已经退过了".into());
+    }
+    let (_, runs, bytes) = plan_weak_streak_of(&trial, &file.history);
+    if !restore_before(&mut file, &trial, runs, bytes, now_secs()) {
+        return Err("这条计划已经删了，配置无处可退".into());
+    }
+    save_file(app, &file)?;
+    Ok(true)
 }
 
 // ------------------------------------------------------------------ 按台账调整
@@ -3433,6 +3807,8 @@ fn execute_with_plan(
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0),
+        // 归口由调用方补：这条路上手里只有动作与目标，没有计划。
+        plan_id: String::new(),
         dry_run,
         freed_bytes,
         outcomes,
@@ -3537,6 +3913,7 @@ fn run_plan_full(plan: &CleanupPlan, now_ms: i64, unattended: bool) -> (CleanupR
     let countable = plan.actions.measurable() || !plan.targets.is_empty();
     let stamped = |mut run: CleanupRun, target: TargetForecast| {
         run.at = now_ms / 1000;
+        run.plan_id = plan.id.clone();
         run.forecast_ok = countable;
         if countable {
             run.forecast_bytes = estimated.saturating_add(target.planned_bytes);
@@ -3566,6 +3943,7 @@ fn run_plan_full(plan: &CleanupPlan, now_ms: i64, unattended: bool) -> (CleanupR
     // 这一轮目录一个都没删（在等确认），预演留给确认那一轮：现在标成有预演，
     // 会把「等待确认」算成「预演说得动、实收 0」的待解释轮。
     run.at = now_ms / 1000;
+    run.plan_id = plan.id.clone();
     run.forecast_ok = false;
     (run, Some(batch))
 }
@@ -3735,6 +4113,8 @@ fn merge_topup(
 ) -> CleanupRun {
     let mut run = prev.unwrap_or(CleanupRun {
         at,
+        // 归口由调用方补（补清这条路带着计划进来）。
+        plan_id: String::new(),
         dry_run: false,
         freed_bytes: 0,
         outcomes: Vec::new(),
@@ -3799,7 +4179,8 @@ pub fn topup_admin(app: &AppHandle, id: &str) -> Result<CleanupRun, String> {
         &["system_junk".to_string()],
     );
     let (fresh, left) = run_system_junk(false, true, &grant, &held);
-    let run = merge_topup(plan.last_run.clone(), fresh, left, held.withheld, now_ms() / 1000);
+    let mut run = merge_topup(plan.last_run.clone(), fresh, left, held.withheld, now_ms() / 1000);
+    run.plan_id = plan.id.clone();
 
     file.plans[idx].last_run = Some(run.clone());
     file.history.push(run.clone());
@@ -3849,7 +4230,7 @@ pub fn run_now(
         &source.name,
         &run_scope(&source.actions, &source.targets),
     );
-    let (run, batch) = if dry_run {
+    let (mut run, batch) = if dry_run {
         (
             execute_with(&source.actions, &source.targets, true, &source.junk_grant(), &JunkLeftover::default()),
             None,
@@ -3858,6 +4239,9 @@ pub fn run_now(
         // 手动执行：人在场，按配置的完整范围走（界面会先点名谨慎项）。
         run_plan_full(&source, now_ms(), false)
     };
+    // 试运行那条路不经过 `run_plan_full`，这里统一补上归属：
+    // 归不上账的轮次在对账里会被整条忽略，静默漏掉比报错更难查。
+    run.plan_id = source.id.clone();
     if let Some(batch) = batch {
         file.pending.push(batch);
     }
@@ -4158,6 +4542,7 @@ fn execute_batch(batch: &PendingBatch) -> CleanupRun {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0),
+        plan_id: batch.plan_id.clone(),
         dry_run: false,
         freed_bytes,
         outcomes,
@@ -4192,6 +4577,7 @@ pub fn pending_cancel(app: &AppHandle, id: &str) -> Result<(), String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0),
+        plan_id: batch.plan_id.clone(),
         dry_run: true,
         freed_bytes: 0,
         outcomes: batch
@@ -4735,6 +5121,7 @@ mod tests {
     fn run_at(at: i64, dry: bool, gated: bool, outcomes: Vec<ActionOutcome>) -> CleanupRun {
         CleanupRun {
             at,
+            plan_id: String::new(),
             dry_run: dry,
             freed_bytes: outcomes.iter().map(|o| o.bytes).sum(),
             outcomes,
@@ -6616,5 +7003,154 @@ mod tests {
         done.rolled_back_at = 5000;
         assert!(auto_rollback_of(&[done], &three, &live, NARROW_WORSE_ROUNDS).is_empty());
     }
+
+    fn blank_plan(id: &str) -> CleanupPlan {
+        CleanupPlan {
+            id: id.into(),
+            name: "夜间清理".into(),
+            days: Vec::new(),
+            time: "03:30".into(),
+            actions: CleanupActions {
+                temp_files: true,
+                ..Default::default()
+            },
+            enabled: true,
+            last_run: None,
+            last_key: 0,
+            min_bytes: 1024,
+            notify: true,
+            dry_run: false,
+            targets: Vec::new(),
+            review_minutes: 10,
+            junk_scope: None,
+            runs_as: None,
+            junk_exclude: Vec::new(),
+        }
+    }
+
+    fn plan_trial_fixture(before_runs: u32, before_bytes: i64) -> PlanTrial {
+        PlanTrial {
+            id: "trial-1".into(),
+            plan_id: "plan-1".into(),
+            plan_name: "夜间清理".into(),
+            at: 1000,
+            changed: vec!["min_bytes".into()],
+            before: blank_plan("plan-1"),
+            before_runs,
+            before_bytes,
+            before_days: 7,
+            rolled_back_at: 0,
+            rollback_runs: 0,
+            rollback_bytes: 0,
+        }
+    }
+
+    /// 只有「会让这一轮动什么」的字段才算改动；改名字、改时间不是改动。
+    #[test]
+    fn only_behaviour_changes_start_a_trial() {
+        let before = blank_plan("plan-1");
+        assert!(changed_keys_of(&before, &before).is_empty(), "同一份配置不算改动");
+
+        let mut renamed = before.clone();
+        renamed.name = "换个名字".into();
+        renamed.time = "05:00".into();
+        renamed.days = vec!["mon".into()];
+        assert!(
+            changed_keys_of(&before, &renamed).is_empty(),
+            "名字与时间决定什么时候跑，不决定跑成什么样"
+        );
+
+        let mut gated = before.clone();
+        gated.min_bytes = 8 << 30;
+        assert_eq!(changed_keys_of(&before, &gated), vec!["min_bytes".to_string()]);
+
+        let mut targeted = before.clone();
+        targeted.targets = vec![PlanTarget {
+            path: r"D:\Downloads".into(),
+            older_days: 7,
+        }];
+        assert_eq!(changed_keys_of(&before, &targeted), vec!["targets".to_string()]);
+
+        // 目录路径大小写与结尾斜杠不算改动：Windows 上是一回事。
+        let mut same = targeted.clone();
+        same.targets[0].path = r"d:\downloads\".into();
+        assert!(changed_keys_of(&targeted, &same).is_empty());
+    }
+
+    /// 对账只认这条计划真跑的轮次：试运行、被门槛挡掉的、别的计划的，都不许混进来。
+    #[test]
+    fn plan_trial_counts_only_real_rounds_of_that_plan() {
+        let trial = plan_trial_fixture(4, 4 * (1 << 30));
+        let mut dry = run_at(2000, true, false, vec![]);
+        dry.plan_id = "plan-1".into();
+        dry.freed_bytes = 9 * (1 << 30);
+        let mut gated = run_at(2100, false, true, vec![]);
+        gated.plan_id = "plan-1".into();
+        gated.freed_bytes = 9 * (1 << 30);
+        let mut other = run_at(2200, false, false, vec![]);
+        other.plan_id = "plan-2".into();
+        other.freed_bytes = 9 * (1 << 30);
+        let mut real = run_at(2300, false, false, vec![]);
+        real.plan_id = "plan-1".into();
+        real.freed_bytes = 300 * (1 << 20);
+        let mut before = run_at(500, false, false, vec![]);
+        before.plan_id = "plan-1".into();
+        before.freed_bytes = 9 * (1 << 30);
+
+        let live = vec!["plan-1".to_string()];
+        let rows = plan_trial_outcomes_of(
+            &[trial.clone()],
+            &[before, dry, gated, other, real],
+            &live,
+            3000,
+        );
+        let row = &rows[0];
+        assert_eq!(row.new_runs, 1, "只有那一轮真跑、真归这条计划");
+        assert_eq!(row.new_bytes, 300 * (1 << 20));
+        assert_eq!(row.before_avg, 1 << 30, "改前四轮共 4 GB，平均 1 GB");
+        assert_eq!(row.verdict, "worse", "只清到改前的三成，算不如改前");
+        assert!(row.active);
+    }
+
+    /// 连弱三轮才退回：一轮不好可能是偶然，中间回到线上就重新数。
+    #[test]
+    fn plan_trial_reverts_after_three_weak_rounds() {
+        let trial = plan_trial_fixture(4, 4 * (1 << 30));
+        let live = vec!["plan-1".to_string()];
+        let weak = |at: i64| {
+            let mut run = run_at(at, false, false, vec![]);
+            run.plan_id = "plan-1".into();
+            run.freed_bytes = 100 * (1 << 20);
+            run
+        };
+        let two = vec![weak(2000), weak(3000)];
+        assert!(plan_trial_reverts_of(&[trial.clone()], &two, &live, PLAN_TRIAL_ROUNDS).is_empty());
+
+        let three = vec![weak(2000), weak(3000), weak(4000)];
+        let got = plan_trial_reverts_of(&[trial.clone()], &three, &live, PLAN_TRIAL_ROUNDS);
+        assert_eq!(got.len(), 1, "连弱三轮该退回");
+        assert_eq!(got[0].1, 3);
+        assert_eq!(got[0].2, 300 * (1 << 20));
+
+        // 中间有一轮回到线上：连续断了，重新数。
+        let mut fine = run_at(3500, false, false, vec![]);
+        fine.plan_id = "plan-1".into();
+        fine.freed_bytes = 2 * (1 << 30);
+        let mixed = vec![weak(2000), weak(3000), fine, weak(4000)];
+        assert!(plan_trial_reverts_of(&[trial.clone()], &mixed, &live, PLAN_TRIAL_ROUNDS).is_empty());
+
+        // 改之前没跑过：没有基线，退不回去也不该判。
+        let nobase = plan_trial_fixture(0, 0);
+        assert!(plan_trial_reverts_of(&[nobase], &three, &live, PLAN_TRIAL_ROUNDS).is_empty());
+
+        // 计划已经删了：配置无处可退，也不许把它复活。
+        assert!(plan_trial_reverts_of(&[trial.clone()], &three, &[], PLAN_TRIAL_ROUNDS).is_empty());
+
+        // 已经退过的不再退第二次。
+        let mut done = trial;
+        done.rolled_back_at = 5000;
+        assert!(plan_trial_reverts_of(&[done], &three, &live, PLAN_TRIAL_ROUNDS).is_empty());
+    }
 }
+
 

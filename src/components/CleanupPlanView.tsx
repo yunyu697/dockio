@@ -23,8 +23,12 @@ import {
   cleanupPlanStats,
   cleanupPlanReceipts,
   cleanupPlanWatches,
+  cleanupPlanTrials,
+  cleanupPlanTrialSweep,
+  cleanupPlanTrialRevert,
   type CleanupStats,
   type PlanReceipt,
+  type PlanTrialOutcome,
   type PlanWatch,
   cleanupPlanList,
   cleanupPlanPreflight,
@@ -375,6 +379,78 @@ function PlanWatchLine({
 }
 
 /**
+ * 一次计划配置改动的账：改了哪几项、改前每轮清多少、改完跑成什么样。
+ *
+ * 与上面的处置回执接在同一条线上：回执只说到第一轮「没生效」，这一行接下去说
+ * 「后来几轮加起来到底怎么样」；说不认就给一个退回去的出口——包括连弱三轮时
+ * 后台已经替你退过的那次（那时只报账，不再给按钮）。
+ */
+function PlanTrialLine({
+  trial,
+  t,
+  onRevert,
+  disabled,
+}: {
+  trial: PlanTrialOutcome;
+  t: (key: string, vars?: Record<string, unknown>) => string;
+  onRevert: () => void;
+  disabled: boolean;
+}) {
+  const keys = trial.changed
+    .map((key) => t(`tools.cpTrialKey_${key}`))
+    .join(t("tools.cpTrialKeyJoin"));
+  const tone =
+    trial.rolled_back_at > 0
+      ? "text-tertiary"
+      : trial.verdict === "worse"
+        ? "text-warning"
+        : trial.verdict === "better"
+          ? "text-success"
+          : "text-secondary";
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption"
+      data-plan-trial={trial.verdict}
+      data-plan-trial-plan={trial.plan_id}
+      data-plan-trial-changed={trial.changed.join(",")}
+      data-plan-trial-rolled={trial.rolled_back_at}
+    >
+      <span className={tone}>
+        {trial.rolled_back_at > 0
+          ? t("tools.cpTrialRolledBack", {
+              runs: trial.rollback_runs,
+              size: formatBytes(trial.rollback_bytes),
+            })
+          : t("tools.cpTrialLine", {
+              when: dayStamp(trial.at),
+              keys,
+              runs: trial.new_runs,
+              size: formatBytes(trial.new_bytes),
+              before:
+                trial.before_runs > 0
+                  ? formatBytes(trial.before_avg)
+                  : t("tools.cpTrialNoBaseline"),
+            })}
+      </span>
+      {trial.rolled_back_at === 0 && (
+        <span className="text-tertiary">{t(`tools.cpTrialVerdict_${trial.verdict}`)}</span>
+      )}
+      {trial.rolled_back_at === 0 && trial.verdict === "worse" && (
+        <button
+          className="btn-ghost btn-sm"
+          onClick={onRevert}
+          disabled={disabled}
+          data-plan-trial-revert
+        >
+          {t("tools.cpTrialRevert")}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
  * 上一轮没清到的项分成两类：提权能解决的和必须有人看着的。
  *
  * 两类出口不同，所以不能压成一个数字——「还差 5 项」既可能是差一个管理员，
@@ -434,13 +510,15 @@ export function CleanupPlanView({
   const [receipts, setReceipts] = useState<Record<string, PlanReceipt>>({});
   /** 每条处置过的计划：上次改的那一下到底生效了没有。 */
   const [watches, setWatches] = useState<Record<string, PlanWatch>>({});
+  const [trials, setTrials] = useState<Record<string, PlanTrialOutcome>>({});
   /** 当前进程有没有管理员权限：决定「补清」是直接点还是先提权重开。 */
   const [elevated, setElevated] = useState(false);
 
   const load = useCallback(async () => {
     setFailure(null);
     try {
-      const [list, runs, aggregate, waiting, folders, receipts, watches] = await Promise.all([
+      const [list, runs, aggregate, waiting, folders, receipts, watches, trialRows] =
+        await Promise.all([
         cleanupPlanList(),
         cleanupPlanHistory(),
         cleanupPlanStats(30),
@@ -448,6 +526,7 @@ export function CleanupPlanView({
         cleanupFolderRollup(90).catch(() => [] as CleanupFolderHistory[]),
         cleanupPlanReceipts(30).catch(() => [] as PlanReceipt[]),
         cleanupPlanWatches().catch(() => [] as PlanWatch[]),
+        cleanupPlanTrials().catch(() => [] as PlanTrialOutcome[]),
       ]);
       setPlans(list);
       setHistory(runs);
@@ -462,6 +541,15 @@ export function CleanupPlanView({
       const watchByPlan: Record<string, PlanWatch> = {};
       for (const row of watches) watchByPlan[row.plan_id] = row;
       setWatches(watchByPlan);
+      // 一条计划只挂最近那次改动：更早的已经被更晚的改动作废，摆出来只会让人
+      // 以为「改过两次、要退两次」。
+      const trialByPlan: Record<string, PlanTrialOutcome> = {};
+      for (const row of trialRows) {
+        if (!trialByPlan[row.plan_id] || trialByPlan[row.plan_id].at < row.at) {
+          trialByPlan[row.plan_id] = row;
+        }
+      }
+      setTrials(trialByPlan);
     } catch (err) {
       setFailure(String(err));
       setPlans([]);
@@ -703,6 +791,45 @@ export function CleanupPlanView({
    * 范围由后端按台账里那次中断的「计划过 - 已经做完」重算，界面不传范围：手动执行
    * 那条路要过复核窗口，这条只跑计划自己配着的固定动作，谨慎项照旧按下来。
    */
+  /**
+   * 退回一次计划改动。
+   *
+   * 不等三轮也不看门槛：用户自己看出来「改完反而清得少」，就点这一下。
+   */
+  const revertTrial = async (trialId: string) => {
+    setFailure(null);
+    setBusy(`trial:${trialId}`);
+    try {
+      await cleanupPlanTrialRevert(trialId);
+      await load();
+      setMessage(t("tools.cpTrialReverted"));
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 立刻核对一次改动的账：连弱三轮的当场退回去，不必等下一个到点。 */
+  const sweepTrials = async () => {
+    setFailure(null);
+    setMessage(null);
+    setBusy("trial:sweep");
+    try {
+      const rows = await cleanupPlanTrialSweep();
+      await load();
+      setMessage(
+        rows.length > 0
+          ? t("tools.cpTrialSwept", { count: rows.length })
+          : t("tools.cpTrialSweepNothing"),
+      );
+    } catch (err) {
+      setFailure(String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const runLeft = async (plan: CleanupPlan) => {
     setBusy(`left:${plan.id}`);
     setFailure(null);
@@ -1207,6 +1334,20 @@ export function CleanupPlanView({
       )}
 
       <div className="card">
+        {Object.keys(trials).length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 text-caption text-tertiary">
+            <span data-plan-trials-head>{t("tools.cpTrialHead")}</span>
+            <button
+              className="btn-ghost btn-sm"
+              onClick={() => void sweepTrials()}
+              disabled={busy !== null}
+              data-plan-trials-sweep
+            >
+              {busy === "trial:sweep" && <Loader2 className="h-3 w-3 animate-spin" />}
+              {t("tools.cpTrialSweep")}
+            </button>
+          </div>
+        )}
         {plans === null ? (
           <div className="flex items-center gap-2 text-body text-secondary">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -1250,6 +1391,14 @@ export function CleanupPlanView({
                           }}
                           onGoLog={onGoLog}
                           onRunLeft={() => void runLeft(plan)}
+                        />
+                      )}
+                      {trials[plan.id] && (
+                        <PlanTrialLine
+                          trial={trials[plan.id]}
+                          t={t}
+                          onRevert={() => void revertTrial(trials[plan.id].trial_id)}
+                          disabled={busy !== null}
                         />
                       )}
                       {watches[plan.id] && (

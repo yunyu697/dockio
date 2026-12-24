@@ -1514,6 +1514,28 @@ pub fn cleanup_skip_narrow_rollback(app: AppHandle, trial_id: String) -> Result<
     crate::modules::cleanup_plan::rollback_narrow(&app, &trial_id)
 }
 
+/// 计划配置改动的账：改前每轮清多少、改后跑成什么样、认不认。
+#[tauri::command]
+pub fn cleanup_plan_trials(
+    app: AppHandle,
+) -> Vec<crate::modules::cleanup_plan::PlanTrialOutcome> {
+    crate::modules::cleanup_plan::plan_trials(&app)
+}
+
+/// 立刻核对一次：连弱三轮的改动当场退回去，不必等下一个到点。
+#[tauri::command]
+pub fn cleanup_plan_trial_sweep(
+    app: AppHandle,
+) -> Vec<crate::modules::cleanup_plan::PlanTrialOutcome> {
+    crate::modules::cleanup_plan::revert_plan_trials(&app)
+}
+
+/// 手动退回一次改动：用户看出来了就不等三轮。
+#[tauri::command]
+pub fn cleanup_plan_trial_revert(app: AppHandle, trial_id: String) -> Result<bool, String> {
+    crate::modules::cleanup_plan::revert_plan_trial(&app, &trial_id)
+}
+
 /// 自动退回的回执：换窄之后连跑几轮都更糟的，已经自己退回去了。
 #[tauri::command]
 pub fn cleanup_skip_narrow_receipts(
