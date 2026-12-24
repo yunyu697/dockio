@@ -341,6 +341,32 @@ pub fn cleanup_plan_blocked_summary(
     crate::modules::cleanup_plan::blocked_summary(&app)
 }
 
+/// 批量处置之前先说清楚要结束谁：结束进程可能弄丢别人没保存的东西。
+///
+/// 只读。返回这几次处置会动到哪些进程、哪几个结束不掉、几项进不了批量。
+#[tauri::command]
+pub async fn cleanup_plan_blocked_batch_plan(
+    app: AppHandle,
+    cause: String,
+) -> Result<crate::modules::cleanup_plan::BlockedBatchPlan, String> {
+    let handle = app.clone();
+    run_blocking(move || crate::modules::cleanup_plan::blocked_batch_plan(&handle, &cause)).await
+}
+
+/// 同一病根的一批项，一次处置完。
+///
+/// 汇总条说了「还卡着 7 项被占用」，接着就该能一次做完，而不是让用户回去一条一条
+/// 按七次「结束占用并重试」。只开放真有批量出口的那一档：提权一档一次只能带一项
+/// （UAC 一个进程一次），硬凑成批量就是七次弹窗。逐项结果照旧各自入账。
+#[tauri::command]
+pub async fn cleanup_plan_blocked_batch(
+    app: AppHandle,
+    cause: String,
+) -> Result<crate::modules::cleanup_plan::BlockedBatch, String> {
+    let handle = app.clone();
+    run_blocking(move || crate::modules::cleanup_plan::blocked_batch(&handle, &cause)).await
+}
+
 /// 以管理员身份补清一条计划里「缺管理员」的那部分。
 ///
 /// 不装服务、不留常驻任务：用户点一次，UAC 一次，提权后的进程带着计划 id 起来，

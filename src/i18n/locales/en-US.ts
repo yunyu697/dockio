@@ -559,6 +559,15 @@ export const enUS: Messages = {
   cpSumSettled: "{n} more cleared since",
   cpSumGo: "Open",
   cpSettled: "cleared since",
+  cpBatchGo: "Fix all {n}",
+  cpBatchEnded: "ended {list};",
+  cpBatchDone: "tried {tried}: {ok} cleared, {failed} still stuck, {size} freed",
+  cpBatchSkipped: "{n} more are not a single file, so ending holders cannot help",
+  cpBatchMore: "{n} left for the next run",
+  cpBatchPlan: "will end {list}, then retry {n} items",
+  cpBatchKept: "these cannot be ended, so the retry may still fail: {list}",
+  cpBatchConfirm: "Go ahead",
+  cpBatchCancel: "Cancel",
   cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:

@@ -3056,6 +3056,50 @@ export interface BlockedRow {
   cause: string;
 }
 
+/**
+ * 同一病根的一批项处置完的结果。
+ *
+ * 只有「被占用」一档能批量：提权一次只能带一项（UAC 一个进程一次），
+ * 硬凑成批量就是十次弹窗。逐项结果照旧各自入账，成没成由账说话。
+ */
+export interface BlockedBatch {
+  /** `locked`：目前只有这一档有批量出口。 */
+  cause: string;
+  /** 真动了手的项数。 */
+  tried: number;
+  ok: number;
+  failed: number;
+  freed_bytes: number;
+  /** 因超限留到下一次的项数。 */
+  more: number;
+  /** 这一档里没法进批量的项数（占用项没有可查路径）。 */
+  skipped: number;
+  /** 先结束掉的进程（去重）。 */
+  ended: string[];
+  /** 逐项结果：成没成、没成的原话。 */
+  rows: BlockedBatchRow[];
+}
+
+export interface BlockedBatchPlan {
+  cause: string;
+  /** 这次会动几项。 */
+  items: number;
+  /** 会被结束的进程（去重），`chrome.exe(1234)`。 */
+  holders: string[];
+  /** 不许结束、会继续挡路的。 */
+  kept: string[];
+  /** 没有可查路径、进不了批量的项数。 */
+  skipped: number;
+  /** 超过单次上限、留到下一次的项数。 */
+  more: number;
+}
+
+export interface BlockedBatchRow {
+  key: string;
+  ok: boolean;
+  note: string;
+}
+
 export interface PlanReceipt {
   plan_id: string;
   /** 计划名：仪表盘这类没有计划列表可查的地方，光有 id 等于没说。 */
@@ -3284,6 +3328,16 @@ export function cleanupPlanBlockedItems(id: string): Promise<BlockedItem[]> {
 
 export function cleanupPlanBlockedSummary(): Promise<BlockedSummary> {
   return invoke<BlockedSummary>("cleanup_plan_blocked_summary");
+}
+
+/** 同一病根的一批项一次处置完；只有 `locked` 有批量出口，其余档后端会拒。 */
+export function cleanupPlanBlockedBatch(cause: string): Promise<BlockedBatch> {
+  return invoke<BlockedBatch>("cleanup_plan_blocked_batch", { cause });
+}
+
+/** 批量处置之前摊开「要结束谁」：只读，不动手。 */
+export function cleanupPlanBlockedBatchPlan(cause: string): Promise<BlockedBatchPlan> {
+  return invoke<BlockedBatchPlan>("cleanup_plan_blocked_batch_plan", { cause });
 }
 
 export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {

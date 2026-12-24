@@ -175,6 +175,8 @@ fn main() {
             bridge::cleanup_plan_topup_admin,
             bridge::cleanup_plan_blocked_items,
             bridge::cleanup_plan_blocked_summary,
+            bridge::cleanup_plan_blocked_batch,
+            bridge::cleanup_plan_blocked_batch_plan,
             bridge::get_autostart,
             bridge::set_autostart,
             bridge::get_metric_history,

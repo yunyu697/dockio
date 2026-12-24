@@ -349,6 +349,170 @@ pub fn blocked_summary(app: &AppHandle) -> BlockedSummary {
     out
 }
 
+/// 能就地批量处置的档位：只有「结束占用」有真正的批量出口。
+///
+/// 没权限那一档开不出批量：提权一次只能带一项（UAC 是一个进程一次），十项就是十次
+/// 弹窗——那不叫「一并处置」，叫十次打扰。谨慎档要有人看着逐条点名，缺件是目标
+/// 本身没了，`other`/`unknown` 连病根都没归出来，给按钮只会按出一片「没成」。
+const BATCH_CAUSES: [&str; 1] = ["locked"];
+
+/// 一次最多处置几项：结束占用要挨个等进程真退出，几十项一口气跑完，界面像卡死。
+const BATCH_LIMIT: usize = 10;
+
+/// 这一档有没有可就地批量处置的出口。
+fn batch_allowed(cause: &str) -> bool {
+    BATCH_CAUSES.contains(&cause)
+}
+
+/// 这一档这一批要去动哪几项：去重保序、截到上限。
+///
+/// 返回（这次动手的键、因超限留到下一次的项数）。去重是必须的：同一项可能同时被
+/// 两条计划欠着（两条都配了回收站），点一次「一并处置」不该把回收站清两遍。
+fn batch_take(rows: &[BlockedRow], cause: &str, limit: usize) -> (Vec<String>, usize) {
+    let mut keys: Vec<String> = Vec::new();
+    for row in rows.iter().filter(|r| r.cause == cause) {
+        if !keys.iter().any(|k| k == &row.key) {
+            keys.push(row.key.clone());
+        }
+    }
+    let more = keys.len().saturating_sub(limit);
+    keys.truncate(limit);
+    (keys, more)
+}
+
+/// 批量处置之前先把「要动谁」摊开。
+///
+/// 结束进程是这个应用里唯一可能弄丢别人未保存内容的动作。单条处置时用户看得见
+/// 「占着它的是 chrome.exe」；汇总条上一个数字不能替用户认这件事。所以批量分两步：
+/// 先摊开要结束哪些进程、哪几个结束不掉，用户点头才动手。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BlockedBatchPlan {
+    pub cause: String,
+    /// 这次会动几项。
+    pub items: usize,
+    /// 会被结束的进程（去重），`chrome.exe(1234)`。
+    pub holders: Vec<String>,
+    /// 不许结束、会继续挡路的：结束不掉就别说「一并处置完」。
+    pub kept: Vec<String>,
+    /// 没有可查路径、进不了批量的项数。
+    pub skipped: usize,
+    /// 超过单次上限、留到下一次的项数。
+    pub more: usize,
+}
+
+/// 只读：摊开这一档批量处置会动到哪些进程。不动手。
+pub fn blocked_batch_plan(app: &AppHandle, cause: &str) -> Result<BlockedBatchPlan, String> {
+    if !batch_allowed(cause) {
+        return Err(format!("这一档没有可就地批量处置的出口：{cause}"));
+    }
+    let sum = blocked_summary(app);
+    let (keys, more) = batch_take(&sum.rows, cause, BATCH_LIMIT);
+    let mut out = BlockedBatchPlan {
+        cause: cause.to_string(),
+        more,
+        ..Default::default()
+    };
+    for key in keys {
+        let Some(path) = key_path(&key) else {
+            out.skipped += 1;
+            continue;
+        };
+        out.items += 1;
+        for holder in crate::modules::file_holders::holders_of(&path) {
+            let name = format!("{}({})", holder.name, holder.pid);
+            if holder.may_end {
+                if !out.holders.iter().any(|h| h == &name) {
+                    out.holders.push(name);
+                }
+            } else if !out.kept.iter().any(|h| h == &name) {
+                out.kept.push(name);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 一批同一病根的项处置完的结果。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BlockedBatch {
+    pub cause: String,
+    /// 真动了手的项数。
+    pub tried: usize,
+    /// 处置成功（这一项现在清掉了）。
+    pub ok: usize,
+    pub failed: usize,
+    pub freed_bytes: i64,
+    /// 因超限留到下一次的项数。
+    pub more: usize,
+    /// 这一档里没法进批量的项数：占用项没有可查路径，结束占用帮不上忙。
+    pub skipped: usize,
+    /// 先结束掉的进程（去重），界面说一句就够。
+    pub ended: Vec<String>,
+    /// 逐项结果：成没成、没成的原话。
+    pub rows: Vec<BlockedBatchRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockedBatchRow {
+    pub key: String,
+    pub ok: bool,
+    pub note: String,
+}
+
+/// 同一病根的一批项，一次处置完。
+///
+/// 汇总条原来只能回答「还卡着几项」，用户点进去还得一条一条按十次「结束占用并重试」。
+/// 每一项的结果照旧单独写进台账：成没成由账说话，不由这个函数自称。
+pub fn blocked_batch(app: &AppHandle, cause: &str) -> Result<BlockedBatch, String> {
+    if !batch_allowed(cause) {
+        return Err(format!("这一档没有可就地批量处置的出口：{cause}"));
+    }
+    let sum = blocked_summary(app);
+    let (keys, more) = batch_take(&sum.rows, cause, BATCH_LIMIT);
+    let mut out = BlockedBatch {
+        cause: cause.to_string(),
+        more,
+        ..Default::default()
+    };
+    for key in keys {
+        // 占用项没有可查路径时，结束占用无从谈起：这类要逐条看原话，不能混进批量。
+        if key_path(&key).is_none() {
+            out.skipped += 1;
+            continue;
+        }
+        out.tried += 1;
+        match release_and_retry(app, &key) {
+            Ok(o) => {
+                if o.ok {
+                    out.ok += 1;
+                    out.freed_bytes += o.freed_bytes;
+                } else {
+                    out.failed += 1;
+                }
+                for name in o.ended {
+                    if !out.ended.iter().any(|n| n == &name) {
+                        out.ended.push(name);
+                    }
+                }
+                out.rows.push(BlockedBatchRow {
+                    key,
+                    ok: o.ok,
+                    note: o.note,
+                });
+            }
+            Err(err) => {
+                out.failed += 1;
+                out.rows.push(BlockedBatchRow {
+                    key,
+                    ok: false,
+                    note: err,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CleanupRun {
     /// Unix 秒。
@@ -5986,6 +6150,54 @@ topup: false,
         for item in &items {
             assert!(CAUSES.contains(&item.cause.as_str()), "未知病根 {}", item.cause);
         }
+    }
+
+    /// 批量处置去重保序、截到上限：同一项被两条计划欠着只清一遍，超出的要明说还有。
+    #[test]
+    fn a_batch_takes_each_key_once_and_stops_at_the_limit() {
+        let row = |plan: &str, key: &str, cause: &str| BlockedRow {
+            plan_id: plan.to_string(),
+            plan_name: plan.to_string(),
+            key: key.to_string(),
+            cause: cause.to_string(),
+        };
+        let rows = vec![
+            row("p1", "recycle_bin", "locked"),
+            row("p2", "recycle_bin", "locked"),
+            row("p1", "temp_files", "locked"),
+            row("p1", "windows_old", "denied"),
+            row("p1", "thumbnail", "locked"),
+        ];
+        let (keys, more) = batch_take(&rows, "locked", 10);
+        assert_eq!(
+            keys,
+            vec![
+                "recycle_bin".to_string(),
+                "temp_files".to_string(),
+                "thumbnail".to_string()
+            ],
+            "同一项被两条计划欠着，只应清一遍"
+        );
+        assert_eq!(more, 0);
+        let (keys, more) = batch_take(&rows, "locked", 2);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(more, 1, "超上限的项要报「还有几项」，不能被吞掉");
+        assert!(batch_take(&rows, "denied", 10)
+            .0
+            .iter()
+            .all(|k| k == "windows_old"));
+    }
+
+    /// 没有批量出口的档必须拒：按下十个「没成」比没有按钮更费时间。
+    #[test]
+    fn only_causes_with_a_real_exit_are_batched() {
+        assert!(batch_allowed("locked"));
+        for cause in ["denied", "missing", "other", "held", "unknown"] {
+            assert!(!batch_allowed(cause), "{cause} 不该有批量出口");
+        }
+        assert_eq!(BATCH_LIMIT, 10);
+        // 六档里只有一档能批量：界面必须说得出这个差别，不能给一律一样的按钮。
+        assert!(CAUSES.len() > BATCH_CAUSES.len());
     }
 
     /// 提权补清认账：拿补清前欠的项，和补清后仍欠的项对差。

@@ -168,6 +168,68 @@ for (const key of ["cpSumOpen", "cpSumPlans", "cpSumSettled", "cpSumGo", "cpSett
   need("en-US.ts", en, key + ":");
 }
 
+// 9) 一处处置：汇总条说了「还卡着 N 项被占用」，接着就该能一次做完。
+//
+// 这一段盯的是「给了按钮却没有出口」：批量接口在，但只放开了占一一档，界面却对每一档
+// 都摆按钮，用户按下去只会得到一句「这一档没有出口」。所以常量、命令、类型、标记、双语
+// 要一起核，并且核「只有一档」这件事本身。
+need("cleanup_plan/mod.rs", rust, 'const BATCH_CAUSES: [&str; 1] = ["locked"];');
+need("cleanup_plan/mod.rs", rust, "const BATCH_LIMIT: usize = 10;");
+need("cleanup_plan/mod.rs", rust, "fn batch_allowed(");
+need("cleanup_plan/mod.rs", rust, "fn batch_take(");
+need("cleanup_plan/mod.rs", rust, "pub fn blocked_batch(");
+need("cleanup_plan/mod.rs", rust, "pub struct BlockedBatch");
+need("cleanup_plan/mod.rs", rust, "pub more: usize");
+need("cleanup_plan/mod.rs", rust, "pub skipped: usize");
+need("cleanup_plan/mod.rs", rust, "pub rows: Vec<BlockedBatchRow>");
+// 没有可查路径的占用项不能混进批量：结束占用对它无从下手。
+need("cleanup_plan/mod.rs", rust, "if key_path(&key).is_none() {");
+need("bridge/mod.rs", read("src-tauri/src/bridge/mod.rs"), "pub async fn cleanup_plan_blocked_batch(");
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_blocked_batch,");
+need("tauri.ts", bridge, "export interface BlockedBatch");
+need("tauri.ts", bridge, "cleanup_plan_blocked_batch");
+// 结束进程是唯一可能弄丢别人未保存内容的动作：批量必须先摊开「要结束谁」，用户点头再动。
+need("cleanup_plan/mod.rs", rust, "pub fn blocked_batch_plan(");
+need("cleanup_plan/mod.rs", rust, "pub struct BlockedBatchPlan");
+need("cleanup_plan/mod.rs", rust, "pub holders: Vec<String>");
+need("cleanup_plan/mod.rs", rust, "pub kept: Vec<String>");
+need(
+  "bridge/mod.rs",
+  read("src-tauri/src/bridge/mod.rs"),
+  "pub async fn cleanup_plan_blocked_batch_plan(",
+);
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_blocked_batch_plan,");
+need("tauri.ts", bridge, "export interface BlockedBatchPlan");
+need("tauri.ts", bridge, "cleanup_plan_blocked_batch_plan");
+for (const mark of [
+  "data-plan-blocked-sum-batch=",
+  "data-plan-blocked-sum-batch-done=",
+  "data-plan-blocked-sum-batch-plan=",
+  "data-plan-blocked-sum-batch-kept=",
+  "data-plan-blocked-sum-batch-confirm=",
+  "data-plan-blocked-sum-batch-cancel=",
+]) {
+  need("CleanupPlanView.tsx", ui, mark);
+}
+// 单条清单里的「结束占用」只在有可查路径时出现：没路径时按下去只会得到一句错话。
+need("CleanupPlanView.tsx", ui, 'item.cause === "locked" && item.has_path');
+// 只有一档能批量：界面判定必须与后端常量一致，别各写一份。
+need("CleanupPlanView.tsx", ui, 'const batchable = (cause: string) => cause === "locked";');
+for (const key of [
+  "cpBatchGo",
+  "cpBatchEnded",
+  "cpBatchDone",
+  "cpBatchSkipped",
+  "cpBatchMore",
+  "cpBatchPlan",
+  "cpBatchKept",
+  "cpBatchConfirm",
+  "cpBatchCancel",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

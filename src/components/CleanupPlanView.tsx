@@ -39,10 +39,14 @@ import {
   cleanupPlanTopupAdmin,
   cleanupPlanBlockedItems,
   cleanupPlanBlockedSummary,
+  cleanupPlanBlockedBatch,
+  cleanupPlanBlockedBatchPlan,
   cleanupPlanReleaseAndRetry,
   cleanupPlanRetryKeyAdmin,
   type BlockedItem,
   type BlockedSummary,
+  type BlockedBatch,
+  type BlockedBatchPlan,
   cleanupPlanSave,
   cleanupPlanSetEnabled,
   folderKey,
@@ -673,7 +677,7 @@ function BlockedItems({
                       {t("tools.cpSettled")}
                     </span>
                   )}
-                  {item.cleared_at === 0 && item.cause === "locked" && (
+                  {item.cleared_at === 0 && item.cause === "locked" && item.has_path && (
                     <button
                       className="btn btn-secondary btn-sm"
                       data-plan-blocked-release={item.key}
@@ -730,13 +734,81 @@ function blockedName(key: string, t: (k: string) => string): string {
 function BlockedSummaryBar({
   sum,
   onGo,
+  onDone,
 }: {
   sum: BlockedSummary;
   onGo: (planId: string) => void;
+  onDone: () => void;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [lines, setLines] = useState<Record<string, { ok: boolean; text: string }>>({});
+  /** 待确认的那一次批量：先把要结束的进程摊开，用户点头才动手。 */
+  const [pending, setPending] = useState<BlockedBatchPlan | null>(null);
   if (sum.total === 0 && sum.settled === 0) return null;
+
+  /**
+   * 只有「被占用」一档能一处处置。
+   *
+   * 没权限那档开不出批量：提权一次只能带一项，十项就是十次 UAC 弹窗——那不叫
+   * 一处处置完，叫十次打扰。所以按钮只给真有出口的那一档，其余不摆假出口。
+   */
+  const batchable = (cause: string) => cause === "locked";
+
+  /**
+   * 点「一并处置」先问一句「会结束谁」。
+   *
+   * 结束进程可能弄丢别人没保存的东西。单条处置时用户看得见「占着它的是 chrome.exe」，
+   * 批量时只剩一个数字——那就把数字摊回成进程名，用户点头再动。
+   */
+  const ask = async (cause: string) => {
+    setBusy(cause);
+    setPending(null);
+    try {
+      const plan = await cleanupPlanBlockedBatchPlan(cause);
+      // 没有要结束的进程：不必多问一步，直接处置。
+      if (plan.holders.length === 0) {
+        setBusy(null);
+        await batch(cause);
+        return;
+      }
+      setPending(plan);
+    } catch (err) {
+      setLines((p) => ({ ...p, [cause]: { ok: false, text: String(err) } }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const batch = async (cause: string) => {
+    setBusy(cause);
+    try {
+      const out: BlockedBatch = await cleanupPlanBlockedBatch(cause);
+      const parts: string[] = [];
+      if (out.ended.length > 0)
+        parts.push(t("tools.cpBatchEnded", { list: out.ended.join("、") }));
+      parts.push(
+        t("tools.cpBatchDone", {
+          tried: out.tried,
+          ok: out.ok,
+          failed: out.failed,
+          size: formatBytes(out.freed_bytes),
+        }),
+      );
+      if (out.skipped > 0) parts.push(t("tools.cpBatchSkipped", { n: out.skipped }));
+      if (out.more > 0) parts.push(t("tools.cpBatchMore", { n: out.more }));
+      setLines((p) => ({
+        ...p,
+        [cause]: { ok: out.failed === 0 && out.ok > 0, text: parts.join(" ") },
+      }));
+    } catch (err) {
+      setLines((p) => ({ ...p, [cause]: { ok: false, text: String(err) } }));
+    } finally {
+      setBusy(null);
+      onDone();
+    }
+  };
   return (
     <div
       className="border-b border-border/60 px-4 py-2"
@@ -761,11 +833,22 @@ function BlockedSummaryBar({
             .map((c) => (
               <span
                 key={c.cause}
-                className="text-caption text-tertiary"
+                className="inline-flex items-baseline gap-1 text-caption text-tertiary"
                 data-plan-blocked-sum-cause={c.cause}
                 data-plan-blocked-sum-cause-n={c.n}
               >
                 {t(`tools.cpBlockedCause_${c.cause}`)} {c.n}
+                {batchable(c.cause) && (
+                  <button
+                    className="btn-ghost btn-sm"
+                    data-plan-blocked-sum-batch={c.cause}
+                    disabled={busy !== null}
+                    onClick={() => void ask(c.cause)}
+                  >
+                    {busy === c.cause && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    {t("tools.cpBatchGo", { n: c.n })}
+                  </button>
+                )}
               </span>
             ))}
         {sum.settled > 0 && (
@@ -773,6 +856,15 @@ function BlockedSummaryBar({
             {t("tools.cpSumSettled", { n: sum.settled })}
           </span>
         )}
+        {Object.entries(lines).map(([cause, line]) => (
+          <span
+            key={`line-${cause}`}
+            className={`text-caption ${line.ok ? "text-success" : "text-warning"}`}
+            data-plan-blocked-sum-batch-done={cause}
+          >
+            {line.text}
+          </span>
+        ))}
         {sum.total > 0 && (
           <button
             className="btn-ghost btn-sm"
@@ -783,6 +875,40 @@ function BlockedSummaryBar({
           </button>
         )}
       </div>
+      {pending && (
+        <div
+          className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-border/60 pt-1"
+          data-plan-blocked-sum-batch-plan={pending.cause}
+        >
+          <span className="text-caption text-secondary" data-plan-blocked-sum-batch-items={pending.items}>
+            {t("tools.cpBatchPlan", { n: pending.items, list: pending.holders.join("、") })}
+          </span>
+          {pending.kept.length > 0 && (
+            <span className="text-caption text-warning" data-plan-blocked-sum-batch-kept={pending.kept.length}>
+              {t("tools.cpBatchKept", { list: pending.kept.join("、") })}
+            </span>
+          )}
+          <button
+            className="btn btn-secondary btn-sm"
+            data-plan-blocked-sum-batch-confirm={pending.cause}
+            disabled={busy !== null}
+            onClick={() => {
+              const cause = pending.cause;
+              setPending(null);
+              void batch(cause);
+            }}
+          >
+            {t("tools.cpBatchConfirm")}
+          </button>
+          <button
+            className="btn-ghost btn-sm"
+            data-plan-blocked-sum-batch-cancel={pending.cause}
+            onClick={() => setPending(null)}
+          >
+            {t("tools.cpBatchCancel")}
+          </button>
+        </div>
+      )}
       {open && sum.total > 0 && (
         <div className="mt-1 flex flex-col gap-1">
           {sum.rows.map((row) => (
@@ -1703,7 +1829,11 @@ export function CleanupPlanView({
 
       <div className="card">
         {blockedSum && (
-          <BlockedSummaryBar sum={blockedSum} onGo={(planId) => setExpanded(planId)} />
+          <BlockedSummaryBar
+            sum={blockedSum}
+            onGo={(planId) => setExpanded(planId)}
+            onDone={() => void load()}
+          />
         )}
         {Object.keys(trials).length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 text-caption text-tertiary">
