@@ -568,6 +568,7 @@ export const enUS: Messages = {
   cpBatchKept: "these cannot be ended, so the retry may still fail: {list}",
   cpBatchConfirm: "Go ahead",
   cpBatchCancel: "Cancel",
+  cpBatchElevating: "handed {n} items to the elevated copy; approve once and this list will update itself",
   cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:

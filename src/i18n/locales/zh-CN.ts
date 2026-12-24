@@ -556,6 +556,7 @@ export const zhCN = {
   cpBatchKept: "这几个结束不掉，重试后可能还是清不掉：{list}",
   cpBatchConfirm: "确认处置",
   cpBatchCancel: "取消",
+  cpBatchElevating: "已把这一档 {n} 项交给管理员那一份，按次授权即可，处理完这里会自己变",
   cpCarefulHandOnly:
     "这条计划到点自己跑只清安全档；谨慎档要在这里手动确认，删的就是这条计划自己的范围与排除项。",
     cpLeftoverStarted: "已交给管理员那一份去补清「{name}」，补完这行提示会自己消失。",

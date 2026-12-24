@@ -70,6 +70,9 @@ fn main() {
     // 「一次清掉谨慎项」提权后的这一份进程：那批 id 在原进程里已经给用户看过，
     // 这里只负责带管理员去删，删完把流水记上。
     let careful_batch = std::env::args().any(|arg| arg == "--careful-batch");
+    // 「以管理员重试」提权后的这一份进程：`--retry-key=` 可以重复，一次提权带多项。
+    // 上一版只把这几个参数拼进命令行、这里没读，提权后一步没动——参数不认就是假出口。
+    let retry_keys = modules::cleanup_plan::retry_keys_arg(std::env::args().skip(1));
 
     install_panic_hook();
 
@@ -131,6 +134,21 @@ fn main() {
                         ),
                         Err(err) => eprintln!("dockio: 补清计划 {id} 没做成：{err}"),
                     }
+                });
+            }
+            // 提权进来重做那几项：等窗口先立住，再逐项动手。
+            if !retry_keys.is_empty() {
+                let handle = handle.clone();
+                let keys = retry_keys.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    let done = modules::cleanup_plan::retry_keys(&handle, &keys);
+                    let ok = done.iter().filter(|o| o.ok).count();
+                    let freed: i64 = done.iter().filter(|o| o.ok).map(|o| o.freed_bytes).sum();
+                    eprintln!(
+                        "dockio: 提权重做 {} 项，成 {ok} 项，回收 {freed} 字节",
+                        done.len()
+                    );
                 });
             }
             // 提权进来清谨慎项：等窗口先立住，再动手。

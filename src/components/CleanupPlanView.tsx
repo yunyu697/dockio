@@ -749,12 +749,12 @@ function BlockedSummaryBar({
   if (sum.total === 0 && sum.settled === 0) return null;
 
   /**
-   * 只有「被占用」一档能一处处置。
+   * 两档能一处处置：被占用（结束占用）、没权限（一次提权把这一档全带进去）。
    *
-   * 没权限那档开不出批量：提权一次只能带一项，十项就是十次 UAC 弹窗——那不叫
-   * 一处处置完，叫十次打扰。所以按钮只给真有出口的那一档，其余不摆假出口。
+   * 没权限那档原来被否掉，理由是「提权一次只能带一项」——那是当时的实现限制，
+   * 不是 UAC 的限制。现在一次 UAC 带多项。其余四档没有可执行动作，不摆假出口。
    */
-  const batchable = (cause: string) => cause === "locked";
+  const batchable = (cause: string) => cause === "locked" || cause === "denied";
 
   /**
    * 点「一并处置」先问一句「会结束谁」。
@@ -763,6 +763,11 @@ function BlockedSummaryBar({
    * 批量时只剩一个数字——那就把数字摊回成进程名，用户点头再动。
    */
   const ask = async (cause: string) => {
+    // 没权限这一档没有进程要结束：不必多问一步，直接交给提权链路。
+    if (cause === "denied") {
+      await batch(cause);
+      return;
+    }
     setBusy(cause);
     setPending(null);
     try {
@@ -785,6 +790,13 @@ function BlockedSummaryBar({
     setBusy(cause);
     try {
       const out: BlockedBatch = await cleanupPlanBlockedBatch(cause);
+      if (out.elevating) {
+        setLines((p) => ({
+          ...p,
+          [cause]: { ok: true, text: t("tools.cpBatchElevating", { n: out.tried }) },
+        }));
+        return;
+      }
       const parts: string[] = [];
       if (out.ended.length > 0)
         parts.push(t("tools.cpBatchEnded", { list: out.ended.join("、") }));

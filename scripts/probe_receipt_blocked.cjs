@@ -173,7 +173,17 @@ for (const key of ["cpSumOpen", "cpSumPlans", "cpSumSettled", "cpSumGo", "cpSett
 // 这一段盯的是「给了按钮却没有出口」：批量接口在，但只放开了占一一档，界面却对每一档
 // 都摆按钮，用户按下去只会得到一句「这一档没有出口」。所以常量、命令、类型、标记、双语
 // 要一起核，并且核「只有一档」这件事本身。
-need("cleanup_plan/mod.rs", rust, 'const BATCH_CAUSES: [&str; 1] = ["locked"];');
+need("cleanup_plan/mod.rs", rust, 'const BATCH_CAUSES: [&str; 2] = ["locked", "denied"];');
+// 提权那一份进程必须真读命令行的 `--retry-key=`：上一版只拼参数、不解析，
+// 「以管理员重试」等于重启一次 Dockio 而一步没动。
+need("cleanup_plan/mod.rs", rust, "pub fn retry_keys_arg<");
+need("cleanup_plan/mod.rs", rust, "pub fn retry_keys(");
+need("cleanup_plan/mod.rs", rust, 'arg.strip_prefix("--retry-key=")');
+need("main.rs", read("src-tauri/src/main.rs"), "modules::cleanup_plan::retry_keys_arg(");
+need("main.rs", read("src-tauri/src/main.rs"), "modules::cleanup_plan::retry_keys(&handle, &keys)");
+need("bridge/mod.rs", read("src-tauri/src/bridge/mod.rs"), 'format!("--retry-key={key}")');
+need("tauri.ts", bridge, "elevating: boolean;");
+need("tauri.ts", bridge, "keys: string[];");
 need("cleanup_plan/mod.rs", rust, "const BATCH_LIMIT: usize = 10;");
 need("cleanup_plan/mod.rs", rust, "fn batch_allowed(");
 need("cleanup_plan/mod.rs", rust, "fn batch_take(");
@@ -213,8 +223,13 @@ for (const mark of [
 }
 // 单条清单里的「结束占用」只在有可查路径时出现：没路径时按下去只会得到一句错话。
 need("CleanupPlanView.tsx", ui, 'item.cause === "locked" && item.has_path');
-// 只有一档能批量：界面判定必须与后端常量一致，别各写一份。
-need("CleanupPlanView.tsx", ui, 'const batchable = (cause: string) => cause === "locked";');
+// 界面判定必须与后端常量一致，别各写一份：两档能批量，其余四档没有出口。
+need(
+  "CleanupPlanView.tsx",
+  ui,
+  'const batchable = (cause: string) => cause === "locked" || cause === "denied";',
+);
+need("CleanupPlanView.tsx", ui, "if (out.elevating) {");
 for (const key of [
   "cpBatchGo",
   "cpBatchEnded",
@@ -225,6 +240,7 @@ for (const key of [
   "cpBatchKept",
   "cpBatchConfirm",
   "cpBatchCancel",
+  "cpBatchElevating",
 ]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");

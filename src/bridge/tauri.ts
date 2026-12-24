@@ -3063,8 +3063,10 @@ export interface BlockedRow {
  * 硬凑成批量就是十次弹窗。逐项结果照旧各自入账，成没成由账说话。
  */
 export interface BlockedBatch {
-  /** `locked`：目前只有这一档有批量出口。 */
+  /** `locked`（结束占用）/ `denied`（一次提权带多项，就地为空时交给管理员那份）。 */
   cause: string;
+  /** 已经交给管理员那一份去办：这里的数字不代表结果。 */
+  elevating: boolean;
   /** 真动了手的项数。 */
   tried: number;
   ok: number;
@@ -3082,6 +3084,8 @@ export interface BlockedBatch {
 
 export interface BlockedBatchPlan {
   cause: string;
+  /** 这次要动的项：与真正执行时同一份取法。 */
+  keys: string[];
   /** 这次会动几项。 */
   items: number;
   /** 会被结束的进程（去重），`chrome.exe(1234)`。 */

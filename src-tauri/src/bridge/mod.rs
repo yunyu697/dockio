@@ -363,8 +363,41 @@ pub async fn cleanup_plan_blocked_batch(
     app: AppHandle,
     cause: String,
 ) -> Result<crate::modules::cleanup_plan::BlockedBatch, String> {
+    // 没权限这一档要提权才动得了：一次 UAC 把这一档全部带进去，不再一项一个弹窗。
+    if cause == "denied" && !is_elevated() {
+        let plan_handle = app.clone();
+        let planned = cleanup_blocked_keys(&plan_handle, &cause)?;
+        if planned.is_empty() {
+            return Ok(crate::modules::cleanup_plan::BlockedBatch {
+                cause,
+                elevating: false,
+                ..Default::default()
+            });
+        }
+        let args: Vec<String> = planned
+            .iter()
+            .map(|key| format!("--retry-key={key}"))
+            .collect();
+        let elevated = run_blocking(move || launch_elevated_with(&args)).await?;
+        if elevated {
+            app.exit(0);
+        }
+        return Ok(crate::modules::cleanup_plan::BlockedBatch {
+            cause,
+            elevating: elevated,
+            tried: planned.len(),
+            more: 0,
+            ..Default::default()
+        });
+    }
     let handle = app.clone();
     run_blocking(move || crate::modules::cleanup_plan::blocked_batch(&handle, &cause)).await
+}
+
+/// 这一档这一次要动哪几项：与 `blocked_batch` 用同一份取法，界面看到的和拿到的同一批。
+fn cleanup_blocked_keys(app: &AppHandle, cause: &str) -> Result<Vec<String>, String> {
+    let plan = crate::modules::cleanup_plan::blocked_batch_plan(app, cause)?;
+    Ok(plan.keys)
 }
 
 /// 以管理员身份补清一条计划里「缺管理员」的那部分。

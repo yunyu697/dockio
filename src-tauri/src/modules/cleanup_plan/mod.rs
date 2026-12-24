@@ -349,12 +349,13 @@ pub fn blocked_summary(app: &AppHandle) -> BlockedSummary {
     out
 }
 
-/// 能就地批量处置的档位：只有「结束占用」有真正的批量出口。
+/// 能一处批量处置的档位：「结束占用」和「没权限」。
 ///
-/// 没权限那一档开不出批量：提权一次只能带一项（UAC 是一个进程一次），十项就是十次
-/// 弹窗——那不叫「一并处置」，叫十次打扰。谨慎档要有人看着逐条点名，缺件是目标
-/// 本身没了，`other`/`unknown` 连病根都没归出来，给按钮只会按出一片「没成」。
-const BATCH_CAUSES: [&str; 1] = ["locked"];
+/// 没权限这一档原来被否掉，理由是「提权一次只能带一项」——那只是当时的实现限制，
+/// 不是 UAC 的限制：一次提权可以把所有项都带进去（`--retry-key=` 可以重复），
+/// 用户只按一次「是」。谨慎档要有人看着逐条点名、缺件是目标本身没了、
+/// `other`/`unknown` 连病根都没归出来，这三档仍然没有可执行动作。
+const BATCH_CAUSES: [&str; 2] = ["locked", "denied"];
 
 /// 一次最多处置几项：结束占用要挨个等进程真退出，几十项一口气跑完，界面像卡死。
 const BATCH_LIMIT: usize = 10;
@@ -388,6 +389,8 @@ fn batch_take(rows: &[BlockedRow], cause: &str, limit: usize) -> (Vec<String>, u
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BlockedBatchPlan {
     pub cause: String,
+    /// 这次要动的项：与真正执行时同一份取法，界面看到的就是会被处理的。
+    pub keys: Vec<String>,
     /// 这次会动几项。
     pub items: usize,
     /// 会被结束的进程（去重），`chrome.exe(1234)`。
@@ -413,6 +416,12 @@ pub fn blocked_batch_plan(app: &AppHandle, cause: &str) -> Result<BlockedBatchPl
         ..Default::default()
     };
     for key in keys {
+        out.keys.push(key.clone());
+        // 没权限这一档不涉及结束进程：没有要摊开的对象，只报项数。
+        if cause == "denied" {
+            out.items += 1;
+            continue;
+        }
         let Some(path) = key_path(&key) else {
             out.skipped += 1;
             continue;
@@ -436,6 +445,8 @@ pub fn blocked_batch_plan(app: &AppHandle, cause: &str) -> Result<BlockedBatchPl
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BlockedBatch {
     pub cause: String,
+    /// 已经交给管理员那一份去办（原进程马上退出，这里的数字不代表结果）。
+    pub elevating: bool,
     /// 真动了手的项数。
     pub tried: usize,
     /// 处置成功（这一项现在清掉了）。
@@ -481,6 +492,33 @@ pub fn blocked_batch(app: &AppHandle, cause: &str) -> Result<BlockedBatch, Strin
             continue;
         }
         out.tried += 1;
+        // 没权限这一档没有进程要结束：直接以当前身份重做，成不成由权限说话。
+        if cause == "denied" {
+            match retry_key(app, &key) {
+                Ok(o) => {
+                    if o.ok {
+                        out.ok += 1;
+                        out.freed_bytes += o.freed_bytes;
+                    } else {
+                        out.failed += 1;
+                    }
+                    out.rows.push(BlockedBatchRow {
+                        key,
+                        ok: o.ok,
+                        note: o.note,
+                    });
+                }
+                Err(err) => {
+                    out.failed += 1;
+                    out.rows.push(BlockedBatchRow {
+                        key,
+                        ok: false,
+                        note: err,
+                    });
+                }
+            }
+            continue;
+        }
         match release_and_retry(app, &key) {
             Ok(o) => {
                 if o.ok {
@@ -4973,6 +5011,45 @@ pub fn topup_plan_arg<I: IntoIterator<Item = String>>(args: I) -> Option<String>
     })
 }
 
+/// 从命令行里认出「提权进来重做哪几项」：`--retry-key=` 可以重复，一次提权带多项。
+///
+/// 这里必须认真解析：上一版只把 `--retry-key=` 拼进命令行、提权后的进程根本没读它，
+/// 于是「以管理员重试」按下去只是重启了一次 Dockio，那一项一步没动。参数不解析，
+/// 提权链路就是一条假出口。
+pub fn retry_keys_arg<I: IntoIterator<Item = String>>(args: I) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for arg in args {
+        let Some(key) = arg.strip_prefix("--retry-key=") else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
+/// 提权进来的那一份进程：逐项重做，每一项各自入账。
+pub fn retry_keys(app: &AppHandle, keys: &[String]) -> Vec<RetryOutcome> {
+    let mut out = Vec::new();
+    for key in keys {
+        match retry_key(app, key) {
+            Ok(o) => out.push(o),
+            Err(err) => out.push(RetryOutcome {
+                key: key.clone(),
+                freed_bytes: 0,
+                ok: false,
+                note: err,
+            }),
+        }
+    }
+    out
+}
+
 /// 把补清的结果并回上一轮：只换系统占用那一条，别的动作不重跑。
 ///
 /// 补清不是「再跑一轮计划」：临时文件、回收站上一轮已经清过了，重跑一遍会让
@@ -6191,13 +6268,45 @@ topup: false,
     /// 没有批量出口的档必须拒：按下十个「没成」比没有按钮更费时间。
     #[test]
     fn only_causes_with_a_real_exit_are_batched() {
+        // 被占用一次结束完、没权限一次提权带多项，这两档有真出口。
         assert!(batch_allowed("locked"));
-        for cause in ["denied", "missing", "other", "held", "unknown"] {
+        assert!(batch_allowed("denied"));
+        for cause in ["missing", "other", "held", "unknown"] {
             assert!(!batch_allowed(cause), "{cause} 不该有批量出口");
         }
         assert_eq!(BATCH_LIMIT, 10);
-        // 六档里只有一档能批量：界面必须说得出这个差别，不能给一律一样的按钮。
+        // 六档里只有两档能批量：界面必须说得出这个差别，不能给一律一样的按钮。
+        assert_eq!(BATCH_CAUSES.len(), 2);
         assert!(CAUSES.len() > BATCH_CAUSES.len());
+    }
+
+    /// 提权那一份进程的命令行要认得出「重做哪几项」：重复参数、去重、空值都要对。
+    ///
+    /// 上一版把 `--retry-key=` 拼进命令行却没在这里解析，提权后一步没动——
+    /// 这条用例就是钉住那件事不再发生。
+    #[test]
+    fn retry_keys_arg_reads_every_repeated_flag_once() {
+        let args: Vec<String> = [
+            "--autostart",
+            "--retry-key=temp_files",
+            "--retry-key=windows_old",
+            "--retry-key=temp_files",
+            "--retry-key=",
+            "--retry-key=  ",
+            "--topup-plan=p1",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let keys = retry_keys_arg(args);
+        assert_eq!(
+            keys,
+            vec!["temp_files".to_string(), "windows_old".to_string()],
+            "重复的项只该做一次，空参数不许进单"
+        );
+        assert!(retry_keys_arg(Vec::<String>::new()).is_empty());
+        // 前缀必须完整：`--retry-keys=` 这种近似写法不能混进来当成一项。
+        assert!(retry_keys_arg(vec!["--retry-keys=temp_files".to_string()]).is_empty());
     }
 
     /// 提权补清认账：拿补清前欠的项，和补清后仍欠的项对差。
