@@ -300,23 +300,39 @@ function PlanReceiptLine({
           const ans = receipt.topup_answer;
           const nothing = ans.planned > 0 && ans.cleared.length === 0;
           return (
-            <span
-              className={nothing ? "text-warning" : "text-tertiary"}
-              data-plan-topup-answer={ans.cleared.length}
-              data-plan-topup-planned={ans.planned}
-              data-plan-topup-nothing={nothing ? "1" : "0"}
-            >
-              {nothing
-                ? t("tools.cpTopupNothing", {
-                    at: dayStamp(ans.at),
-                    keys: blockedKeys(ans.still),
-                  })
-                : t("tools.cpTopupCleared", {
-                    at: dayStamp(ans.at),
-                    n: ans.cleared.length,
-                    keys: blockedKeys(ans.cleared),
-                  })}
-            </span>
+            <>
+              <span
+                className={nothing ? "text-warning" : "text-tertiary"}
+                title={ans.note || undefined}
+                data-plan-topup-answer={ans.cleared.length}
+                data-plan-topup-planned={ans.planned}
+                data-plan-topup-nothing={nothing ? "1" : "0"}
+              >
+                {nothing
+                  ? t("tools.cpTopupNothing", {
+                      at: dayStamp(ans.at),
+                      keys: blockedKeys(ans.still),
+                    })
+                  : t("tools.cpTopupCleared", {
+                      at: dayStamp(ans.at),
+                      n: ans.cleared.length,
+                      keys: blockedKeys(ans.cleared),
+                    })}
+              </span>
+              {ans.cleared.length > 0 && ans.still.length > 0 && (
+                <span
+                  className="text-warning"
+                  data-plan-topup-still={ans.still.length}
+                >
+                  {t("tools.cpTopupStill", { n: ans.still.length })}
+                </span>
+              )}
+              {ans.held.length > 0 && (
+                <span className="text-tertiary" data-plan-topup-held={ans.held.length}>
+                  {t("tools.cpTopupHeld", { n: ans.held.length })}
+                </span>
+              )}
+            </>
           );
         })()}
       {brkLive && brkPending.length > 0 && (

@@ -1074,7 +1074,10 @@ pub fn leftover_streak_of(plan_id: &str, runs: &[CleanupRun], now: i64) -> Lefto
     picked.sort_by(|a, b| b.at.cmp(&a.at));
     let mut out = LeftoverStreak::default();
     for run in picked {
-        if run.leftover.total() == 0 {
+        // 补清是账的分界：提权那一下本身就是回应，之前被挡的轮次已经认过了。
+        // 不在这里停，补清之后仍欠着的那一项会让「连着 N 轮」继续从旧账上数下去——
+        // 用户刚点完提权，界面上却还是「连 6 轮被挡」，等于没提。
+        if run.topup || run.leftover.total() == 0 {
             break;
         }
         out.rounds += 1;
@@ -1114,6 +1117,11 @@ pub struct TopupAnswer {
     pub still: Vec<String>,
     /// 补清之后仍被谨慎档按住的项：提权管不了这些，要说清是另一码事。
     pub held: Vec<String>,
+    /// 补清那一轮系统占用那条的原话（「N 项没删掉（被占用或没权限）」之类）。
+    ///
+    /// 界面不抠这句里的数字，只在悬停时把原话摆出来：原因写在哪条账上很脆，
+    /// 但从原文里读出「谁在挡」是用户自己的判断，不该被一段解析替掉。
+    pub note: String,
 }
 
 /// 找最近一次补清，并把它跟补清前那一轮对上账。
@@ -1146,12 +1154,19 @@ pub fn topup_answer_of(plan_id: &str, runs: &[CleanupRun], now: i64) -> Option<T
         .filter(|k| !still.iter().any(|s| s == *k))
         .cloned()
         .collect();
+    let note = topup
+        .outcomes
+        .iter()
+        .find(|o| o.key == "system_junk")
+        .map(|o| o.note.clone())
+        .unwrap_or_default();
     Some(TopupAnswer {
         at: topup.at,
         planned: planned.len(),
         cleared,
         still,
         held: topup.leftover.withheld.clone(),
+        note,
     })
 }
 
@@ -5709,6 +5724,56 @@ topup: false,
         assert!(topup_answer_of("p1", &[clean, topup.clone()], 600).is_none());
         // 没有补清轮也一样。
         assert!(topup_answer_of("p1", &runs[..1], 600).is_none());
+    }
+
+    /// 补清是连续计数的分界：刚提权补清过，不许再从旧账上数「连着 N 轮被挡」。
+    #[test]
+    fn a_topup_run_resets_the_blocked_streak() {
+        let mut top = blocked_run(500, "p1", &["temp_files"], &[]);
+        top.topup = true;
+        let runs = vec![
+            blocked_run(100, "p1", &["temp_files"], &[]),
+            blocked_run(300, "p1", &["temp_files"], &[]),
+            top,
+        ];
+        assert_eq!(
+            leftover_streak_of("p1", &runs, 600).rounds,
+            0,
+            "提权之后要重新起算，不能把补清前的两轮接着数"
+        );
+        // 补清之后又跑了两轮还是被挡：那才是新的连续，从补清之后算。
+        let runs = vec![
+            blocked_run(100, "p1", &["temp_files"], &[]),
+            {
+                let mut t2 = blocked_run(500, "p1", &["temp_files"], &[]);
+                t2.topup = true;
+                t2
+            },
+            blocked_run(700, "p1", &["temp_files"], &[]),
+            blocked_run(800, "p1", &["temp_files"], &[]),
+        ];
+        assert_eq!(leftover_streak_of("p1", &runs, 900).rounds, 2);
+    }
+
+    /// 补清没清掉时要带得出那一轮的原话：界面只悬停展示，不解析里面的数字。
+    #[test]
+    fn a_topup_answer_carries_the_round_note() {
+        let mut top = blocked_run(500, "p1", &["windows_old"], &[]);
+        top.topup = true;
+        top.outcomes.push(outcome(
+            "system_junk",
+            0,
+            true,
+            "范围 安全档：删除 3 项、9 个条目；1 项没删掉（被占用或没权限）",
+        ));
+        let runs = vec![blocked_run(100, "p1", &["windows_old"], &[]), top];
+        let ans = topup_answer_of("p1", &runs, 600).expect("有补清轮");
+        assert!(
+            ans.note.contains("被占用或没权限"),
+            "原话要跟着账走：{}",
+            ans.note
+        );
+        assert_eq!(ans.still, vec!["windows_old".to_string()]);
     }
 
     /// 处置前跑的那几轮不算回执：回执只认「改完之后」的第一轮。

@@ -66,7 +66,13 @@ need("tauri.ts", bridge, "topup_answer?: TopupAnswer | null;");
 for (const mark of ["data-plan-topup-answer=", "data-plan-topup-nothing="]) {
   need("CleanupPlanView.tsx", ui, mark);
 }
-for (const key of ["cpTopupCleared", "cpTopupNothing"]) {
+// 补清轮是连续计数的分界；补清那一轮的原话要跟着账走（界面不解析它）。
+need("cleanup_plan/mod.rs", rust, "if run.topup || run.leftover.total() == 0 {");
+need("cleanup_plan/mod.rs", rust, "pub note: String,");
+for (const mark of ["data-plan-topup-still=", "data-plan-topup-held="]) {
+  need("CleanupPlanView.tsx", ui, mark);
+}
+for (const key of ["cpTopupCleared", "cpTopupNothing", "cpTopupStill", "cpTopupHeld"]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");
 }

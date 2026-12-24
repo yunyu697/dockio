@@ -3068,6 +3068,8 @@ export interface TopupAnswer {
   still: string[];
   /** 补清之后仍被谨慎档按住的项：提权管不了这些。 */
   held: string[];
+  /** 补清那一轮系统占用那条的原话，给悬停看：界面不解析它。 */
+  note: string;
 }
 
 /**
