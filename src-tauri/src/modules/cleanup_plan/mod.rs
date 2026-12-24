@@ -902,6 +902,9 @@ fn now_secs() -> i64 {
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct PlanReceipt {
     pub plan_id: String,
+    /// 计划名。仪表盘、通知这类没有计划列表可查的地方，光有 id 等于没说。
+    #[serde(default)]
+    pub plan_name: String,
     pub days: u32,
     /// 窗口内有动作结果的轮数（含被闸挡住、试运行）。中断轮次单列在 `interrupted`。
     pub rounds: usize,
@@ -1183,6 +1186,7 @@ pub fn receipts(app: &AppHandle, days: u32) -> Vec<PlanReceipt> {
         .iter()
         .map(|plan| {
             let mut receipt = receipt_of(&plan.id, &entries, days, now);
+            receipt.plan_name = plan.name.clone();
             // 回执只读台账；「连着几轮被挡」要的是逐轮 leftover，那东西只在运行痕迹里。
             receipt.blocked = leftover_streak_of(&plan.id, &history, now);
             receipt.topup_answer = topup_answer_of(&plan.id, &history, now);
@@ -4509,6 +4513,16 @@ impl CleanupActions {
     }
 }
 
+/// 通知里「没清到」那句：只报「还有 N 项」听着像刚发生，报「连着第 N 轮」
+/// 才知道这个计划每天到点都在白跑。
+fn leftover_note(total: usize, streak: u32) -> String {
+    if streak > 1 {
+        format!("，还有 {total} 项没清到（连着第 {streak} 轮，见计划页）")
+    } else {
+        format!("，还有 {total} 项没清到（见计划页）")
+    }
+}
+
 fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
     if !plan.notify || run.dry_run {
         return;
@@ -4547,7 +4561,10 @@ fn notify_plan(app: &AppHandle, plan: &CleanupPlan, run: &CleanupRun) {
         let left = if run.leftover.is_empty() {
             String::new()
         } else {
-            format!("，还有 {} 项没清到（见计划页）", run.leftover.total())
+            // 通知这一屏没有计划页的上下文，连续轮数要自己算出来带过去。
+            let streak =
+                leftover_streak_of(&plan.id, &load_file(app).history, now_ms() / 1000).rounds;
+            leftover_note(run.leftover.total(), streak)
         };
         format!("{}：回收 {}{}{}", plan.name, human_bytes(run.freed_bytes), tail, left)
     };
@@ -5774,6 +5791,19 @@ topup: false,
             ans.note
         );
         assert_eq!(ans.still, vec!["windows_old".to_string()]);
+    }
+
+    /// 通知里「没清到」那句：连着第几轮要带出来，第一轮不许说「连着」。
+    #[test]
+    fn the_notification_says_which_round_in_a_row() {
+        assert_eq!(
+            leftover_note(3, 1),
+            "，还有 3 项没清到（见计划页）",
+            "第一轮就说「连着第 1 轮」是句废话"
+        );
+        let once = leftover_note(3, 5);
+        assert!(once.contains("连着第 5 轮"), "{}", once);
+        assert!(once.contains("3 项"), "{}", once);
     }
 
     /// 处置前跑的那几轮不算回执：回执只认「改完之后」的第一轮。

@@ -14,6 +14,7 @@ const need = (name, haystack, token) => {
   if (!haystack.includes(token)) problems.push(`${name} 缺 ${token}`);
 };
 
+const dash = read("src/pages/Dashboard.tsx");
 const rust = read("src-tauri/src/modules/cleanup_plan/mod.rs");
 const bridge = read("src/bridge/tauri.ts");
 const ui = read("src/components/CleanupPlanView.tsx");
@@ -73,6 +74,25 @@ for (const mark of ["data-plan-topup-still=", "data-plan-topup-held="]) {
   need("CleanupPlanView.tsx", ui, mark);
 }
 for (const key of ["cpTopupCleared", "cpTopupNothing", "cpTopupStill", "cpTopupHeld"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
+// 6) 跨页可见：首屏那条待办、以及通知里那句「连着第 N 轮」。
+//    只在计划页说等于没说——只开仪表盘的人看到的还是「一切正常」。
+need("cleanup_plan/mod.rs", rust, "pub plan_name: String");
+need("cleanup_plan/mod.rs", rust, "receipt.plan_name = plan.name.clone();");
+need("cleanup_plan/mod.rs", rust, "fn leftover_note(");
+need("cleanup_plan/mod.rs", rust, "leftover_note(run.leftover.total(), streak)");
+need("tauri.ts", bridge, "plan_name?: string;");
+for (const mark of [
+  "data-dashboard-blocked=",
+  "data-dashboard-blocked-rounds=",
+  "row.blocked.rounds > 1",
+]) {
+  need("Dashboard.tsx", dash, mark);
+}
+for (const key of ["blockedTodo", "blockedTodoMore"]) {
   need("zh-CN.ts", zh, key + ":");
   need("en-US.ts", en, key + ":");
 }

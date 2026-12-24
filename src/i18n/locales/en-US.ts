@@ -53,6 +53,8 @@ export const enUS: Messages = {
   cleanupBreakDone: "A run was cut off · all finished",
   cleanupGuard: "Low-disk guard {n}\u00d7 · {size}",
   narrowRollback: "{n} rule(s) narrowed then rolled back automatically",
+  blockedTodo: "{name} left {items} item(s) behind {n} runs in a row",
+  blockedTodoMore: "and {n} more plan(s)",
   cleanupGuardTight: "closest call: {root} at {free}",
   cleanupGuardSettled: "drive recovered",
   cleanupGuardEmpty: "{n} came up empty",

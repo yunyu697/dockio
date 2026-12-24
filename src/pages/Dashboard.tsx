@@ -348,6 +348,18 @@ export function Dashboard() {
     .filter((row) => row.left > 0)
     .sort((a, b) => b.at - a.at);
   const breakNow = owed[0] ?? null;
+  // 到点跑了、但有项没清到，连着好几轮：这是首屏必须说的一句话。
+  // 计划页里那句「连着第 N 轮」只在用户主动翻进去时才看得见，而会漏的地方
+  // 恰恰是「只开仪表盘」的人——他看到的还是「一切正常」。
+  const blockedTodo = (breakRows ?? [])
+    .filter((row) => row.blocked.rounds > 1)
+    .map((row) => ({
+      id: row.plan_id,
+      name: row.plan_name || row.plan_id,
+      rounds: row.blocked.rounds,
+      items: row.blocked.admin.length + row.blocked.withheld.length,
+    }))
+    .sort((a, b) => b.rounds - a.rounds);
   const breakDone = (breakRows ?? []).some(
     (row) => (row.last_break?.settled?.length ?? 0) > 0,
   );
@@ -588,6 +600,23 @@ export function Dashboard() {
                 data-dashboard-break={breakNow.left}
               >
                 {t("dashboard.cleanupBreakOwed", { left: breakNow.left })}
+              </button>
+            )}
+            {blockedTodo.length > 0 && (
+              <button
+                className="text-warning underline-offset-2 hover:underline"
+                data-dashboard-blocked={blockedTodo.length}
+                data-dashboard-blocked-rounds={blockedTodo[0].rounds}
+                onClick={() => navigate("/tools", { state: { view: "cleanupPlan" } })}
+              >
+                {t("dashboard.blockedTodo", {
+                  name: blockedTodo[0].name,
+                  n: blockedTodo[0].rounds,
+                  items: blockedTodo[0].items,
+                })}
+                {blockedTodo.length > 1
+                  ? ` ${t("dashboard.blockedTodoMore", { n: blockedTodo.length - 1 })}`
+                  : ""}
               </button>
             )}
             {!breakNow && breakDone && (

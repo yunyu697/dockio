@@ -3014,6 +3014,8 @@ export function cleanupPlanAdvice(weeks = 8): Promise<CleanupPlanAdvice[]> {
 /** 一条计划过去这些天到点跑成了什么。数据来自清理台账，不另建仓储。 */
 export interface PlanReceipt {
   plan_id: string;
+  /** 计划名：仪表盘这类没有计划列表可查的地方，光有 id 等于没说。 */
+  plan_name?: string;
   days: number;
   /** 窗口内到点跑过的轮数（含被闸挡住、试运行）。 */
   rounds: number;

@@ -51,6 +51,8 @@ export const zhCN = {
   cleanupBreakDone: "上次断在半路 · 已补完",
   cleanupGuard: "水位守卫 {n} 次 · {size}",
   narrowRollback: "自动退回 {n} 条越换越宽的规则",
+  blockedTodo: "{name} 连着 {n} 轮没清到 {items} 项",
+  blockedTodoMore: "等 {n} 条计划",
   cleanupGuardTight: "拦在最前面：{root} 剩 {free}",
   cleanupGuardSettled: "盘已回落",
   cleanupGuardEmpty: "其中 {n} 次空手",
