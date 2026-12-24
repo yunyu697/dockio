@@ -834,6 +834,60 @@ if (!receiptUi.includes("detail.previous === null ?")) {
   problems.push("回执的「上次运行」没有空态：第一次运行会显示一个空白栏");
 }
 
+// 上次是怎么结束的：三种正常收尾各记一笔，没记上就是被掐掉的。
+// 判据是「肯承认不知道」——把没有收尾的记录默认说成正常退出，等于替用户把崩溃
+// 说成他自己关的，这一栏就再也没有信息量。
+const updaterRs = read("src-tauri/src/core/updater.rs");
+need("single_instance/mod.rs", inst, "pub enum ExitKind");
+need("single_instance/mod.rs", inst, "pub struct RunEnd");
+need("single_instance/mod.rs", inst, "pub ended: Option<RunEnd>");
+need("single_instance/mod.rs", inst, "pub fn note_exit(kind: ExitKind)");
+need("single_instance/mod.rs", inst, 'ExitKind::Elevated => "elevated"');
+need("single_instance/mod.rs", inst, "if EXIT_NOTED.swap(true, Ordering::SeqCst)");
+need("single_instance/mod.rs", inst, 'format!("E {}\\t{}\\n"');
+need("single_instance/mod.rs", inst, "end.wall_ms, end.kind.source()");
+need("single_instance/mod.rs", inst, "pub ended: Option<PrevEnd>");
+need("main.rs", mainRs, "tauri::RunEvent::Exit");
+need("main.rs", mainRs, "modules::single_instance::note_exit(");
+need("updater.rs", updaterRs, "single_instance::ExitKind::Update");
+need("bridge/mod.rs", bridgeRs, "single_instance::ExitKind::Elevated");
+need("tauri.ts", bridge, "ended: PrevEnd | null;");
+need("tauri.ts", bridge, 'kind: "normal" | "update" | "elevated";');
+need("instanceReport.ts", reportLib, "export function exitKindKey(");
+need("instanceReport.ts", reportLib, "last_exit=");
+need("MergeReceipt.tsx", receiptUi, "data-merge-prev-ended=");
+need("MergeReceipt.tsx", receiptUi, "clockStamp(detail.previous.ended.at_ms)");
+need("Settings.tsx", settingsUi, "t(exitKindKey(instance.previous.ended.kind))");
+for (const key of [
+  "instanceExitNormal",
+  "instanceExitUpdate",
+  "instanceExitElevated",
+  "instanceExitUnknown",
+]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+// 认不出的结局不许猜成正常退出。
+if (!/fn parse\(text: &str\) -> Option<Self>[\s\S]{0,400}?_ => None/.test(inst)) {
+  problems.push("收尾原因是穷举匹配而不是只认已知三种：手改过的值会被当成正常退出");
+}
+// 更新重启会被 Exit 再记一笔「正常退出」，真结局只许留一次。
+if (!inst.includes("if EXIT_NOTED.swap(true, Ordering::SeqCst)")) {
+  problems.push("收尾可以记多次：更新重启的结局会被后写的「正常退出」盖掉");
+}
+// 被合并掉的第二份退出不是「Dockio 关了」，不许动上一块流水。
+if (!/pub fn note_exit[\s\S]{0,300}?!PRIMARY\.load\(Ordering::Relaxed\)/.test(inst)) {
+  problems.push("note_exit 不看自己是不是唯一实例：第二份退出会把别人的账写脏");
+}
+// 三处入口都要落盘：只接一处，另外两条重启路径下次开机就变成「被掐掉」。
+for (const [name, src, token] of [
+  ["main.rs", mainRs, "RunEvent::Exit"],
+  ["updater.rs", updaterRs, "ExitKind::Update"],
+  ["bridge/mod.rs", bridgeRs, "ExitKind::Elevated"],
+]) {
+  if (!src.includes(token)) problems.push(`${name} 没接收尾记账：这条退出路径下次开机会显示成被强制结束`);
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

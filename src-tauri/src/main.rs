@@ -382,6 +382,15 @@ fn main() {
             core::updater::update_check,
             core::updater::update_install,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Dockio");
+        .build(tauri::generate_context!())
+        .expect("failed to build Dockio")
+        .run(|_app, event| {
+            // 正常关窗口、托盘退出、更新重启、提权重启最后都会汇到 Exit：只有这里
+            // 才听得见「这一次结束了」。写盘只写一次，见 `note_exit`。
+            if matches!(event, tauri::RunEvent::Exit) {
+                modules::single_instance::note_exit(
+                    modules::single_instance::ExitKind::Normal,
+                );
+            }
+        });
 }

@@ -490,6 +490,14 @@ export interface PreviousRun {
   started_ms: number;
   /** 按时间倒序，最多 10 条。 */
   records: PrevRecord[];
+  /** 上次是怎么结束的；null 表示没来得及记——被强制结束、崩溃、断电都长这样。 */
+  ended: PrevEnd | null;
+}
+
+/** 上次运行的收尾方式。 */
+export interface PrevEnd {
+  kind: "normal" | "update" | "elevated";
+  at_ms: number;
 }
 
 /** 上次运行里的一条合并，口径与 `MergeRecord` 一致（只少了「多久以前」）。 */

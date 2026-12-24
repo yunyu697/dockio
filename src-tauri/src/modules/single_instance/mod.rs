@@ -365,6 +365,16 @@ pub struct RunBlock {
     pub started_ms: u64,
     /// 按发生顺序，最旧的在前。
     pub entries: Vec<RunEntry>,
+    /// 这次运行是怎么结束的。没有这一笔就是「没走到收尾就被掐了」——
+    /// 被强制结束、崩溃、断电都长这样，而用户最想知道的正是这一个。
+    pub ended: Option<RunEnd>,
+}
+
+/// 一次运行自己的收尾记录。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunEnd {
+    pub wall_ms: u64,
+    pub kind: ExitKind,
 }
 
 /// 一条落在盘上的合并记录。
@@ -372,6 +382,37 @@ pub struct RunBlock {
 pub struct RunEntry {
     pub wall_ms: u64,
     pub kind: MergeKind,
+}
+
+/// 运行是怎么结束的。三种正常收尾各自成类，剩下的全归「没记上」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitKind {
+    /// 用户自己关窗口 / 托盘里退出。
+    Normal,
+    /// 装完更新后重启：旧进程把控制权交给新版本。
+    Update,
+    /// 提权重启：交出闸门，新的一份带管理员权限顶上。
+    Elevated,
+}
+
+impl ExitKind {
+    fn source(self) -> &'static str {
+        match self {
+            ExitKind::Normal => "normal",
+            ExitKind::Update => "update",
+            ExitKind::Elevated => "elevated",
+        }
+    }
+
+    /// 只认这三种写法：别的都是手改或旧版本，当成「没有记录」比猜一个更诚实。
+    fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "normal" => Some(ExitKind::Normal),
+            "update" => Some(ExitKind::Update),
+            "elevated" => Some(ExitKind::Elevated),
+            _ => None,
+        }
+    }
 }
 
 fn parse_source(text: &str) -> Option<MergeKind> {
@@ -392,7 +433,19 @@ pub fn parse_runs(text: &str) -> Vec<RunBlock> {
                 blocks.push(RunBlock {
                     started_ms: ms,
                     entries: Vec::new(),
+                    ended: None,
                 });
+            }
+        } else if let Some(rest) = line.strip_prefix("E ") {
+            let mut parts = rest.split('\t');
+            let (Some(ms), Some(reason)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let (Ok(ms), Some(kind)) = (ms.trim().parse::<u64>(), ExitKind::parse(reason)) else {
+                continue;
+            };
+            if let Some(block) = blocks.last_mut() {
+                block.ended = Some(RunEnd { wall_ms: ms, kind });
             }
         } else if let Some(rest) = line.strip_prefix("M ") {
             let mut parts = rest.split('\t');
@@ -424,12 +477,42 @@ pub fn format_runs(blocks: &[RunBlock]) -> String {
         for entry in &block.entries[start..] {
             out.push_str(&format!("M {}\t{}\n", entry.wall_ms, entry.kind.source()));
         }
+        if let Some(end) = block.ended {
+            out.push_str(&format!("E {}\t{}\n", end.wall_ms, end.kind.source()));
+        }
     }
     out
 }
 
 fn run_log_path(dir: &Path) -> PathBuf {
     dir.join(RUN_LOG_FILE)
+}
+
+/// 收尾只记一次。更新重启和提权重启都会走到「退出」那条路，后写的那一笔会把
+/// 真结局盖成「正常退出」——用户下次开机就以为自己是手动关的。
+static EXIT_NOTED: AtomicBool = AtomicBool::new(false);
+
+/// 记下这一次是怎么结束的。只有真正持闸门的那一份才记：被合并掉的第二份
+/// 退出不是「Dockio 关了」，记上就把上一块流水写脏。
+pub fn note_exit(kind: ExitKind) {
+    if !PRIMARY.load(Ordering::Relaxed) {
+        return;
+    }
+    if EXIT_NOTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Some(dir) = instance_dir() else {
+        return;
+    };
+    let path = run_log_path(&dir);
+    let text = format!("E {}\t{}\n", wall_ms_now(), kind.source());
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = file.write_all(text.as_bytes());
+    }
 }
 
 /// 读盘 → 取出「上次运行」那一块 → 把文件重写成「上一块 + 本次块头」。
@@ -604,6 +687,16 @@ pub struct PreviousRun {
     pub started_ms: u64,
     /// 按时间倒序，最多 `PREV_DISPLAY_LIMIT` 条。
     pub records: Vec<PrevRecord>,
+    /// 上次是怎么结束的；null 表示没来得及记——被强制结束、崩溃、断电都长这样。
+    pub ended: Option<PrevEnd>,
+}
+
+/// 上次运行的收尾方式。
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct PrevEnd {
+    /// `normal` / `update` / `elevated`。
+    pub kind: &'static str,
+    pub at_ms: u64,
 }
 
 /// 上次运行里的一条合并。
@@ -630,6 +723,10 @@ fn previous_run_view(block: &RunBlock) -> PreviousRun {
     PreviousRun {
         started_ms: block.started_ms,
         records,
+        ended: block.ended.map(|end| PrevEnd {
+            kind: end.kind.source(),
+            at_ms: end.wall_ms,
+        }),
     }
 }
 
@@ -868,6 +965,54 @@ mod tests {
     }
 
     #[test]
+    fn exit_line_roundtrips_and_marks_the_reason() {
+        let text = "R 1000\nM 1100\tuser\nE 1900\tupdate\nR 2000\n";
+        let blocks = parse_runs(text);
+        assert_eq!(
+            blocks[0].ended,
+            Some(RunEnd {
+                wall_ms: 1900,
+                kind: ExitKind::Update
+            })
+        );
+        assert_eq!(blocks[1].ended, None, "还在跑的这一块当然没有收尾");
+        assert_eq!(parse_runs(&format_runs(&blocks)), blocks);
+    }
+
+    #[test]
+    fn a_run_without_an_exit_line_reads_as_unrecorded() {
+        // 被强制结束、崩溃、断电都长这样：只有块头没有收尾。这一栏必须留空，
+        // 不能默认填成「正常退出」——那等于替用户把崩溃说成他自己关的。
+        let blocks = parse_runs("R 1000\nM 1100\tuser\n");
+        assert_eq!(blocks[0].ended, None);
+        let view = previous_run_view(&blocks[0]);
+        assert!(view.ended.is_none());
+    }
+
+    #[test]
+    fn unknown_exit_reason_is_skipped_not_guessed() {
+        let blocks = parse_runs("R 1000\nE 1900\tcrashed\nR 2000\nE 2900\tnormal\n");
+        assert_eq!(blocks[0].ended, None, "认不出的结局不许猜成正常退出");
+        assert_eq!(blocks[1].ended.map(|e| e.kind), Some(ExitKind::Normal));
+        assert!(parse_runs("E 1900\tnormal\n").is_empty(), "没有块头的收尾是残片");
+    }
+
+    #[test]
+    fn previous_run_view_carries_how_it_ended() {
+        let block = RunBlock {
+            started_ms: 5_000,
+            entries: vec![RunEntry { wall_ms: 5_100, kind: MergeKind::User }],
+            ended: Some(RunEnd {
+                wall_ms: 9_000,
+                kind: ExitKind::Elevated,
+            }),
+        };
+        let ended = previous_run_view(&block).ended.expect("结局要带出来");
+        assert_eq!(ended.kind, "elevated");
+        assert_eq!(ended.at_ms, 9_000);
+    }
+
+    #[test]
     fn run_log_skips_garbage_instead_of_failing_to_start() {
         // 半截写入、手改、旧格式、没有块头的孤立记录，全都只是「读不到」。
         let text = "garbage\nR abc\nM 1200\nM 1300\tweird\nM 1400\tuser\nR 2000\nM 2100\tuser\n";
@@ -894,6 +1039,7 @@ mod tests {
                         },
                     })
                     .collect(),
+                ended: None,
             });
         }
         let kept = parse_runs(&format_runs(&blocks));
@@ -912,6 +1058,7 @@ mod tests {
                 RunEntry { wall_ms: 5_100, kind: MergeKind::Login },
                 RunEntry { wall_ms: 5_200, kind: MergeKind::User },
             ],
+            ended: None,
         };
         let view = previous_run_view(&block);
         assert_eq!(view.started_ms, 5_000);
@@ -928,6 +1075,7 @@ mod tests {
             entries: (0..PREV_DISPLAY_LIMIT as u64 + 7)
                 .map(|i| RunEntry { wall_ms: 100 + i, kind: MergeKind::User })
                 .collect(),
+            ended: None,
         };
         assert_eq!(previous_run_view(&block).records.len(), PREV_DISPLAY_LIMIT);
     }

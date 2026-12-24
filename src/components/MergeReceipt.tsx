@@ -6,7 +6,7 @@ import {
   type InstanceState,
   type MergedEvent,
 } from "@/bridge/tauri";
-import { clockStamp } from "@/lib/instanceReport";
+import { clockStamp, exitKindKey } from "@/lib/instanceReport";
 
 /** 折叠态自己留这么久。展开态不收——用户正在看，收掉就是取消他的动作。 */
 const RECEIPT_MS = 8000;
@@ -131,6 +131,19 @@ export function MergeReceipt() {
                 {t("settings.instancePrevRun")}
                 {detail.previous && ` · ${clockStamp(detail.previous.started_ms)}`}
               </div>
+              {/* 上次是怎么收的尾：没记上就是被掐掉的——这一句正是「它自己崩了吗」的答案。 */}
+              {detail.previous && (
+                <div
+                  className="text-footnote text-tertiary"
+                  data-merge-prev-ended={
+                    detail.previous.ended ? detail.previous.ended.kind : "none"
+                  }
+                >
+                  {detail.previous.ended
+                    ? `${t(exitKindKey(detail.previous.ended.kind))} · ${clockStamp(detail.previous.ended.at_ms)}`
+                    : t("settings.instanceExitUnknown")}
+                </div>
+              )}
               {detail.previous === null ? (
                 <div className="text-footnote text-tertiary">{t("settings.instancePrevEmpty")}</div>
               ) : detail.previous.records.length === 0 ? (

@@ -7,6 +7,16 @@ export function clockStamp(ms: number): string {
 }
 
 /**
+ * 「上次怎么结束的」对应的双语键。回执、设置页、诊断共用这一处映射——
+ * 三处各写一套三元表达式，早晚会有一处漏掉新结局。
+ */
+export function exitKindKey(kind: "normal" | "update" | "elevated"): string {
+  if (kind === "normal") return "settings.instanceExitNormal";
+  if (kind === "update") return "settings.instanceExitUpdate";
+  return "settings.instanceExitElevated";
+}
+
+/**
  * 「复制诊断」要的那一段文本。
  *
  * 刻意写成 `key=value` 的英文块而不是中文句子：这段东西是拿去贴给别人看的，
@@ -42,6 +52,11 @@ export function buildInstanceReport(state: InstanceState, appVersion: string): s
   } else {
     out.push(`- started=${reportStamp(state.previous.started_ms)}`);
     out.push(`- merges=${state.previous.records.length}`);
+    out.push(
+      state.previous.ended === null
+        ? "- last_exit=none"
+        : `- last_exit=${state.previous.ended.kind} at=${reportStamp(state.previous.ended.at_ms)}`,
+    );
     for (const record of state.previous.records) {
       out.push(
         `- source=${record.source} raised=${record.raised} at=${reportStamp(record.at_ms)}`,

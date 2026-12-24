@@ -317,6 +317,11 @@ pub async fn relaunch_elevated(app: AppHandle) -> Result<ElevationResult, String
     // 把它当成「第二个用户」直接挡掉，提权后一个窗口都不开。
     let elevated = run_blocking(|| launch_elevated_with(&["--elevated-restart".to_string()])).await?;
     if elevated {
+        // 提权副本已经起来了，这一份随即退出：先把结局落盘，否则下次开机看到的是
+        // 「上次没正常退出」，用户会以为程序崩了。
+        crate::modules::single_instance::note_exit(
+            crate::modules::single_instance::ExitKind::Elevated,
+        );
         app.exit(0);
     }
     Ok(ElevationResult { elevated })

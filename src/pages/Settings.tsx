@@ -24,7 +24,7 @@ import {
   type UpdateInfo,
   type UpdateProgress,
 } from "@/bridge/tauri";
-import { buildInstanceReport, clockStamp } from "@/lib/instanceReport";
+import { buildInstanceReport, clockStamp, exitKindKey } from "@/lib/instanceReport";
 import i18n from "@/i18n";
 
 /** 旧版存过 alpha/beta/rc，一律归到测试版；只认 test / stable 两个值。 */
@@ -405,6 +405,10 @@ export function Settings() {
                     instance.previous.records.length > 0
                       ? t("settings.instancePrevMerged", { count: instance.previous.records.length })
                       : t("settings.singleInstanceQuietPrev")
+                  } · ${
+                    instance.previous.ended
+                      ? t(exitKindKey(instance.previous.ended.kind))
+                      : t("settings.instanceExitUnknown")
                   }`}
             </div>
           )}
