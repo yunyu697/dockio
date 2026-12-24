@@ -3012,6 +3012,22 @@ export function cleanupPlanAdvice(weeks = 8): Promise<CleanupPlanAdvice[]> {
 }
 
 /** 一条计划过去这些天到点跑成了什么。数据来自清理台账，不另建仓储。 */
+/**
+ * 这一轮没清到的一项：差什么、谁占着。
+ *
+ * `cause` 只有六档，界面按它给出口：被占用才值得去查占着的人，没权限的只能提权。
+ */
+export interface BlockedItem {
+  key: string;
+  /** `admin`（差一次提权）或 `held`（谨慎档，得有人看着）。 */
+  side: string;
+  /** `locked` / `denied` / `missing` / `other` / `held` / `unknown`。 */
+  cause: string;
+  note: string;
+  holders: string[];
+  has_path: boolean;
+}
+
 export interface PlanReceipt {
   plan_id: string;
   /** 计划名：仪表盘这类没有计划列表可查的地方，光有 id 等于没说。 */
@@ -3232,6 +3248,10 @@ export function diskGuardCheck(): Promise<DiskGuardStatus> {
 
 export function cleanupPlanRunLeft(id: string): Promise<CleanupRun> {
   return invoke<CleanupRun>("cleanup_plan_run_left", { id });
+}
+
+export function cleanupPlanBlockedItems(id: string): Promise<BlockedItem[]> {
+  return invoke<BlockedItem[]>("cleanup_plan_blocked_items", { id });
 }
 
 export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {

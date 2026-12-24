@@ -129,6 +129,91 @@ impl JunkLeftover {
     }
 }
 
+/// 一项「这一轮没清到」的，现场是什么病根、谁占着。
+///
+/// 计划行原来只说「还差 3 项」，用户点进去还是得自己猜是占用、权限，还是谨慎档。
+/// 出口本来就有（提权、现在清），难的是**知道这一项到底卡在哪**——猜错方向比没
+/// 出口更费时间。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BlockedItem {
+    pub key: String,
+    /// `admin`（差一次提权）或 `held`（谨慎档，得有人看着）。
+    pub side: String,
+    /// `locked` / `denied` / `missing` / `other` / `held` / `unknown`。
+    pub cause: String,
+    /// 病根原话：那一轮这一项自己写下的 note，界面只放进 title，不解析。
+    pub note: String,
+    /// 现在占着它的进程名（最多 3 个，能结束的排前面）。
+    pub holders: Vec<String>,
+    /// 盘上有没有一个可查、可重做的落点（回收站、缩略图缓存这类不是一个文件）。
+    pub has_path: bool,
+}
+
+/// 这一项为什么没清掉。
+///
+/// 谨慎档是「我们有意没动」，不是失败，所以不问 note；其余按失败原话归类。原话
+/// 都没有就只能说「不知道」——拿「被占用」硬猜一遍，正是上一版被自己否掉的那种话。
+fn blocked_cause(side: &str, note: &str) -> &'static str {
+    if side == "held" {
+        return "held";
+    }
+    if note.trim().is_empty() {
+        return "unknown";
+    }
+    crate::modules::cleanup_log::cause_of(note)
+}
+
+/// 最近一轮没清到的项，逐项说清楚：差什么、谁占着。
+///
+/// 「谁占着」只有病根是占用时才有意义：没权限的项问 Restart Manager 一样是空，
+/// 那时空列表会被误读成「没人占着」，所以宁可不问。
+pub fn blocked_items_of(app: &AppHandle, plan_id: &str) -> Vec<BlockedItem> {
+    let history = load_file(app).history;
+    let Some(run) = history
+        .iter()
+        .rev()
+        .find(|r| r.plan_id == plan_id && !r.dry_run && !r.leftover.is_empty())
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<BlockedItem> = Vec::new();
+    for (side, keys) in [
+        ("admin", &run.leftover.skipped_admin),
+        ("held", &run.leftover.withheld),
+    ] {
+        for key in keys {
+            let note = run
+                .outcomes
+                .iter()
+                .find(|o| &o.key == key)
+                .map(|o| o.note.clone())
+                .unwrap_or_default();
+            let cause = blocked_cause(side, &note);
+            let path = key_path(key);
+            let holders: Vec<String> = if cause == "locked" {
+                path.as_deref()
+                    .map(crate::modules::file_holders::holders_of)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(3)
+                    .map(|h| h.name)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            out.push(BlockedItem {
+                key: key.clone(),
+                side: side.to_string(),
+                cause: cause.to_string(),
+                note,
+                holders,
+                has_path: path.is_some(),
+            });
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CleanupRun {
     /// Unix 秒。
@@ -5791,6 +5876,19 @@ topup: false,
             ans.note
         );
         assert_eq!(ans.still, vec!["windows_old".to_string()]);
+    }
+
+    /// 被挡的项要说得清差什么：谨慎档不问原话，没原话不猜「占用」。
+    #[test]
+    fn a_blocked_item_says_what_it_is_waiting_for() {
+        assert_eq!(blocked_cause("held", ""), "held", "谨慎档是有意没动，不是失败");
+        assert_eq!(
+            blocked_cause("admin", "   "),
+            "unknown",
+            "连原话都没有就别替它猜一个病根"
+        );
+        assert_eq!(blocked_cause("admin", "占用中 2 个"), "locked");
+        assert_eq!(blocked_cause("admin", "拒绝访问。"), "denied");
     }
 
     /// 通知里「没清到」那句：连着第几轮要带出来，第一轮不许说「连着」。

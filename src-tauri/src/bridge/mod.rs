@@ -315,6 +315,20 @@ pub async fn relaunch_elevated(app: AppHandle) -> Result<ElevationResult, String
     Ok(ElevationResult { elevated })
 }
 
+/// 这一轮没清到的那几项，各自差什么、谁占着。
+///
+/// 只读，不动手：查占用者要走 Restart Manager，给每项一个进程名；没有落点的项
+/// （回收站、缩略图缓存）返回空列表并置 `has_path=false`，界面据此说「这一项查不到」，
+/// 而不是说「没人占着」。
+#[tauri::command]
+pub async fn cleanup_plan_blocked_items(
+    app: AppHandle,
+    id: String,
+) -> Result<Vec<crate::modules::cleanup_plan::BlockedItem>, String> {
+    let handle = app.clone();
+    run_blocking(move || Ok(crate::modules::cleanup_plan::blocked_items_of(&handle, &id))).await
+}
+
 /// 以管理员身份补清一条计划里「缺管理员」的那部分。
 ///
 /// 不装服务、不留常驻任务：用户点一次，UAC 一次，提权后的进程带着计划 id 起来，

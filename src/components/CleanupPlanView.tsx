@@ -37,6 +37,10 @@ import {
   cleanupPlanRunLeft,
   cleanupPlanRunPreview,
   cleanupPlanTopupAdmin,
+  cleanupPlanBlockedItems,
+  cleanupPlanReleaseAndRetry,
+  cleanupPlanRetryKeyAdmin,
+  type BlockedItem,
   cleanupPlanSave,
   cleanupPlanSetEnabled,
   folderKey,
@@ -527,6 +531,176 @@ function PlanTrialLine({
         >
           {t("tools.cpTrialRevert")}
         </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 「没清到的那几项」逐项交代：差什么、谁占着、下一步点哪儿。
+ *
+ * 出口必须按病根给，不能给一个对什么都按下去都一样的「再试一次」：被占用时提权
+ * 没有用（另一个进程握着句柄），没权限时问占用者只会拿到空列表——那空列表会被
+ * 读成「没人占着」，正好把人支去猜。所以「查是谁占着」这一路只在被占用时走。
+ */
+function BlockedItems({
+  plan,
+  disabled,
+  onDone,
+}: {
+  plan: CleanupPlan;
+  disabled: boolean;
+  onDone: () => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<BlockedItem[] | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [lines, setLines] = useState<Record<string, { ok: boolean; text: string }>>({});
+
+  const load = useCallback(async () => {
+    try {
+      setItems(await cleanupPlanBlockedItems(plan.id));
+    } catch {
+      setItems([]);
+    }
+  }, [plan.id]);
+
+  useEffect(() => {
+    setOpen(false);
+    setItems(null);
+    setLines({});
+  }, [plan.id]);
+
+  const toggle = async () => {
+    if (!open && items === null) await load();
+    setOpen((v) => !v);
+  };
+
+  /** 先结束占用再重试：这一类的出口，提权对它没有用。 */
+  const release = async (item: BlockedItem) => {
+    setBusy(item.key);
+    try {
+      const out = await cleanupPlanReleaseAndRetry(item.key);
+      const parts: string[] = [];
+      if (out.ended.length > 0) parts.push(t("tools.ftEnded", { list: out.ended.join("、") }));
+      if (out.left.length > 0)
+        parts.push(t("tools.ftLeftHolders", { list: out.left.join("、") }));
+      parts.push(
+        out.ok
+          ? t("tools.ftRetryOk", { size: formatBytes(out.freed_bytes) })
+          : t("tools.ftRetryFail", { note: out.note }),
+      );
+      setLines((p) => ({ ...p, [item.key]: { ok: out.ok, text: parts.join(" ") } }));
+      await load();
+      onDone();
+    } catch (err) {
+      setLines((p) => ({ ...p, [item.key]: { ok: false, text: String(err) } }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const admin = async (item: BlockedItem) => {
+    setBusy(item.key);
+    try {
+      const out = await cleanupPlanRetryKeyAdmin(item.key);
+      setLines((p) => ({
+        ...p,
+        [item.key]: out.elevated
+          ? { ok: true, text: t("tools.ftRetryElevated") }
+          : { ok: false, text: t("tools.ftRetryDenied") },
+      }));
+      if (out.elevated) onDone();
+    } catch (err) {
+      setLines((p) => ({ ...p, [item.key]: { ok: false, text: String(err) } }));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const nameOf = (key: string) => t(`tools.${JUNK_LABEL[key] ?? "sysJunkUnknown"}`);
+
+  return (
+    <div className="mt-2" data-plan-blocked-items={plan.id}>
+      <button
+        className="btn-ghost btn-sm"
+        onClick={() => void toggle()}
+        disabled={busy !== null}
+        data-plan-blocked-toggle={open ? "1" : "0"}
+      >
+        {open ? t("tools.cpBlockedHide") : t("tools.cpBlockedShow")}
+      </button>
+      {open && (
+        <div className="mt-1 flex flex-col gap-1">
+          {(items ?? []).map((item) => {
+            const line = lines[item.key];
+            const busyHere = busy === item.key;
+            return (
+              <div
+                key={`${item.side}-${item.key}`}
+                className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border/60 py-1 last:border-b-0"
+                data-plan-blocked-key={item.key}
+                data-plan-blocked-cause={item.cause}
+              >
+                <span className="min-w-0 flex-1 truncate text-footnote text-primary">
+                  {nameOf(item.key)}
+                </span>
+                <span
+                  className="text-caption text-secondary"
+                  data-plan-blocked-label={item.cause}
+                  title={item.note}
+                >
+                  {t(`tools.cpBlockedCause_${item.cause}`)}
+                </span>
+                <span className="text-caption text-tertiary">
+                  {item.cause === "held"
+                    ? ""
+                    : item.holders.length > 0
+                      ? t("tools.cpBlockedHolders", { list: item.holders.join("、") })
+                      : item.has_path
+                        ? t("tools.ftNoHolders")
+                        : t("tools.cpBlockedNoPath")}
+                </span>
+                <span className="flex items-center gap-2">
+                  {item.cause === "locked" && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      data-plan-blocked-release={item.key}
+                      disabled={busy !== null || disabled}
+                      onClick={() => void release(item)}
+                    >
+                      {busyHere && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      {t("tools.cpBlockedRelease")}
+                    </button>
+                  )}
+                  {item.cause === "denied" && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      data-plan-blocked-admin={item.key}
+                      disabled={busy !== null || disabled}
+                      onClick={() => void admin(item)}
+                    >
+                      {busyHere && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      {t("tools.cpBlockedAdmin")}
+                    </button>
+                  )}
+                </span>
+                {line && (
+                  <div
+                    className={`w-full text-caption ${line.ok ? "text-success" : "text-warning"}`}
+                    data-plan-blocked-result={item.key}
+                  >
+                    {line.text}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {items !== null && items.length === 0 && (
+            <div className="text-caption text-tertiary">{t("tools.cpBlockedEmpty")}</div>
+          )}
+        </div>
       )}
     </div>
   );
@@ -1689,6 +1863,11 @@ export function CleanupPlanView({
                                 {names.join(" · ")}
                               </div>
                             )}
+                            <BlockedItems
+                              plan={plan}
+                              disabled={busy !== null || !plan.enabled}
+                              onDone={load}
+                            />
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             {left.admin.length > 0 && !elevated && (

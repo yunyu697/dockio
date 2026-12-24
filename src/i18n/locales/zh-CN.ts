@@ -528,7 +528,20 @@ export const zhCN = {
     cpLeftoverTip:
       "上一轮还有 {total} 项没清到：{admin} 项要有管理员权限、{held} 项是谨慎档没敢自动动。",
     cpLeftoverElevate: "以管理员补清",
-    cpLeftoverRun: "补清这一轮",  cpCarefulHandOnly:
+    cpLeftoverRun: "补清这一轮",
+  cpBlockedShow: "这几项到底卡在哪",
+  cpBlockedHide: "收起",
+  cpBlockedEmpty: "这一轮的记录里没留下明细（老版本跑的），再跑一次就有了。",
+  cpBlockedCause_locked: "被占用",
+  cpBlockedCause_denied: "没权限",
+  cpBlockedCause_missing: "路径没了",
+  cpBlockedCause_other: "删不掉",
+  cpBlockedCause_held: "谨慎档没动",
+  cpBlockedCause_unknown: "不知道",
+  cpBlockedHolders: "占着它的是 {list}",
+  cpBlockedNoPath: "这一项不是一个文件，查不到谁占着",
+  cpBlockedRelease: "结束占用并重试",
+  cpBlockedAdmin: "以管理员重试",  cpCarefulHandOnly:
     "这条计划到点自己跑只清安全档；谨慎档要在这里手动确认，删的就是这条计划自己的范围与排除项。",
     cpLeftoverStarted: "已交给管理员那一份去补清「{name}」，补完这行提示会自己消失。",
     cpLeftoverDenied: "你取消了管理员授权，那几项还留着。",

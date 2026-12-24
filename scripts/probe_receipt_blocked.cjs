@@ -97,6 +97,35 @@ for (const key of ["blockedTodo", "blockedTodoMore"]) {
   need("en-US.ts", en, key + ":");
 }
 
+// 7) 逐项交代：没清到的每一项差什么、谁占着、下一步点哪儿。
+need("cleanup_plan/mod.rs", rust, "pub struct BlockedItem");
+need("cleanup_plan/mod.rs", rust, "fn blocked_cause(");
+need("cleanup_plan/mod.rs", rust, "pub fn blocked_items_of(");
+for (const field of ["pub side: String", "pub cause: String", "pub holders: Vec<String>", "pub has_path: bool"]) {
+  need("cleanup_plan/mod.rs", rust, field);
+}
+// 谨慎档是有意没动，不能按失败原话给它贴一个病根。
+need("cleanup_plan/mod.rs", rust, 'if side == "held" {');
+need("tauri.ts", bridge, "export interface BlockedItem");
+need("tauri.ts", bridge, "cleanup_plan_blocked_items");
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_blocked_items,");
+for (const mark of [
+  "data-plan-blocked-items=",
+  "data-plan-blocked-cause=",
+  "data-plan-blocked-release=",
+  "data-plan-blocked-admin=",
+]) {
+  need("CleanupPlanView.tsx", ui, mark);
+}
+for (const cause of ["locked", "denied", "held", "unknown"]) {
+  need("zh-CN.ts", zh, `cpBlockedCause_${cause}:`);
+  need("en-US.ts", en, `cpBlockedCause_${cause}:`);
+}
+for (const key of ["cpBlockedShow", "cpBlockedHolders", "cpBlockedNoPath", "cpBlockedRelease", "cpBlockedAdmin"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

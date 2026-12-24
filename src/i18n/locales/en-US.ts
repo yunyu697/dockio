@@ -540,7 +540,20 @@ export const enUS: Messages = {
     cpLeftoverTip:
       "Last run left {total} items behind: {admin} need administrator rights, {held} are careful-tier items it did not touch on its own.",
     cpLeftoverElevate: "Finish as admin",
-    cpLeftoverRun: "Finish this run",  cpCarefulHandOnly:
+    cpLeftoverRun: "Finish this run",
+  cpBlockedShow: "What is holding these back",
+  cpBlockedHide: "Hide",
+  cpBlockedEmpty: "This run left no per-item detail (older build) — run it once more.",
+  cpBlockedCause_locked: "In use",
+  cpBlockedCause_denied: "No permission",
+  cpBlockedCause_missing: "Path gone",
+  cpBlockedCause_other: "Could not delete",
+  cpBlockedCause_held: "Careful tier untouched",
+  cpBlockedCause_unknown: "Unknown",
+  cpBlockedHolders: "Held by {list}",
+  cpBlockedNoPath: "Not a single file — nothing to look up",
+  cpBlockedRelease: "End holder and retry",
+  cpBlockedAdmin: "Retry as admin",  cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:
       "Handed “{name}” to the elevated copy; this line goes away once it is done.",
