@@ -569,6 +569,8 @@ export const enUS: Messages = {
   cpBatchConfirm: "Go ahead",
   cpBatchCancel: "Cancel",
   cpBatchElevating: "handed {n} items to the elevated copy; approve once and this list will update itself",
+  cpElevDone: "the elevated copy just finished: {ok} done, {fail} still blocked, {size} freed",
+  cpElevDismiss: "Got it",
   cpCarefulHandOnly:
     "Scheduled runs only clear the safe tier. The careful tier is cleared here, by hand, using this plan's own scope and exclusions.",
     cpLeftoverStarted:

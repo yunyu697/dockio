@@ -5050,6 +5050,97 @@ pub fn retry_keys(app: &AppHandle, keys: &[String]) -> Vec<RetryOutcome> {
     out
 }
 
+/// 提权那一份进程干完活没法回话：原来那份已经 `exit(0)` 退了，它是另一个进程。
+/// 结果只能落盘，等下一次普通启动读回来——不然界面永远停在「已交给管理员那一份」，
+/// 那几项到底成没成，谁也不知道。
+const ELEVATE_RECEIPT: &str = "elevate-retry.json";
+
+/// 回执放太久就作废：一周前的「刚处理完」在今天弹出来，比不弹更糟。
+const ELEVATE_RECEIPT_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// 回执里的一行：哪一项、成没成、原话。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ElevateReceiptRow {
+    pub key: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub freed_bytes: i64,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// 管理员那一份处理完留下的凭证。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ElevateReceipt {
+    /// 处理完的时刻（毫秒）：界面要说「刚处理完」，就得有这个时间。
+    #[serde(default)]
+    pub at: i64,
+    pub tried: usize,
+    pub ok: usize,
+    pub failed: usize,
+    #[serde(default)]
+    pub freed_bytes: i64,
+    #[serde(default)]
+    pub rows: Vec<ElevateReceiptRow>,
+}
+
+/// 把逐项结果折成一份回执：成几项、没成几项、回收多少，都由行说话。
+pub fn elevate_receipt_of(outcomes: &[RetryOutcome], at: i64) -> ElevateReceipt {
+    let rows: Vec<ElevateReceiptRow> = outcomes
+        .iter()
+        .map(|o| ElevateReceiptRow {
+            key: o.key.clone(),
+            ok: o.ok,
+            freed_bytes: o.freed_bytes,
+            note: o.note.clone(),
+        })
+        .collect();
+    let ok = outcomes.iter().filter(|o| o.ok).count();
+    ElevateReceipt {
+        at,
+        tried: outcomes.len(),
+        ok,
+        failed: outcomes.len() - ok,
+        freed_bytes: outcomes.iter().filter(|o| o.ok).map(|o| o.freed_bytes).sum(),
+        rows,
+    }
+}
+
+/// 回执还值不值得念：没有时间戳的、放太久的都不算。
+fn receipt_is_fresh(at_ms: i64, now_ms: i64) -> bool {
+    if at_ms <= 0 {
+        return false;
+    }
+    now_ms.saturating_sub(at_ms) <= ELEVATE_RECEIPT_TTL_MS
+}
+
+fn elevate_receipt_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join(ELEVATE_RECEIPT))
+}
+
+/// 管理员那一份干完活，把结果留在数据目录里。
+pub fn save_elevate_receipt(app: &AppHandle, outcomes: &[RetryOutcome]) -> Result<(), String> {
+    let path = elevate_receipt_path(app).ok_or_else(|| "拿不到数据目录，回执没地方放".to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let receipt = elevate_receipt_of(outcomes, now_ms());
+    let text = serde_json::to_string(&receipt).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| e.to_string())
+}
+
+/// 取走回执：**读一次就删**。同一件事反复报，用户会以为又发生了一次。
+pub fn take_elevate_receipt(app: &AppHandle) -> Option<ElevateReceipt> {
+    let path = elevate_receipt_path(app)?;
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let receipt: ElevateReceipt = serde_json::from_str(&text).ok()?;
+    receipt_is_fresh(receipt.at, now_ms()).then_some(receipt)
+}
+
 /// 把补清的结果并回上一轮：只换系统占用那一条，别的动作不重跑。
 ///
 /// 补清不是「再跑一轮计划」：临时文件、回收站上一轮已经清过了，重跑一遍会让
@@ -6307,6 +6398,44 @@ topup: false,
         assert!(retry_keys_arg(Vec::<String>::new()).is_empty());
         // 前缀必须完整：`--retry-keys=` 这种近似写法不能混进来当成一项。
         assert!(retry_keys_arg(vec!["--retry-keys=temp_files".to_string()]).is_empty());
+    }
+
+    /// 回执的数只由行说话：没成的不许算进「回收了多少」。
+    #[test]
+    fn elevate_receipt_counts_only_real_wins() {
+        let outcomes = vec![
+            RetryOutcome {
+                key: "temp_files".into(),
+                freed_bytes: 2048,
+                ok: true,
+                note: "清完".into(),
+            },
+            RetryOutcome {
+                key: "recycle_bin".into(),
+                freed_bytes: 0,
+                ok: false,
+                note: "还是没权限".into(),
+            },
+        ];
+        let r = elevate_receipt_of(&outcomes, 1_700_000_000_000);
+        assert_eq!(r.tried, 2);
+        assert_eq!(r.ok, 1);
+        assert_eq!(r.failed, 1);
+        assert_eq!(r.freed_bytes, 2048);
+        assert_eq!(r.rows.len(), 2);
+        assert!(!r.rows[1].ok);
+        // 一项都没动也要留得下：那同样是一件必须说清的事。
+        let empty = elevate_receipt_of(&[], 1);
+        assert_eq!((empty.tried, empty.ok, empty.failed), (0, 0, 0));
+    }
+
+    /// 回执有保鲜期：没有时间戳、或放了一周以上，就不该在今天弹出来。
+    #[test]
+    fn stale_receipt_is_not_shown() {
+        let now = 1_700_000_000_000;
+        assert!(receipt_is_fresh(now - 60_000, now));
+        assert!(!receipt_is_fresh(now - ELEVATE_RECEIPT_TTL_MS - 1, now));
+        assert!(!receipt_is_fresh(0, now));
     }
 
     /// 提权补清认账：拿补清前欠的项，和补清后仍欠的项对差。

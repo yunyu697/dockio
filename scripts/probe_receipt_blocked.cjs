@@ -246,6 +246,38 @@ for (const key of [
   need("en-US.ts", en, key + ":");
 }
 
+// 提权那一份是另一个进程，原来那份已经退了：结果只能落盘回话。
+// 少了这条回执，「已交给管理员那一份」就永远停在交出去了，没人知道成没成。
+need("cleanup_plan/mod.rs", rust, "const ELEVATE_RECEIPT: &str");
+need("cleanup_plan/mod.rs", rust, "const ELEVATE_RECEIPT_TTL_MS: i64");
+need("cleanup_plan/mod.rs", rust, "pub struct ElevateReceipt");
+need("cleanup_plan/mod.rs", rust, "pub struct ElevateReceiptRow");
+need("cleanup_plan/mod.rs", rust, "pub fn elevate_receipt_of(");
+need("cleanup_plan/mod.rs", rust, "fn receipt_is_fresh(");
+need("cleanup_plan/mod.rs", rust, "pub fn save_elevate_receipt(");
+need("cleanup_plan/mod.rs", rust, "pub fn take_elevate_receipt(");
+// 读到就删：同一件事反复报，用户会以为又发生了一次。
+need("cleanup_plan/mod.rs", rust, "std::fs::remove_file(&path)");
+need("cleanup_plan/mod.rs", rust, "receipt_is_fresh(receipt.at, now_ms()).then_some(receipt)");
+need(
+  "bridge/mod.rs",
+  read("src-tauri/src/bridge/mod.rs"),
+  "pub fn cleanup_plan_elevate_receipt(",
+);
+need("bridge/mod.rs", read("src-tauri/src/bridge/mod.rs"), "if is_elevated() {");
+need("main.rs", read("src-tauri/src/main.rs"), "bridge::cleanup_plan_elevate_receipt,");
+need("main.rs", read("src-tauri/src/main.rs"), "save_elevate_receipt(&handle, &done)");
+need("tauri.ts", bridge, "export interface ElevateReceipt");
+need("tauri.ts", bridge, '"cleanup_plan_elevate_receipt"');
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-receipt=");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-text");
+need("CleanupPlanView.tsx", ui, "data-plan-elevate-close");
+need("CleanupPlanView.tsx", ui, "cleanupPlanElevateReceipt()");
+for (const key of ["cpElevDone", "cpElevDismiss"]) {
+  need("zh-CN.ts", zh, key + ":");
+  need("en-US.ts", en, key + ":");
+}
+
 if (problems.length) {
   console.log("探针红：");
   for (const p of problems) console.log("  - " + p);

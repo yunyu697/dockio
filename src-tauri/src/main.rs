@@ -143,12 +143,13 @@ fn main() {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(1200));
                     let done = modules::cleanup_plan::retry_keys(&handle, &keys);
-                    let ok = done.iter().filter(|o| o.ok).count();
-                    let freed: i64 = done.iter().filter(|o| o.ok).map(|o| o.freed_bytes).sum();
-                    eprintln!(
-                        "dockio: 提权重做 {} 项，成 {ok} 项，回收 {freed} 字节",
-                        done.len()
-                    );
+                    // 结果落盘：这一份是提权进程，主界面那份早就 exit 了，只能靠回执回话。
+                    match modules::cleanup_plan::save_elevate_receipt(&handle, &done) {
+                        Ok(()) => eprintln!("dockio: 提权重做 {} 项，回执已留", done.len()),
+                        Err(err) => {
+                            eprintln!("dockio: 提权重做 {} 项，回执没写成：{err}", done.len())
+                        }
+                    }
                 });
             }
             // 提权进来清谨慎项：等窗口先立住，再动手。
@@ -195,6 +196,7 @@ fn main() {
             bridge::cleanup_plan_blocked_summary,
             bridge::cleanup_plan_blocked_batch,
             bridge::cleanup_plan_blocked_batch_plan,
+            bridge::cleanup_plan_elevate_receipt,
             bridge::get_autostart,
             bridge::set_autostart,
             bridge::get_metric_history,

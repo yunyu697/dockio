@@ -39,12 +39,14 @@ import {
   cleanupPlanTopupAdmin,
   cleanupPlanBlockedItems,
   cleanupPlanBlockedSummary,
+  cleanupPlanElevateReceipt,
   cleanupPlanBlockedBatch,
   cleanupPlanBlockedBatchPlan,
   cleanupPlanReleaseAndRetry,
   cleanupPlanRetryKeyAdmin,
   type BlockedItem,
   type BlockedSummary,
+  type ElevateReceipt,
   type BlockedBatch,
   type BlockedBatchPlan,
   cleanupPlanSave,
@@ -1012,6 +1014,8 @@ export function CleanupPlanView({
   const [receipts, setReceipts] = useState<Record<string, PlanReceipt>>({});
   /** 跨计划的「现在还有多少项没清」：单条计划回答不了这个问题。 */
   const [blockedSum, setBlockedSum] = useState<BlockedSummary | null>(null);
+  /** 管理员那一份处理完留下的回执：它没法回话，只能靠这份说清成没成。 */
+  const [elevReceipt, setElevReceipt] = useState<ElevateReceipt | null>(null);
   /** 每条处置过的计划：上次改的那一下到底生效了没有。 */
   const [watches, setWatches] = useState<Record<string, PlanWatch>>({});
   const [trials, setTrials] = useState<Record<string, PlanTrialOutcome>>({});
@@ -1070,6 +1074,14 @@ export function CleanupPlanView({
     isElevated()
       .then(setElevated)
       .catch(() => setElevated(false));
+  }, []);
+
+  // 回执读到即消费，所以只在进页面时取一次；并进 load() 会在每次动作后自己消失，
+  // 用户还没看清就没了。
+  useEffect(() => {
+    cleanupPlanElevateReceipt()
+      .then(setElevReceipt)
+      .catch(() => setElevReceipt(null));
   }, []);
 
   // 倒计时只在有批次时才有意义；没有就停掉，别让页面每秒白跑一次渲染。
@@ -1840,6 +1852,30 @@ export function CleanupPlanView({
       )}
 
       <div className="card">
+        {elevReceipt && (
+          <div
+            className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 text-caption"
+            data-plan-elevate-receipt={elevReceipt.tried}
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-success" />
+            <span className="text-secondary" data-plan-elevate-text>
+              {t("tools.cpElevDone", {
+                ok: elevReceipt.ok,
+                fail: elevReceipt.failed,
+                size: formatBytes(elevReceipt.freed_bytes),
+              })}
+            </span>
+            <span className="text-tertiary">{stamp(Math.round(elevReceipt.at / 1000))}</span>
+            <button
+              className="btn-ghost btn-sm ml-auto"
+              onClick={() => setElevReceipt(null)}
+              title={t("tools.cpElevDismiss")}
+              data-plan-elevate-close
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
         {blockedSum && (
           <BlockedSummaryBar
             sum={blockedSum}

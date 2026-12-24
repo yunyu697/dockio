@@ -394,6 +394,19 @@ pub async fn cleanup_plan_blocked_batch(
     run_blocking(move || crate::modules::cleanup_plan::blocked_batch(&handle, &cause)).await
 }
 
+/// 上一次由管理员那份处理完的结果：只给普通权限的窗口看。
+///
+/// 提权那一份自己就是干活的那份，不用向自己汇报；读到就删，同一件事不反复报。
+#[tauri::command]
+pub fn cleanup_plan_elevate_receipt(
+    app: AppHandle,
+) -> Option<crate::modules::cleanup_plan::ElevateReceipt> {
+    if is_elevated() {
+        return None;
+    }
+    crate::modules::cleanup_plan::take_elevate_receipt(&app)
+}
+
 /// 这一档这一次要动哪几项：与 `blocked_batch` 用同一份取法，界面看到的和拿到的同一批。
 fn cleanup_blocked_keys(app: &AppHandle, cause: &str) -> Result<Vec<String>, String> {
     let plan = crate::modules::cleanup_plan::blocked_batch_plan(app, cause)?;

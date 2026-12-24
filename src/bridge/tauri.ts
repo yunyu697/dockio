@@ -3057,6 +3057,29 @@ export interface BlockedRow {
 }
 
 /**
+ * 管理员那一份处理完留下的回执。
+ *
+ * 提权那一份是另一个进程，原来那份已经退了，结果只能靠这份回执回话：
+ * 成几项、没成几项、回收多少，都在这。
+ */
+export interface ElevateReceipt {
+  /** 处理完的时刻（毫秒）。 */
+  at: number;
+  tried: number;
+  ok: number;
+  failed: number;
+  freed_bytes: number;
+  rows: ElevateReceiptRow[];
+}
+
+export interface ElevateReceiptRow {
+  key: string;
+  ok: boolean;
+  freed_bytes: number;
+  note: string;
+}
+
+/**
  * 同一病根的一批项处置完的结果。
  *
  * 只有「被占用」一档能批量：提权一次只能带一项（UAC 一个进程一次），
@@ -3342,6 +3365,11 @@ export function cleanupPlanBlockedBatch(cause: string): Promise<BlockedBatch> {
 /** 批量处置之前摊开「要结束谁」：只读，不动手。 */
 export function cleanupPlanBlockedBatchPlan(cause: string): Promise<BlockedBatchPlan> {
   return invoke<BlockedBatchPlan>("cleanup_plan_blocked_batch_plan", { cause });
+}
+
+/** 上一次由管理员那份处理完的结果：读到即消费，没有就是 null。 */
+export function cleanupPlanElevateReceipt(): Promise<ElevateReceipt | null> {
+  return invoke<ElevateReceipt | null>("cleanup_plan_elevate_receipt");
 }
 
 export function cleanupPlanReceipts(days = 30): Promise<PlanReceipt[]> {
