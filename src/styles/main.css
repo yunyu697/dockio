@@ -155,6 +155,29 @@
     height: 3.5rem;
     margin-bottom: 1.25rem;
   }
+  /* 折叠态品牌位与右侧标题栏共用同一条中线：56 高、图标 22、与导航之间一条
+     24px 短线分段。品牌图标 32px 时顶边贴窗口、中心落在标题栏中线之上，
+     看着是"一块贴纸掉在图标列最上面"，不是这一列的一员。 */
+  .side-rail .brand {
+    width: 40px;
+    height: 3.5rem;
+    margin-bottom: 0;
+  }
+  .side-rail nav {
+    position: relative;
+    width: 40px;
+    padding-top: 0.625rem;
+  }
+  .side-rail nav::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    width: 24px;
+    height: 1px;
+    transform: translateX(-50%);
+    background: var(--color-border-strong);
+  }
 
   .nav-item {
     @apply flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-[14px] font-medium transition-all duration-150;

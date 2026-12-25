@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.6.1 · 折叠侧栏品牌位</title>
+<style>
+  :root {
+    --bg: #202534; --sidebar: #262a3a; --surface: #272c3a; --hover: #2e3444; --raised: #333a4c;
+    --t1: #eef2f9; --t2: #9aa7bf; --t3: #8b98ae;
+    --accent: #4c86f7; --line: rgba(255,255,255,.08); --line-strong: rgba(255,255,255,.14);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 36px 40px 32px; background: #14161f; color: var(--t1);
+         font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  h1 { margin: 0 0 6px; font-size: 21px; font-weight: 700; }
+  .sub { margin: 0 0 26px; font-size: 13px; line-height: 20px; color: var(--t2); max-width: 1000px; }
+  .row { display: flex; gap: 26px; align-items: flex-start; }
+  .col { width: 300px; }
+  .cap { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px; }
+  .cap b { font-size: 13px; font-weight: 600; }
+  .cap span { font-size: 12px; color: #6f7c92; }
+  .win {
+    border-radius: 10px; overflow: hidden; border: 1px solid var(--line-strong);
+    background: var(--bg); display: flex; height: 300px;
+  }
+  .side { width: 64px; flex: none; background: var(--sidebar); display: flex; flex-direction: column;
+          align-items: center; padding-bottom: 12px; }
+  .main { flex: 1; border-left: 1px solid var(--line); }
+  .topbar { height: 56px; border-bottom: 1px solid var(--line); display: flex; align-items: center;
+            padding: 0 12px; gap: 6px; }
+  .search { flex: 1; height: 30px; border-radius: 8px; border: 1px solid var(--line-strong);
+            background: rgba(32,37,52,.6); display: flex; align-items: center; padding: 0 10px;
+            font-size: 11px; color: #66738a; }
+  .page { padding: 14px 14px 0; }
+  .pt { font-size: 15px; font-weight: 700; margin: 0 0 3px; }
+  .ps { font-size: 10px; color: var(--t3); margin: 0 0 12px; line-height: 14px; }
+  .chiprow { display: flex; gap: 6px; }
+  .chip { height: 22px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line);
+          font-size: 10px; color: var(--t2); display: inline-flex; align-items: center; }
+  .chip.on { background: color-mix(in srgb, var(--accent) 16%, transparent);
+             border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); }
+
+  /* 图标：统一 lucide 风格 18 stroke1.8 */
+  .ic { width: 18px; height: 18px; color: var(--t2); flex: none; }
+  .navrow { width: 40px; height: 40px; border-radius: 8px; display: flex; align-items: center;
+            justify-content: center; }
+  .navrow.on { background-image: linear-gradient(135deg,#4a76d8,#3a5fae); box-shadow: 0 8px 18px -12px rgba(58,95,174,.9); }
+  .navrow.on .ic { color: #fff; }
+
+  /* 现状：32px 彩色 PNG，贴窗口顶，与下方 18px 线图标并排 */
+  .brand-now { width: 32px; height: 32px; margin: 4px 0 12px; }
+  /* A：56 高对齐标题栏中线，图标 22，与导航之间一条 24px 分隔线 */
+  .brand-a { height: 56px; width: 40px; display: flex; align-items: center; justify-content: center; }
+  .brand-a img { width: 22px; height: 22px; }
+  .sep { width: 24px; height: 1px; background: var(--line-strong); margin: 4px 0 8px; }
+  .noBrand { height: 56px; }
+
+  .appicon { border-radius: 6px; display: block; }
+  .note { margin: 10px 0 0; font-size: 12px; line-height: 18px; color: #8b98ae; }
+  .note b { color: var(--t1); font-weight: 600; }
+  .bad { color: #f08a8a; }
+  .good { color: #6fd39a; }
+</style>
+</head>
+<body>
+<h1>折叠侧栏的品牌位：为什么它看着不协调</h1>
+<p class="sub">三个都是 64px 图标轨、同一套 18px 线条图标。差别只在品牌图标的<strong>尺寸</strong>、与标题栏的<strong>对齐</strong>、以及它和导航列表之间的<strong>关系</strong>。</p>
+
+<div class="row">
+
+  <!-- 现状 -->
+  <div class="col">
+    <div class="cap"><b>现状 · 2.6.0</b><span>32px 彩色图标，无对齐</span></div>
+    <div class="win">
+      <div class="side">
+        <svg class="brand-now appicon" viewBox="0 0 32 32" fill="none">
+          <rect x="2" y="2" width="13" height="13" rx="4" fill="#2f6ff0"/>
+          <rect x="17" y="2" width="13" height="13" rx="4" fill="#2f6ff0" opacity=".55"/>
+          <rect x="2" y="17" width="13" height="13" rx="4" fill="#2f6ff0" opacity=".55"/>
+          <rect x="19.5" y="19.5" width="8" height="8" rx="2.5" stroke="#2f6ff0" stroke-width="2.6"/>
+        </svg>
+        <div class="navrow on"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20l5-1 9-9a2.5 2.5 0 0 0-3.5-3.5l-9 9z"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l2 2 3-3"/><path d="M4 12l2 2 3-3"/><path d="M4 18l2 2 3-3"/><path d="M13 7h7M13 13h7M13 19h7"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="5" width="13" height="10" rx="1.5"/><path d="M6 19h6"/><rect x="17" y="9" width="4.5" height="10" rx="1.5"/></svg></div>
+      </div>
+      <div class="main">
+        <div class="topbar"><div class="search">搜索页面或工具…</div></div>
+        <div class="page"><p class="pt">实用工具</p><p class="ps">28 张工具卡，按功能分四类</p>
+          <div class="chiprow"><span class="chip on">全部 28</span><span class="chip">清理与空间</span></div></div>
+      </div>
+    </div>
+    <p class="note"><span class="bad">三处都错开：</span>32px 的彩色块是这一列里最重的东西（导航是 18px 线条）；
+      它的顶边贴窗口、中心不在 56px 标题栏的中线上；与下面第一行图标之间只隔 12px，看着像被挤在一起。</p>
+  </div>
+
+  <!-- A 推荐 -->
+  <div class="col">
+    <div class="cap"><b>A · 推荐</b><span>22px + 56 对齐 + 分隔线</span></div>
+    <div class="win">
+      <div class="side">
+        <div class="brand-a">
+          <svg class="appicon" viewBox="0 0 32 32" fill="none" width="22" height="22">
+            <rect x="2" y="2" width="13" height="13" rx="4" fill="#2f6ff0"/>
+            <rect x="17" y="2" width="13" height="13" rx="4" fill="#2f6ff0" opacity=".55"/>
+            <rect x="2" y="17" width="13" height="13" rx="4" fill="#2f6ff0" opacity=".55"/>
+            <rect x="19.5" y="19.5" width="8" height="8" rx="2.5" stroke="#2f6ff0" stroke-width="2.6"/>
+          </svg>
+        </div>
+        <div class="sep"></div>
+        <div class="navrow on"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20l5-1 9-9a2.5 2.5 0 0 0-3.5-3.5l-9 9z"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l2 2 3-3"/><path d="M4 12l2 2 3-3"/><path d="M4 18l2 2 3-3"/><path d="M13 7h7M13 13h7M13 19h7"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="5" width="13" height="10" rx="1.5"/><path d="M6 19h6"/><rect x="17" y="9" width="4.5" height="10" rx="1.5"/></svg></div>
+      </div>
+      <div class="main">
+        <div class="topbar"><div class="search">搜索页面或工具…</div></div>
+        <div class="page"><p class="pt">实用工具</p><p class="ps">28 张工具卡，按功能分四类</p>
+          <div class="chiprow"><span class="chip on">全部 28</span><span class="chip">清理与空间</span></div></div>
+      </div>
+    </div>
+    <p class="note"><span class="good">改三样：</span>图标收到 22px（与 18px 只差一档，不再压过导航）；
+      品牌位 56px 高，与右侧标题栏共用同一条中线；下面一条 24px 分隔线，把"窗口角标"和"导航列表"分成两段。</p>
+  </div>
+
+  <!-- B -->
+  <div class="col">
+    <div class="cap"><b>B · 备选</b><span>折叠态不显示品牌</span></div>
+    <div class="win">
+      <div class="side">
+        <div class="noBrand"></div>
+        <div class="navrow on"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20l5-1 9-9a2.5 2.5 0 0 0-3.5-3.5l-9 9z"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 6l2 2 3-3"/><path d="M4 12l2 2 3-3"/><path d="M4 18l2 2 3-3"/><path d="M13 7h7M13 13h7M13 19h7"/></svg></div>
+        <div class="navrow"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="5" width="13" height="10" rx="1.5"/><path d="M6 19h6"/><rect x="17" y="9" width="4.5" height="10" rx="1.5"/></svg></div>
+      </div>
+      <div class="main">
+        <div class="topbar"><div class="search">搜索页面或工具…</div></div>
+        <div class="page"><p class="pt">实用工具</p><p class="ps">28 张工具卡，按功能分四类</p>
+          <div class="chiprow"><span class="chip on">全部 28</span><span class="chip">清理与空间</span></div></div>
+      </div>
+    </div>
+    <p class="note">最干净，但品牌在折叠态彻底消失：一列图标没有归属标记，看图的人认不出这是哪个应用
+      （多台机器同时开着一堆工具时代价最大）。<b>不推荐</b>。</p>
+  </div>
+
+</div>
+</body>
+</html>

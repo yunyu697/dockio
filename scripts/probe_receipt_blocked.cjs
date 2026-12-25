@@ -1406,6 +1406,12 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   const css = read("src/styles/main.css");
   need("main.css", css, ".side-rail");
   need("main.css", css, ".nav-tip");
+  // 折叠态品牌位：装产品图标，但必须是 22px、56 高对齐标题栏中线、与导航之间有线。
+  // 32px 彩色块顶在 64px 轨最上面时，它比 18px 的导航图标重一倍，中心还落在
+  // 标题栏中线之上——第一眼就是「一块贴纸掉在图标列顶上」。
+  need("Sidebar.tsx", sidebar, 'className="h-[22px] w-[22px]"');
+  need("main.css", css, ".side-rail .brand");
+  need("main.css", css, ".side-rail nav::before");
   // 选中态不能用导航那条渐变：这条渐变已经独占「当前页」的含义。
   // 按「整条规则」扫，不按某个选择器切片：切片只看得到紧跟其后的块，
   // 另起一条 .chip-on 规则就漏了（反例自检时就是这么漏的）。
