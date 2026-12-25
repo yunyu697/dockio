@@ -1764,25 +1764,27 @@ export function CleanupPlanView({
           <div className="mb-3 flex flex-col gap-1">
             <span className="text-footnote text-secondary">{t("tools.cpDays")}</span>
             <div className="flex flex-wrap items-center gap-1.5">
-              {DAY_KEYS.map((day) => {
-                const on = draft.days.includes(day);
-                return (
-                  <button
-                    key={day}
-                    className={`btn-sm ${on ? "btn-accent" : "btn-secondary"}`}
-                    onClick={() =>
-                      setDraft({
-                        ...draft,
-                        days: on
-                          ? draft.days.filter((d) => d !== day)
-                          : [...draft.days, day],
-                      })
-                    }
-                  >
-                    {dayLabel(day)}
-                  </button>
-                );
-              })}
+              <div className="seg">
+                {DAY_KEYS.map((day) => {
+                  const on = draft.days.includes(day);
+                  return (
+                    <button
+                      key={day}
+                      className={`seg-item ${on ? "seg-item-on" : ""}`}
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          days: on
+                            ? draft.days.filter((d) => d !== day)
+                            : [...draft.days, day],
+                        })
+                      }
+                    >
+                      {dayLabel(day)}
+                    </button>
+                  );
+                })}
+              </div>
               <span className="ml-1 text-footnote text-tertiary">
                 {draft.days.length === 0 ? t("tools.cpDaysEmptyMeans") : ""}
               </span>

@@ -39,6 +39,12 @@ $app = Join-Path $OutDir "app"
 $mock = Join-Path $here "width-audit\mock.js"
 if (-not (Test-Path -LiteralPath $mock)) { throw "缺 mock：$mock" }
 
+# robocopy 住在 System32。后台 Start-Process 或精简 PATH 的宿主里它不在 PATH 上，
+# 报的是「'robocopy' is not recognized」，看起来像脚本坏了。自己补，不指望调用方。
+if (-not (($env:PATH -split ';') -match '\\Windows\\System32\\?$')) {
+  $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;" + $env:PATH
+}
+
 $chromeCandidates = @(
   "C:\Program Files\Google\Chrome\Application\chrome.exe",
   "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -101,64 +107,79 @@ try {
       if ($page.Widths -and ($page.Widths -notcontains $size)) { continue }
       if ($onlyKeys -and ($onlyKeys -notcontains $page.Key)) { continue }
       $shot += 1
-      # 每次一个独立 profile：同一 profile 的第二次启动会把参数交给已运行实例，
-      # --window-size 就被忽略，所有宽度都按默认窗口量（实测全变 754 宽）。
-      $profile = Join-Path $OutDir ("chrome-profile-" + $shot)
-      if (Test-Path -LiteralPath $profile) { [IO.Directory]::Delete($profile, $true) }
-      $dom = Join-Path $OutDir ("dom_" + $page.Key + "_" + $size + ".html")
-      $url = "http://127.0.0.1:$Port/index.html" + $page.Path
-      Start-Process $chrome -ArgumentList @(
-        "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir=$profile",
-        "--force-device-scale-factor=1", "--hide-scrollbars",
-        "--virtual-time-budget=9000", "--window-size=$winSize", "--dump-dom", $url
-      ) -WindowStyle Hidden -Wait -RedirectStandardOutput $dom -RedirectStandardError (Join-Path $OutDir "chrome.err.txt")
-      # dump 失败时 dom 文件会是空/不存在：Get-Content 返回 $null，后面的
-      # [regex]::Match 会抛 "Value cannot be null" 把整轮审计打断（并丢掉已经量完的行）。
-      # 当一次 NO_GEOM 报出来，比整轮崩掉有用。
-      $html = if (Test-Path -LiteralPath $dom) { Get-Content -LiteralPath $dom -Raw } else { $null }
-      if (-not $html) {
-        $rows.Add([pscustomobject]@{ Size = $size; Page = $page.Key; Geom = "NO_GEOM"; Verdict = "FAIL" })
-        $fail.Add("$size/$($page.Key): NO_GEOM（chrome --dump-dom 没产出，检查并发或 dist）")
-        continue
+      $finalBad = @()
+      $finalGeom = "NO_GEOM"
+      $finalSidebar = ""
+      for ($attempt = 1; $attempt -le 2; $attempt++) {
+        # 每次一个独立 profile：同一 profile 的第二次启动会把参数交给已运行实例，
+        # --window-size 就被忽略，所有宽度都按默认窗口量（实测全变 754 宽）。
+        $profile = Join-Path $OutDir ("chrome-profile-" + $shot + "-" + $attempt)
+        if (Test-Path -LiteralPath $profile) { [IO.Directory]::Delete($profile, $true) }
+        $dom = Join-Path $OutDir ("dom_" + $page.Key + "_" + $size + ".html")
+        $url = "http://127.0.0.1:$Port/index.html" + $page.Path
+        Start-Process $chrome -ArgumentList @(
+          "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir=$profile",
+          "--force-device-scale-factor=1", "--hide-scrollbars",
+          "--virtual-time-budget=9000", "--window-size=$winSize", "--dump-dom", $url
+        ) -WindowStyle Hidden -Wait -RedirectStandardOutput $dom -RedirectStandardError (Join-Path $OutDir "chrome.err.txt")
+        # dump 失败时 dom 文件会是空/不存在：Get-Content 返回 $null，后面的
+        # [regex]::Match 会抛 "Value cannot be null" 把整轮审计打断（并丢掉已经量完的行）。
+        # 当一次 NO_GEOM 报出来，比整轮崩掉有用。
+        $html = if (Test-Path -LiteralPath $dom) { Get-Content -LiteralPath $dom -Raw } else { $null }
+        $finalBad = @()
+        $finalGeom = "NO_GEOM"
+        $finalSidebar = ""
+        if (-not $html) {
+          $finalBad = @("NO_GEOM（chrome --dump-dom 没产出，检查并发或 dist）")
+        } else {
+          $m = [regex]::Match($html, 'data-geom="([^"]*)"')
+          if (-not $m.Success) {
+            $finalBad = @("NO_GEOM（页面没渲染出几何，检查 mock 或 dist）")
+          } else {
+            $geom = $m.Groups[1].Value -replace "&quot;", '"' -replace "&lt;", '<' -replace "&amp;", '&'
+            $finalGeom = $geom
+            $bits = @{}
+            foreach ($pair in $geom.Split("|")) {
+              $kv = $pair.Split("=", 2)
+              if ($kv.Count -eq 2) { $bits[$kv[0]] = $kv[1] }
+            }
+            $finalSidebar = $bits["SIDEBAR"]
+            $bad = @()
+            foreach ($key in @("CLIPPED", "HARDCLIP", "OUTCARD", "OFFVIEW")) {
+              if ($bits.ContainsKey($key) -and $bits[$key] -ne "none") { $bad += "$key=$($bits[$key])" }
+            }
+            # 自证位：视图没点开 / 长字段没进 DOM 时，布局再「干净」也是没测到，必须算 FAIL。
+            if ($bits.ContainsKey("VIEW") -and $bits["VIEW"] -match "/miss$") {
+              $bad += "VIEW=$($bits['VIEW'])（工具详情没点开，这一组等于没测）"
+            }
+            if ($bits.ContainsKey("LONG") -and $bits["LONG"] -eq "miss") {
+              $bad += "LONG=miss（长字段没进 DOM，注入没生效）"
+            }
+            if ($bits.ContainsKey("TAB") -and $bits["TAB"] -match "/miss$") {
+              $bad += "TAB=$($bits['TAB'])（页内页签没点开，量到的是别的页签）"
+            }
+            if ($bits.ContainsKey("W") -and $bits.ContainsKey("scrollW") -and [int]$bits["scrollW"] -gt [int]$bits["W"]) {
+              $bad += "scrollW=$($bits['scrollW'])>W=$($bits['W'])"
+            }
+            $finalBad = $bad
+          }
+        }
+        # 「这一次没测到」（空 dump / 自证位 miss）重试一次再判 FAIL：
+        # 实测 1024 档偶发 LONG=miss，单独重跑即 PASS——不放宽判据，只排除偶发抖动。
+        # 布局类判据（CLIPPED 等）是确定性结果，不重试：既省钱也不掩盖真缺陷。
+        $retryable = ($finalBad.Count -gt 0) -and (($finalBad -join "; ") -match "NO_GEOM|miss")
+        if ($retryable -and $attempt -lt 2) { continue }
+        break
       }
-      $m = [regex]::Match($html, 'data-geom="([^"]*)"')
-      if (-not $m.Success) {
-        $rows.Add([pscustomobject]@{ Size = $size; Page = $page.Key; Geom = "NO_GEOM"; Verdict = "FAIL" })
-        $fail.Add("$size/$($page.Key): NO_GEOM（页面没渲染出几何，检查 mock 或 dist）")
-        continue
-      }
-      $geom = $m.Groups[1].Value -replace "&quot;", '"' -replace "&lt;", '<' -replace "&amp;", '&'
-      $bits = @{}
-      foreach ($pair in $geom.Split("|")) {
-        $kv = $pair.Split("=", 2)
-        if ($kv.Count -eq 2) { $bits[$kv[0]] = $kv[1] }
-      }
-      $bad = @()
-      foreach ($key in @("CLIPPED", "HARDCLIP", "OUTCARD", "OFFVIEW")) {
-        if ($bits.ContainsKey($key) -and $bits[$key] -ne "none") { $bad += "$key=$($bits[$key])" }
-      }
-      # 自证位：视图没点开 / 长字段没进 DOM 时，布局再「干净」也是没测到，必须算 FAIL。
-      if ($bits.ContainsKey("VIEW") -and $bits["VIEW"] -match "/miss$") {
-        $bad += "VIEW=$($bits['VIEW'])（工具详情没点开，这一组等于没测）"
-      }
-      if ($bits.ContainsKey("LONG") -and $bits["LONG"] -eq "miss") {
-        $bad += "LONG=miss（长字段没进 DOM，注入没生效）"
-      }
-      if ($bits.ContainsKey("TAB") -and $bits["TAB"] -match "/miss$") {
-        $bad += "TAB=$($bits['TAB'])（页内页签没点开，量到的是别的页签）"
-      }
-      if ($bits.ContainsKey("W") -and $bits.ContainsKey("scrollW") -and [int]$bits["scrollW"] -gt [int]$bits["W"]) {
-        $bad += "scrollW=$($bits['scrollW'])>W=$($bits['W'])"
-      }
-      $verdict = if ($bad.Count -eq 0) { "PASS" } else { "FAIL" }
+      $verdict = if ($finalBad.Count -eq 0) { "PASS" } else { "FAIL" }
       $rows.Add([pscustomobject]@{
           Size    = $size
           Page    = $page.Key
-          Sidebar = $bits["SIDEBAR"]
-          Geom    = $geom
+          Sidebar = $finalSidebar
+          Geom    = $finalGeom
           Verdict = $verdict
         })
-      if ($verdict -eq "FAIL") { $fail.Add("$size/$($page.Key): " + ($bad -join "; ")) }
+      if ($verdict -eq "FAIL") { $fail.Add("$size/$($page.Key): " + ($finalBad -join "; ")) }
     }
   }
 }

@@ -151,6 +151,26 @@ var wantTab = (params.get("tab") || "").trim();
       risky: false,
       risky_kind: "",
     },
+    // 长档必带一条真 IPv6 双向连接：地址列在 1024 只能靠折行承载，
+    // 这条样本是那个场景的固定证据（以前只有 `::`，短到测不出折行）。
+    ...(wantLong
+      ? [
+          {
+            protocol: "TCP",
+            family: "IPv6",
+            local_addr: "fe80::1c2d:4f8a:9b3e:7d21",
+            local_port: 51234,
+            remote_addr: "2606:4700:4700::1111",
+            remote_port: 443,
+            state: "established",
+            pid: 88760,
+            process: "dockio.exe",
+            terminable: true,
+            risky: false,
+            risky_kind: "",
+          },
+        ]
+      : []),
   ];
 
   var adapters = [

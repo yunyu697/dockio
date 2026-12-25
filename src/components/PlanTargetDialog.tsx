@@ -71,17 +71,19 @@ export function PlanTargetDialog({
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <span className="text-footnote text-secondary">{ageLabel}</span>
-          {AGES.map((days) => (
-            <button
-              key={days}
-              type="button"
-              className={`btn-sm ${age === days ? "btn-accent" : "btn-secondary"}`}
-              onClick={() => setAge(days)}
-              disabled={busy}
-            >
-              {days} {ageUnit}
-            </button>
-          ))}
+          <div className="seg">
+            {AGES.map((days) => (
+              <button
+                key={days}
+                type="button"
+                className={`seg-item ${age === days ? "seg-item-on" : ""}`}
+                onClick={() => setAge(days)}
+                disabled={busy}
+              >
+                {days} {ageUnit}
+              </button>
+            ))}
+          </div>
           <input
             className="input w-20"
             inputMode="numeric"

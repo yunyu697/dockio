@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.10.0 · 底槽与地址列规格</title>
+<style>
+  :root{
+    --bg:#0b0f16; --surface:#131a24; --surface-2:#1a222e;
+    --border:#26303d;
+    --text:#e8edf5; --text-2:#a8b4c4; --text-3:#74808f;
+    --accent:#4a86f7; --accent-soft:rgba(74,134,247,.16); --accent-line:rgba(74,134,247,.45);
+    --grad:linear-gradient(135deg,#4a76d8,#3a5fae);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI","Microsoft YaHei UI",Inter,sans-serif;-webkit-font-smoothing:antialiased}
+  body{width:1160px;height:620px;padding:22px 26px;display:flex;flex-direction:column;gap:13px}
+  .hd{display:flex;align-items:baseline;gap:12px}
+  .hd h1{margin:0;font-size:19px;letter-spacing:.2px}
+  .hd .tag{font-size:12px;color:var(--text-3)}
+  .mono{font-family:"Cascadia Mono",Consolas,monospace}
+
+  .top{display:grid;grid-template-columns:1fr 1.06fr;gap:13px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px;
+    display:flex;flex-direction:column;gap:10px}
+  .cap{font-size:12px;color:var(--text-3);letter-spacing:.3px}
+  .row{display:flex;align-items:center;gap:10px}
+  .lbl{font-size:12px;color:var(--text-2);width:52px;flex:0 0 auto}
+  .measure{font-size:11px;color:var(--text-3);margin:-3px 0 0 62px}
+  .hint{font-size:11.5px;line-height:1.7;color:var(--text-3);margin-top:2px}
+  .hint b{color:var(--text-2);font-weight:600}
+  .hint .mono{color:var(--text-2);font-size:11px}
+
+  .chipbar{display:inline-flex;align-items:center;gap:4px;padding:2px;
+    border:1px solid var(--border);border-radius:9px}
+  .chip{display:inline-flex;align-items:center;justify-content:center;height:28px;
+    padding:0 12px;border-radius:7px;font-size:12.5px;color:var(--text-2);
+    border:1px solid transparent;background:transparent;white-space:nowrap}
+  .chip.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);font-weight:600}
+  .seg{display:inline-flex;align-items:center;gap:4px;padding:2px;
+    border:1px solid var(--border);border-radius:9px}
+  .seg-item{display:inline-flex;align-items:center;justify-content:center;height:32px;
+    padding:0 14px;border-radius:7px;font-size:13px;color:var(--text-2);
+    border:1px solid transparent;background:transparent;white-space:nowrap}
+  .seg-item.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);font-weight:600}
+  .btn-accent{display:inline-flex;align-items:center;justify-content:center;height:36px;
+    padding:0 16px;border-radius:8px;font-size:13.5px;font-weight:600;color:#fff;
+    background:var(--grad);box-shadow:0 10px 24px -12px rgba(63,124,246,.9),0 1px 0 rgba(255,255,255,.25) inset}
+
+  .tbl{border:1px solid var(--border);border-radius:10px;overflow:hidden}
+  .tr{display:grid;grid-template-columns:46px 32px minmax(0,1fr);gap:9px;align-items:center;
+    padding:8px 12px;border-top:1px solid var(--border);font-size:12.5px}
+  .tr:first-child{border-top:0;background:var(--surface-2);color:var(--text-3);font-size:11.5px}
+  .ep{min-width:0;overflow:hidden;overflow-wrap:anywhere;word-break:break-all;display:-webkit-box;
+    -webkit-box-orient:vertical;-webkit-line-clamp:2;color:var(--text-2);line-height:1.5;font-size:11.5px}
+  .dim{color:var(--text-3)}
+
+  .bottom{display:grid;grid-template-columns:repeat(3,1fr);gap:13px}
+  .rule{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px;
+    display:flex;flex-direction:column;gap:6px}
+  .rule .t{display:block;flex:0 0 auto;font-size:12.5px;font-weight:600;line-height:1.35;
+    padding-bottom:6px;margin-bottom:2px;border-bottom:1px solid var(--border)}
+  .rule .d{flex:0 0 auto}
+  .dot{width:3px;height:14px;border-radius:2px;background:var(--accent);flex:0 0 auto}
+  .rule .d{font-size:11.5px;line-height:1.65;color:var(--text-3)}
+  .rule .d .mono{color:var(--text-2);font-size:11px}
+  .foot{font-size:11px;color:var(--text-3);margin-top:auto}
+</style>
+</head>
+<body>
+  <div class="hd">
+    <h1>底槽与地址列</h1>
+    <span class="tag">Dockio 2.10.0 · 层级判据 I1 / I2 落形状</span>
+  </div>
+
+  <div class="top">
+    <div class="card">
+      <div class="cap">多选一进底槽 · 选中态不借主按钮</div>
+
+      <div class="row">
+        <span class="lbl">表单</span>
+        <div class="seg">
+          <span class="seg-item on">深色</span><span class="seg-item">浅色</span><span class="seg-item">跟随系统</span>
+        </div>
+      </div>
+      <div class="measure">片 32 + 内距 2×2 = 36，与 .btn 同高，字段行不被顶开</div>
+
+      <div class="row">
+        <span class="lbl">工具条</span>
+        <div class="chipbar">
+          <span class="chip on">按端口</span><span class="chip">按进程</span>
+        </div>
+      </div>
+      <div class="measure">片 28，保住 2.9.0 把工具条从 40 压到 32 的行高</div>
+
+      <div class="row" style="margin-top:2px">
+        <span class="lbl">主操作</span>
+        <span class="btn-accent">新建计划</span>
+      </div>
+
+      <div class="hint">渐变矩形只有一个身份：<b>这一屏要执行的那个动作</b>。底槽里的选中态只给 accent-soft 底 +
+        accent 字，不碰渐变。以前七处档位（主题、语言、更新通道、进程/服务、防火墙范围、周几、年龄线）
+        都穿主按钮的脸，一屏同时亮三个「当前」，读起来像三个动作。</div>
+    </div>
+
+    <div class="card">
+      <div class="cap">地址列折两行 · IPv6 端点套方括号</div>
+      <div class="tbl">
+        <div class="tr"><span>端口</span><span>协议</span><span>地址（本地 → 远端）</span></div>
+        <div class="tr">
+          <span class="mono">54321</span><span class="dim mono">TCP</span>
+          <span class="ep mono">very-long-service-endpoint-name.tenant-with-long-name.internal.corporate.example.net</span>
+        </div>
+        <div class="tr">
+          <span class="mono">51234</span><span class="dim mono">TCP</span>
+          <span class="ep mono">[fe80::1c2d:4f8a:9b3e:7d21] <span class="dim">→</span> [2606:4700:4700::1111]:443</span>
+        </div>
+        <div class="tr">
+          <span class="mono">135</span><span class="dim mono">TCP</span>
+          <span class="ep mono">[::]</span>
+        </div>
+      </div>
+      <div class="hint">单行内容不变高，长内容折到第二行（<b>line-clamp: 2</b>），不再靠 title 兜底。
+        IPv6 不套方括号时 <span class="mono">2606:4700:4700::1111:443</span> 分不清哪段是端口。</div>
+    </div>
+  </div>
+
+  <div class="bottom">
+    <div class="rule">
+      <div class="t"><span class="dot"></span>选中态借主按钮</div>
+      <div class="d"><span class="mono">? "btn-accent" : "btn-secondary|btn-ghost"</span> 即红；
+        启停对（accent / danger）是同一个动作的两态，不误报。</div>
+    </div>
+    <div class="rule">
+      <div class="t"><span class="dot"></span>底槽手写</div>
+      <div class="d">调用点出现 <span class="mono">rounded-lg border … p-0.5</span> 即红，
+        只许用 <span class="mono">.seg</span> / <span class="mono">.chipbar</span>，内距与圆角只在一处定义。</div>
+    </div>
+    <div class="rule">
+      <div class="t"><span class="dot"></span>地址列缺 .port-ep</div>
+      <div class="d">折行与省略全靠这个类；常量 <span class="mono">PORT_COL_ENDPOINT</span> 里漏掉即红。</div>
+    </div>
+  </div>
+
+  <div class="foot">三条规则接进 <span class="mono">npm run gate</span>；<span class="mono">--self-test</span>
+    反证规则真的会红（实测改回旧写法立刻点名 PlanTargetDialog:79）。</div>
+</body>
+</html>

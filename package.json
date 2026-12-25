@@ -1,6 +1,6 @@
 {
   "name": "dockio",
-  "version": "2.9.0",
+  "version": "2.10.0",
   "private": true,
   "description": "Dockio — Windows system utility suite",
   "type": "module",
@@ -20,7 +20,9 @@
     "probe:ledger": "node scripts/probe_ledger_timeline.cjs .",
     "probe:blocked": "node scripts/probe_receipt_blocked.cjs .",
     "probe:instance": "node scripts/check_instance_evidence.cjs",
-    "gate": "npm run typecheck && npm run i18n:check && npm run probe:entry && npm run probe:ledger && npm run probe:blocked",
+    "hierarchy:check": "node scripts/check_hierarchy.cjs .",
+    "hierarchy:selftest": "node scripts/check_hierarchy.cjs --self-test",
+    "gate": "npm run typecheck && npm run i18n:check && npm run probe:entry && npm run probe:ledger && npm run probe:blocked && npm run hierarchy:selftest && npm run hierarchy:check",
     "tauri": "tauri"
   },
   "dependencies": {

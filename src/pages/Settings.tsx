@@ -265,34 +265,38 @@ export function Settings() {
         <div className="card">
           <div className="field-row">
             <div className="field-label">{t("settings.theme")}</div>
-            <div className="field-value flex flex-wrap gap-2">
-              {(["dark", "light", "system"] as const).map((m) => (
-                <button
-                  key={m}
-                  onClick={() => void patchPreference({ theme: m })}
-                  className={`btn ${theme === m ? "btn-accent" : "btn-secondary"}`}
-                >
-                  {t(`settings.theme${m[0].toUpperCase()}${m.slice(1)}`)}
-                </button>
-              ))}
+            <div className="field-value">
+              <div className="seg">
+                {(["dark", "light", "system"] as const).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => void patchPreference({ theme: m })}
+                    className={`seg-item ${theme === m ? "seg-item-on" : ""}`}
+                  >
+                    {t(`settings.theme${m[0].toUpperCase()}${m.slice(1)}`)}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
           <div className="field-row">
             <div className="field-label">{t("settings.language")}</div>
-            <div className="field-value flex flex-wrap gap-2">
-              <button
-                onClick={() => switchLocale("zh-CN")}
-                className={`btn ${locale === "zh-CN" ? "btn-accent" : "btn-secondary"}`}
-              >
-                简体中文
-              </button>
-              <button
-                onClick={() => switchLocale("en-US")}
-                className={`btn ${locale === "en-US" ? "btn-accent" : "btn-secondary"}`}
-              >
-                English
-              </button>
+            <div className="field-value">
+              <div className="seg">
+                <button
+                  onClick={() => switchLocale("zh-CN")}
+                  className={`seg-item ${locale === "zh-CN" ? "seg-item-on" : ""}`}
+                >
+                  简体中文
+                </button>
+                <button
+                  onClick={() => switchLocale("en-US")}
+                  className={`seg-item ${locale === "en-US" ? "seg-item-on" : ""}`}
+                >
+                  English
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -546,16 +550,18 @@ export function Settings() {
             <div className="field-label">{t("settings.updateChannel")}</div>
             <div className="field-value">
               <div className="flex flex-wrap items-center gap-2">
-                {UPDATE_CHANNELS.map((c) => (
-                  <button
-                    key={c}
-                    onClick={() => chooseChannel(c)}
-                    disabled={checking || installing}
-                    className={`btn btn-sm ${activeChannel === c ? "btn-accent" : "btn-secondary"}`}
-                  >
-                    {t(`settings.channel${c[0].toUpperCase()}${c.slice(1)}`)}
-                  </button>
-                ))}
+                <div className="chipbar">
+                  {UPDATE_CHANNELS.map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => chooseChannel(c)}
+                      disabled={checking || installing}
+                      className={`chip ${activeChannel === c ? "chip-on" : ""}`}
+                    >
+                      {t(`settings.channel${c[0].toUpperCase()}${c.slice(1)}`)}
+                    </button>
+                  ))}
+                </div>
                 {build && (
                   <span className="font-mono text-footnote text-tertiary">v{build.version}</span>
                 )}

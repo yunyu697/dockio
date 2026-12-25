@@ -280,6 +280,50 @@
     background: var(--color-border);
   }
 
+  /* ---- 底槽（segment）----
+     「多选一」不是主操作。以前这些档位平铺成一排 `btn-accent`／`btn-secondary`，
+     选中那档借用主按钮的渐变，读起来像「这几个都是要执行的动作」。现在一律进底槽：
+     槽给一条浅面，片高 32（+2×2 内距 = 36，与 `.btn` 同高，字段行不会被顶开），
+     选中态沿用 chip 的 accent-soft 底 + accent 字，不碰渐变。 */
+  .chipbar {
+    @apply inline-flex items-center gap-1 rounded-lg p-0.5;
+    border: 1px solid var(--color-border);
+  }
+  .seg {
+    @apply inline-flex items-center gap-1 rounded-lg p-0.5;
+    border: 1px solid var(--color-border);
+  }
+  .seg-item {
+    @apply inline-flex h-8 items-center justify-center whitespace-nowrap rounded-md px-3 text-callout font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-focus;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--color-text-secondary);
+  }
+  .seg-item:hover:not(:disabled) {
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
+  }
+  .seg-item-on,
+  .seg-item-on:hover {
+    background: var(--color-accent-soft);
+    border-color: var(--color-accent-line);
+    color: var(--color-accent);
+  }
+
+  /* ---- 端口表地址列 ----
+     `local → remote` 尤其 IPv6（`[fe80::1c2d:…] → [2606:4700:4700::1111]:443`）
+     一行放不下，只靠 title 兜底等于让用户去悬停才敢确认端口是谁的。
+     地址列一律给两行：单行内容不变高，长内容折到第二行而不是被切断——
+     宁可这一行高一点，也不要把地址切在中间（宽窄一致，规则只有一条）。 */
+  .port-ep {
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
   /* 工具卡上的使用次数。只回答「这个我开过几次」：排序的依据要看得见，
      否则「最近用过」就是一张顺序说不清的网。
      排在描述下面而不是卡片右侧：四列时卡片只有 285px，横排会把描述挤断成

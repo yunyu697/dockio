@@ -39,6 +39,12 @@ $app = Join-Path $OutDir "app"
 $mock = Join-Path $here "width-audit\mock.js"
 if (-not (Test-Path -LiteralPath $mock)) { throw "缺 mock：$mock" }
 
+# robocopy 住在 System32。后台 Start-Process 或精简 PATH 的宿主里它不在 PATH 上，
+# 报的是「'robocopy' is not recognized」，看起来像脚本坏了。自己补，不指望调用方。
+if (-not (($env:PATH -split ';') -match '\\Windows\\System32\\?$')) {
+  $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;" + $env:PATH
+}
+
 $chromeCandidates = @(
   "C:\Program Files\Google\Chrome\Application\chrome.exe",
   "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
