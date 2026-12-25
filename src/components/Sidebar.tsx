@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { dragRegionHandlers } from "@/lib/dragRegion";
 import { useAppStore } from "@/stores/app.store";
+import { useNarrowViewport } from "@/lib/useViewport";
 import appIcon from "@/assets/app-icon.png";
 
 const items = [
@@ -27,31 +28,36 @@ export function Sidebar() {
   const { t } = useTranslation();
   const collapsed = useAppStore((s) => s.sidebarCollapsed);
   const patchPreference = useAppStore((s) => s.patchPreference);
+  // 窄窗（<1120）自动收成图标轨：只改画法，不动用户设置，拉宽后按原设置恢复。
+  const narrow = useNarrowViewport();
+  const rail = collapsed || narrow;
 
   const toggle = () => {
+    if (narrow) return;
     void patchPreference({ sidebar_collapsed: !collapsed });
   };
 
+  const toggleLabel = narrow
+    ? t("nav.railAuto")
+    : t(collapsed ? "nav.expandSidebar" : "nav.collapseSidebar");
+
   return (
     <aside
-      className={`side flex h-full shrink-0 flex-col pb-3 ${
-        collapsed ? "side-rail px-2" : "w-[248px] px-3"
-      }`}
+      className={`side flex h-full shrink-0 flex-col pb-3 ${rail ? "side-rail px-2" : "w-[248px] px-3"}`}
       style={{ background: "var(--color-sidebar)" }}
-      data-sidebar={collapsed ? "rail" : "full"}
+      data-sidebar={rail ? "rail" : "full"}
+      data-sidebar-auto={narrow ? "1" : "0"}
     >
       {/* 无边框窗口之后，这一块就是窗口的左上角：品牌位同时充当拖动区。
           展开态只放字标：22px 的 2x2 图形在这一排里读不清，带底板又和侧栏底色
           打架。折叠态反过来——只剩一列图标，字标放不下，"D" 又像个临时占位，
           所以这里交给产品图标本身（32px，无底板）。 */}
       <div
-        className={`brand flex select-none items-center ${
-          collapsed ? "justify-center" : "h-14 px-2.5"
-        }`}
+        className={`brand flex select-none items-center ${rail ? "justify-center" : "h-14 px-2.5"}`}
         {...dragRegionHandlers()}
         data-titlebar-brand=""
       >
-        {collapsed ? (
+        {rail ? (
           <img
             src={appIcon}
             alt="Dockio"
@@ -68,7 +74,7 @@ export function Sidebar() {
         )}
       </div>
 
-      <nav className={`flex flex-col gap-0.5 ${collapsed ? "items-center" : ""}`}>
+      <nav className={`flex flex-col gap-0.5 ${rail ? "items-center" : ""}`}>
         {items.map(({ to, icon: Icon, key }) => {
           const label = t(`nav.${key}`);
           return (
@@ -78,11 +84,11 @@ export function Sidebar() {
               end={to === "/"}
               aria-label={label}
               className={({ isActive }) =>
-                `nav-item ${isActive ? "nav-item-active" : ""} ${collapsed ? "nav-item-rail" : ""}`
+                `nav-item ${isActive ? "nav-item-active" : ""} ${rail ? "nav-item-rail" : ""}`
               }
             >
               <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
-              {collapsed ? (
+              {rail ? (
                 <span className="nav-tip" role="tooltip">
                   {label}
                 </span>
@@ -96,25 +102,27 @@ export function Sidebar() {
 
       <div className="flex-1" />
 
-      <div className={`flex flex-col gap-0.5 border-t border-border pt-2 ${collapsed ? "items-center" : ""}`}>
+      <div className={`flex flex-col gap-0.5 border-t border-border pt-2 ${rail ? "items-center" : ""}`}>
         <button
           type="button"
           onClick={toggle}
-          aria-label={t(collapsed ? "nav.expandSidebar" : "nav.collapseSidebar")}
-          aria-expanded={!collapsed}
-          className={`nav-item ${collapsed ? "nav-item-rail" : ""} w-full text-left`}
+          disabled={narrow}
+          aria-label={toggleLabel}
+          aria-expanded={!rail}
+          data-sidebar-toggle={narrow ? "auto" : "manual"}
+          className={`nav-item ${rail ? "nav-item-rail" : ""} w-full text-left disabled:cursor-default`}
         >
-          {collapsed ? (
+          {rail ? (
             <PanelLeftOpen className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
           ) : (
             <PanelLeftClose className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
           )}
-          {collapsed ? (
+          {rail ? (
             <span className="nav-tip" role="tooltip">
-              {t("nav.expandSidebar")}
+              {toggleLabel}
             </span>
           ) : (
-            <span className="truncate">{t("nav.collapseSidebar")}</span>
+            <span className="truncate">{toggleLabel}</span>
           )}
         </button>
       </div>

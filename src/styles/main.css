@@ -375,6 +375,16 @@
     background: color-mix(in srgb, var(--color-bg) 55%, transparent);
   }
 
+  /* Column widths the narrow-window layer can actually change: an inline
+     utility (w-72 / px-7) sits in the utilities layer and would win over any
+     media query written here, so the shell owns these two numbers. */
+  .search-slot {
+    width: 288px;
+  }
+  .app-main {
+    padding: 20px 28px;
+  }
+
   /* ---- Badges & chips ---- */
   .badge {
     @apply inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1 text-footnote text-secondary;
@@ -480,5 +490,45 @@
     border-color: color-mix(in srgb, var(--color-success) 30%, transparent);
     background: color-mix(in srgb, var(--color-success) 10%, transparent);
     color: var(--color-success);
+  }
+
+  /* ---- Narrow window ----
+     最窄窗口 1024（tauri.conf.json 的 minWidth）。这一档里 248px 侧栏 + 56px
+     内距只剩 720px：五列固定宽度的行网格会被列撑破（grid 子项默认
+     min-width:auto，不给 0 就不肯让），详情页标题行会压到右侧两个操作上。
+     这一层只做三件事——子项可压缩、标题行与面包屑换行、内距与搜索框各收一档；
+     侧栏自动收轨在 useViewport 里，不在这里，避免两处各写一套宽度。 */
+  @media (max-width: 1119px) {
+    .app-main {
+      padding: 16px 20px;
+    }
+    .search-slot {
+      width: 200px;
+    }
+    .search-kbd {
+      display: none;
+    }
+    .detail-crumb {
+      flex-wrap: wrap;
+      height: auto;
+      row-gap: 4px;
+    }
+    .detail-titlerow {
+      flex-wrap: wrap;
+    }
+    .detail-titlerow > * {
+      min-width: 0;
+    }
+    main .grid > * {
+      min-width: 0;
+    }
+  }
+  @media (max-width: 1024px) {
+    .app-main {
+      padding: 16px;
+    }
+    .search-slot {
+      width: 168px;
+    }
   }
 }

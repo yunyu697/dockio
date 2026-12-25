@@ -16,6 +16,7 @@ export const enUS: Messages = {
     settings: "Settings",
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Expand sidebar",
+    railAuto: "Window is narrow, so the sidebar is a rail; widen it to use your own setting",
   },
   dashboard: {
     title: "Dashboard",

@@ -1505,6 +1505,50 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
       problems.push(`${name} 丢了 unBack：「让它回来」不是返回导航，别一起清掉`);
     }
   }
+
+  // 窄窗层：最窄窗口 1024（tauri.conf.json minWidth），248px 侧栏 + 56px 内距
+  // 只剩 720，五列固定宽度的行网格会被列撑破、详情页标题行会压到操作上。
+  // 判据只认「有没有落到代码里」这四件事：这几处一旦被 utility 层盖掉，整层就
+  // 静默失效，而窗口拉到 1280 时肉眼看不出任何问题。
+  const viewport = read("src/lib/useViewport.ts");
+  need("useViewport.ts", viewport, "export const NARROW_WIDTH = 1120");
+  need("useViewport.ts", viewport, "matchMedia");
+
+  need("Sidebar.tsx", sidebar, "const rail = collapsed || narrow");
+  need("Sidebar.tsx", sidebar, "data-sidebar={rail");
+  if (/collapsed \? "side-rail/.test(sidebar)) {
+    problems.push("侧栏还在直接按用户设置画折叠态：窄窗自动收轨接不上");
+  }
+
+  const layout = read("src/components/Layout.tsx");
+  need("Layout.tsx", layout, "app-main");
+  // 只看 className：注释里为了解释「为什么不能用 utility 写内距」会提到这个类名，
+  // 按裸词匹配会把说明本身判成违规。
+  if (/className="[^"]*\bpx-7\b/.test(layout)) {
+    problems.push("内容区还写着 px-7：utility 层会盖掉 .app-main 的媒体查询，窄窗内距收不回来");
+  }
+
+  need("TopBar.tsx", topBar, "search-slot");
+  if (/className="[^"]*\bw-72\b/.test(topBar)) {
+    problems.push("搜索框还是 w-72：utility 层盖掉 .search-slot 的窄窗宽度");
+  }
+
+  const narrowAt = css.indexOf("@media (max-width: 1119px)");
+  if (narrowAt === -1) {
+    problems.push("main.css 没有窄窗媒体查询：1024 最窄窗口下这一层等于没做");
+  } else {
+    const narrowBlock = css.slice(narrowAt);
+    for (const [marker, why] of [
+      ["main .grid > *", "grid 子项没给 min-width:0，五列固定宽度会把行撑破"],
+      [".detail-titlerow", "详情页标题行不换行，窄窗下会压到右侧操作"],
+      [".app-main", "内容区内距没跟着收，窄窗白留了空间"],
+      [".search-slot", "搜索框宽度没跟着收，顶栏在 1024 下先挤掉的是主题与通知"],
+    ]) {
+      if (!narrowBlock.includes(marker)) problems.push(`窄窗层缺 ${marker}：${why}`);
+    }
+  }
+  need("zh-CN.ts", zhLocale, "railAuto");
+  need("en-US.ts", enLocale, "railAuto");
 }
 
 if (problems.length) {

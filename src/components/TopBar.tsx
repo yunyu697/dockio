@@ -138,7 +138,7 @@ export function TopBar() {
       data-titlebar=""
     >
       <div className="flex flex-1" />
-      <div ref={searchRef} className="relative w-72" data-no-drag>
+      <div ref={searchRef} className="search-slot relative" data-no-drag>
           <div className="search-pill">
             <Search className="h-4 w-4 shrink-0 text-tertiary" />
             <input
@@ -156,7 +156,7 @@ export function TopBar() {
               role="combobox"
               aria-controls="dockio-search-results"
             />
-            <kbd className="shrink-0 text-caption text-tertiary">Ctrl K</kbd>
+            <kbd className="search-kbd shrink-0 text-caption text-tertiary">Ctrl K</kbd>
           </div>
 
           {searchOpen && (

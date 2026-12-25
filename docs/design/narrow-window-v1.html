@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.4.0 · 窄窗层</title>
+<style>
+  :root {
+    --bg: #202534;
+    --sidebar: #262a3a;
+    --surface: #272c3a;
+    --hover: #2e3444;
+    --raised: #333a4c;
+    --inset: #1c2130;
+    --t1: #eef2f9;
+    --t2: #9aa7bf;
+    --t3: #8b98ae;
+    --accent: #4c86f7;
+    --line: rgba(255,255,255,.08);
+    --line-strong: rgba(255,255,255,.14);
+    --teal: #2dd4bf;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px 40px 56px;
+    background: #14161f;
+    color: var(--t1);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .head { max-width: 1240px; margin: 0 auto 28px; }
+  .head h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+  .head p { margin: 0; font-size: 13px; line-height: 20px; color: var(--t2); }
+  .head .rule { margin-top: 14px; height: 1px; background: var(--line); }
+
+  .stage { max-width: 1240px; margin: 0 auto; }
+  .pair { margin-bottom: 34px; }
+  .pair > figcaption {
+    display: flex; align-items: baseline; gap: 10px;
+    margin-bottom: 10px; font-size: 13px; color: var(--t2);
+  }
+  .pair > figcaption b { color: var(--t1); font-size: 14px; font-weight: 600; }
+  .pair > figcaption span { color: #6f7c92; font-size: 12px; }
+
+  /* 1280 / 1024 两个真实尺寸，按同一比例缩到画布里，宽度差异就是结论本身。 */
+  .win {
+    position: relative;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+    box-shadow: 0 30px 60px -40px rgba(0,0,0,.9);
+    transform-origin: top left;
+    transform: scale(.875);
+  }
+  .win.w1280 { width: 1280px; height: 430px; }
+  .win.w1024 { width: 1024px; height: 430px; }
+  .win-frame { height: calc(430px * .875); }
+  .win-frame.a { height: 376px; }
+
+  .shell { display: flex; height: 100%; }
+
+  .side { width: 248px; flex: none; background: var(--sidebar); padding: 0 12px 12px; }
+  .side.rail { width: 64px; padding: 0 8px 12px; display: flex; flex-direction: column; align-items: center; }
+  .brand { height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 10px; }
+  .side.rail .brand { height: 48px; justify-content: center; padding: 0; }
+  .logo {
+    width: 32px; height: 32px; border-radius: 9px; flex: none;
+    background: linear-gradient(150deg, #fcd34d, #d97706);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px; font-weight: 800; color: #2a1d05;
+  }
+  .brand .word { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+  .brand .tag { margin-top: 2px; font-size: 11px; color: var(--t3); }
+
+  .nav { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; }
+  .side.rail .nav { align-items: center; }
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    height: 40px; padding: 0 10px; border-radius: 8px;
+    font-size: 14px; font-weight: 500; color: var(--t2);
+  }
+  .side.rail .nav-item { width: 40px; padding: 0; justify-content: center; }
+  .nav-item.on {
+    background-image: linear-gradient(135deg, #4a76d8 0%, #3a5fae 100%);
+    color: #fff;
+    box-shadow: 0 8px 18px -12px rgba(58,95,174,.9), inset 0 1px 0 rgba(255,255,255,.18);
+  }
+  .glyph { width: 18px; height: 18px; flex: none; border-radius: 5px; background: currentColor; opacity: .85; }
+  .side.rail .nav-item.on .glyph { opacity: 1; }
+  .spacer { flex: 1; }
+  .side-foot { border-top: 1px solid var(--line); padding-top: 8px; }
+  .side.rail .side-foot { width: 40px; }
+  .side.rail .side-foot .nav-item { color: #5d6a80; }
+
+  .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    height: 56px; flex: none; display: flex; align-items: center; gap: 6px;
+    border-bottom: 1px solid var(--line); padding-left: 20px;
+  }
+  .topbar .grow { flex: 1; }
+  .search {
+    display: flex; align-items: center; gap: 8px;
+    height: 36px; padding: 0 12px; border-radius: 10px;
+    border: 1px solid var(--line); background: rgba(32,37,52,.55);
+    color: var(--t3); font-size: 13px;
+  }
+  .w1280 .search { width: 288px; }
+  .w1024 .search { width: 168px; }
+  .search .kbd { margin-left: auto; font-size: 11px; color: #66738a; }
+  .w1024 .search .kbd { display: none; }
+  .icon-btn { width: 36px; height: 36px; border-radius: 999px; display: grid; place-items: center; color: var(--t2); font-size: 13px; }
+  .win-btns { display: flex; gap: 12px; padding: 0 16px; margin-left: 6px; color: #7d8aa0; font-size: 12px; }
+
+  .content { flex: 1; overflow: hidden; }
+  .w1280 .content { padding: 20px 28px; }
+  .w1024 .content { padding: 16px; }
+
+  .crumb { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--t2); }
+  .w1024 .crumb { flex-wrap: wrap; row-gap: 4px; }
+  .crumb .back { color: var(--t2); }
+  .crumb .sep { color: var(--t3); font-size: 12px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 22px; padding: 0 10px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; color: var(--teal);
+    background: color-mix(in srgb, var(--teal) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--teal) 32%, transparent);
+  }
+  .badge i { width: 6px; height: 6px; border-radius: 999px; background: currentColor; }
+
+  .titlerow { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-top: 6px; }
+  .w1024 .titlerow { flex-wrap: wrap; }
+  .titlerow h2 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 600; }
+  .titlerow .sub { margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--t3); }
+  .acts { display: flex; gap: 8px; flex: none; }
+  .w1024 .acts { flex: none; }
+  .btn {
+    display: inline-flex; align-items: center; height: 36px; padding: 0 16px;
+    border-radius: 8px; font-size: 14px; font-weight: 500; color: var(--t1);
+    border: 1px solid var(--line-strong); background: transparent;
+  }
+  .btn.sm { height: 28px; padding: 0 10px; font-size: 13px; }
+  .btn.accent { background: linear-gradient(135deg, #4c86f7, #3a5fae); border-color: transparent; color: #fff; }
+
+  .card { margin-top: 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); padding: 14px 16px; }
+  .row {
+    display: grid; align-items: center; gap: 12px;
+    height: 40px; padding: 0 4px; border-radius: 8px; font-size: 13px; color: var(--t2);
+  }
+  .w1280 .row { grid-template-columns: 1fr 280px 110px 130px; }
+  .w1024 .row { grid-template-columns: minmax(0,1fr) 200px 92px 108px; }
+  .row .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t1); }
+  .row .dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t3); }
+  .row .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .row-head { height: 28px; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: #6f7c92; border-bottom: 1px solid var(--line); border-radius: 0; }
+
+  /* 标注层：不参与布局，只解释这一档为什么变了。 */
+  .note {
+    position: absolute; z-index: 5;
+    padding: 6px 10px; border-radius: 8px;
+    background: rgba(51,58,76,.96); border: 1px solid var(--line-strong);
+    font-size: 11px; line-height: 16px; color: var(--t2);
+    box-shadow: 0 10px 24px -18px #000;
+  }
+  .note b { color: var(--t1); font-weight: 600; }
+  .note.n1 { left: 292px; top: 72px; }
+  .note.n2 { left: 300px; top: 236px; }
+  .note.n3 { left: 232px; top: 236px; }
+  .lead { font-size: 12px; color: #6f7c92; margin-top: -6px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>Dockio 2.4.0 · 窄窗层</h1>
+    <p>最窄窗口 1024（tauri.conf.json minWidth）。这一版只解决一件事：248px 侧栏 + 56px 内距在 1024 下只剩 720px，五列固定宽度的行网格会被列撑破、详情页标题行会压到右侧操作上。</p>
+    <p style="margin-top:8px">两幅都是真实尺寸按同一比例缩进画布：上面 1280 是你平时开的样子，下面 1024 是窗口拉到最窄。</p>
+    <div class="rule"></div>
+  </div>
+
+  <div class="stage">
+    <figure class="pair">
+      <figcaption><b>1280 × 800</b><span>侧栏 248 展开 · 内距 28/20 · 标题行一行放得下两个操作</span></figcaption>
+      <div class="win-frame a"><div class="win w1280"><div class="shell">
+        <aside class="side">
+          <div class="brand"><div class="logo">D</div><div><div class="word">Dockio</div><div class="tag">系统管家</div></div></div>
+          <nav class="nav">
+            <div class="nav-item"><i class="glyph"></i>概览</div>
+            <div class="nav-item"><i class="glyph"></i>清理</div>
+            <div class="nav-item"><i class="glyph"></i>规则</div>
+            <div class="nav-item"><i class="glyph"></i>监控</div>
+            <div class="nav-item on"><i class="glyph"></i>实用工具</div>
+            <div class="nav-item"><i class="glyph"></i>设置</div>
+          </nav>
+          <div class="spacer"></div>
+          <div class="side-foot"><div class="nav-item"><i class="glyph"></i>收起侧栏</div></div>
+        </aside>
+        <div class="main-col">
+          <div class="topbar">
+            <div class="grow"></div>
+            <div class="search">搜索工具与页面<kbd class="kbd">Ctrl K</kbd></div>
+            <div class="icon-btn">◐</div>
+            <div class="icon-btn">◔</div>
+            <div class="win-btns"><span>—</span><span>▢</span><span>✕</span></div>
+          </div>
+          <div class="content">
+            <div class="crumb"><span class="back">←</span><span>实用工具</span><span class="sep">·</span><span class="badge"><i></i>清理与空间</span></div>
+            <div class="titlerow">
+              <div><h2>大文件</h2><div class="sub">按体积列出前 200 项，右键可定位到目录</div></div>
+              <div class="acts"><div class="btn sm">刷新</div><div class="btn accent">开始扫描</div></div>
+            </div>
+            <div class="card">
+              <div class="row row-head"><div>文件</div><div>目录</div><div class="num">体积</div><div class="num">修改时间</div></div>
+              <div class="row"><div class="name">VMware-workstation-full-17.5.exe</div><div class="dir">C:\Users\Tyler\Downloads</div><div class="num">612 MB</div><div class="num">11-02</div></div>
+              <div class="row"><div class="name">ubuntu-24.04.1-desktop-amd64.iso</div><div class="dir">D:\iso</div><div class="num">5.7 GB</div><div class="num">09-18</div></div>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+    </figure>
+
+    <figure class="pair">
+      <figcaption><b>1024 × 768（最窄）</b><span>侧栏自动收成 64 图标轨 · 内距 16 · 列宽随之收窄，长路径先省略不撑破</span></figcaption>
+      <div class="win-frame"><div class="win w1024"><div class="shell">
+        <aside class="side rail">
+          <div class="brand"><div class="logo">D</div></div>
+          <nav class="nav">
+            <div class="nav-item"><i class="glyph"></i></div>
+            <div class="nav-item"><i class="glyph"></i></div>
+            <div class="nav-item"><i class="glyph"></i></div>
+            <div class="nav-item"><i class="glyph"></i></div>
+            <div class="nav-item on"><i class="glyph"></i></div>
+            <div class="nav-item"><i class="glyph"></i></div>
+          </nav>
+          <div class="spacer"></div>
+          <div class="side-foot"><div class="nav-item"><i class="glyph"></i></div></div>
+        </aside>
+        <div class="main-col">
+          <div class="topbar">
+            <div class="grow"></div>
+            <div class="search">搜索<kbd class="kbd">Ctrl K</kbd></div>
+            <div class="icon-btn">◐</div>
+            <div class="icon-btn">◔</div>
+            <div class="win-btns"><span>—</span><span>▢</span><span>✕</span></div>
+          </div>
+          <div class="content">
+            <div class="crumb"><span class="back">←</span><span>实用工具</span><span class="sep">·</span><span class="badge"><i></i>清理与空间</span></div>
+            <div class="titlerow">
+              <div><h2>大文件</h2><div class="sub">按体积列出前 200 项，右键可定位到目录</div></div>
+              <div class="acts"><div class="btn sm">刷新</div><div class="btn accent">开始扫描</div></div>
+            </div>
+            <div class="card">
+              <div class="row row-head"><div>文件</div><div>目录</div><div class="num">体积</div><div class="num">修改时间</div></div>
+              <div class="row"><div class="name">VMware-workstation-full-17.5.exe</div><div class="dir">C:\Users\Tyler\Downloads</div><div class="num">612 MB</div><div class="num">11-02</div></div>
+              <div class="row"><div class="name">ubuntu-24.04.1-desktop-amd64.iso</div><div class="dir">D:\iso</div><div class="num">5.7 GB</div><div class="num">09-18</div></div>
+            </div>
+          </div>
+        </div>
+      </div></div></div>
+    </figure>
+
+    <p class="lead">三处改动都在同一个断点上生效（&lt;1120px）：侧栏收轨腾 184px、内距收 12px、grid 子项允许压缩；标题行与面包屑允许换行。用户自己的「收起侧栏」设置不被改写，窗口拉宽后回到原状态。</p>
+  </div>
+</body>
+</html>

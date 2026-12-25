@@ -14,6 +14,7 @@ export const zhCN = {
     settings: "设置",
     collapseSidebar: "收起侧栏",
     expandSidebar: "展开侧栏",
+    railAuto: "窗口较窄，侧栏自动收起；拉宽后按你的设置恢复",
   },
   dashboard: {
     title: "仪表盘",
