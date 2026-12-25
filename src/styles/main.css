@@ -409,13 +409,17 @@
 
   /* ---- Buttons ----
      Spec §8.1: default height 36px; small variant 28px for compact inline
-     rows. Role is conveyed by style, not size; buttons in a row share height. */
+     rows. Role is conveyed by style, not size; buttons in a row share height.
+
+     nowrap 是硬约束：h-9 只装得下一行，任何放不下的按钮都该把容器撑开、
+     或者由调用点给它 `shrink-0` / 换短词，绝不能自己折成两行再把字切掉。
+     2.6.3 之前 `.btn` 没这条，"取消" 在窄格里折成竖排两字、高度 34 < 37 被裁。 */
   .btn {
-    @apply inline-flex h-9 items-center justify-center gap-2 rounded-md px-4 text-body font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-focus;
+    @apply inline-flex h-9 items-center justify-center gap-2 rounded-md px-4 text-body font-medium whitespace-nowrap transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-focus;
   }
 
   .btn-sm {
-    @apply inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2.5 text-callout font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-focus;
+    @apply inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2.5 text-callout font-medium whitespace-nowrap transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:shadow-focus;
   }
 
   .btn-accent {
@@ -616,13 +620,20 @@
     .search-kbd {
       display: none;
     }
-    /* 窄窗放不下第二条纵栏：段导航摊成一行 chip，段落仍在 URL 上。 */
+    /* 窄窗放不下第二条纵栏：段导航摊成一行 chip，段落仍在 URL 上。
+       摊平后必须把 align-items 从 flex-start 改回 stretch：横排时它让段导航
+       贴左，但换成 column 之后它让整个内容区按 min-content 收窄 ——
+       外观卡只剩 258px，右侧 600px 全空。 */
     .settings-split {
       flex-direction: column;
+      align-items: stretch;
       gap: 12px;
     }
     .settings-rail {
       width: 100%;
+      /* 和右侧内容同一个宽上限：段导航横跨整个窗口、底下卡片只到 672 时，
+         这一条读起来像页眉，而不是"这几段的入口"。 */
+      max-width: 42rem;
       flex-direction: row;
       flex-wrap: wrap;
     }

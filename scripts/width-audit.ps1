@@ -1,0 +1,167 @@
+# Dockio 多宽度布局取证：同一份 dist 在 4 档窗口宽度 × 4 个页面下各渲染一次，
+# 用 mock 顶掉 Tauri 后端（只喂系统清理页要读的命令），再用 --dump-dom 把几何读回来。
+#
+# 判据（任一命中即 FAIL）：
+#   CLIPPED  —— 固定高度装不下自己的内容（中文被压成竖排、第二行被切）
+#   OUTCARD  —— 元素右缘越出自己的卡
+#   OFFVIEW  —— 元素右缘越出视口
+#   scrollW  —— 文档横向滚动宽度大于视口
+#
+# 例：
+#   pwsh -NoProfile -File scripts\width-audit.ps1
+#   pwsh -NoProfile -File scripts\width-audit.ps1 -Dist E:\cargo-target\dockio\tmp\vbuild -Report docs\width-audit-latest.md
+[CmdletBinding()]
+param(
+  [string]$Dist = "",
+  [string]$OutDir = "",
+  [int]$Port = 8791,
+  [string]$Widths = "1440x900,1280x860,1120x800,1024x700",
+  [string]$Report = "",
+  [switch]$KeepArtifacts
+)
+
+$ErrorActionPreference = "Stop"
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repo = Split-Path -Parent $here
+Write-Output ("width-audit: " + $MyInvocation.MyCommand.Path)
+
+if ([string]::IsNullOrWhiteSpace($Dist)) { $Dist = Join-Path $repo "dist" }
+if (-not (Test-Path -LiteralPath (Join-Path $Dist "index.html"))) {
+  throw "找不到 dist：$Dist（先 npm run build，或用 -Dist 指到别的产物目录）"
+}
+if ([string]::IsNullOrWhiteSpace($OutDir)) { $OutDir = Join-Path $env:TEMP "dockio-width-audit" }
+$app = Join-Path $OutDir "app"
+$mock = Join-Path $here "width-audit\mock.js"
+if (-not (Test-Path -LiteralPath $mock)) { throw "缺 mock：$mock" }
+
+$chromeCandidates = @(
+  "C:\Program Files\Google\Chrome\Application\chrome.exe",
+  "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+  "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
+)
+$chrome = $chromeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $chrome) { throw "找不到 Chrome，无法做真渲染取证" }
+
+# 1. 干净的 dist 副本 + mock 注入（每次都重建，避免上一轮的注入叠加）
+if (Test-Path -LiteralPath $app) { [IO.Directory]::Delete($app, $true) }
+New-Item -ItemType Directory -Path $app -Force | Out-Null
+$null = & robocopy $Dist $app /E /NFL /NDL /NJH /NJS /NP
+Copy-Item -LiteralPath $mock -Destination (Join-Path $app "mock.js") -Force
+$indexPath = Join-Path $app "index.html"
+$index = Get-Content -LiteralPath $indexPath -Raw
+if ($index -notmatch "mock\.js") {
+  $index = $index -replace '<script type="module"', '<script src="./mock.js"></script><script type="module"'
+  [IO.File]::WriteAllText($indexPath, $index, (New-Object Text.UTF8Encoding($false)))
+}
+
+# 2. 静态服务（隐藏窗口；路径自带引号，Start-Process 会把空格拆词）
+$srvArgs = '-m http.server ' + $Port + ' --bind 127.0.0.1 --directory "' + $app + '"'
+$srv = Start-Process -FilePath "python" -ArgumentList $srvArgs -WindowStyle Hidden -PassThru `
+  -RedirectStandardOutput (Join-Path $OutDir "server.out.txt") -RedirectStandardError (Join-Path $OutDir "server.err.txt")
+Start-Sleep -Seconds 2
+
+$pages = @(
+  @{ Key = "cleanup"; Path = "?arm=1&geom=1#/cleanup" },
+  @{ Key = "dashboard"; Path = "?geom=1#/" },
+  @{ Key = "tools"; Path = "?geom=1#/tools" },
+  @{ Key = "settings"; Path = "?geom=1#/settings" }
+)
+$rows = New-Object System.Collections.Generic.List[object]
+$fail = New-Object System.Collections.Generic.List[string]
+$shot = 0
+try {
+  foreach ($size in $Widths.Split(",")) {
+    $size = $size.Trim()
+    if (-not $size) { continue }
+    # Chrome 只认 `--window-size=W,H`：写成 1440x900 会被整个忽略，退回默认窗口
+    # （实测 clientWidth 恒为 754，四档量到的其实是同一个窗口）。
+    $winSize = $size -replace "x", ","
+    foreach ($page in $pages) {
+      $shot += 1
+      # 每次一个独立 profile：同一 profile 的第二次启动会把参数交给已运行实例，
+      # --window-size 就被忽略，所有宽度都按默认窗口量（实测全变 754 宽）。
+      $profile = Join-Path $OutDir ("chrome-profile-" + $shot)
+      if (Test-Path -LiteralPath $profile) { [IO.Directory]::Delete($profile, $true) }
+      $dom = Join-Path $OutDir ("dom_" + $page.Key + "_" + $size + ".html")
+      $url = "http://127.0.0.1:$Port/index.html" + $page.Path
+      Start-Process $chrome -ArgumentList @(
+        "--headless=new", "--no-sandbox", "--disable-gpu", "--user-data-dir=$profile",
+        "--force-device-scale-factor=1", "--hide-scrollbars",
+        "--virtual-time-budget=9000", "--window-size=$winSize", "--dump-dom", $url
+      ) -WindowStyle Hidden -Wait -RedirectStandardOutput $dom -RedirectStandardError (Join-Path $OutDir "chrome.err.txt")
+      $html = Get-Content -LiteralPath $dom -Raw
+      $m = [regex]::Match($html, 'data-geom="([^"]*)"')
+      if (-not $m.Success) {
+        $rows.Add([pscustomobject]@{ Size = $size; Page = $page.Key; Geom = "NO_GEOM"; Verdict = "FAIL" })
+        $fail.Add("$size/$($page.Key): NO_GEOM（页面没渲染出几何，检查 mock 或 dist）")
+        continue
+      }
+      $geom = $m.Groups[1].Value -replace "&quot;", '"' -replace "&lt;", '<' -replace "&amp;", '&'
+      $bits = @{}
+      foreach ($pair in $geom.Split("|")) {
+        $kv = $pair.Split("=", 2)
+        if ($kv.Count -eq 2) { $bits[$kv[0]] = $kv[1] }
+      }
+      $bad = @()
+      foreach ($key in @("CLIPPED", "OUTCARD", "OFFVIEW")) {
+        if ($bits.ContainsKey($key) -and $bits[$key] -ne "none") { $bad += "$key=$($bits[$key])" }
+      }
+      if ($bits.ContainsKey("W") -and $bits.ContainsKey("scrollW") -and [int]$bits["scrollW"] -gt [int]$bits["W"]) {
+        $bad += "scrollW=$($bits['scrollW'])>W=$($bits['W'])"
+      }
+      $verdict = if ($bad.Count -eq 0) { "PASS" } else { "FAIL" }
+      $rows.Add([pscustomobject]@{
+          Size    = $size
+          Page    = $page.Key
+          Sidebar = $bits["SIDEBAR"]
+          Geom    = $geom
+          Verdict = $verdict
+        })
+      if ($verdict -eq "FAIL") { $fail.Add("$size/$($page.Key): " + ($bad -join "; ")) }
+    }
+  }
+}
+finally {
+  if ($srv -and -not $srv.HasExited) { Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue }
+}
+
+$lines = New-Object System.Collections.Generic.List[string]
+$lines.Add("# Dockio 多宽度布局取证")
+$lines.Add("")
+$lines.Add("产物：$Dist")
+$lines.Add("")
+$lines.Add("| 窗口 | 页面 | 侧栏 | 结论 | 几何 |")
+$lines.Add("| --- | --- | --- | --- | --- |")
+foreach ($row in $rows) {
+  $lines.Add("| $($row.Size) | $($row.Page) | $($row.Sidebar) | $($row.Verdict) | $($row.Geom) |")
+}
+$lines.Add("")
+if ($fail.Count -eq 0) {
+  $lines.Add("结论：$($rows.Count) 组全部 PASS。")
+} else {
+  $lines.Add("结论：$($fail.Count) 组 FAIL。")
+  foreach ($f in $fail) { $lines.Add("- $f") }
+}
+$text = $lines -join "`n"
+Write-Output $text
+if ($Report) {
+  $reportPath = if ([IO.Path]::IsPathRooted($Report)) { $Report } else { Join-Path $repo $Report }
+  $reportDir = Split-Path -Parent $reportPath
+  if ($reportDir -and -not (Test-Path -LiteralPath $reportDir)) { New-Item -ItemType Directory -Path $reportDir -Force | Out-Null }
+  [IO.File]::WriteAllText($reportPath, $text + "`n", (New-Object Text.UTF8Encoding($false)))
+  Write-Output ("report: " + $reportPath)
+}
+
+if (-not $KeepArtifacts) {
+  if (Test-Path -LiteralPath $app) { [IO.Directory]::Delete($app, $true) }
+  Get-ChildItem -LiteralPath $OutDir -Directory -Filter "chrome-profile*" -ErrorAction SilentlyContinue |
+    ForEach-Object { [IO.Directory]::Delete($_.FullName, $true) }
+  Get-ChildItem -LiteralPath $OutDir -Filter "dom_*.html" -ErrorAction SilentlyContinue | ForEach-Object { [IO.File]::Delete($_.FullName) }
+}
+
+if ($fail.Count -gt 0) {
+  Write-Output ("WIDTH_AUDIT=FAIL (" + $fail.Count + " 组)")
+  exit 1
+}
+Write-Output ("WIDTH_AUDIT=PASS (" + $rows.Count + " 组)")
+exit 0

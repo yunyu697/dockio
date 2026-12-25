@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dockio 2.6.3 · 两段式确认按钮与窄窗设置页（稿侧渲染）</title>
+    <style>
+      :root {
+        --bg: #202534;
+        --surface: #272c3a;
+        --inset: #1c2130;
+        --line: rgba(255, 255, 255, 0.08);
+        --text: #eef2f9;
+        --text2: #9aa7bf;
+        --text3: #8b98ae;
+        --accent: #4c86f7;
+        --danger: #e2564d;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 32px 36px 28px;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      }
+      h1 { margin: 0 0 4px; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+      .sub { margin: 0 0 24px; color: var(--text2); font-size: 13px; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 16px;
+      }
+      .card h2 { margin: 0 0 2px; font-size: 15px; font-weight: 600; }
+      .card p { margin: 0 0 14px; color: var(--text3); font-size: 12px; }
+      .btnrow { display: flex; align-items: center; gap: 6px; }
+      .btn {
+        display: inline-flex;
+        height: 36px;
+        align-items: center;
+        justify-content: center;
+        border-radius: 8px;
+        padding: 0 16px;
+        font-size: 14px;
+        font-weight: 500;
+        white-space: nowrap;
+        border: 1px solid transparent;
+      }
+      .btn-accent {
+        color: #fff;
+        background: linear-gradient(180deg, #5c93fa, #3d70d8);
+        box-shadow: 0 10px 24px -12px rgba(63, 124, 246, 0.9), 0 1px 0 rgba(255, 255, 255, 0.25) inset;
+        flex: 1;
+        min-width: 0;
+      }
+      .btn-ghost { color: var(--text2); flex: none; }
+      .btn-ghost:hover { background: rgba(255, 255, 255, 0.06); }
+      .bad { color: #ff8f86; }
+      .good { color: #6ee7a8; }
+      .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
+      table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+      th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      th { color: var(--text3); font-weight: 500; }
+      .tag {
+        display: inline-block;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        background: rgba(110, 231, 168, 0.14);
+        color: #6ee7a8;
+      }
+      .tag.warn { background: rgba(255, 143, 134, 0.14); color: #ff8f86; }
+      .narrowbox { width: 300px; }
+      .footer { margin-top: 22px; color: var(--text3); font-size: 12px; }
+      .k { color: var(--text2); }
+    </style>
+  </head>
+  <body>
+    <h1>两段式确认按钮 · 两态同一层布局</h1>
+    <p class="sub">Dockio 2.6.3 稿侧渲染 —— 判据：按钮只许一行，armed 态取消保自己的字宽</p>
+
+    <div class="grid">
+      <div class="card">
+        <h2>未 armed（第一态）</h2>
+        <p>单个按钮吃满卡片内宽：<span class="mono">flex-1</span></p>
+        <div class="btnrow"><button class="btn btn-accent">确认清理</button></div>
+      </div>
+
+      <div class="card">
+        <h2>armed（第二态）</h2>
+        <p>主按钮吃剩余宽、取消 <span class="mono">shrink-0</span>：同一行、同高 36</p>
+        <div class="btnrow">
+          <button class="btn btn-accent">确认清理</button>
+          <button class="btn btn-ghost">取消</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>窄格（300px 容器）</h2>
+        <p>宽度不够时由主按钮让位，取消仍是一行两字</p>
+        <div class="narrowbox">
+          <div class="btnrow">
+            <button class="btn btn-accent">确认清理</button>
+            <button class="btn btn-ghost">取消</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>反例：2.6.2 的 armed 态</h2>
+        <p>容器没有 <span class="mono">w-full</span>、主按钮仍带 <span class="mono">w-full</span>：取消被压到 34px，竖排后被切</p>
+        <div class="btnrow" style="width: 262px">
+          <button class="btn btn-accent" style="flex: 1 1 auto; width: 100%">确认清理</button>
+          <span
+            class="btn btn-ghost bad"
+            style="width: 34px; padding: 0; white-space: normal; word-break: break-all; line-height: 15px; height: 36px; overflow: hidden"
+            >取消</span
+          >
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top: 20px">
+      <h2>读数（scripts\width-audit.ps1 实跑）</h2>
+      <table>
+        <tr><th>项</th><th>2.6.2 产物</th><th>2.6.3 产物</th></tr>
+        <tr>
+          <td>1440 / 1280 / 1120 / 1024 × 4 页</td>
+          <td><span class="tag warn">3 组 FAIL</span> 全是 <span class="mono">button"取消" 34&lt;37</span></td>
+          <td><span class="tag">16 组 PASS</span></td>
+        </tr>
+        <tr>
+          <td>文档横向滚动</td>
+          <td class="mono">scrollW == W</td>
+          <td class="mono">scrollW == W</td>
+        </tr>
+        <tr>
+          <td>窄窗设置页内容卡</td>
+          <td>258px（min-content）</td>
+          <td>672px（容器宽）</td>
+        </tr>
+        <tr>
+          <td>窄窗段导航宽度</td>
+          <td>整窗宽</td>
+          <td>≤ 42rem，与内容卡同宽</td>
+        </tr>
+      </table>
+    </div>
+
+    <p class="footer">
+      <span class="k">判据来源：</span>design-spec §8.1（按钮只许一行、两态同一层布局）· §3.7（横排改纵排必须改
+      align-items、四件事的量法）
+    </p>
+  </body>
+</html>

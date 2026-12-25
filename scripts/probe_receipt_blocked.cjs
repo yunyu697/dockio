@@ -1644,6 +1644,42 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   }
   need("main.css", css, ".chip-sep");
 
+  // 多宽度层（2.6.3）：窗口一窄就露出来的三类问题，代码层各留一条判据。
+  // ① 按钮高度固定 36，内容一旦要两行就被切 —— 「取消」在 armed 态压成竖排两字。
+  const btnRule = css.split("}").find((block) => /^\s*\.btn\s*\{/m.test(block + "}"));
+  if (!btnRule || !/whitespace-nowrap|white-space:\s*nowrap/.test(btnRule)) {
+    problems.push(".btn 没有 nowrap：h-9 只装得下一行，放不下的按钮会自己折行再把字切掉");
+  }
+  // ② 两段式确认按钮：布局类必须落在同一层容器上，两态才行高一致、取消才不被压。
+  const confirmBtn = read("src/components/ConfirmButton.tsx");
+  need("ConfirmButton.tsx", confirmBtn, "function splitLayout");
+  need("ConfirmButton.tsx", confirmBtn, "LAYOUT_CLASS");
+  if ((confirmBtn.match(/inline-flex items-center gap-1\.5 \$\{layout\}/g) || []).length !== 2) {
+    problems.push("ConfirmButton 两态没共用同一层布局容器：armed 时 mt-6/w-full 留在按钮里，点一次整块会挪位置");
+  }
+  need("ConfirmButton.tsx", confirmBtn, 'className="btn-ghost shrink-0"');
+  // ③ 窄窗设置页：split 改成 column 后 align-items 不跟着改，内容卡按 min-content 收窄。
+  // narrowBlock 是上面 if 分支里的局部量，这里重新切一次（判据要能在本段独立成立）。
+  const narrowCss = narrowAt === -1 ? "" : css.slice(narrowAt);
+  const settingsSplitNarrow = narrowCss.match(/\.settings-split\s*\{[^}]*\}/s);
+  if (!settingsSplitNarrow || !/align-items:\s*stretch/.test(settingsSplitNarrow[0])) {
+    problems.push("窄窗 .settings-split 没改 align-items:stretch：内容卡塌到 258px，右侧整片空");
+  }
+  const settingsRailNarrow = narrowCss.match(/\.settings-rail\s*\{[^}]*\}/s);
+  if (!settingsRailNarrow || !/max-width:\s*42rem/.test(settingsRailNarrow[0])) {
+    problems.push("窄窗段导航横跨整窗、下方卡片只到 672：这条读起来像页眉，不像这几段的入口");
+  }
+  // ④ 取证手段本身也要在位：没有脚本就只能靠肉眼，多宽度问题下一轮还会漏。
+  const widthAudit = read("scripts/width-audit.ps1");
+  need("width-audit.ps1", widthAudit, "WIDTH_AUDIT=");
+  if (!/-replace\s+"x",\s*","/.test(widthAudit)) {
+    problems.push("宽度取证脚本没把 1440x900 换成 1440,900：Chrome 只认逗号，四档会全量在同一个默认窗口里");
+  }
+  if (!/chrome-profile-\s*"\s*\+\s*\$shot/.test(widthAudit)) {
+    problems.push("宽度取证脚本复用同一个 chrome profile：第二次启动只把参数交给已运行实例，--window-size 被忽略");
+  }
+  need("width-audit\\mock.js", read("scripts/width-audit/mock.js"), "data-geom");
+
   // 空态出口：这两处以前只有一句话，用户看完不知道该干嘛。
   need("CleanupReconcile.tsx", read("src/components/CleanupReconcile.tsx"), 't("tools.crGoPlans"');
   need("Tools.tsx", tools, 't("tools.fwRuleClearFilter"');
