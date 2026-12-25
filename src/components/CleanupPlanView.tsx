@@ -64,6 +64,7 @@ import {
   type BlockedBatch,
   type BlockedBatchPlan,
   cleanupPlanSave,
+  cleanupPlanChangeKeys,
   cleanupPlanSetEnabled,
   folderKey,
   formatBytes,
@@ -1011,6 +1012,11 @@ export function CleanupPlanView({
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  /** 这次保存算不算改动：behavior = 建了对照试验；cosmetic = 只换了说法；none = 没变。 */
+  const [savedNote, setSavedNote] = useState<{
+    kind: "behavior" | "cosmetic" | "none";
+    text: string;
+  } | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [stats, setStats] = useState<CleanupStats | null>(null);
@@ -1264,7 +1270,7 @@ export function CleanupPlanView({
     setBusy("save");
     setFailure(null);
     try {
-      const saved = await cleanupPlanSave({
+      const next: CleanupPlan = {
         id: draft.id,
         name: draft.name.trim(),
         time: draft.time,
@@ -1286,8 +1292,29 @@ export function CleanupPlanView({
         ),
         junk_scope: draft.junkScope === "safe_careful" ? "safe_careful" : "safe",
         junk_exclude: draft.junkExclude,
-      });
-      setMessage(t("tools.cpSaved", { name: saved.name, time: scheduleLabel(saved) }));
+      };
+      // 改的是老计划才比：新计划没有「改前」，说「只改了名称」是假话。
+      const before = draft.id ? (plans ?? []).find((p) => p.id === draft.id) : undefined;
+      const keys = before ? await cleanupPlanChangeKeys(before, next) : null;
+      const saved = await cleanupPlanSave(next);
+      const when = scheduleLabel(saved);
+      let note: { kind: "behavior" | "cosmetic" | "none"; text: string };
+      if (keys && keys.behavior.length > 0) {
+        note = {
+          kind: "behavior",
+          text: t("tools.cpSavedTrial", { name: saved.name, time: when }),
+        };
+      } else if (keys && keys.cosmetic.length > 0) {
+        const names = keys.cosmetic.map((key) => t(`tools.cpTrialKey_${key}`)).join("、");
+        note = {
+          kind: "cosmetic",
+          text: t("tools.cpSavedCosmetic", { name: saved.name, time: when, keys: names }),
+        };
+      } else {
+        note = { kind: "none", text: t("tools.cpSaved", { name: saved.name, time: when }) };
+      }
+      setSavedNote(note);
+      setMessage(note.text);
       setDraft(null);
       await load();
     } catch (err) {
@@ -1589,7 +1616,10 @@ export function CleanupPlanView({
       />
 
       {message && (
-        <div className="card mb-3 whitespace-pre-wrap break-all border-success/40 text-body text-primary">
+        <div
+          className="card mb-3 whitespace-pre-wrap break-all border-success/40 text-body text-primary"
+          data-plan-save-note={savedNote && message === savedNote.text ? savedNote.kind : undefined}
+        >
           {message}
         </div>
       )}

@@ -305,6 +305,7 @@ fn main() {
             bridge::cleanup_plan_list,
             bridge::cleanup_plan_history,
             bridge::cleanup_plan_save,
+            bridge::cleanup_plan_change_keys,
             bridge::cleanup_plan_delete,
             bridge::cleanup_plan_set_enabled,
             bridge::cleanup_plan_run,

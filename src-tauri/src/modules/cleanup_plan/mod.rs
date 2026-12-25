@@ -1831,6 +1831,11 @@ pub struct PlanTrialOutcome {
 ///
 /// 只比「会让这一轮动什么」的字段。时间、星期、名字、启用开关决定**什么时候**跑，
 /// 不决定跑成什么样——为它们做试验只会把清单灌满噪声（而启用/停用本来就有自己的记账）。
+/// 会改变「清什么、清多少」的那几项。
+///
+/// **名字、几点跑、星期几跑故意不在这里**：改名字不会让下一轮多清一个字节，
+/// 把它们算成改动，改动账就会攒出一堆「改了但看不出差别」的试验，把真改动挤掉。
+/// 那三项由 `change_keys_of` 归到 `cosmetic`，界面照实说「只改了名称」。
 pub fn changed_keys_of(before: &CleanupPlan, after: &CleanupPlan) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     if before.min_bytes != after.min_bytes {
@@ -1866,8 +1871,53 @@ pub fn changed_keys_of(before: &CleanupPlan, after: &CleanupPlan) -> Vec<String>
     keys
 }
 
-fn actions_key(actions: &CleanupActions) -> String {
-    format!(
+/// 一次保存改了什么，分成两组交出去。
+///
+/// 两组的分界就是排期里定死的那条口径：**改清理行为**才算改动，会建对照试验；
+/// **只是换个说法**（名字、几点跑、星期几跑）不建试验——它不影响要清什么、清多少，
+/// 建成试验只会让改动账里长出一堆「无法判定」。
+///
+/// 以前这条口径只体现在「不比较这几个字段」上，界面上什么都不说：用户改个名字保存，
+/// 改动账里一条没有，看着像没记上。所以把两组一起算出来，让界面能说出「只改了名称」。
+#[derive(Debug, Clone, Serialize)]
+pub struct PlanChangeKeys {
+    /// 改清理行为：`min_bytes` / `dry_run` / `review` / `notify` / `junk` / `actions` / `targets`。
+    pub behavior: Vec<String>,
+    /// 只换说法：`name` / `time` / `days`。
+    pub cosmetic: Vec<String>,
+}
+
+/// 保存前比一比：哪些算改动、哪些只是换说法。
+pub fn change_keys_of(before: &CleanupPlan, after: &CleanupPlan) -> PlanChangeKeys {
+    let mut cosmetic: Vec<String> = Vec::new();
+    if before.name.trim() != after.name.trim() {
+        cosmetic.push("name".into());
+    }
+    if before.time.trim() != after.time.trim() {
+        cosmetic.push("time".into());
+    }
+    // 星期按集合比：界面里勾选的先后顺序不是配置语义，`["mon","fri"]` 与
+    // `["fri","mon"]` 是同一个计划，不该因为顺序不同算成一次改动。
+    let day_set = |plan: &CleanupPlan| {
+        let mut rows: Vec<String> = plan
+            .days
+            .iter()
+            .map(|d| d.trim().to_ascii_lowercase())
+            .collect();
+        rows.sort();
+        rows.dedup();
+        rows.join(",")
+    };
+    if day_set(before) != day_set(after) {
+        cosmetic.push("days".into());
+    }
+    PlanChangeKeys {
+        behavior: changed_keys_of(before, after),
+        cosmetic,
+    }
+}
+
+fn actions_key(actions: &CleanupActions) -> String {    format!(
         "{}{}{}{}{}",
         actions.temp_files as u8,
         actions.recycle_bin as u8,
@@ -6239,6 +6289,44 @@ mod tests {
             junk_scope: None,
             junk_exclude: Vec::new(),
         }
+    }
+
+    /// 名字 / 时间 / 星期不建试验，清理行为才算改动。
+    ///
+    /// 三种情况各对应一次真实的疑惑：只改名保存后改动账一条没有（以为没记上）、
+    /// 只改星期被当成改动（试验里全是「无法判定」）、真改了门槛却没建试验（没法往回退）。
+    #[test]
+    fn cosmetic_edits_do_not_count_as_behaviour_change() {
+        let base = plan("03:30", vec!["mon", "fri"], true);
+
+        // 只改名字 + 时间：不算改动，但要说得出改了什么。
+        let mut renamed = base.clone();
+        renamed.name = "换个名字".into();
+        renamed.time = "04:10".into();
+        let keys = change_keys_of(&base, &renamed);
+        assert!(keys.behavior.is_empty(), "改名改时间不该建对照试验");
+        assert_eq!(keys.cosmetic, vec!["name".to_string(), "time".to_string()]);
+
+        // 星期只是换顺序：同一个计划，不算改动。
+        let mut reordered = base.clone();
+        reordered.days = vec!["fri".into(), "mon".into()];
+        let keys = change_keys_of(&base, &reordered);
+        assert!(keys.behavior.is_empty());
+        assert!(keys.cosmetic.is_empty(), "勾选顺序不同不是配置改动");
+
+        // 星期真的变了：仍不算行为改动，但要报出来。
+        let mut rescheduled = base.clone();
+        rescheduled.days = vec!["sun".into()];
+        let keys = change_keys_of(&base, &rescheduled);
+        assert!(keys.behavior.is_empty());
+        assert_eq!(keys.cosmetic, vec!["days".to_string()]);
+
+        // 改门槛：这是行为改动，必须建试验。
+        let mut tighter = base.clone();
+        tighter.min_bytes = 512 * 1024 * 1024;
+        let keys = change_keys_of(&base, &tighter);
+        assert_eq!(keys.behavior, vec!["min_bytes".to_string()]);
+        assert!(keys.cosmetic.is_empty());
     }
 
     /// 到点自己跑的那一轮不许碰谨慎项：连排除项都没配的宽范围，也必须降到安全档，

@@ -1224,6 +1224,19 @@ pub fn cleanup_plan_save(
 }
 
 #[tauri::command]
+/// 保存前先问一句「这次改的算不算改动」。
+///
+/// 口径只有一份，在 Rust 里；界面只负责照着说出来。以前这条口径只体现为
+/// 「后端不比较名字/时间/星期」，界面上什么都看不到——改个名字保存完，改动账里
+/// 一条没有，看着像没记上。
+pub fn cleanup_plan_change_keys(
+    before: cleanup_plan::CleanupPlan,
+    after: cleanup_plan::CleanupPlan,
+) -> cleanup_plan::PlanChangeKeys {
+    cleanup_plan::change_keys_of(&before, &after)
+}
+
+#[tauri::command]
 pub fn cleanup_plan_delete(app: AppHandle, id: String) -> Result<(), String> {
     cleanup_plan::remove(&app, &id)
 }

@@ -2007,6 +2007,19 @@ export function cleanupPlanSave(plan: CleanupPlan): Promise<CleanupPlan> {
   return invoke<CleanupPlan>("cleanup_plan_save", { plan });
 }
 
+/** 一次保存改了什么，分「会改清理行为」与「只换说法」两组。口径只在 Rust 里。 */
+export interface PlanChangeKeys {
+  behavior: string[];
+  cosmetic: string[];
+}
+
+export function cleanupPlanChangeKeys(
+  before: CleanupPlan,
+  after: CleanupPlan,
+): Promise<PlanChangeKeys> {
+  return invoke<PlanChangeKeys>("cleanup_plan_change_keys", { before, after });
+}
+
 export function cleanupPlanDelete(id: string): Promise<void> {
   return invoke<void>("cleanup_plan_delete", { id });
 }

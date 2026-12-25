@@ -1291,7 +1291,33 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   const evidenceScript = read("scripts/check_instance_evidence.cjs");
   need("check_instance_evidence.cjs", evidenceScript, "LOCALAPPDATA");
   if (!/LOCALAPPDATA[\s\S]{0,200}?APPDATA/.test(evidenceScript)) {
-    problems.push("证据脚本没落回 Roaming：老机器上台账在哪一份都判不出来");
+    problems.push("证据脚本没落回 Roaming：老机器上台账文件在哪一份都判不出来");
+  }
+
+  // B6 ⑰：名字/时间/星期不算改动，清理行为才算——口径一处（Rust），界面照着说。
+  need("cleanup_plan/mod.rs", planRs, "pub struct PlanChangeKeys");
+  need("cleanup_plan/mod.rs", planRs, "pub cosmetic: Vec<String>");
+  need("cleanup_plan/mod.rs", planRs, "pub fn change_keys_of(before: &CleanupPlan, after: &CleanupPlan) -> PlanChangeKeys");
+  // 行为键那一段不许碰 name/time/days：碰了就会给「改个名字」建对照试验。
+  const behaviorFn = (planRs.split("pub fn changed_keys_of")[1] || "").split("pub fn change_keys_of")[0];
+  for (const field of ["before.name", "before.time", "before.days"]) {
+    if (behaviorFn.includes(field)) {
+      problems.push(`行为改动里混进了 ${field}：改名字/改时间也会建对照试验，改动账会攒满「无法判定」`);
+    }
+  }
+  // 星期必须按集合比，不能按数组顺序：勾选先后不是配置语义。
+  if (!/rows\.sort\(\);[\s\S]{0,80}?rows\.dedup\(\)/.test(planRs)) {
+    problems.push("星期没按集合比较：把 mon+sun 换个勾选顺序保存，会被算成一次改动");
+  }
+  need("bridge/mod.rs", bridgeRs, "pub fn cleanup_plan_change_keys(");
+  need("main.rs", mainRs, "bridge::cleanup_plan_change_keys,");
+  need("tauri.ts", bridge, "export interface PlanChangeKeys");
+  need("tauri.ts", bridge, "export function cleanupPlanChangeKeys(");
+  // 界面三种回执各说各的，且带可核对标记。
+  need("CleanupPlanView.tsx", read("src/components/CleanupPlanView.tsx"), "data-plan-save-note=");
+  for (const key of ["cpSavedTrial", "cpSavedCosmetic", "cpTrialKey_name", "cpTrialKey_time", "cpTrialKey_days"]) {
+    need("zh-CN.ts", zh, key + ":");
+    need("en-US.ts", en, key + ":");
   }
 }
 
