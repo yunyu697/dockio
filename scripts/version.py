@@ -21,6 +21,7 @@ MINOR 与 PATCH 取值 0–10，超过 10 向高位进位。
   python scripts/version.py next 1.2.3-Beta2 stage RC    -> 1.2.3-RC1
   python scripts/version.py next 1.2.3-RC1 final         -> 1.2.3
   python scripts/version.py channel 1.2.3-Alpha3         -> alpha
+  python scripts/version.py cmp 1.2.3-Alpha3 1.2.3       -> lt
 """
 from __future__ import annotations
 
@@ -74,6 +75,16 @@ class Version:
     def channel(self) -> str:
         """更新通道名：alpha / beta / rc / stable。"""
         return STAGE_CHANNEL[self.stage]
+
+
+def compare(a: Version, b: Version) -> int:
+    """按更新器的排序口径比两个版本：a 小返回 -1、相等 0、a 大返回 1。
+
+    这个比较是「要不要覆盖 test 清单」的唯一依据：只有比现存清单新的版本才允许
+    写进去，比它旧的（补发、重发历史版本）一律不动，免得把测试版用户推回旧包。
+    """
+    ka, kb = a.sort_key(), b.sort_key()
+    return (ka > kb) - (ka < kb)
 
 
 def parse(text: str) -> Version:
@@ -178,6 +189,13 @@ def main(argv: list[str]) -> int:
                 print("用法：channel <version>")
                 return 2
             print(parse(argv[2]).channel())
+            return 0
+        if cmd == "cmp":
+            if len(argv) != 4:
+                print("用法：cmp <a> <b>  → 打印 lt / eq / gt（a 相对 b）")
+                return 2
+            rel = compare(parse(argv[2]), parse(argv[3]))
+            print({-1: "lt", 0: "eq", 1: "gt"}[rel])
             return 0
     except VersionError as exc:
         print(f"错误：{exc}", file=sys.stderr)

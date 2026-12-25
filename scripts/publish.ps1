@@ -121,11 +121,34 @@ if ($LASTEXITCODE -ne 0) { throw "上传资产失败" }
 Write-Host "`n已发布：$channel 通道 v$Version"
 Write-Host "清单地址：https://github.com/$Repo/releases/download/$channel/$manifestName"
 
-# ---- 6. 预发布镜像到 test ----
+# ---- 6. 把最新发布镜像到 test ----
 # 客户端只有"测试版 / 正式版"两个开关：测试版读 test，正式版读 stable。
-# 预发布（alpha / beta / rc）发布时把同一份清单镜像过去，测试版用户永远拿到
-# 最近一次预发布，不必知道它当时处在哪个阶段。
-if ($channel -ne "stable") {
+# 测试版的定义是"最近一次发布"，不是"最近一次预发布"——正式版发出去之后，
+# 测试版必须跟着走到同一个版本，否则测试版用户永远停在上一个预发布上，
+# 明明有更新的正式版却提示"已是最新"。
+#
+# 但也不能无条件覆盖：补发、重发历史版本时旧号会把测试版用户推回去。
+# 所以只在新版本严格大于 test 现存清单时才写。比大小用 version.py cmp，
+# 与更新器的排序口径同一份（含 Alpha < Beta < RC < Final、计数比较）。
+$current = ""
+try {
+    $probe = Invoke-RestMethod -Uri "https://github.com/$Repo/releases/download/test/latest-test.json?cb=$([guid]::NewGuid())" -MaximumRedirection 5 -TimeoutSec 60
+    $current = "$($probe.version)".Trim()
+} catch {
+    $current = ""
+}
+
+$mirror = $true
+if ($current) {
+    $rel = (python scripts/version.py cmp $Version $current).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "版本比较失败：$Version vs $current" }
+    if ($rel -ne "gt") {
+        $mirror = $false
+        Write-Host "test 现存 $current 不比 $Version 旧（$rel），不覆盖：补发历史版本不应把测试版推回去"
+    }
+}
+
+if ($mirror) {
     $testManifest = Join-Path $outDir "latest-test.json"
     Copy-Item -LiteralPath $manifestPath -Destination $testManifest -Force
 
@@ -138,7 +161,7 @@ if ($channel -ne "stable") {
     if (-not $testExists) {
         gh release create test --repo $Repo --prerelease `
             --title "Dockio 更新通道 / 测试版" `
-            --notes "测试版清单镜像：每次 alpha / beta / rc 预发布都覆盖它，客户端只读 latest-test.json。"
+            --notes "测试版清单镜像：每次发布都覆盖它，客户端只读 latest-test.json。"
         if ($LASTEXITCODE -ne 0) { throw "创建 test 通道失败" }
     }
 
@@ -152,6 +175,6 @@ if ($channel -ne "stable") {
     }
     gh release upload test $testManifest --repo $Repo --clobber
     if ($LASTEXITCODE -ne 0) { throw "镜像到 test 通道失败" }
-    Write-Host "已镜像到 test 通道（测试版客户端读这份）"
+    Write-Host "已镜像到 test 通道（测试版客户端读这份，现为 $Version）"
     Write-Host "测试版清单地址：https://github.com/$Repo/releases/download/test/latest-test.json"
 }

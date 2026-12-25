@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from version import VersionError, bump_minor, bump_patch, next_version, parse
+from version import VersionError, bump_minor, bump_patch, compare, next_version, parse
 
 
 def nxt(text: str, kind: str, stage: str | None = None) -> str:
@@ -132,6 +132,26 @@ class TestChannel(unittest.TestCase):
         order = ["1.2.3-Alpha9", "1.2.3-Beta1", "1.2.3-RC1", "1.2.3"]
         keys = [parse(v).sort_key() for v in order]
         self.assertEqual(keys, sorted(keys))
+
+
+class TestCompare(unittest.TestCase):
+    """cmp 是「要不要覆盖 test 清单」的唯一依据，错了就会把测试版用户推回旧包。"""
+
+    def test_final_is_greater_than_its_own_prerelease(self):
+        self.assertEqual(compare(parse("1.5.0"), parse("1.5.0-Alpha7")), 1)
+        self.assertEqual(compare(parse("1.5.0-Alpha7"), parse("1.5.0")), -1)
+
+    def test_major_bump_beats_newer_prerelease(self):
+        self.assertEqual(compare(parse("2.0.0"), parse("1.5.0-Alpha7")), 1)
+
+    def test_same_version_is_equal(self):
+        self.assertEqual(compare(parse("2.0.0"), parse("2.0.0")), 0)
+
+    def test_reposting_an_older_build_is_not_newer(self):
+        self.assertEqual(compare(parse("1.5.0-Alpha6"), parse("1.5.0-Alpha7")), -1)
+
+    def test_prerelease_count_is_compared(self):
+        self.assertEqual(compare(parse("1.2.3-Alpha2"), parse("1.2.3-Alpha9")), -1)
 
 
 if __name__ == "__main__":

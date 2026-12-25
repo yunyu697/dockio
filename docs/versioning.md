@@ -97,6 +97,6 @@ powershell -File scripts/publish.ps1
 | `1.0.8-RC1` | `rc` | `rc` |
 | `1.0.8` | `stable` | `stable` |
 
-- 四条发布通道各留一份 Release 归档；**客户端只看两个开关**：测试版（读 `test`，由 alpha/beta/rc 发布时镜像）与正式版（读 `stable`）。详见 `docs/updates.md`。
+- 四条发布通道各留一份 Release 归档；**客户端只看两个开关**：测试版（读 `test`，每次发布都镜像，取版本更高的那份）与正式版（读 `stable`）。详见 `docs/updates.md`。
 - 客户端**只升不降**：切到正式版不会回滚到更低的版本号。
 - 发布流程与密钥管理见 `docs/updates.md`。

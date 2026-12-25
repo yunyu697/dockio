@@ -1319,6 +1319,17 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
     need("zh-CN.ts", zh, key + ":");
     need("en-US.ts", en, key + ":");
   }
+
+  // B6 ⑲：test 通道是"最近一次发布"，不分阶段；正式版发出去测试版要跟着走。
+  // 但补发历史版本不许把测试版推回去——所以覆盖前必须比版本号。
+  const publishPs = read("scripts/publish.ps1");
+  if (/if \(\$channel -ne "stable"\) \{[\s\S]{0,400}?\$testManifest/.test(publishPs)) {
+    problems.push("test 镜像仍按通道判断：正式版发布后测试版停在旧预发布上，用户看不到新包");
+  }
+  need("publish.ps1", publishPs, "if ($mirror) {");
+  need("publish.ps1", publishPs, "version.py cmp $Version $current");
+  need("publish.ps1", publishPs, 'if ($rel -ne "gt")');
+  need("version.py", read("scripts/version.py"), "def compare(a: Version, b: Version) -> int:");
 }
 
 if (problems.length) {

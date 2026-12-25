@@ -104,7 +104,7 @@ dockio/
 - [x] 工程骨架：Tauri 2 + React + TS + Tailwind，六页面路由、深色/浅色令牌、双语脚手架
 - [x] **F-01 回收站 Spike**：`query_recycle_bin` / `empty_recycle_bin` 命令已接通 Win32，仪表盘可查询大小/项数并静默清空
 - [x] 规则引擎阈值评估单测（`evaluate_size_rule`）
-- [x] 版本号规则落地：三处清单 + Cargo.lock 一致校验 + 进位/阶段单向单测（23 条），当前 `1.0.0-Alpha10`
+- [x] 版本号规则落地：三处清单 + Cargo.lock 一致校验 + 进位/阶段单向/跨版本比较单测（36 条），当前 `2.0.0`
 - [x] **F-02 搜索索引**：`query_search_index` / `rebuild_search_index` 命令已接通 COM，仪表盘展示 edb 体积、条目数、待索引与目录状态，支持 Reindex 全量重建（Reset 分级接口已留，提权检测随调度层落地）
 - [x] **F-03 缩略图/图标缓存**：`query_thumbnail_cache` / `cleanup_thumbnail_cache` 命令已接通，扫描 `%LocalAppData%\Microsoft\Windows\Explorer` 下 `thumbcache_*.db` / `iconcache_*.db`，仪表盘展示体积与文件数；清理删除未锁定数据库，被 Explorer 占用的文件跳过并上报（重启 Explorer 释放句柄留作后续显式选项）
 - [x] 调度器：300s 后台轮询回收站/索引/缩略图指标，阈值规则边沿触发；`auto_execute` 执行对应动作，`notify_only` 经 `dockio://rule-fired` 事件推送；规则从持久化配置读取
