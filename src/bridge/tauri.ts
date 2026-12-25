@@ -227,6 +227,32 @@ export function queryStartupItems(): Promise<StartupItem[]> {
   return invoke<StartupItem[]>("query_startup_items");
 }
 
+/** 最近一次开机里某个应用花了多久（全量，不设下限）。 */
+export interface StartupCost {
+  /** 镜像名，小写（`msedge.exe`）。 */
+  image: string;
+  total_ms: number;
+  /** 其中比预期多花的时间。 */
+  extra_ms: number;
+}
+
+/** 启动项对账结果：`costs` 与传入的命令行逐位对应，对不上的位置是 null。 */
+export interface StartupCosts {
+  /** 那次开机的起始时刻（UTC ISO），读不到时为空串。 */
+  at: string;
+  costs: (StartupCost | null)[];
+}
+
+/**
+ * 每个启动项在最近一次开机里花了多久。
+ *
+ * 读不到日志时 reject `elevation_required`——那批事件只开放给管理员，
+ * 调用方要给提权出口，不能把它当 0 秒。
+ */
+export function queryStartupBootCosts(commands: string[]): Promise<StartupCosts> {
+  return invoke<StartupCosts>("startup_boot_costs", { commands });
+}
+
 /** 一条体检结论。`kind` 决定文案，`params` 只是填进去的数。 */
 export interface HealthIssue {
   id: string;

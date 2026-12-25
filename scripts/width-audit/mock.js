@@ -367,6 +367,123 @@ var wantTab = (params.get("tab") || "").trim();
     // ---- 一键体检（#/health）----
     // 三档严重度各给两条，启动项给两条失效行：截图要能同时量到红/橙/蓝三种行、
     // 清单分隔线与死项两栏截断，否则「版式正常」只是「只有一种行看起来正常」。
+    // 启动项：12 项，五种来源都有，含 3 条死链与 4 条已禁用；命令行形态刻意做杂
+    // （带引号全路径、裸路径、cmd 套壳、rundll32、.lnk），逼出命令行解析的边界。
+    query_startup_items: [
+      {
+        id: "hkcu_run:Doubao",
+        name: "Doubao",
+        command:
+          "\"C:\\Users\\Tyler Zhang\\AppData\\Local\\Doubao\\Application\\app\\Doubao.exe\" --auto-launch",
+        source: "hkcu_run",
+        scope: "hkcu",
+        deletable: true,
+        disabled: false,
+      },
+      {
+        id: "hklm_run:MicrosoftEdgeAutoLaunch",
+        name: "MicrosoftEdgeAutoLaunch",
+        command:
+          "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window",
+        source: "hklm_run",
+        scope: "hklm",
+        deletable: false,
+        disabled: false,
+      },
+      {
+        id: "hkcu_run:WeTypeUpdate",
+        name: "WeTypeUpdate",
+        command: "C:\\Program Files\\Tencent\\WeType\\3.0.4.27\\wetype_update.exe /silent",
+        source: "hkcu_run",
+        scope: "hkcu",
+        deletable: true,
+        disabled: false,
+      },
+      {
+        id: "hkcu_run:Thunder",
+        name: "Thunder",
+        command: "cmd.exe /c \"D:\\Thunder\\Thunder.exe\" --boot",
+        source: "hkcu_run",
+        scope: "hkcu",
+        deletable: true,
+        disabled: false,
+      },
+      {
+        id: "hklm_run:RtkAudUService",
+        name: "RtkAudUService",
+        command: "rundll32.exe \"C:\\Windows\\System32\\RtkAudUService64.dll\",Entry",
+        source: "hklm_run",
+        scope: "hklm",
+        deletable: false,
+        disabled: false,
+      },
+      {
+        id: "hkcu_run:OneDrive",
+        name: "OneDrive",
+        command: "\"C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe\" /background",
+        source: "hkcu_run",
+        scope: "hkcu",
+        deletable: true,
+        disabled: true,
+      },
+      {
+        id: "hkcu_startup:Steam",
+        name: "Steam",
+        command: "Steam.lnk",
+        source: "hkcu_startup",
+        scope: "hkcu",
+        deletable: true,
+        disabled: false,
+      },
+      {
+        id: "hklm_run:Adobe Updater Startup Utility",
+        name: "Adobe Updater Startup Utility",
+        command:
+          "\"C:\\Program Files (x86)\\Common Files\\Adobe\\Updater\\UpdaterStartupUtility.exe\" -mode=silent",
+        source: "hklm_run",
+        scope: "hklm",
+        deletable: false,
+        disabled: false,
+      },
+      {
+        id: "hklm_run:LenovoVantage",
+        name: "Lenovo Vantage Service Launcher",
+        command:
+          "\"C:\\Program Files (x86)\\Lenovo\\Vantage\\Service\\Launch\\LenovoVantageLauncher.exe\" /boot",
+        source: "hklm_run",
+        scope: "hklm",
+        deletable: false,
+        disabled: true,
+      },
+      {
+        id: "hkcu_run:OldTool",
+        name: "OldTool",
+        command: "D:\\Green\\oldtool\\run.bat",
+        source: "hkcu_run",
+        scope: "hkcu",
+        deletable: true,
+        disabled: false,
+      },
+      {
+        id: "hklm_wow_run:LegacyHelper",
+        name: "LegacyHelper",
+        command: "\"C:\\Program Files (x86)\\Legacy\\helper32.exe\" -min",
+        source: "hklm_wow_run",
+        scope: "hklm",
+        deletable: false,
+        disabled: true,
+      },
+      {
+        id: "hklm_startup:SecurityHealth",
+        name: "SecurityHealth",
+        command: "SecurityHealth.lnk",
+        source: "hklm_startup",
+        scope: "hklm",
+        deletable: false,
+        disabled: true,
+      },
+    ],
+
     run_health_checkup: {
       checked_at: now,
       issues: [
@@ -533,6 +650,69 @@ var wantTab = (params.get("tab") || "").trim();
   var eventHandlers = {};
   var cleanupTimers = [];
 
+  // 开机账里逐应用的读数（真机 101 事件）：镜像名小写 → [总耗时, 多花]。
+  // 不在这里的镜像就是「那次开机没记到它」，前端留空，不写 0 秒。
+  var BOOT_COSTS = {
+    "msedge.exe": [63170, 58170],
+    "doubao.exe": [44689, 39689],
+    "wetype_update.exe": [12584, 7584],
+    "dwm.exe": [10639, 5639],
+    "wmiprvse.exe": [8971, 3971],
+    "thunder.exe": [5230, 4230],
+    "rundll32.exe": [4120, 2120],
+  };
+
+  // 与 Rust 侧 image_of 同规则：取第一段像可执行文件的 token；壳（cmd/rundll32…）
+  // 继续往后找，找不到才用壳本身。两处规则一旦漂移，截图里的耗时会整体错位。
+  function imageOfCommand(line) {
+    var shells = [
+      "cmd.exe",
+      "powershell.exe",
+      "pwsh.exe",
+      "wscript.exe",
+      "cscript.exe",
+      "rundll32.exe",
+      "mshta.exe",
+    ];
+    var exts = [".exe", ".com", ".bat", ".cmd", ".lnk"];
+    var rest = String(line || "").trim();
+    var host = null;
+    while (rest) {
+      rest = rest.replace(/^\s+/, "");
+      if (!rest) break;
+      var token;
+      var tail;
+      if (rest.charAt(0) === '"') {
+        var end = rest.indexOf('"', 1);
+        if (end < 0) {
+          token = rest.slice(1);
+          tail = "";
+        } else {
+          token = rest.slice(1, end);
+          tail = rest.slice(end + 1);
+        }
+      } else {
+        var m = rest.match(/^\S+/);
+        token = m ? m[0] : rest;
+        tail = rest.slice(token.length);
+      }
+      rest = tail;
+      var parts = token.split(/[\\/]/);
+      var base = (parts[parts.length - 1] || "").replace(/"/g, "").toLowerCase();
+      if (!base) continue;
+      var isExe = exts.some(function (e) {
+        return base.slice(-e.length) === e;
+      });
+      if (!isExe) continue;
+      if (shells.indexOf(base) >= 0) {
+        host = base;
+        continue;
+      }
+      return base;
+    }
+    return host;
+  }
+
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWebview: { windowLabel: "main", label: "main" } },
     transformCallback: function (cb) {
@@ -587,6 +767,24 @@ var wantTab = (params.get("tab") || "").trim();
         }, 400);
         cleanupTimers.push(timer);
         return new Promise(function () {});
+      }
+
+      // 启动项对账：返回与传进来的命令行逐位对应；对不上的位置是 null。
+      // ?noboot=1 模拟普通身份——这批事件读不到，只给 elevation_required。
+      if (cmd === "startup_boot_costs") {
+        if (params.get("noboot") === "1") {
+          return Promise.reject(new Error("elevation_required"));
+        }
+        var lines = (payload && payload.commands) || [];
+        return Promise.resolve({
+          at: "2026-12-19T11:04:01.901Z",
+          costs: lines.map(function (line) {
+            var image = imageOfCommand(line);
+            var pair = image && BOOT_COSTS[image];
+            if (!pair) return null;
+            return { image: image, total_ms: pair[0], extra_ms: pair[1] };
+          }),
+        });
       }
 
       if (Object.prototype.hasOwnProperty.call(data, cmd)) return Promise.resolve(data[cmd]);
@@ -654,6 +852,23 @@ var wantTab = (params.get("tab") || "").trim();
         clearInterval(tabTick);
       } else if (tabTries > 80) {
         clearInterval(tabTick);
+      }
+    }, 100);
+  }
+
+  // 「按开机耗时」排序是组件 state，没有深链：?order=cost 就替用户点那一下。
+  // 与上面两级页签同理，点了有没有生效单独记 __startOrdered。
+  if (params.get("order") === "cost") {
+    var ordTries = 0;
+    var ordTick = setInterval(function () {
+      ordTries += 1;
+      var chips = document.querySelectorAll("[data-start-order] .chip");
+      if (chips.length >= 2) {
+        chips[1].click();
+        window.__startOrdered = true;
+        clearInterval(ordTick);
+      } else if (ordTries > 80) {
+        clearInterval(ordTick);
       }
     }, 100);
   }

@@ -74,6 +74,38 @@ pub struct BootPerf {
     pub slow_apps: Vec<SlowApp>,
 }
 
+/// 最近一次开机里某个应用的启动耗时。
+///
+/// 与 `SlowApp` 的区别只有一个：这里**不设下限、不截断**。榜是给「谁最拖」
+/// 看的，这张表是给启动项逐条对账用的——一条 800 ms 的自启项在榜上永远不
+/// 出现，但用户要关它时，那 800 ms 也是他自己等掉的。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AppCost {
+    /// 镜像名，小写（`msedge.exe`）。启动项命令行解析出的名字按同一规则归一。
+    pub image: String,
+    /// 这次启动它一共花了多久。
+    pub total_ms: u64,
+    /// 其中比预期多花的时间。
+    pub extra_ms: u64,
+}
+
+/// 最近一次开机的应用耗时表。
+#[derive(Debug, Clone, Serialize)]
+pub struct AppCosts {
+    /// 那次开机的起始时刻（UTC ISO），没有日志时为空串。
+    pub at: String,
+    /// 按总耗时降序。
+    pub apps: Vec<AppCost>,
+}
+
+/// 启动项对账结果：`costs` 与调用方传进来的命令行**逐位对应**，
+/// 对不上的位置是 `None`（这次开机没记到它，不是 0 秒）。
+#[derive(Debug, Clone, Serialize)]
+pub struct StartupCosts {
+    pub at: String,
+    pub costs: Vec<Option<AppCost>>,
+}
+
 // ---- 取数 ----
 
 fn wevtutil() -> String {
@@ -114,6 +146,65 @@ fn query_xml() -> Result<String, String> {
 pub fn read() -> Result<BootPerf, String> {
     let xml = query_xml()?;
     Ok(parse(&xml))
+}
+
+/// 最近一次开机的逐应用耗时表（全量）。没权限同样返回 `ERR_ELEVATION`。
+pub fn app_costs() -> Result<AppCosts, String> {
+    let xml = query_xml()?;
+    Ok(parse_app_costs(&xml))
+}
+
+/// 从一条自启动命令行里取「真正干活的那个可执行文件名」，小写。
+///
+/// 命令行形态比想象中杂：带引号的完整路径、裸路径、`cmd /c "…"` 套壳、
+/// `rundll32.exe "x.dll",Entry`（101 事件把这类记为 rundll32.exe 本身）。
+/// 所以先取第一个像可执行文件的 token；若它只是壳（cmd / powershell /
+/// wscript…），继续往后找，找不到才算壳本身。
+pub fn image_of(command: &str) -> Option<String> {
+    const SHELL_HOSTS: &[&str] = &[
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "rundll32.exe",
+        "mshta.exe",
+    ];
+    const SUFFIXES: &[&str] = &[".exe", ".com", ".bat", ".cmd", ".lnk"];
+
+    let mut rest = command.trim();
+    let mut host: Option<String> = None;
+    while !rest.trim().is_empty() {
+        rest = rest.trim_start();
+        let (token, tail) = match rest.strip_prefix('"') {
+            Some(stripped) => match stripped.find('"') {
+                Some(end) => (&stripped[..end], &stripped[end + 1..]),
+                None => (stripped, ""),
+            },
+            None => match rest.find(char::is_whitespace) {
+                Some(end) => (&rest[..end], &rest[end..]),
+                None => (rest, ""),
+            },
+        };
+        rest = tail;
+
+        let base = token
+            .rsplit(|c| c == '\\' || c == '/')
+            .next()
+            .unwrap_or("")
+            .trim_matches('"')
+            .to_ascii_lowercase();
+        if base.is_empty() || !SUFFIXES.iter().any(|s| base.ends_with(s)) {
+            continue;
+        }
+        if SHELL_HOSTS.contains(&base.as_str()) {
+            // 壳后面才是真正启动的程序，先把壳记下当兜底。
+            host = Some(base);
+            continue;
+        }
+        return Some(base);
+    }
+    host
 }
 
 // ---- 解析（输入是 wevtutil 的 XML，可单测） ----
@@ -268,6 +359,58 @@ pub fn parse(xml: &str) -> BootPerf {
     BootPerf { samples, slow_apps }
 }
 
+/// 逐应用耗时表：只取最近一次开机，不设下限、不截断；同一镜像重复记时取较大者。
+pub fn parse_app_costs(xml: &str) -> AppCosts {
+    let mut latest: Option<String> = None;
+    let mut stamped: Vec<(String, AppCost)> = Vec::new();
+
+    for block in blocks(xml) {
+        match event_id(block) {
+            Some(100) => {
+                if let Some(sample) = boot_sample(block) {
+                    if latest.as_ref().map_or(true, |cur| sample.at > *cur) {
+                        latest = Some(sample.at);
+                    }
+                }
+            }
+            Some(101) => {
+                if let Some(app) = slow_app(block) {
+                    stamped.push((
+                        app.at,
+                        AppCost {
+                            image: app.name.to_ascii_lowercase(),
+                            total_ms: app.total_ms,
+                            extra_ms: app.extra_ms,
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut apps: Vec<AppCost> = Vec::new();
+    for (at, cost) in stamped {
+        if latest.as_ref() != Some(&at) {
+            continue;
+        }
+        match apps.iter_mut().find(|a| a.image == cost.image) {
+            Some(slot) => {
+                if cost.total_ms > slot.total_ms {
+                    *slot = cost;
+                }
+            }
+            None => apps.push(cost),
+        }
+    }
+    apps.sort_by(|a, b| b.total_ms.cmp(&a.total_ms).then_with(|| a.image.cmp(&b.image)));
+
+    AppCosts {
+        at: latest.unwrap_or_default(),
+        apps,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +490,55 @@ mod tests {
         let perf = parse(&xml);
         assert_eq!(perf.samples.len(), 2);
         assert_eq!(perf.samples[0].at, "2026-12-19T11:04:01.901Z");
+    }
+
+    #[test]
+    fn app_costs_keep_every_app_of_the_latest_boot() {
+        let costs = parse_app_costs(SAMPLE);
+        assert_eq!(costs.at, "2026-12-19T11:04:01.901Z");
+        // 榜上只留 3 秒以上的，对账表要全留：1200 ms 的 tiny.exe 也在。
+        assert_eq!(costs.apps.len(), 2);
+        assert_eq!(costs.apps[0].image, "msedge.exe");
+        assert_eq!(costs.apps[0].total_ms, 63170);
+        assert_eq!(costs.apps[0].extra_ms, 58170);
+        assert_eq!(costs.apps[1].image, "tiny.exe");
+    }
+
+    #[test]
+    fn app_costs_drop_an_older_boot() {
+        let older = SAMPLE.replace(
+            "<Data Name='StartTime'>2026-12-19T11:04:01.9010586Z</Data><Data Name='Name'>msedge.exe</Data>",
+            "<Data Name='StartTime'>2026-12-01T09:00:00.0000000Z</Data><Data Name='Name'>msedge.exe</Data>",
+        );
+        let costs = parse_app_costs(&older);
+        // 只剩 tiny.exe 属于最新那次开机。
+        assert_eq!(costs.apps.len(), 1);
+        assert_eq!(costs.apps[0].image, "tiny.exe");
+    }
+
+    #[test]
+    fn image_of_reads_the_real_executable() {
+        assert_eq!(
+            image_of(
+                "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window"
+            )
+            .as_deref(),
+            Some("msedge.exe")
+        );
+        assert_eq!(
+            image_of("C:\\Program Files\\Tencent\\WeType\\wetype_update.exe").as_deref(),
+            Some("wetype_update.exe")
+        );
+        // 套壳：壳不干活，后面那个才是被启动的程序。
+        assert_eq!(
+            image_of("cmd.exe /c \"D:\\Green\\oldtool\\run.bat\"").as_deref(),
+            Some("run.bat")
+        );
+        // 只有壳且后面没有可执行文件时，壳本身就是 101 里记的那个进程。
+        assert_eq!(
+            image_of("rundll32.exe \"C:\\d.dll\",Entry").as_deref(),
+            Some("rundll32.exe")
+        );
+        assert_eq!(image_of("   "), None);
     }
 }

@@ -42,6 +42,7 @@ import {
   queryPolicyTweaks,
   applyPolicyTweak,
   queryStartupItems,
+  queryStartupBootCosts,
   removeStartupItem,
   setStartupEnabled,
   queryProcesses,
@@ -87,6 +88,7 @@ import {
   type NamespaceIcon,
   type PolicyTweak,
   type StartupItem,
+  type StartupCost,
   type ProcessInfo,
   type ServiceInfo,
   type SystemInfo,
@@ -396,6 +398,11 @@ export function Tools() {
   const [startupMsg, setStartupMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [startupTypographyBusy, setStartupTypographyBusy] = useState(false);
   const [startupRemoveOpen, setStartupRemoveOpen] = useState(false);
+  /** 每个启动项在最近一次开机里的耗时；null = 还没取到或取不到。 */
+  const [startupCosts, setStartupCosts] = useState<(StartupCost | null)[] | null>(null);
+  /** 读不到耗时表且原因是要管理员权限（不是坏了）。 */
+  const [startupCostBlocked, setStartupCostBlocked] = useState(false);
+  const [startupOrder, setStartupOrder] = useState<"source" | "cost">("source");
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
   const [services, setServices] = useState<ServiceInfo[]>([]);
   const [procTab, setProcTab] = useState<"process" | "service">("process");
@@ -549,11 +556,31 @@ export function Tools() {
     setLoading(true);
     setError(null);
     try {
-      setStartupItems(await queryStartupItems());
+      const items = await queryStartupItems();
+      setStartupItems(items);
+      void loadStartupCosts(items);
     } catch (e) {
       setError(String(e));
     } finally {
       setLoading(false);
+    }
+  }
+
+  /**
+   * 启动项的「开机账」：每个命令行在最近一次开机里花了多久。
+   *
+   * 与列表分开取：清单本身普通身份就能读全，耗时表要管理员权限。
+   * 读不到不是列表失败，只是这一列空着——所以这里单独吞掉错误，
+   * 只在 elevation_required 时留一个提权出口。
+   */
+  async function loadStartupCosts(items: StartupItem[]) {
+    setStartupCostBlocked(false);
+    try {
+      const out = await queryStartupBootCosts(items.map((item) => item.command));
+      setStartupCosts(out.costs);
+    } catch (e) {
+      setStartupCosts(null);
+      setStartupCostBlocked(String(e).includes("elevation_required"));
     }
   }
 
@@ -1777,24 +1804,63 @@ export function Tools() {
   }
 
   if (view === "startup") {
+    // 开机账是「逐条对账」用的：命令行归一到镜像名由后端做，这里只按顺序取。
+    const startupCostOf = (id: string) => {
+      if (!startupCosts) return null;
+      const idx = startupItems.findIndex((item) => item.id === id);
+      return idx >= 0 ? (startupCosts[idx] ?? null) : null;
+    };
+    const startupTotalMs = startupCosts
+      ? startupCosts.reduce((sum, cost) => sum + (cost?.total_ms ?? 0), 0)
+      : 0;
+    const startupOrderable = startupCosts !== null;
+    const startupRows =
+      startupOrder === "cost" && startupCosts
+        ? [...startupItems].sort(
+            (a, b) =>
+              (startupCostOf(b.id)?.total_ms ?? -1) - (startupCostOf(a.id)?.total_ms ?? -1),
+          )
+        : startupItems;
+    const secs = (ms: number) => (ms / 1000).toFixed(1);
     return (
       <div className="write-shell">
         <DetailHeader title={t("tools.startup")} subtitle={t("tools.startupSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card write-pane">
-          <div className="mb-4 flex shrink-0 items-center justify-between">
+          <div className="mb-4 flex shrink-0 items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <span className="truncate text-footnote text-tertiary" data-start-count="">
                 {loading ? "" : t("tools.startupCount", { count: startupItems.length })}
+                {!loading && startupCosts && startupTotalMs > 0
+                  ? t("tools.startupCostTotal", { secs: secs(startupTotalMs) })
+                  : ""}
               </span>
             </div>
-            <button
-              className="btn btn-secondary"
-              onClick={() => void loadStartup()}
-              disabled={loading}
-            >
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-              {t("tools.startupRefresh")}
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {startupOrderable && (
+                <div className="flex items-center gap-1" data-start-order="">
+                  <button
+                    className={`chip ${startupOrder === "source" ? "chip-on" : ""}`}
+                    onClick={() => setStartupOrder("source")}
+                  >
+                    {t("tools.startupOrderSource")}
+                  </button>
+                  <button
+                    className={`chip ${startupOrder === "cost" ? "chip-on" : ""}`}
+                    onClick={() => setStartupOrder("cost")}
+                  >
+                    {t("tools.startupOrderCost")}
+                  </button>
+                </div>
+              )}
+              <button
+                className="btn btn-secondary"
+                onClick={() => void loadStartup()}
+                disabled={loading}
+              >
+                <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                {t("tools.startupRefresh")}
+              </button>
+            </div>
           </div>
 
           {error && <div className="mb-3 text-body text-danger">{error}</div>}
@@ -1805,6 +1871,25 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.startupEmpty")}</div>
           ) : (
             <div className="write-pane-body">
+              {startupCostBlocked && (
+                <div
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  data-start-cost-blocked=""
+                >
+                  <div className="min-w-0 flex-1 text-footnote text-secondary">
+                    {t("tools.startupCostBlocked")}
+                  </div>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      // 提权副本起来后本进程就退出了，后面不用接。
+                      void relaunchElevated().catch(() => {});
+                    }}
+                  >
+                    {t("tools.startupCostElevate")}
+                  </button>
+                </div>
+              )}
               {startupMsg && (
                 <div
                   className={`text-footnote ${startupMsg.ok ? "text-success" : "text-danger"}`}
@@ -1880,38 +1965,57 @@ export function Tools() {
               )}
 
               <div className="write-pane-list" data-start-list="">
-                {startupItems.map((item) => (
-                  <button
-                    type="button"
-                    key={item.id}
-                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
-                      startupPicked?.id === item.id ? "bg-surface-raised" : "row-hover"
-                    }`}
-                    onClick={() => {
-                      setStartupPicked(item);
-                      setStartupMsg(null);
-                    }}
-                    data-start-row=""
-                    data-picked={startupPicked?.id === item.id ? "1" : undefined}
-                  >
-                    <div className="icon-chip text-secondary">
-                      <Rocket className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-body text-primary">{item.name}</div>
-                      <div className="truncate font-mono text-footnote text-secondary">
-                        {item.command}
-                      </div>
-                    </div>
-                    <span className="badge">{t(startupSourceKey(item.source))}</span>
-                    <span
-                      className={`badge ${item.disabled ? "text-danger" : "text-secondary"}`}
+                {startupRows.map((item) => {
+                  const cost = startupCostOf(item.id);
+                  // 只有「这次开机真把它记下来了」才显示数字；没记到就留空，
+                  // 不写 0 秒——0 秒会被读成「它一点也没拖慢开机」。
+                  const costClass =
+                    cost && cost.extra_ms >= 5000
+                      ? "text-danger"
+                      : cost && cost.extra_ms >= 2000
+                        ? "text-warning"
+                        : "text-tertiary";
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
+                        startupPicked?.id === item.id ? "bg-surface-raised" : "row-hover"
+                      }`}
+                      onClick={() => {
+                        setStartupPicked(item);
+                        setStartupMsg(null);
+                      }}
+                      data-start-row=""
+                      data-picked={startupPicked?.id === item.id ? "1" : undefined}
                     >
-                      {item.disabled ? t("tools.startupDisabled") : t("tools.startupEnabled")}
-                    </span>
-                    {!item.deletable && <Lock className="h-4 w-4 text-tertiary" />}
-                  </button>
-                ))}
+                      <div className="icon-chip text-secondary">
+                        <Rocket className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-body text-primary">{item.name}</div>
+                        <div className="truncate font-mono text-footnote text-secondary">
+                          {item.command}
+                        </div>
+                      </div>
+                      <span className="badge">{t(startupSourceKey(item.source))}</span>
+                      {cost && (
+                        <span
+                          className={`shrink-0 text-footnote tabular-nums ${costClass}`}
+                          data-start-cost=""
+                        >
+                          {t("tools.startupCostCell", { secs: secs(cost.total_ms) })}
+                        </span>
+                      )}
+                      <span
+                        className={`badge ${item.disabled ? "text-danger" : "text-secondary"}`}
+                      >
+                        {item.disabled ? t("tools.startupDisabled") : t("tools.startupEnabled")}
+                      </span>
+                      {!item.deletable && <Lock className="h-4 w-4 text-tertiary" />}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

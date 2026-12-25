@@ -23,6 +23,7 @@ use crate::modules::file_hash::{self, FileHashResult};
 use crate::modules::env_vars::{self, EnvVar};
 use crate::modules::fonts::{self, FontEntry};
 use crate::modules::health::{self, HealthReport};
+use crate::modules::boot_perf;
 use crate::modules::installed_programs::{self, InstalledProgram};
 use crate::modules::installed_updates::{self, InstalledUpdate};
 use crate::modules::graphics_adapters::{self, GraphicsAdapter};
@@ -695,6 +696,33 @@ pub async fn apply_policy_tweak(id: String, enabled: bool) -> Result<(), String>
 #[tauri::command]
 pub async fn query_startup_items() -> Result<Vec<StartupItem>, String> {
     run_blocking(|| startup::query()).await
+}
+
+/// 启动项逐条对账：每个自启动命令行，在最近一次开机里花了多久。
+///
+/// 命令行解析与镜像名归一都在 Rust 侧做，前端按返回顺序取用——`cmd /c`、
+/// `rundll32`、带引号路径这些形态在前端各写一遍必然走样。返回长度与入参
+/// 一一对应，对不上的位置是 `null`（这次开机没记到它，不是 0 秒）。
+/// 读不到日志时返回 `elevation_required`，调用方据此给提权出口。
+#[tauri::command]
+pub async fn startup_boot_costs(
+    commands: Vec<String>,
+) -> Result<boot_perf::StartupCosts, String> {
+    run_blocking(move || {
+        let costs = boot_perf::app_costs()?;
+        let items = commands
+            .iter()
+            .map(|command| {
+                boot_perf::image_of(command)
+                    .and_then(|image| costs.apps.iter().find(|a| a.image == image).cloned())
+            })
+            .collect();
+        Ok(boot_perf::StartupCosts {
+            at: costs.at,
+            costs: items,
+        })
+    })
+    .await
 }
 
 /// 一键体检：把已经量过的读数聚成一张「哪里不对劲」的清单。

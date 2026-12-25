@@ -1860,6 +1860,13 @@ export const zhCN = {
     startupDisable: "禁用",
     startupHint: "禁用仅关闭自启、保留原注册项与程序，可随时重新启用；移除则删除自启注册项；本机条目需以管理员身份运行才能操作。",
     startupCount: "共 {count} 项",
+    startupCostTotal: "，上次开机合计 {secs} 秒",
+    startupCostCell: "开机 {secs} s",
+    startupCostBlocked:
+      "每一项在开机时花了多久，只有管理员读得到：Windows 把这批事件只开放给管理员。清单本身不受影响。",
+    startupCostElevate: "以管理员重跑",
+    startupOrderSource: "按来源",
+    startupOrderCost: "按开机耗时",
     startupPicked: "已选中 {name}（{source}）",
     startupDeselect: "取消选择",
     startupCancel: "取消",
