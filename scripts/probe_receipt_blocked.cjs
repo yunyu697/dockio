@@ -776,6 +776,13 @@ need("single_instance/mod.rs", inst, "saturating_sub(RUN_LOG_BLOCKS)");
 // 留存窗口必须覆盖一次验收流程：⑭ 与 ⑮ 各自要一块不同的收尾记录，
 // 只留 2 块会让两项判据互相挤掉（2026-12-25 真机踩到）。
 const runBlocks = (inst.match(/const RUN_LOG_BLOCKS: usize = (\d+);/) || [])[1];
+// 开新块时必须把整窗历史带过去：只 format 上一块，窗口再大也只有两块。
+if (!inst.includes("fn roll_run_log(")) {
+  problems.push("没有 roll_run_log：开新块时会扔掉历史，两项验收的证据还是会互相顶掉");
+}
+if (inst.includes("std::slice::from_ref(block)")) {
+  problems.push("start_run_log 又只把上一块写回了：留存窗口失效");
+}
 if (!runBlocks || Number(runBlocks) < 6) {
   problems.push("运行块只留 " + runBlocks + " 块：验完一项，另一项的证据就被挤掉了");
 }

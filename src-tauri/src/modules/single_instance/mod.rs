@@ -900,24 +900,37 @@ pub fn note_exit(kind: ExitKind) {
 /// 读盘 → 取出「上次运行」那一块 → 把文件重写成「上一块 + 本次块头」。
 ///
 /// 读失败、写失败都只影响「上次运行」这一栏，绝不能因此不开机：这里一律吞掉错误。
+/// 开新一块，并把旧块按留存窗口带过去。
+///
+/// 这里原来只把**最后一块**写回（`blocks.pop()` 之后只 format 那一块），于是不管
+/// `RUN_LOG_BLOCKS` 调多大，文件里永远只有「上一块 + 新生块头」两块：验完更新、
+/// 再点一次提权重启，更新的收尾记录就被顶掉了——两项真机验收轮流红，2026-12-25
+/// 连挂两轮。留存窗口只有在这里也生效，才是真的窗口。
+fn roll_run_log(text: &str, started_ms: u64) -> String {
+    let mut blocks = parse_runs(text);
+    if let Some(prev) = blocks.pop() {
+        blocks.push(prev);
+    }
+    // 留 RUN_LOG_BLOCKS - 1 块历史，加上下面新开的一块正好满额。
+    let keep = RUN_LOG_BLOCKS.saturating_sub(1);
+    let start = blocks.len().saturating_sub(keep);
+    let mut out = format_runs(&blocks[start..]);
+    out.push_str(&format!("R {started_ms}\n"));
+    out
+}
+
 fn start_run_log() -> Option<RunBlock> {
     let dir = instance_dir()?;
     let path = run_log_path(&dir);
     let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut blocks = parse_runs(&text);
-    let prev = blocks.pop();
-    let started_ms = wall_ms_now();
-    let mut out = String::new();
-    if let Some(block) = &prev {
-        out.push_str(&format_runs(std::slice::from_ref(block)));
-    }
-    out.push_str(&format!("R {started_ms}\n"));
+    let prev = parse_runs(&text).pop();
+    let out = roll_run_log(&text, wall_ms_now());
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::write(&path, out);
     prev
 }
 
-/// 追加一条合并记录，并把文件裁回「两块 × 每块 20 条」上限。
+/// 追加一条合并记录，并把文件裁回留存窗口上限（块数 × 每块条数）。
 fn append_run_entry(entry: RunEntry) {
     let Some(dir) = instance_dir() else {
         return;
@@ -1539,6 +1552,35 @@ mod tests {
         // 留下的是新的那一段，不是最旧的那一段。
         assert_eq!(last.entries.first().map(|e| e.wall_ms), Some(newest + 5));
         assert_eq!(last.entries.last().map(|e| e.wall_ms), Some(newest + 204));
+    }
+
+    /// 开新块不能把历史扔光：⑭ 与 ⑮ 各要一块不同的收尾记录，只把上一块带过去，
+    /// 先验完的那一项就消失了（2026-12-25 连挂两轮的真因）。
+    #[test]
+    fn a_new_block_carries_the_whole_history_window() {
+        let text = "R 1000\nE 1100\tupdate\nR 2000\nE 2100\televated\nR 3000\n";
+        let blocks = parse_runs(&roll_run_log(text, 4000));
+        assert_eq!(blocks.len(), 4, "三块历史 + 新开一块，一块都不许丢");
+        assert_eq!(blocks[0].started_ms, 1000);
+        assert_eq!(
+            blocks[0].ended.as_ref().map(|e| e.kind.source()),
+            Some("update"),
+            "更新的收尾记录必须还在"
+        );
+        assert_eq!(
+            blocks[1].ended.as_ref().map(|e| e.kind.source()),
+            Some("elevated"),
+            "提权的收尾记录必须还在"
+        );
+        assert_eq!(blocks[3].started_ms, 4000, "最后是新开的那一块");
+
+        // 历史再多也不许超过留存窗口：留 N-1 块 + 新一块。
+        let long: String = (0..(RUN_LOG_BLOCKS as u64 + 5))
+            .map(|i| format!("R {}\n", i * 1000))
+            .collect();
+        let kept = parse_runs(&roll_run_log(&long, 99_000));
+        assert_eq!(kept.len(), RUN_LOG_BLOCKS, "窗口上限仍要生效");
+        assert_eq!(kept.last().map(|b| b.started_ms), Some(99_000));
     }
 
     #[test]
