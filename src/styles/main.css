@@ -163,12 +163,19 @@
     height: 3.5rem;
     margin-bottom: 0;
   }
+  /* 展开态的首行图标落在 56(品牌) + 20(间距) = 76。折叠态若从 66 起，
+     切换一次整列图标就往上跳 10px —— 折叠只该去掉文字列，不该挪动这一列。
+     所以折叠态用 10 外边距 + 10 内距补到同一个 76，短线正好落在两者之间。 */
   .side-rail nav {
     position: relative;
     width: 40px;
+    margin-top: 0.625rem;
     padding-top: 0.625rem;
   }
-  .side-rail nav::before {
+  /* 分隔线在深色下用 border-strong 够看，浅色下它和侧栏底色只差 1.4:1，
+     等于没画。改由文字第三档混出来的线，两套主题都落在可见区间。 */
+  .side-rail nav::before,
+  .side-rail .side-foot::before {
     content: "";
     position: absolute;
     top: 0;
@@ -176,7 +183,14 @@
     width: 24px;
     height: 1px;
     transform: translateX(-50%);
-    background: var(--color-border-strong);
+    background: color-mix(in srgb, var(--color-text-tertiary) 60%, transparent);
+  }
+  /* 折叠态底部按钮组与顶部用同一种分隔语言：24px 短线，不画通栏。
+     一个 64px 宽的栏里同时存在通栏线与短线，读起来是两种规则。 */
+  .side-rail .side-foot {
+    position: relative;
+    width: 40px;
+    padding-top: 0.625rem;
   }
 
   .nav-item {
@@ -275,7 +289,9 @@
     font-size: 11px;
     line-height: 14px;
     font-variant-numeric: tabular-nums;
-    color: var(--color-text-tertiary);
+    /* 11px 的小字在浅色下用第三档只有 3.13:1，读不动；提到第二档是 6.22:1，
+       深色下 4.78 → 5.74，两套主题都过正文门槛。 */
+    color: var(--color-text-secondary);
   }
 
   /* ---- Settings sections ----

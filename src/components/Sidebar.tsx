@@ -105,7 +105,9 @@ export function Sidebar() {
 
       <div className="flex-1" />
 
-      <div className={`flex flex-col gap-0.5 border-t border-border pt-2 ${rail ? "items-center" : ""}`}>
+      <div
+        className={`side-foot flex flex-col gap-0.5 ${rail ? "items-center" : "border-t border-border pt-2"}`}
+      >
         <button
           type="button"
           onClick={toggle}

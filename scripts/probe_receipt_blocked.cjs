@@ -1412,6 +1412,27 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   need("Sidebar.tsx", sidebar, 'className="h-[22px] w-[22px]"');
   need("main.css", css, ".side-rail .brand");
   need("main.css", css, ".side-rail nav::before");
+  // 折叠不该挪动图标列：展开态首行落在 56(品牌) + 20(间距) = 76，折叠态少一个
+  // 外边距就只有 66 —— 收一次侧栏整列图标往上跳 10px。必须两侧各 10 补回 76。
+  const railNavBlock = css.split("}").find((block) => /\.side-rail nav\s*\{/.test(block + "}"));
+  if (
+    !railNavBlock ||
+    !/margin-top:\s*0\.625rem/.test(railNavBlock) ||
+    !/padding-top:\s*0\.625rem/.test(railNavBlock)
+  ) {
+    problems.push("折叠态 nav 只用了单侧间距：切换侧栏时整列图标会跳 10px");
+  }
+  // 折叠态底部与顶部用同一种分隔语言（24px 短线），不许一处通栏一处短线。
+  need("Sidebar.tsx", sidebar, "side-foot flex flex-col gap-0.5");
+  need("main.css", css, ".side-rail .side-foot");
+  // 分隔线不能回到 border-strong：浅色主题下它和侧栏底色只差 1.4:1，等于没画。
+  if (
+    !/\.side-rail nav::before[\s\S]{0,240}?background:\s*color-mix\(in srgb, var\(--color-text-tertiary\) 60%, transparent\)/.test(
+      css,
+    )
+  ) {
+    problems.push("折叠态分隔线回到 border-strong：浅色主题下看不见这条线");
+  }
   // 选中态不能用导航那条渐变：这条渐变已经独占「当前页」的含义。
   // 按「整条规则」扫，不按某个选择器切片：切片只看得到紧跟其后的块，
   // 另起一条 .chip-on 规则就漏了（反例自检时就是这么漏的）。
@@ -1616,6 +1637,11 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
     problems.push("网格卡片被画了两遍：分组视图与「最近用过」各写一套，迟早长成两个样子");
   }
   need("main.css", css, ".tool-card-count");
+  // 次数徽标是 11px 小字：第三档在浅色下只有 3.13:1，读不动。必须用第二档。
+  const countBlock = css.split("}").find((block) => /\.tool-card-count\s*\{/.test(block + "}"));
+  if (!countBlock || !/color:\s*var\(--color-text-secondary\)/.test(countBlock)) {
+    problems.push("次数徽标回到第三档：11px 小字在浅色下只有 3.13:1");
+  }
   need("main.css", css, ".chip-sep");
 
   // 空态出口：这两处以前只有一句话，用户看完不知道该干嘛。
