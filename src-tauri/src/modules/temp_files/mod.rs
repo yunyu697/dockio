@@ -333,7 +333,21 @@ fn old_enough(meta: &fs::Metadata) -> bool {
 /// 排除规则要在**这里**生效：临时文件是固定的两个根，用户能表达的「别动它」
 /// 只有一条路径——在规则里点名某个子目录或某类文件。以前只在「目录目标」里
 /// 认规则，同一个子目录配了规则，走临时文件这条路照样被删干净。
-fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult, skips: &SkipSet) {
+/// 清理时每删掉这么多文件回一次进度。
+///
+/// 17 万个文件逐条 emit 会把 IPC 堵死（界面反而卡）；250 个一次在真机上约
+/// 几十毫秒到一两百毫秒，进度条足够连续，也不会把删除本身拖慢。
+const PROGRESS_EVERY: usize = 250;
+
+fn clean_dir<F>(
+    dir: &PathBuf,
+    result: &mut TempCleanupResult,
+    skips: &SkipSet,
+    removed_mark: &mut usize,
+    tick: &mut F,
+) where
+    F: FnMut(i64, i64, i64, &std::path::Path),
+{
     let Ok(read) = fs::read_dir(dir) else {
         return;
     };
@@ -381,13 +395,22 @@ fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult, skips: &SkipSet) {
             Ok(_) => {
                 result.freed_bytes += len;
                 result.removed_count += 1;
+                *removed_mark += 1;
+                if *removed_mark % PROGRESS_EVERY == 0 {
+                    tick(
+                        result.removed_count as i64,
+                        result.locked_count as i64,
+                        result.freed_bytes,
+                        dir,
+                    );
+                }
             }
             Err(_) => result.locked_count += 1,
         }
     }
 
     for sub in sub_dirs {
-        clean_dir(&sub, result, skips);
+        clean_dir(&sub, result, skips, removed_mark, tick);
         // Only succeeds when the directory is now empty; ignore otherwise.
         let _ = fs::remove_dir(&sub);
     }
@@ -396,14 +419,34 @@ fn clean_dir(dir: &PathBuf, result: &mut TempCleanupResult, skips: &SkipSet) {
 /// Safely clear eligible files under the temp directories, then refresh the
 /// cached snapshot. Heavy: callers must run this on a blocking thread.
 pub fn cleanup() -> TempCleanupResult {
+    cleanup_with_progress(|_, _, _, _| {})
+}
+
+/// 同上，但每删掉 `PROGRESS_EVERY` 个文件回一次进度：
+/// `(已删, 占用中, 已释放字节, 当前所在目录)`。
+///
+/// 临时文件这一项最慢（真机 17.2 万文件），过去只能看着按钮变灰等——
+/// 界面既不知道在清哪一层目录，也不知道还要多久。进度从删除这一侧回，
+/// 比前端按下后自己转圈诚实：数字只有真删掉才涨。
+pub fn cleanup_with_progress<F>(mut tick: F) -> TempCleanupResult
+where
+    F: FnMut(i64, i64, i64, &std::path::Path),
+{
     let mut result = TempCleanupResult::default();
     // 整趟用同一份规则快照：中途改规则不该让同一趟里前后判两套。
     let skips = crate::modules::cleanup_skip::current();
+    let mut removed_mark = 0usize;
 
     if let Some(user) = user_temp() {
-        clean_dir(&user, &mut result, &skips);
+        clean_dir(&user, &mut result, &skips, &mut removed_mark, &mut tick);
     }
-    clean_dir(&windows_temp(), &mut result, &skips);
+    clean_dir(
+        &windows_temp(),
+        &mut result,
+        &skips,
+        &mut removed_mark,
+        &mut tick,
+    );
 
     refresh();
     result
@@ -446,7 +489,8 @@ mod tests {
         }]);
 
         let mut result = TempCleanupResult::default();
-        clean_dir(&root, &mut result, &skips);
+        let mut mark = 0usize;
+        clean_dir(&root, &mut result, &skips, &mut mark, &mut |_, _, _, _| {});
 
         assert!(
             root.join("keep/inner/deep.bin").exists(),
@@ -463,7 +507,14 @@ mod tests {
         let root = scratch("norule");
         fs::write(root.join("a.bin"), vec![7u8; 10]).unwrap();
         let mut result = TempCleanupResult::default();
-        clean_dir(&root, &mut result, &SkipSet::default());
+        let mut mark = 0usize;
+        clean_dir(
+            &root,
+            &mut result,
+            &SkipSet::default(),
+            &mut mark,
+            &mut |_, _, _, _| {},
+        );
         assert_eq!((result.skipped_rule, result.skipped_rule_bytes), (0, 0));
         let _ = fs::remove_dir_all(&root);
     }

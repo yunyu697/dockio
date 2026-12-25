@@ -574,11 +574,28 @@ fn resolve_roots(roots: &[String]) -> Vec<String> {
 /// 3. **清前清后对账**：`freed_bytes` 是两次读数的差，不是「清前有多少」——
 ///    老实现把清前的体积当成释放量记账，一旦被拦住就是一条假账。
 pub fn empty_drives(roots: &[String]) -> Result<EmptyOutcome, RecycleBinError> {
+    empty_drives_with_progress(roots, |_, _, _| {})
+}
+
+/// 同上，但每清完一块盘回一次进度：`(已清完的卷数, 总卷数, 刚清完的盘)`。
+///
+/// 回收站是**按盘并发**清的，一块盘在系统里可能耗几十秒（几十万个条目就靠
+/// `SHEmptyRecycleBin` 走），期间界面原先既没有数也没有名字，只能看着按钮灰着。
+/// 卷级是这里能给出的最细粒度：盘内进度在 shell API 里拿不到，编一个百分比
+/// 反而是在骗人。
+pub fn empty_drives_with_progress<F>(
+    roots: &[String],
+    mut tick: F,
+) -> Result<EmptyOutcome, RecycleBinError>
+where
+    F: FnMut(usize, usize, &str),
+{
     let targets = resolve_roots(roots);
     if targets.is_empty() {
         return Err(RecycleBinError::NoDrive);
     }
 
+    let total = targets.len();
     let (tx, rx) = mpsc::channel::<(String, EmptyDrive)>();
     for root in &targets {
         let tx = tx.clone();
@@ -599,6 +616,8 @@ pub fn empty_drives(roots: &[String]) -> Result<EmptyOutcome, RecycleBinError> {
             Ok((root, drive)) => {
                 seen.push(root);
                 done.push(drive);
+                let finished = seen.last().map(|s| s.as_str()).unwrap_or("");
+                tick(seen.len(), total, finished);
             }
             Err(_) => break,
         }

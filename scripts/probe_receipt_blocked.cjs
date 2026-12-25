@@ -1214,7 +1214,7 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   need("bridge/mod.rs", bridgeRs, "pub partial: bool");
   need("bridge/mod.rs", bridgeRs, "pub drives: Vec<recycle_bin::EmptyDrive>");
   need("main.rs", mainRs, "bridge::empty_recycle_bin,");
-  if (!/recycle_bin::empty_drives\(&roots\)/.test(bridgeRs)) {
+  if (!/recycle_bin::empty_drives(?:_with_progress)?\(&roots/.test(bridgeRs)) {
     problems.push("bridge 没把用户选的卷传下去：界面勾了 C、D 也会清全部（含 19.7 GB 的 E）");
   }
   need("tauri.ts", bridge, "export interface EmptyBinDrive");
@@ -1726,11 +1726,15 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
 
   // ③ 清理概览的标题与明细行：长名字要省略而不是越出卡，且 title 给全文。
   const cleanup = read("src/pages/Cleanup.tsx");
-  if (!/min-w-0 truncate text-callout font-medium text-primary"[^>]*title=\{t\("cleanup\.summaryTitle"\)\}/.test(cleanup)) {
+  // 标题在运行态会改口（「清理进行中」/「清理概览」），判据只看「truncate + title 给全文」这件事还在。
+  if (!/min-w-0 truncate text-callout font-medium text-primary"[^>]*title=\{[^}]*t\("cleanup\.summaryTitle"\)/.test(cleanup)) {
     problems.push("清理概览标题没有 truncate + title：长标题会越出卡片并压到视口外");
   }
   need("Cleanup.tsx", cleanup, 'className="min-w-0 truncate text-secondary" title={t(row.titleKey)}');
-  need("Cleanup.tsx", cleanup, 'className={"shrink-0 " + (selected[row.key]');
+  // 勾选框常驻段与选中段分两截拼：shrink-0 不许落进条件里（落进去则选中时整格被挤走）。
+  if (!/"shrink-0 "\s*\+\s*\(selected\[row\.key\]/.test(cleanup)) {
+    problems.push("勾选框的 shrink-0 没放常驻段：选中态一改类，整格会被读数挤走");
+  }
 
   // ---- 2.8.0 长字段承载页 ----
   // 「量不到」有两种假 PASS：页面根本没打开（工具详情没有 URL 深链）、

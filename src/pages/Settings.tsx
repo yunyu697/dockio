@@ -26,6 +26,7 @@ import {
   type UpdateProgress,
 } from "@/bridge/tauri";
 import { buildInstanceReport, clockStamp, exitKindKey, originKey, spanParts } from "@/lib/instanceReport";
+import { useNarrowViewport } from "@/lib/useViewport";
 import i18n from "@/i18n";
 
 /** 旧版存过 alpha/beta/rc，一律归到测试版；只认 test / stable 两个值。 */
@@ -56,6 +57,7 @@ function toSection(raw: string | null): SettingsSection {
 
 export function Settings() {
   const { t } = useTranslation();
+  const narrow = useNarrowViewport();
   const [searchParams, setSearchParams] = useSearchParams();
   const section = toSection(searchParams.get("tab"));
   const gotoSection = (next: SettingsSection) => {
@@ -243,59 +245,81 @@ export function Settings() {
       <PageHeader title={t("settings.title")} />
 
       <div className="settings-split">
-        <nav className="settings-rail" aria-label={t("settings.sections")}>
-          {SETTINGS_SECTIONS.map((key) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => gotoSection(key)}
-              aria-current={section === key ? "page" : undefined}
-              data-settings-section={key}
-              className={`settings-rail-item ${section === key ? "settings-rail-item-on" : ""}`}
-            >
-              {t(SECTION_LABEL[key])}
-            </button>
-          ))}
-        </nav>
+        {narrow ? (
+          // 窄窗里横排的段导航要摊两行，比内容还高；收成一个下拉只占一行，
+          // 段落仍然在 URL 上（tab=），贴给人看的链接照样能落到那一段。
+          <select
+            className="settings-select"
+            aria-label={t("settings.sections")}
+            value={section}
+            onChange={(e) => gotoSection(toSection(e.target.value))}
+            data-settings-section={section}
+          >
+            {SETTINGS_SECTIONS.map((key) => (
+              <option key={key} value={key}>
+                {t(SECTION_LABEL[key])}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <nav className="settings-rail" aria-label={t("settings.sections")}>
+            {SETTINGS_SECTIONS.map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => gotoSection(key)}
+                aria-current={section === key ? "page" : undefined}
+                data-settings-section={key}
+                className={`settings-rail-item ${section === key ? "settings-rail-item-on" : ""}`}
+              >
+                {t(SECTION_LABEL[key])}
+              </button>
+            ))}
+          </nav>
+        )}
 
-        <div className="settings-body max-w-2xl">
+        <div className="settings-body">
         {section === "appearance" && (
-          // 一段一张卡：左栏已经说了「外观与语言」，右侧再切成「外观」「语言」两张卡
-          // 等于把同一个维度切了两次。字段行只回答「这一项是什么、可选哪些」。
-        <div className="card">
-          <div className="field-row">
-            <div className="field-label">{t("settings.theme")}</div>
-            <div className="field-value">
-              <div className="seg">
-                {(["dark", "light", "system"] as const).map((m) => (
-                  <button
-                    key={m}
-                    onClick={() => void patchPreference({ theme: m })}
-                    className={`seg-item ${theme === m ? "seg-item-on" : ""}`}
-                  >
-                    {t(`settings.theme${m[0].toUpperCase()}${m.slice(1)}`)}
-                  </button>
-                ))}
+          // 2.10.0 之前这一段是一张长条卡、两个字段行竖排，窗口一宽右侧整片空着。
+          // 现在「一个问题一张卡」，两列并排（窄窗自动收成一列）。
+        <div className="settings-grid">
+          <div className="card">
+            <div className="field-row">
+              <div className="field-label">{t("settings.theme")}</div>
+              <div className="field-value">
+                <div className="seg">
+                  {(["dark", "light", "system"] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => void patchPreference({ theme: m })}
+                      className={`seg-item ${theme === m ? "seg-item-on" : ""}`}
+                    >
+                      {t(`settings.theme${m[0].toUpperCase()}${m.slice(1)}`)}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="field-row">
-            <div className="field-label">{t("settings.language")}</div>
-            <div className="field-value">
-              <div className="seg">
-                <button
-                  onClick={() => switchLocale("zh-CN")}
-                  className={`seg-item ${locale === "zh-CN" ? "seg-item-on" : ""}`}
-                >
-                  简体中文
-                </button>
-                <button
-                  onClick={() => switchLocale("en-US")}
-                  className={`seg-item ${locale === "en-US" ? "seg-item-on" : ""}`}
-                >
-                  English
-                </button>
+          <div className="card">
+            <div className="field-row">
+              <div className="field-label">{t("settings.language")}</div>
+              <div className="field-value">
+                <div className="seg">
+                  <button
+                    onClick={() => switchLocale("zh-CN")}
+                    className={`seg-item ${locale === "zh-CN" ? "seg-item-on" : ""}`}
+                  >
+                    简体中文
+                  </button>
+                  <button
+                    onClick={() => switchLocale("en-US")}
+                    className={`seg-item ${locale === "en-US" ? "seg-item-on" : ""}`}
+                  >
+                    English
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -304,9 +328,11 @@ export function Settings() {
 
         {section === "system" && (
           // 「系统行为」段原本是提权卡 + 自启卡：两张卡各自带一张 16px 标题，
-          // 而左栏已经写着段名。收成一段一张卡，三行各自回答一件事。
-        <div className="card">
+          // 而左栏已经写着段名。现在按「一个问题一张卡」排：范围与自启各占半列，
+          // 提权那张内容最多（两档单选 + 当前事实 + 重启提示），跨整行。
+        <div className="settings-grid">
           {scope && (
+            <div className="card">
             <div className="field-row">
               <div className="field-label">{t("settings.scope")}</div>
               <div className="field-value">
@@ -326,8 +352,25 @@ export function Settings() {
                 </div>
               </div>
             </div>
+            </div>
           )}
 
+          <div className="card">
+            <div className="field-row">
+              <div className="field-label">{t("settings.autostart")}</div>
+              <div className="field-value flex items-center justify-between gap-3">
+                <div className="text-footnote text-tertiary">{t("settings.autostartHint")}</div>
+                <Switch
+                  checked={autostartOn ?? false}
+                  onChange={(v) => void toggleAutostart(v)}
+                  disabled={busy || autostartOn === null}
+                  label={t("settings.autostart")}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="card settings-card-wide">
           <div className="field-row">
             <div className="field-label">{t("settings.elevation")}</div>
             <div className="field-value">
@@ -391,25 +434,15 @@ export function Settings() {
               )}
             </div>
           </div>
-
-          <div className="field-row">
-            <div className="field-label">{t("settings.autostart")}</div>
-            <div className="field-value flex items-center justify-between gap-3">
-              <div className="text-footnote text-tertiary">{t("settings.autostartHint")}</div>
-              <Switch
-                checked={autostartOn ?? false}
-                onChange={(v) => void toggleAutostart(v)}
-                disabled={busy || autostartOn === null}
-                label={t("settings.autostart")}
-              />
-            </div>
           </div>
         </div>
         )}
 
-        {/* 单实例：不是开关，是事实。重复启动走的是合并，界面只报「开没开、合了几次」。 */}
+        {/* 单实例：不是开关，是事实。重复启动走的是合并，界面只报「开没开、合了几次」。
+            这一卡带若干行事实（最近合并、上次运行、启动来源、端点），跨整行不挤。 */}
         {section === "instance" && (
-        <div className="card" data-single-instance={instance?.primary ? "1" : "0"}>
+        <div className="settings-grid">
+        <div className="card settings-card-wide" data-single-instance={instance?.primary ? "1" : "0"}>
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -542,10 +575,12 @@ export function Settings() {
             )}
           </div>
         </div>
+        </div>
         )}
 
         {section === "update" && (
-        <div className="card">
+        <div className="settings-grid">
+        <div className="card settings-card-wide">
           <div className="field-row">
             <div className="field-label">{t("settings.updateChannel")}</div>
             <div className="field-value">
@@ -633,6 +668,7 @@ export function Settings() {
               {checking ? t("settings.updateChecking") : t("settings.updateCheck")}
             </button>
           </div>
+        </div>
         </div>
         )}
 

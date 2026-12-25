@@ -19,6 +19,8 @@
   var wantLong = params.get("long") === "1";
   var wantView = (params.get("view") || "").trim();
 var wantTab = (params.get("tab") || "").trim();
+  // ?cleanup=1 时把「一键清理进行中」这一态摊出来（运行态与进度条只能点出来，没有深链）。
+  var wantCleanup = params.get("cleanup") === "1";
 
   // 真实数据里这几类最长：用户起的计划名、目录路径、文件名、域名、进程名。
   var LONG_NAME = wantLong
@@ -275,6 +277,11 @@ var wantTab = (params.get("tab") || "").trim();
     query_network_shares: [],
   };
 
+  // 事件通道：Tauri 2 的 listen 走 invoke('plugin:event|listen') + transformCallback 生成的
+  // 回调号，回调形如 window['_<id>']({event, id, payload})。清理进度要靠它，不能只 reject。
+  var eventHandlers = {};
+  var cleanupTimers = [];
+
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWebview: { windowLabel: "main", label: "main" } },
     transformCallback: function (cb) {
@@ -282,7 +289,55 @@ var wantTab = (params.get("tab") || "").trim();
       window["_" + id] = cb;
       return id;
     },
-    invoke: function (cmd) {
+    invoke: function (cmd, payload) {
+      if (cmd === "plugin:event|listen") {
+        eventHandlers[payload && payload.event] = payload && payload.handler;
+        return Promise.resolve(Math.floor(Math.random() * 1e9));
+      }
+      if (cmd === "plugin:event|unlisten") return Promise.resolve();
+
+      // 清理三项回执：回收站与缩略图秒回（真实产品里它们本来就短），
+      // 临时文件在 ?cleanup=1 下永不 resolve，并定时发进度——「进行中」才能停在图上。
+      if (cmd === "empty_recycle_bin") {
+        return Promise.resolve({ size_bytes: binSize, item_count: 104761, drives: [] });
+      }
+      if (cmd === "cleanup_thumbnail_cache") {
+        return Promise.resolve({ size_bytes: thumbSize, file_count: 30 });
+      }
+      if (cmd === "cleanup_temp_files") {
+        if (!wantCleanup) {
+          return Promise.resolve({ locked_count: 0, skipped_rule: 0, skipped_rule_bytes: 0 });
+        }
+        var handlerId = eventHandlers["cleanup:progress"];
+        var tempDirs = [
+          "C:\\Users\\Tyler Zhang\\AppData\\Local\\Temp",
+          "C:\\Users\\Tyler Zhang\\AppData\\Local\\Microsoft\\Windows\\INetCache",
+          "C:\\Windows\\Temp",
+        ];
+        var totalFiles = 246439;
+        var tickNo = 0;
+        var timer = setInterval(function () {
+          tickNo += 1;
+          var done = Math.min(totalFiles, tickNo * 9000);
+          var cb = window["_" + handlerId];
+          if (typeof cb === "function") {
+            cb({
+              event: "cleanup:progress",
+              id: 1,
+              payload: {
+                target: "temp",
+                done: done,
+                total: totalFiles,
+                label: tempDirs[Math.min(tempDirs.length - 1, Math.floor(tickNo / 8))],
+                freed_bytes: Math.round(done * 0.000088 * GB),
+              },
+            });
+          }
+        }, 400);
+        cleanupTimers.push(timer);
+        return new Promise(function () {});
+      }
+
       if (Object.prototype.hasOwnProperty.call(data, cmd)) return Promise.resolve(data[cmd]);
       return Promise.reject(new Error("mock: no data for " + cmd));
     },
@@ -350,6 +405,40 @@ var wantTab = (params.get("tab") || "").trim();
         clearInterval(tabTick);
       }
     }, 100);
+  }
+
+  // 「清理进行中」整块没有深链，只能按真实用户路径点出来：
+  // 先点「临时文件」卡（进度大头在它身上），再点主按钮，再点两段式确认的第二段。
+  function findByText(selector, text) {
+    var list = Array.prototype.slice.call(document.querySelectorAll(selector));
+    return (
+      list.filter(function (el) {
+        return (el.textContent || "").indexOf(text) >= 0;
+      })[0] || null
+    );
+  }
+
+  if (wantCleanup) {
+    var cleanupSteps = [
+      function () { return findByText("button.card", "临时文件"); },
+      function () { return findByText("button", "一键清理"); },
+      function () { return findByText("button", "确认清理"); },
+    ];
+    var csIndex = 0;
+    var csTries = 0;
+    var csTick = setInterval(function () {
+      csTries += 1;
+      var el = cleanupSteps[csIndex] ? cleanupSteps[csIndex]() : null;
+      if (el) {
+        el.click();
+        window.__cleanupStep = csIndex + 1; // 自证：点到第几步，别让「没点开」被当成 PASS
+        csIndex += 1;
+        csTries = 0;
+        if (csIndex >= cleanupSteps.length) clearInterval(csTick);
+      } else if (csTries > 60) {
+        clearInterval(csTick);
+      }
+    }, 150);
   }
 
   if (wantLong && !wantView) {

@@ -1405,6 +1405,26 @@ export function onLargeFilesDone(
   return listen<LargeFilesResult>("large-files:done", (ev) => handler(ev.payload));
 }
 
+/**
+ * 清理进度（三项共用一条事件，靠 `target` 区分）。
+ *
+ * `total` 只有「此刻知道总量」的项才非 0：临时文件用缓存快照的件数、回收站用
+ * 卷数、缩略图缓存是 0/1。拿不到总量时界面只报件数，不编百分比。
+ */
+export interface CleanupProgress {
+  target: "recycleBin" | "thumbnail" | "temp";
+  done: number;
+  total: number;
+  label: string;
+  freed_bytes: number;
+}
+
+export function onCleanupProgress(
+  handler: (event: CleanupProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<CleanupProgress>("cleanup:progress", (ev) => handler(ev.payload));
+}
+
 /** One file inside a duplicate group. */
 export interface DuplicateEntry {
   name: string;

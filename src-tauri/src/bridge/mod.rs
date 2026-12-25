@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use crate::core::checkup_dock::{self, Dock};
 use crate::core::checkup_snooze;
 use crate::core::checkup_union;
@@ -104,6 +104,22 @@ pub async fn query_recycle_bin(force: Option<bool>) -> Result<RecycleBinInfo, St
     .await
 }
 
+/// 清理进度事件：`{ target, done, total, label, freed_bytes }`。
+///
+/// 三项清理共用一条事件，靠 `target` 分辨。`total` 只给「此刻知道总量的那几项」
+/// （临时文件用缓存快照的件数、回收站用卷数）；拿不到总量的项给 0，界面就只报
+/// 「第 n 步」，不编百分比。
+const CLEANUP_PROGRESS_EVENT: &str = "cleanup:progress";
+
+#[derive(Clone, Serialize)]
+struct CleanupProgressEvent {
+    target: &'static str,
+    done: i64,
+    total: i64,
+    label: String,
+    freed_bytes: i64,
+}
+
 /// F-01: Empty the Recycle Bin silently.
 ///
 /// `roots` 为空表示全部固定卷；传了就只清那几卷（真机上 E: 单独 19.7 GB，用户
@@ -116,7 +132,20 @@ pub async fn empty_recycle_bin(
 ) -> Result<EmptyBinResult, String> {
     let roots = roots.unwrap_or_default();
     run_blocking(move || {
-        let outcome = match recycle_bin::empty_drives(&roots) {
+        let emit_app = app.clone();
+        let outcome = match recycle_bin::empty_drives_with_progress(&roots, |done, total, root| {
+            // 卷级进度：盘内进度 shell API 拿不到，这里只说「清完第几块」。
+            let _ = emit_app.emit(
+                CLEANUP_PROGRESS_EVENT,
+                CleanupProgressEvent {
+                    target: "recycleBin",
+                    done: done as i64,
+                    total: total as i64,
+                    label: root.to_string(),
+                    freed_bytes: 0,
+                },
+            );
+        }) {
             Ok(outcome) => outcome,
             Err(err) => {
                 // 失败也留一条：界面只弹一句话，事后想知道「哪次没清掉、为什么」得有出处。
@@ -226,11 +255,33 @@ pub async fn query_thumbnail_cache() -> Result<ThumbnailCacheInfo, String> {
 #[tauri::command]
 pub async fn cleanup_thumbnail_cache(app: AppHandle) -> Result<CleanupResult, String> {
     run_blocking(move || {
+        // 这一项内部没有可切的节点（一次 shell 调用把几个缓存库整体删掉），
+        // 只报「开始 / 结束」，剩余时间留给前端按前一项的速率推，不在这里编。
+        let _ = app.emit(
+            CLEANUP_PROGRESS_EVENT,
+            CleanupProgressEvent {
+                target: "thumbnail",
+                done: 0,
+                total: 1,
+                label: String::new(),
+                freed_bytes: 0,
+            },
+        );
         let result = thumbnail_cache::cleanup().map_err(|e| e.to_string())?;
         let note = format!(
             "清理 {} 个缓存库，{} 个占用中",
             result.removed_count,
             result.locked_names.len()
+        );
+        let _ = app.emit(
+            CLEANUP_PROGRESS_EVENT,
+            CleanupProgressEvent {
+                target: "thumbnail",
+                done: 1,
+                total: 1,
+                label: String::new(),
+                freed_bytes: result.freed_bytes,
+            },
         );
         crate::modules::cleanup_log::record_one(&app, "thumbnail_cache", result.freed_bytes, true, &note);
         Ok(result)
@@ -1065,7 +1116,25 @@ fn main_window_on_screen(app: &tauri::AppHandle) -> bool {
 #[tauri::command]
 pub async fn cleanup_temp_files(app: AppHandle) -> Result<TempCleanupResult, String> {
     run_blocking(move || {
-        let result = temp_files::cleanup();
+        // 分母取缓存快照：这一项真正的总量只有走盘那一刻才有，而界面在按按钮前
+        // 已经看过同一个数（卡片上的件数）。快照过期只会让百分比偏保守，不会骗人——
+        // 分子是真删掉的个数。快照一个都没有时就给 0，界面只报件数不报百分比。
+        let total = temp_files::cached()
+            .map(|info| info.file_count as i64)
+            .unwrap_or(0);
+        let emit_app = app.clone();
+        let result = temp_files::cleanup_with_progress(|removed, _locked, freed, dir| {
+            let _ = emit_app.emit(
+                CLEANUP_PROGRESS_EVENT,
+                CleanupProgressEvent {
+                    target: "temp",
+                    done: removed,
+                    total,
+                    label: dir.to_string_lossy().to_string(),
+                    freed_bytes: freed,
+                },
+            );
+        });
         let note = format!(
             "删除 {} 个，占用中 {} 个，太新跳过 {} 个",
             result.removed_count, result.locked_count, result.skipped_age

@@ -89,7 +89,9 @@ $pages = @(
 @{ Key = "network-ports"; Path = "?view=network&tab=ports&geom=1#/tools"; Widths = $null },
 @{ Key = "network-ports-long"; Path = "?long=1&view=network&tab=ports&geom=1#/tools"; Widths = $longWidths },
   # 计划名是用户自己起的最长一段文字，只在「清理计划」详情里出现。
-  @{ Key = "cleanupplan-long"; Path = "?long=1&geom=1&view=cleanupPlan#/tools"; Widths = $longWidths }
+  @{ Key = "cleanupplan-long"; Path = "?long=1&geom=1&view=cleanupPlan#/tools"; Widths = $longWidths },
+  # 运行态：进度条、剩余时间、当前项路径都在这一块，空闲态量不到。
+  @{ Key = "cleanup-run"; Path = "?cleanup=1&geom=1#/cleanup"; Widths = $longWidths }
 )
 $rows = New-Object System.Collections.Generic.List[object]
 $fail = New-Object System.Collections.Generic.List[string]
