@@ -260,6 +260,10 @@ const PORT_COL_STATE = "w-[84px] shrink-0";
 const PORT_COL_ENDPOINT = "min-w-0 shrink truncate [flex:0.85_1_0%]";
 const PORT_COL_OWNER = "min-w-0 [flex:1.15_1_0%]";
 const PORT_COL_SAMPLE = "min-w-0 [flex:1.6_1_0%]";
+/* 端口表一套几何：列宽看上面六条 PORT_COL_*，行高三件套只在这里定义一次。
+   表头、连接行、进程分组头、分组行四处共用——它们是同一张表的四种行，
+   各写一份 py/gap/px 的话，改行高就会漏改一处，表头和数据行错开 2px。 */
+const PORT_ROW_BOX = "px-4 py-2 gap-3";
 
 /** Header cell that also carries the sort state (none / asc / desc). */
 function SortHeader({
@@ -4075,27 +4079,24 @@ export function Tools() {
             <div className="flex shrink-0 items-center gap-2">
               {/* The toolbar never wraps: at 1024 the middle text truncates and
                   these controls keep their full labels. */}
-              <div className="flex shrink-0 gap-1 rounded-lg border border-border p-0.5">
+              {/* 段切用 chip 语言，不借导航渐变：这个产品里「蓝→青渐变」只有一个
+                  含义——你现在在这一页；把页签也涂成渐变，等于两个东西抢同一个意思。
+                  28px 的 chip 还让整条工具条从 40 降到 32，列表多出一行。 */}
+              <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border p-0.5">
                 <button
-                  className={`btn whitespace-nowrap ${
-                    netTab === "adapters" ? "btn-accent" : "btn-ghost"
-                  }`}
+                  className={`chip ${netTab === "adapters" ? "chip-on" : ""}`}
                   onClick={() => setNetTab("adapters")}
                 >
                   {t("tools.netTabAdapters")}
                 </button>
                 <button
-                  className={`btn whitespace-nowrap ${
-                    netTab === "probe" ? "btn-accent" : "btn-ghost"
-                  }`}
+                  className={`chip ${netTab === "probe" ? "chip-on" : ""}`}
                   onClick={() => setNetTab("probe")}
                 >
                   {t("tools.netTabProbe")}
                 </button>
                 <button
-                  className={`btn whitespace-nowrap ${
-                    netTab === "ports" ? "btn-accent" : "btn-ghost"
-                  }`}
+                  className={`chip ${netTab === "ports" ? "chip-on" : ""}`}
                   onClick={() => {
                     setNetTab("ports");
                     if (portRows.length === 0) void loadPorts();
@@ -4106,22 +4107,26 @@ export function Tools() {
                 </button>
               </div>
               {netTab !== "probe" && (
-                <button
-                  className="btn btn-secondary whitespace-nowrap"
-                  onClick={() =>
-                    netTab === "adapters" ? void loadAdapters() : void loadPorts()
-                  }
-                  disabled={netTab === "adapters" ? adaptersBusy : portsBusy}
-                >
-                  <RefreshCw
-                    className={`h-4 w-4 ${
-                      (netTab === "adapters" ? adaptersBusy : portsBusy)
-                        ? "animate-spin"
-                        : ""
-                    }`}
-                  />
-                  {t("tools.netRefresh")}
-                </button>
+                <>
+                  {/* 切换与动作分家：左边「看哪一段」，右边「重新去问一次」。 */}
+                  <span className="chip-sep" aria-hidden />
+                  <button
+                    className="btn-secondary btn-sm whitespace-nowrap"
+                    onClick={() =>
+                      netTab === "adapters" ? void loadAdapters() : void loadPorts()
+                    }
+                    disabled={netTab === "adapters" ? adaptersBusy : portsBusy}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        (netTab === "adapters" ? adaptersBusy : portsBusy)
+                          ? "animate-spin"
+                          : ""
+                      }`}
+                    />
+                    {t("tools.netRefresh")}
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -4404,13 +4409,15 @@ export function Tools() {
                   ).map(([key, label]) => (
                     <button
                       key={key}
-                      className={`btn ${portsView === key ? "btn-accent" : "btn-ghost"}`}
+                      className={`chip ${portsView === key ? "chip-on" : ""}`}
                       onClick={() => setPortsView(key)}
                     >
                       {t(label)}
                     </button>
                   ))}
                 </div>
+                {/* 左边「怎么分组看」，右边「只看哪几种」，两组之间留一道缝。 */}
+                <span className="chip-sep" aria-hidden />
                 <div className="flex gap-1 rounded-lg border border-border p-0.5">
                   {(
                     [
@@ -4421,7 +4428,7 @@ export function Tools() {
                   ).map(([key, label]) => (
                     <button
                       key={key}
-                      className={`btn ${portsFilter === key ? "btn-accent" : "btn-ghost"}`}
+                      className={`chip ${portsFilter === key ? "chip-on" : ""}`}
                       onClick={() => setPortsFilter(key)}
                     >
                       {t(label)}
@@ -4430,7 +4437,10 @@ export function Tools() {
                 </div>
                 {!portsBusy && portRows.length > 0 && (
                   <div
-                    className="ml-auto flex flex-wrap items-baseline gap-x-2 text-footnote text-tertiary"
+                    /* 读数不是控件：宽窗靠右对齐筛选组，窄窗整行落到下面一行去。
+                       不加 basis-full 的话它会被 ml-auto 顶到「已连接」右边贴住，
+                       两段文案挤成一句，读数是几还是筛选名分不清。 */
+                    className="ml-auto flex flex-wrap items-baseline gap-x-2 text-footnote text-tertiary max-[1119px]:ml-0 max-[1119px]:basis-full"
                     data-ports-count=""
                   >
                     <span>
@@ -4552,7 +4562,7 @@ export function Tools() {
                       data-ports-table=""
                     >
                       <div
-                        className="write-pane-head flex shrink-0 items-center gap-3 border-b border-border bg-surface-raised py-2 text-footnote text-tertiary"
+                        className={`write-pane-head flex shrink-0 items-center border-b border-border bg-surface-raised text-footnote text-tertiary ${PORT_ROW_BOX}`}
                         data-ports-head=""
                       >
                         <SortHeader
@@ -4601,7 +4611,7 @@ export function Tools() {
                             <button
                               type="button"
                               key={`${r.protocol}-${r.family}-${r.local_addr}-${r.local_port}-${r.remote_addr}-${r.pid}-${i}`}
-                              className={`flex w-full items-center gap-3 px-4 py-2 text-left ${
+                              className={`flex w-full items-center text-left ${PORT_ROW_BOX} ${
                                 portsPicked?.pid === r.pid && portsPicked?.local_port === r.local_port
                                   ? "bg-surface-raised"
                                   : "row-hover"
@@ -4683,7 +4693,7 @@ export function Tools() {
                       data-ports-groups=""
                     >
                       <div
-                        className="write-pane-head flex shrink-0 items-center gap-3 border-b border-border bg-surface-raised py-2 text-footnote text-tertiary"
+                        className={`write-pane-head flex shrink-0 items-center border-b border-border bg-surface-raised text-footnote text-tertiary ${PORT_ROW_BOX}`}
                         data-ports-grouphead=""
                       >
                         <SortHeader
@@ -4722,7 +4732,7 @@ export function Tools() {
                             <button
                               type="button"
                               key={`group-${g.pid}`}
-                              className={`flex w-full items-center gap-3 px-4 py-2 text-left ${
+                              className={`flex w-full items-center text-left ${PORT_ROW_BOX} ${
                                 portsPicked?.pid === g.pid ? "bg-surface-raised" : "row-hover"
                               }`}
                               onClick={() => {

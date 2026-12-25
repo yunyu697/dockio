@@ -343,6 +343,47 @@
     min-width: 0;
   }
 
+  /* 段内字段行：左「这一项是什么」，右「能选什么 / 现在是什么」。
+     一段只有一张卡，卡标题不再出现——左栏已经写着段名，卡标题只会把
+     同一个维度切第二次（「外观与语言」段里再切「外观」「语言」两张卡）。 */
+  .field-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 20px;
+    padding: 12px 0;
+  }
+  .field-row:first-child {
+    padding-top: 2px;
+  }
+  .field-row + .field-row {
+    border-top: 1px solid var(--color-border);
+  }
+  /* 9px = (36 按钮高 - 18 行高) / 2：字段名与右侧第一行按钮同基线，
+     标签不跟着控件高低上下浮。 */
+  .field-label {
+    flex: none;
+    width: 104px;
+    padding-top: 9px;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 500;
+    color: var(--color-text-secondary);
+  }
+  .field-value {
+    min-width: 0;
+    flex: 1;
+  }
+  /* 卡底动作行：这一段唯一的「现在去做」，和字段行用 hairline 分开。 */
+  .card-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-border);
+  }
+
   /* Group heading rule: identity is the title + count on the left, a hairline
      fills the rest of the row so the section reads as one block. */
   .sec-rule {
@@ -639,6 +680,14 @@
     }
     .settings-rail-item {
       flex: none;
+    }
+    /* 窄窗里字段名收一档：104 + 20 间距在 720px 内容宽里占掉六分之一，
+       而右侧控件（三档按钮 + 说明）正需要这 20px。 */
+    .field-row {
+      gap: 12px;
+    }
+    .field-label {
+      width: 84px;
     }
     .detail-crumb {
       flex-wrap: wrap;

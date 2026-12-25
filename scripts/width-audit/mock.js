@@ -18,6 +18,7 @@
   var wantGeom = params.get("geom") === "1";
   var wantLong = params.get("long") === "1";
   var wantView = (params.get("view") || "").trim();
+var wantTab = (params.get("tab") || "").trim();
 
   // 真实数据里这几类最长：用户起的计划名、目录路径、文件名、域名、进程名。
   var LONG_NAME = wantLong
@@ -313,6 +314,24 @@
     clickWhenReady('[data-tool="' + wantView + '"]', null);
   }
 
+  // 工具页内部还有第二级页签（网络页 连接/探测/端口）：同样是组件 state，只能点。
+  // 单独记 __tabOpened，别借用 __viewOpened——两级都要各自自证，不然「点了没开」
+  // 会被上一级的 hit 掩盖成一条 PASS。
+  if (wantTab) {
+    var tabTries = 0;
+    var tabTick = setInterval(function () {
+      tabTries += 1;
+      var el = document.querySelector('[data-net-tab="' + wantTab + '"]');
+      if (el) {
+        el.click();
+        window.__tabOpened = true;
+        clearInterval(tabTick);
+      } else if (tabTries > 80) {
+        clearInterval(tabTick);
+      }
+    }, 100);
+  }
+
   if (wantLong && !wantView) {
     // 只污染「像名字的」文本：读数（23.7 GB · 104761 项、已索引 986415 项）一律跳过。
     // 否则量到的全是「把读数字段拉长」这种真机上不存在的越界，白红一片还指错对象。
@@ -352,6 +371,23 @@
       var outOfCard = [];
       var offView = [];
       var hardClip = [];
+      var clipOk = 0;
+      // 被祖先正常裁掉的内容不算溢出：`truncate` 容器（overflow hidden + ellipsis）里那段
+      // 超长文本，rect 会越过卡片边界，但用户看到的是省略号，不是跑出去的字。
+      // 只豁免「裁切祖先自己没越界」的情况——祖孙一起越界，那是真溢出，还要报。
+      function clippedByAncestor(node, limitRight) {
+        var nr = node.getBoundingClientRect();
+        var p = node.parentElement;
+        while (p && p !== document.body) {
+          var pcs = getComputedStyle(p);
+          if (pcs.overflowX !== "visible" || pcs.overflowY !== "visible") {
+            var pr = p.getBoundingClientRect();
+            return pr.right <= limitRight + 1 && pr.left <= nr.left + 1;
+          }
+          p = p.parentElement;
+        }
+        return false;
+      }
       var all = Array.prototype.slice.call(document.querySelectorAll("button, a, span, h1, h2, h3, p"));
       all.forEach(function (el) {
         var cs = getComputedStyle(el);
@@ -379,11 +415,13 @@
         if (card && label) {
           var cr = card.getBoundingClientRect();
           if (r.right > cr.right + 1 && r.width > 2) {
-            outOfCard.push(el.tagName.toLowerCase() + '"' + label + '"+' + Math.round(r.right - cr.right));
+            if (clippedByAncestor(el, cr.right)) clipOk += 1;
+            else outOfCard.push(el.tagName.toLowerCase() + '"' + label + '"+' + Math.round(r.right - cr.right));
           }
         }
         if (label && r.right > vw + 1 && r.width > 2) {
-          offView.push(el.tagName.toLowerCase() + '"' + label + '"+' + Math.round(r.right - vw));
+          if (clippedByAncestor(el, vw)) clipOk += 1;
+          else offView.push(el.tagName.toLowerCase() + '"' + label + '"+' + Math.round(r.right - vw));
         }
       });
 
@@ -391,10 +429,15 @@
       parts.push("HARDCLIP=" + (hardClip.slice(0, 6).join(" ") || "none"));
       parts.push("OUTCARD=" + (outOfCard.slice(0, 6).join(" ") || "none"));
       parts.push("OFFVIEW=" + (offView.slice(0, 6).join(" ") || "none"));
+      // 豁免了多少条也要写出来：豁免不读数，等于给探针开了个无声后门。
+      parts.push("CLIPOK=" + clipOk);
       // 自证位：深链到底点开没点开、长字段到底进没进 DOM。
       // 没有这两个读数，「视图没打开」会被当成「布局没问题」，PASS 全是假的。
       if (wantView) {
         parts.push("VIEW=" + wantView + "/" + (window.__viewOpened ? "hit" : "miss"));
+      }
+      if (wantTab) {
+        parts.push("TAB=" + wantTab + "/" + (window.__tabOpened ? "hit" : "miss"));
       }
       if (wantLong) {
         var bodyText = document.body.innerText || "";

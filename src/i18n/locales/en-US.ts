@@ -2081,6 +2081,7 @@ export const enUS: Messages = {
     logs: "Logs & Data",
     about: "About",
     update: "Updates",
+    updateChannel: "Update channel",
     updateChannelHint: "Test builds cover Alpha / Beta / RC and ship more often; Stable receives release builds only.",
     channelTest: "Test",
     channelStable: "Stable",

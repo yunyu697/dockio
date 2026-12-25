@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.9.0 · 层级与密度</title>
+<style>
+  :root{
+    --bg:#202534; --surface:#272c3a; --surface-raised:#333a4c; --inset:#1c2130;
+    --line:rgba(255,255,255,.09); --line-strong:rgba(255,255,255,.16);
+    --t1:#eef2f9; --t2:#9aa7bf; --t3:#8b98ae; --accent:#4c86f7;
+    --accent-soft:rgba(76,134,247,.16); --accent-line:rgba(76,134,247,.42);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;width:1160px;height:620px;background:var(--bg);color:var(--t1);
+    font:400 13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;padding:20px 24px 0;overflow:hidden}
+  h1{font-size:17px;margin:0 0 2px;font-weight:600}
+  .sub{color:var(--t3);font-size:12px;margin-bottom:14px}
+  .row{display:flex;gap:14px}
+  .box{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px;flex:1;min-width:0}
+  .box h2{font-size:12px;font-weight:600;margin:0 0 8px;color:var(--t2)}
+  .tag{display:inline-block;font:600 10px/1 "Consolas",monospace;color:var(--accent);
+    background:var(--accent-soft);border:1px solid var(--accent-line);border-radius:4px;padding:3px 5px;margin-left:6px;vertical-align:1px}
+  .field-row{display:flex;gap:20px;padding:12px 0;align-items:flex-start}
+  .field-row+.field-row{border-top:1px solid var(--line)}
+  .field-label{flex:none;width:104px;padding-top:9px;font-size:13px;line-height:18px;font-weight:500;color:var(--t2)}
+  .field-value{min-width:0;flex:1}
+  .btns{display:flex;gap:6px}
+  .b{height:36px;padding:0 12px;border-radius:8px;border:1px solid var(--line-strong);
+    background:transparent;color:var(--t1);font:500 13px/34px inherit;text-align:center;white-space:nowrap}
+  .b.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .card-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+  .hint{color:var(--t3);font-size:12px;margin-right:auto}
+  .b-sm{height:28px;line-height:26px;font-size:12px;padding:0 10px}
+  .chipgroups{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+  .chipbar{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:9px;padding:2px}
+  .chip{height:28px;display:inline-flex;align-items:center;padding:0 11px;border-radius:999px;
+    border:1px solid var(--line);background:transparent;color:var(--t2);font:500 12px/1 inherit;white-space:nowrap}
+  .chip.on{background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent)}
+  .sep{width:1px;height:16px;background:var(--line);margin:0 1px}
+  /* 端口表：列宽与行内距跟真机一致（行容器 px-4、gap-3，列上不再加 padding） */
+  .thead,.trow{display:flex;gap:12px;padding:8px 16px;align-items:center}
+  .thead{background:var(--surface-raised);font-size:12px;color:var(--t3)}
+  .trow{border-top:1px solid var(--line);font:12px/1.5 "Consolas",monospace;color:var(--t2)}
+  .c-port{width:72px;flex:none}
+  .c-proto{width:52px;flex:none}
+  .c-stat{width:84px;flex:none}
+  .c-ep{flex:.85 1 0%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .c-own{flex:1.15 1 0%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .trow .c-port{color:var(--t1);font-size:13px}
+  .geom{font:11px/1.65 "Consolas",monospace;color:var(--t3);margin-top:10px}
+  .geom b{color:var(--t2);font-weight:600}
+  .foot{margin-top:12px;font-size:11px;color:var(--t3)}
+</style>
+</head>
+<body>
+<h1>2.9.0 · 层级与密度</h1>
+<div class="sub">三处：段内不再切卡 · 段切不再借导航渐变 · 端口表行高一处定义（读数见 docs/width-audit-h.md）</div>
+
+<div class="row">
+  <div class="box" style="flex:1.1">
+    <h2>设置页 · 段内一张卡 + 字段行<span class="tag">H1</span></h2>
+    <div class="field-row">
+      <div class="field-label">主题</div>
+      <div class="field-value"><div class="btns"><div class="b on">深色</div><div class="b">浅色</div><div class="b">跟随系统</div></div></div>
+    </div>
+    <div class="field-row">
+      <div class="field-label">语言</div>
+      <div class="field-value"><div class="btns"><div class="b on">简体中文</div><div class="b">English</div></div></div>
+    </div>
+    <div class="card-actions">
+      <span class="hint">已是最新 · 2.9.0</span>
+      <div class="b b-sm">检查更新</div>
+    </div>
+    <div class="geom"><b>层级</b> 段名 → 字段名 → 控件（原来：段名 → 卡标题 → 控件）<br>
+      <b>.field-label</b> 104 · ≤1119 收 84 · <b>行距</b> gap 20 / 12 · <b>行内距</b> 12 0 + hairline</div>
+  </div>
+
+  <div class="box">
+    <h2>网络页 · 段切落回 chip<span class="tag">H2</span></h2>
+    <div class="chipgroups">
+      <span class="chipbar"><span class="chip">网络适配器</span><span class="chip">端口检测</span><span class="chip on">端口占用</span></span>
+      <span class="chipbar"><span class="chip on">按端口</span><span class="chip">按进程</span></span>
+      <span class="chipbar"><span class="chip on">全部</span><span class="chip">监听</span><span class="chip">已连接</span></span>
+    </div>
+    <div class="geom" style="margin-top:12px">渐变只留给「你现在在这一页」，段切、分组、筛选三组一律 chip<br>
+      <b>chip</b> 28 · 面 + 线 + 次要色字 · 选中 accent-soft 底 + accent 字<br>
+      <b>.chip-sep</b> 16×1 · 工具条 40 → 32 · 刷新 36 → 28（btn-sm）</div>
+  </div>
+</div>
+
+<div class="row" style="margin-top:14px">
+  <div class="box">
+    <h2>端口表 · 行高三件套一处定义<span class="tag">H3</span></h2>
+    <div style="border:1px solid var(--line);border-radius:8px;overflow:hidden">
+      <div class="thead">
+        <span class="c-port">本地端口</span><span class="c-proto">协议</span>
+        <span class="c-ep">地址</span><span class="c-own">所属进程</span><span class="c-stat">状态</span>
+      </div>
+      <div class="trow">
+        <span class="c-port">54321</span><span class="c-proto">TCP</span>
+        <span class="c-ep">localhost → localhost:443</span><span class="c-own">dockio.exe PID 88760</span><span class="c-stat">已连接</span>
+      </div>
+      <div class="trow">
+        <span class="c-port">135</span><span class="c-proto">TCP</span>
+        <span class="c-ep">::</span><span class="c-own">svchost.exe PID 1088</span><span class="c-stat">监听</span>
+      </div>
+    </div>
+    <div class="geom"><b>PORT_ROW_BOX</b> px-4 py-2 gap-3（表头 / 连接行 / 分组头 / 分组行四处共用）<br>
+      <b>PORT_COL_*</b> 72 / 52 / 84 固定 + 0.85 / 1.15 / 1.6 弹性 · 1024 读数整行下移</div>
+  </div>
+</div>
+
+<div class="foot">Dockio · 稿侧渲染（规格图，不是截图对照板）· 机侧原图另出</div>
+</body>
+</html>

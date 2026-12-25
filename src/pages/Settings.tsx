@@ -258,149 +258,153 @@ export function Settings() {
           ))}
         </nav>
 
-        <div className="settings-body max-w-2xl space-y-4">
+        <div className="settings-body max-w-2xl">
         {section === "appearance" && (
-          <>
+          // 一段一张卡：左栏已经说了「外观与语言」，右侧再切成「外观」「语言」两张卡
+          // 等于把同一个维度切了两次。字段行只回答「这一项是什么、可选哪些」。
         <div className="card">
-          <div className="mb-3 text-headline text-primary">{t("settings.appearance")}</div>
-          <div className="flex gap-2">
-            {(["dark", "light", "system"] as const).map((m) => (
+          <div className="field-row">
+            <div className="field-label">{t("settings.theme")}</div>
+            <div className="field-value flex flex-wrap gap-2">
+              {(["dark", "light", "system"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => void patchPreference({ theme: m })}
+                  className={`btn ${theme === m ? "btn-accent" : "btn-secondary"}`}
+                >
+                  {t(`settings.theme${m[0].toUpperCase()}${m.slice(1)}`)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="field-row">
+            <div className="field-label">{t("settings.language")}</div>
+            <div className="field-value flex flex-wrap gap-2">
               <button
-                key={m}
-                onClick={() => void patchPreference({ theme: m })}
-                className={`btn ${theme === m ? "btn-accent" : "btn-secondary"}`}
+                onClick={() => switchLocale("zh-CN")}
+                className={`btn ${locale === "zh-CN" ? "btn-accent" : "btn-secondary"}`}
               >
-                {t(`settings.theme${m[0].toUpperCase()}${m.slice(1)}`)}
+                简体中文
               </button>
-            ))}
+              <button
+                onClick={() => switchLocale("en-US")}
+                className={`btn ${locale === "en-US" ? "btn-accent" : "btn-secondary"}`}
+              >
+                English
+              </button>
+            </div>
           </div>
         </div>
-
-        <div className="card">
-          <div className="mb-3 text-headline text-primary">{t("settings.language")}</div>
-          <div className="flex gap-2">
-            <button
-              onClick={() => switchLocale("zh-CN")}
-              className={`btn ${locale === "zh-CN" ? "btn-accent" : "btn-secondary"}`}
-            >
-              简体中文
-            </button>
-            <button
-              onClick={() => switchLocale("en-US")}
-              className={`btn ${locale === "en-US" ? "btn-accent" : "btn-secondary"}`}
-            >
-              English
-            </button>
-          </div>
-        </div>
-
-          </>
         )}
 
         {section === "system" && (
-          <>
+          // 「系统行为」段原本是提权卡 + 自启卡：两张卡各自带一张 16px 标题，
+          // 而左栏已经写着段名。收成一段一张卡，三行各自回答一件事。
         <div className="card">
-          <div className="mb-3 text-headline text-primary">{t("settings.elevation")}</div>
           {scope && (
-            <div className="mb-3">
-              <div className="text-footnote text-secondary">{t("settings.scope")}</div>
-              <div className="text-body text-primary">
-                {scope.kind === "machine"
-                  ? t("settings.scopeMachine")
-                  : scope.kind === "user"
-                    ? t("settings.scopeUser")
-                    : t("settings.scopePortable")}
+            <div className="field-row">
+              <div className="field-label">{t("settings.scope")}</div>
+              <div className="field-value">
+                <div className="text-body text-primary">
+                  {scope.kind === "machine"
+                    ? t("settings.scopeMachine")
+                    : scope.kind === "user"
+                      ? t("settings.scopeUser")
+                      : t("settings.scopePortable")}
+                </div>
+                <div className="mt-1 text-footnote text-tertiary">
+                  {scope.kind === "machine"
+                    ? t("settings.scopeHintMachine")
+                    : scope.kind === "user"
+                      ? t("settings.scopeHintUser")
+                      : t("settings.scopeHintPortable")}
+                </div>
               </div>
-              <div className="mt-1 text-footnote text-secondary">
-                {scope.kind === "machine"
-                  ? t("settings.scopeHintMachine")
-                  : scope.kind === "user"
-                    ? t("settings.scopeHintUser")
-                    : t("settings.scopeHintPortable")}
+            </div>
+          )}
+
+          <div className="field-row">
+            <div className="field-label">{t("settings.elevation")}</div>
+            <div className="field-value">
+              <div className="space-y-2.5 text-body text-primary">
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="radio"
+                    name="elevation"
+                    checked={elevation === "uac"}
+                    onChange={() => void chooseElevation("uac")}
+                    disabled={busy}
+                    className="h-4 w-4 accent-accent"
+                  />
+                  {t("settings.elevationDefault")}
+                </label>
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="radio"
+                    name="elevation"
+                    checked={elevation === "elevated"}
+                    onChange={() => void chooseElevation("elevated")}
+                    disabled={busy}
+                    className="h-4 w-4 accent-accent"
+                  />
+                  {t("settings.elevationElevated")}
+                </label>
               </div>
+              {/* 偏好 ≠ 事实：单选只是「想怎么跑」，这里如实报当前进程有没有提权。 */}
+              {elevatedNow !== null && (
+                <div className="mt-2.5 flex items-center gap-1.5 text-footnote">
+                  <span className="text-secondary">{t("settings.elevationNow")}</span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 ${elevatedNow ? "text-success" : "text-secondary"}`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${elevatedNow ? "bg-success" : "bg-white/25"}`}
+                    />
+                    {elevatedNow ? t("settings.elevationNowYes") : t("settings.elevationNowNo")}
+                  </span>
+                </div>
+              )}
+              {elevatedNow === false && elevation === "elevated" && (
+                <div className="mt-1.5 text-caption text-secondary">
+                  {t("settings.elevationMismatch")}
+                </div>
+              )}
+              {restartPrompt && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-surface-hover px-3 py-2.5">
+                  <span className="text-footnote text-secondary">{t("settings.elevationRestart")}</span>
+                  <button className="btn-accent btn-sm" onClick={() => void applyElevation()} disabled={busy}>
+                    {t("settings.elevationRestartNow")}
+                  </button>
+                  <button
+                    className="btn-ghost btn-sm"
+                    onClick={() => setRestartPrompt(false)}
+                    disabled={busy}
+                  >
+                    {t("settings.elevationLater")}
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-          <div className="space-y-2.5 text-body text-primary">
-            <label className="flex cursor-pointer items-center gap-2.5">
-              <input
-                type="radio"
-                name="elevation"
-                checked={elevation === "uac"}
-                onChange={() => void chooseElevation("uac")}
-                disabled={busy}
-                className="h-4 w-4 accent-accent"
-              />
-              {t("settings.elevationDefault")}
-            </label>
-            <label className="flex cursor-pointer items-center gap-2.5">
-              <input
-                type="radio"
-                name="elevation"
-                checked={elevation === "elevated"}
-                onChange={() => void chooseElevation("elevated")}
-                disabled={busy}
-                className="h-4 w-4 accent-accent"
-              />
-              {t("settings.elevationElevated")}
-            </label>
           </div>
-          {/* 偏好 ≠ 事实：单选只是「想怎么跑」，这里如实报当前进程有没有提权。 */}
-          {elevatedNow !== null && (
-            <div className="mt-2.5 flex items-center gap-1.5 text-footnote">
-              <span className="text-secondary">{t("settings.elevationNow")}</span>
-              <span
-                className={`inline-flex items-center gap-1.5 ${elevatedNow ? "text-success" : "text-secondary"}`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${elevatedNow ? "bg-success" : "bg-white/25"}`}
-                />
-                {elevatedNow ? t("settings.elevationNowYes") : t("settings.elevationNowNo")}
-              </span>
-            </div>
-          )}
-          {elevatedNow === false && elevation === "elevated" && (
-            <div className="mt-1.5 text-caption text-secondary">
-              {t("settings.elevationMismatch")}
-            </div>
-          )}
-          {restartPrompt && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-md bg-surface-hover px-3 py-2.5">
-              <span className="text-footnote text-secondary">{t("settings.elevationRestart")}</span>
-              <button className="btn-accent btn-sm" onClick={() => void applyElevation()} disabled={busy}>
-                {t("settings.elevationRestartNow")}
-              </button>
-              <button
-                className="btn-ghost btn-sm"
-                onClick={() => setRestartPrompt(false)}
-                disabled={busy}
-              >
-                {t("settings.elevationLater")}
-              </button>
-            </div>
-          )}
-        </div>
 
-        <div className="card">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-body text-primary">{t("settings.autostart")}</div>
-              <div className="mt-1 text-footnote text-tertiary">{t("settings.autostartHint")}</div>
+          <div className="field-row">
+            <div className="field-label">{t("settings.autostart")}</div>
+            <div className="field-value flex items-center justify-between gap-3">
+              <div className="text-footnote text-tertiary">{t("settings.autostartHint")}</div>
+              <Switch
+                checked={autostartOn ?? false}
+                onChange={(v) => void toggleAutostart(v)}
+                disabled={busy || autostartOn === null}
+                label={t("settings.autostart")}
+              />
             </div>
-            <Switch
-              checked={autostartOn ?? false}
-              onChange={(v) => void toggleAutostart(v)}
-              disabled={busy || autostartOn === null}
-              label={t("settings.autostart")}
-            />
           </div>
         </div>
-
-          </>
         )}
 
-        {section === "instance" && (
-          <>
         {/* 单实例：不是开关，是事实。重复启动走的是合并，界面只报「开没开、合了几次」。 */}
+        {section === "instance" && (
         <div className="card" data-single-instance={instance?.primary ? "1" : "0"}>
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -534,44 +538,30 @@ export function Settings() {
             )}
           </div>
         </div>
-
-          </>
         )}
 
         {section === "update" && (
-          <>
         <div className="card">
-          <div className="mb-1 flex items-baseline justify-between">
-            <div className="text-headline text-primary">{t("settings.update")}</div>
-            {build && (
-              <div className="font-mono text-footnote text-tertiary">v{build.version}</div>
-            )}
-          </div>
-          <div className="mb-3 text-footnote text-tertiary">{t("settings.updateChannelHint")}</div>
-          <div className="flex flex-wrap gap-2">
-            {UPDATE_CHANNELS.map((c) => (
-              <button
-                key={c}
-                onClick={() => chooseChannel(c)}
-                disabled={checking || installing}
-                className={`btn btn-sm ${activeChannel === c ? "btn-accent" : "btn-secondary"}`}
-              >
-                {t(`settings.channel${c[0].toUpperCase()}${c.slice(1)}`)}
-              </button>
-            ))}
-          </div>
-
-          <div className="mt-3 flex flex-wrap items-center gap-2.5">
-            <button
-              className="btn-accent btn-sm"
-              onClick={() => void runCheck()}
-              disabled={checking || installing}
-            >
-              {checking ? t("settings.updateChecking") : t("settings.updateCheck")}
-            </button>
-            {checked && !found && (
-              <span className="text-footnote text-secondary">{t("settings.updateUpToDate")}</span>
-            )}
+          <div className="field-row">
+            <div className="field-label">{t("settings.updateChannel")}</div>
+            <div className="field-value">
+              <div className="flex flex-wrap items-center gap-2">
+                {UPDATE_CHANNELS.map((c) => (
+                  <button
+                    key={c}
+                    onClick={() => chooseChannel(c)}
+                    disabled={checking || installing}
+                    className={`btn btn-sm ${activeChannel === c ? "btn-accent" : "btn-secondary"}`}
+                  >
+                    {t(`settings.channel${c[0].toUpperCase()}${c.slice(1)}`)}
+                  </button>
+                ))}
+                {build && (
+                  <span className="font-mono text-footnote text-tertiary">v{build.version}</span>
+                )}
+              </div>
+              <div className="mt-1.5 text-footnote text-tertiary">{t("settings.updateChannelHint")}</div>
+            </div>
           </div>
 
           {found && (
@@ -620,9 +610,24 @@ export function Settings() {
             </div>
           )}
           <div className="mt-3 text-footnote text-tertiary">{t("settings.updateNote")}</div>
-        </div>
 
-          </>
+          {/* 检查/安装是这一段唯一的动作，落在卡底与字段行用一条 hairline 分开：
+              它不回答「设成什么」，只回答「现在去问一次」。 */}
+          <div className="card-actions">
+            {checked && !found && (
+              <span className="mr-auto self-center text-footnote text-secondary">
+                {t("settings.updateUpToDate")}
+              </span>
+            )}
+            <button
+              className="btn-secondary btn-sm"
+              onClick={() => void runCheck()}
+              disabled={checking || installing}
+            >
+              {checking ? t("settings.updateChecking") : t("settings.updateCheck")}
+            </button>
+          </div>
+        </div>
         )}
 
         {error && <div className="text-footnote text-danger">{error}</div>}

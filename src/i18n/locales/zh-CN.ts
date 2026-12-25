@@ -2022,6 +2022,7 @@ export const zhCN = {
     logs: "日志与数据",
     about: "关于",
     update: "更新",
+    updateChannel: "更新通道",
     updateChannelHint: "测试版含 Alpha / Beta / RC，更新更频繁；正式版只收稳定发布。",
     channelTest: "测试版",
     channelStable: "正式版",

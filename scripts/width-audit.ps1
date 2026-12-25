@@ -80,6 +80,8 @@ $pages = @(
   @{ Key = "rules-long"; Path = "?long=1&geom=1#/rules"; Widths = $longWidths },
   @{ Key = "largefiles-long"; Path = "?long=1&geom=1&view=largeFiles#/tools"; Widths = $longWidths },
   @{ Key = "network-long"; Path = "?long=1&geom=1&view=network#/tools"; Widths = $longWidths },
+@{ Key = "network-ports"; Path = "?view=network&tab=ports&geom=1#/tools"; Widths = $null },
+@{ Key = "network-ports-long"; Path = "?long=1&view=network&tab=ports&geom=1#/tools"; Widths = $longWidths },
   # 计划名是用户自己起的最长一段文字，只在「清理计划」详情里出现。
   @{ Key = "cleanupplan-long"; Path = "?long=1&geom=1&view=cleanupPlan#/tools"; Widths = $longWidths }
 )
@@ -110,7 +112,15 @@ try {
         "--force-device-scale-factor=1", "--hide-scrollbars",
         "--virtual-time-budget=9000", "--window-size=$winSize", "--dump-dom", $url
       ) -WindowStyle Hidden -Wait -RedirectStandardOutput $dom -RedirectStandardError (Join-Path $OutDir "chrome.err.txt")
-      $html = Get-Content -LiteralPath $dom -Raw
+      # dump 失败时 dom 文件会是空/不存在：Get-Content 返回 $null，后面的
+      # [regex]::Match 会抛 "Value cannot be null" 把整轮审计打断（并丢掉已经量完的行）。
+      # 当一次 NO_GEOM 报出来，比整轮崩掉有用。
+      $html = if (Test-Path -LiteralPath $dom) { Get-Content -LiteralPath $dom -Raw } else { $null }
+      if (-not $html) {
+        $rows.Add([pscustomobject]@{ Size = $size; Page = $page.Key; Geom = "NO_GEOM"; Verdict = "FAIL" })
+        $fail.Add("$size/$($page.Key): NO_GEOM（chrome --dump-dom 没产出，检查并发或 dist）")
+        continue
+      }
       $m = [regex]::Match($html, 'data-geom="([^"]*)"')
       if (-not $m.Success) {
         $rows.Add([pscustomobject]@{ Size = $size; Page = $page.Key; Geom = "NO_GEOM"; Verdict = "FAIL" })
@@ -133,6 +143,9 @@ try {
       }
       if ($bits.ContainsKey("LONG") -and $bits["LONG"] -eq "miss") {
         $bad += "LONG=miss（长字段没进 DOM，注入没生效）"
+      }
+      if ($bits.ContainsKey("TAB") -and $bits["TAB"] -match "/miss$") {
+        $bad += "TAB=$($bits['TAB'])（页内页签没点开，量到的是别的页签）"
       }
       if ($bits.ContainsKey("W") -and $bits.ContainsKey("scrollW") -and [int]$bits["scrollW"] -gt [int]$bits["W"]) {
         $bad += "scrollW=$($bits['scrollW'])>W=$($bits['W'])"
