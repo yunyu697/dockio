@@ -38,10 +38,25 @@ export const zhCN = {
     },
     unmeasuredTitle: "这一轮没量到的项",
     unmeasuredCta: "去测量",
+    elevateCta: "以管理员重跑",
+    boot: {
+      title: "开机账",
+      at: "上次开机 {time}",
+      total: "整机耗时",
+      toDesktop: "到桌面可用",
+      afterDesktop: "进桌面后仍在忙",
+      apps: "那次开机加载了 {count} 个自启项",
+      logonWait: "等登录完成 {sec} 秒",
+      history: "最近几次开机：{list}（秒）",
+      slowTitle: "启动阶段最慢的几个应用",
+      extra: "多花 {sec} 秒",
+    },
     unmeasured: {
       recycle_bin: "回收站体积还没量过，这一项本轮没有结论。",
       temp_files: "临时文件体积还没量过（走一遍 %TEMP% 要几分钟），这一项本轮没有结论。",
       startup: "自启项清单这一轮没读出来。",
+      thumb_cache: "缩略图与图标缓存这一轮没读出来。",
+      boot: "开机账只有管理员读得到：Windows 把这批事件只开放给管理员，换成管理员身份重跑这一项就有结论。",
       other: "这一项本轮没量到。",
     },
     kind: {
@@ -72,6 +87,17 @@ export const zhCN = {
         title: "{count} 个端口被已结束的进程占着",
         detail:
           "进程已经没了但监听还挂着：连上去没有任何响应。释放它们不会影响正在运行的程序。",
+      },
+      boot_slow: {
+        title: "上次开机进桌面后又忙了 {post} 秒",
+        detail:
+          "整机 {boot} 秒、那次开机 {apps} 个自启项。最慢的是 {top}：{topsec} 秒，其中 {extrasec} 秒超出预期。",
+        detailShort:
+          "整机 {boot} 秒、那次开机 {apps} 个自启项。进桌面之后系统还在后台忙，这段时间就是点了开机后干等的那段。",
+      },
+      thumb_cache: {
+        title: "缩略图与图标缓存占着 {size} GB",
+        detail: "{count} 个缓存文件。清掉后系统会按需重建，原图不会丢。",
       },
     },
     startup: {

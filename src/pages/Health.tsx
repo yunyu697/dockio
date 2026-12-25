@@ -3,7 +3,9 @@ import {
   Activity,
   Cable,
   FolderX,
+  Gauge,
   HardDrive,
+  Images,
   Rocket,
   RefreshCw,
   ShieldCheck,
@@ -13,7 +15,12 @@ import {
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
-import { formatBytes, type HealthIssue } from "@/bridge/tauri";
+import {
+  formatBytes,
+  relaunchElevated,
+  type BootPerf,
+  type HealthIssue,
+} from "@/bridge/tauri";
 import { useHealthStore } from "@/stores/health.store";
 
 /**
@@ -39,6 +46,8 @@ const KIND_ICON: Record<string, LucideIcon> = {
   startup_dead: Rocket,
   startup_crowd: Rocket,
   port_owner_gone: Cable,
+  boot_slow: Gauge,
+  thumb_cache: Images,
 };
 
 /** 严重度只分三档配色：红=会出事，橙=该安排了，蓝=知道一下。 */
@@ -61,6 +70,12 @@ function IssueRow({ issue }: { issue: HealthIssue }) {
   const Icon = KIND_ICON[issue.kind] ?? Activity;
   const tile = SEVERITY_TILE[issue.severity] ?? SEVERITY_TILE.low;
   const route = ACTION_ROUTE[issue.action];
+  // 开机账那条结论：慢应用清单可能为空（那次开机没有单独超阈值的应用），
+  // 此时不能把 {top}/{topsec} 那几个占位符露在界面上。
+  const detailKey =
+    issue.kind === "boot_slow" && !issue.params.top
+      ? `health.kind.${issue.kind}.detailShort`
+      : `health.kind.${issue.kind}.detail`;
 
   return (
     <div
@@ -83,7 +98,7 @@ function IssueRow({ issue }: { issue: HealthIssue }) {
           ) : null}
         </div>
         <p className="mt-1 text-callout text-secondary">
-          {t(`health.kind.${issue.kind}.detail`, issue.params)}
+          {t(detailKey, issue.params)}
         </p>
       </div>
       {route ? (
@@ -94,6 +109,119 @@ function IssueRow({ issue }: { issue: HealthIssue }) {
         >
           {t("health.goFix")}
         </button>
+      ) : null}
+    </div>
+  );
+}
+
+function secOf(ms: number): string {
+  return (ms / 1000).toFixed(1);
+}
+
+function stampOf(iso: string): string {
+  return new Date(iso).toLocaleString([], {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** 一格读数：标签在上、数字在下，数字等宽，横排时对得齐。 */
+function BootStat({ label, value, tone }: { label: string; value: string; tone?: string }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-caption text-tertiary">{label}</span>
+      <span className={`text-body font-medium tabular-nums ${tone ?? "text-primary"}`}>
+        {value}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * 开机账。
+ *
+ * 数字全部来自 Windows 自己写的诊断性能日志——和任务管理器「启动影响」
+ * 同一份事实，所以这里不叫「评分」，叫「那次开机花了多久」。
+ * 读不到（非管理员）时整张卡不出现，改由「没量到的项」给提权出口。
+ */
+function BootCard({ boot }: { boot: BootPerf }) {
+  const { t } = useTranslation();
+  const latest = boot.samples[0];
+  if (!latest) return null;
+
+  const postTone =
+    latest.post_boot_ms >= 60_000
+      ? "text-[color:var(--color-danger)]"
+      : latest.post_boot_ms >= 30_000
+        ? "text-[color:var(--color-warning)]"
+        : undefined;
+
+  return (
+    <div className="card mb-4 flex flex-col overflow-hidden" data-health-boot>
+      <div className="flex items-center justify-between px-5 pt-4 pb-3">
+        <span className="flex items-center gap-2 text-callout font-medium text-primary">
+          <Gauge className="h-[15px] w-[15px] text-secondary" strokeWidth={1.9} />
+          {t("health.boot.title")}
+        </span>
+        <span className="text-caption text-tertiary">
+          {t("health.boot.at", { time: stampOf(latest.at) })}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-3 gap-4 border-t border-[color:var(--line)] px-5 py-4">
+        <BootStat label={t("health.boot.total")} value={`${secOf(latest.boot_ms)} s`} />
+        <BootStat
+          label={t("health.boot.toDesktop")}
+          value={`${secOf(latest.main_path_ms)} s`}
+        />
+        <BootStat
+          label={t("health.boot.afterDesktop")}
+          value={`${secOf(latest.post_boot_ms)} s`}
+          tone={postTone}
+        />
+      </div>
+
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-[color:var(--line)] px-5 py-3">
+        <span className="text-callout text-secondary">
+          {t("health.boot.apps", { count: latest.startup_apps })}
+        </span>
+        <span className="text-caption text-tertiary">
+          {t("health.boot.logonWait", { sec: secOf(latest.logon_wait_ms) })}
+        </span>
+        {boot.samples.length > 1 ? (
+          <span className="ml-auto text-caption text-tertiary">
+            {t("health.boot.history", {
+              list: boot.samples.map((s) => secOf(s.boot_ms)).join(" / "),
+            })}
+          </span>
+        ) : null}
+      </div>
+
+      {boot.slow_apps.length > 0 ? (
+        <>
+          <div className="border-t border-[color:var(--line)] px-5 pt-3 pb-1 text-caption text-tertiary">
+            {t("health.boot.slowTitle")}
+          </div>
+          {boot.slow_apps.map((app) => (
+            <div
+              key={`${app.name}:${app.path}`}
+              className="flex items-baseline gap-4 border-t border-[color:var(--line)] px-5 py-2.5"
+              data-health-slow={app.name}
+            >
+              <span className="min-w-0 flex-1 truncate text-body text-primary" title={app.path}>
+                {app.name}
+              </span>
+              <span className="shrink-0 text-callout tabular-nums text-secondary">
+                {secOf(app.total_ms)} s
+              </span>
+              <span className="w-[132px] shrink-0 text-right text-caption text-tertiary">
+                {t("health.boot.extra", { sec: secOf(app.extra_ms) })}
+              </span>
+            </div>
+          ))}
+        </>
       ) : null}
     </div>
   );
@@ -197,6 +325,8 @@ export function Health() {
         </div>
       ) : null}
 
+      {report?.boot ? <BootCard boot={report.boot} /> : null}
+
       {unmeasured.length > 0 ? (
         <div className="card mb-4 flex flex-col gap-2 px-5 py-4" data-health-unmeasured>
           <span className="text-callout font-medium text-primary">{t("health.unmeasuredTitle")}</span>
@@ -205,13 +335,26 @@ export function Health() {
               <span className="text-callout text-secondary">
                 {t(`health.unmeasured.${row.key}`, { defaultValue: t("health.unmeasured.other") })}
               </span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm shrink-0"
-                onClick={() => navigate(ACTION_ROUTE[row.action] ?? "/cleanup")}
-              >
-                {t("health.unmeasuredCta")}
-              </button>
+              {row.action === "elevate" ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm shrink-0"
+                  onClick={() => {
+                    // 提权副本启动成功后本进程会退出，之后的代码不用管。
+                    void relaunchElevated().catch(() => {});
+                  }}
+                >
+                  {t("health.elevateCta")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm shrink-0"
+                  onClick={() => navigate(ACTION_ROUTE[row.action] ?? "/cleanup")}
+                >
+                  {t("health.unmeasuredCta")}
+                </button>
+              )}
             </div>
           ))}
         </div>

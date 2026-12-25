@@ -263,11 +263,42 @@ export interface HealthStartup {
   dead: HealthDeadStartup[];
 }
 
+/** 系统自己记的一次开机。全部是日志里的原始读数，没有推算。 */
+export interface BootSample {
+  /** 这次开机的起始时刻（UTC ISO）。显示时按本地时区格式化。 */
+  at: string;
+  boot_ms: number;
+  main_path_ms: number;
+  post_boot_ms: number;
+  startup_apps: number;
+  logon_wait_ms: number;
+  devices_ms: number;
+  explorer_ms: number;
+  degraded: boolean;
+}
+
+/** 启动阶段拖后腿的一个应用。 */
+export interface SlowApp {
+  name: string;
+  path: string;
+  total_ms: number;
+  /** 其中比预期多花的时间。 */
+  extra_ms: number;
+  at: string;
+}
+
+/** 开机账。`null` 表示这一轮读不到（要管理员权限）。 */
+export interface BootPerf {
+  samples: BootSample[];
+  slow_apps: SlowApp[];
+}
+
 export interface HealthReport {
   checked_at: number;
   issues: HealthIssue[];
   unmeasured: HealthUnmeasured[];
   startup: HealthStartup;
+  boot: BootPerf | null;
   /** 清单里空间项合计：清掉大概能回来多少字节。 */
   reclaimable_bytes: number;
 }

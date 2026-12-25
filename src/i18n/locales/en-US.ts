@@ -40,10 +40,25 @@ export const enUS: Messages = {
     },
     unmeasuredTitle: "Not measured this round",
     unmeasuredCta: "Measure",
+    elevateCta: "Rerun as administrator",
+    boot: {
+      title: "Boot ledger",
+      at: "Last boot {time}",
+      total: "Whole boot",
+      toDesktop: "Until usable",
+      afterDesktop: "Busy after desktop",
+      apps: "That boot loaded {count} startup entries",
+      logonWait: "Waited {sec} s for logon",
+      history: "Recent boots: {list} (seconds)",
+      slowTitle: "Slowest apps during that boot",
+      extra: "{sec} s over expectation",
+    },
     unmeasured: {
       recycle_bin: "Recycle bin size has not been measured, so this round has no verdict on it.",
       temp_files: "Temp folder size has not been measured (a full pass takes minutes), so this round has no verdict on it.",
       startup: "The startup list could not be read this round.",
+      thumb_cache: "The thumbnail and icon cache could not be read this round.",
+      boot: "The boot ledger is administrator-only: Windows exposes these events to administrators alone. Rerun as administrator and this item gets a verdict.",
       other: "Not measured this round.",
     },
     kind: {
@@ -74,6 +89,17 @@ export const enUS: Messages = {
         title: "{count} ports are held by processes that already exited",
         detail:
           "The process is gone but the listener remains: connecting gets no reply. Releasing them does not affect running programs.",
+      },
+      boot_slow: {
+        title: "The last boot stayed busy {post} s after reaching the desktop",
+        detail:
+          "Whole boot {boot} s with {apps} startup entries loaded. Slowest was {top}: {topsec} s, of which {extrasec} s was beyond expectation.",
+        detailShort:
+          "Whole boot {boot} s with {apps} startup entries loaded. The system kept working after the desktop appeared — that is exactly the stretch you sit and wait through.",
+      },
+      thumb_cache: {
+        title: "Thumbnail and icon cache holds {size} GB",
+        detail: "{count} cache files. Clearing them rebuilds on demand; no original image is lost.",
       },
     },
     startup: {

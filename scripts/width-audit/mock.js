@@ -446,9 +446,79 @@ var wantTab = (params.get("tab") || "").trim();
           },
         ],
       },
+      // 开机账：数值取自真机日志（ev100 / ev101），不是编的。
+      boot: {
+        samples: [
+          {
+            at: "2026-12-19T11:04:01.901Z",
+            boot_ms: 86279,
+            main_path_ms: 16379,
+            post_boot_ms: 69900,
+            startup_apps: 22,
+            logon_wait_ms: 1003,
+            devices_ms: 3264,
+            explorer_ms: 3062,
+            degraded: false,
+          },
+          {
+            at: "2026-12-17T14:42:00.900Z",
+            boot_ms: 34474,
+            main_path_ms: 15974,
+            post_boot_ms: 18500,
+            startup_apps: 35,
+            logon_wait_ms: 28718,
+            devices_ms: 3273,
+            explorer_ms: 3925,
+            degraded: false,
+          },
+        ],
+        slow_apps: [
+          {
+            name: "msedge.exe",
+            path: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+            total_ms: 63170,
+            extra_ms: 58170,
+            at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            name: "Doubao.exe",
+            path: "C:\\Users\\Tyler Zhang\\AppData\\Local\\Doubao\\Application\\app\\Doubao.exe",
+            total_ms: 44689,
+            extra_ms: 39689,
+            at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            name: "wetype_update.exe",
+            path: "C:\\Program Files\\Tencent\\WeType\\3.0.4.27\\wetype_update.exe",
+            total_ms: 12584,
+            extra_ms: 7584,
+            at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            name: "dwm.exe",
+            path: "C:\\Windows\\System32\\dwm.exe",
+            total_ms: 10639,
+            extra_ms: 5639,
+            at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            name: "WmiPrvSE.exe",
+            path: "C:\\Windows\\System32\\wbem\\WmiPrvSE.exe",
+            total_ms: 8971,
+            extra_ms: 3971,
+            at: "2026-12-19T11:04:01.901Z",
+          },
+        ],
+      },
       reclaimable_bytes: Math.round(45.4 * GB),
     },
   };
+
+  // ?noboot=1：把开机账拿掉，换成「要管理员权限」——量未提权那一态与它的提权出口。
+  if (params.get("noboot") === "1") {
+    data.run_health_checkup.boot = null;
+    data.run_health_checkup.unmeasured = [{ key: "boot", action: "elevate" }];
+  }
 
   // ?unmeasured=1：让「本轮没量到的项」出现，量未测量卡与它的出口按钮。
   if (params.get("unmeasured") === "1") {

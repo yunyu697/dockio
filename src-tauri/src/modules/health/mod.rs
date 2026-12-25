@@ -4,8 +4,9 @@
 //!
 //! 1. **只聚合已经量过的数**。体检不为了自己好看去全盘扫描——一次点击要等几分钟，
 //!    用户第二次就不点了。没量过的项进 `unmeasured`，由页面给出「去测量」的出口。
-//! 2. **不编造数字**。启动项只说能验证的事实（命令指向的文件已经不在了、禁用着还留着），
-//!    不号称测出了「开机拖慢 3.2 秒」——那种数字没法解释，也没法复现。
+//! 2. **不编造数字**。启动项只说能验证的事实（命令指向的文件已经不在了、禁用着还留着）。
+//!    要讲「开机慢」就只读系统自己记的那份账（`boot_perf`），读不到时说读不到，
+//!    绝不按条数折算成秒数。
 //!
 //! 文案一律由前端按 `kind` 取词条再填 `params`：Rust 里不写中文界面话。
 
@@ -15,7 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use crate::modules::{disk_volumes, port_usage, recycle_bin, startup, temp_files};
+use crate::modules::{
+    boot_perf, disk_volumes, port_usage, recycle_bin, startup, temp_files, thumbnail_cache,
+};
 
 pub const SEV_HIGH: &str = "high";
 pub const SEV_MEDIUM: &str = "medium";
@@ -27,12 +30,17 @@ pub const KIND_TEMP_FILES: &str = "temp_files";
 pub const KIND_STARTUP_DEAD: &str = "startup_dead";
 pub const KIND_STARTUP_CROWD: &str = "startup_crowd";
 pub const KIND_PORT_OWNER_GONE: &str = "port_owner_gone";
+pub const KIND_BOOT_SLOW: &str = "boot_slow";
+pub const KIND_THUMB_CACHE: &str = "thumb_cache";
 
 /// 该去哪儿处理。前端把它映射成路由，不认具体页面实现。
 pub const ACTION_CLEANUP: &str = "cleanup";
 pub const ACTION_TOOLS_STARTUP: &str = "tools-startup";
 pub const ACTION_TOOLS_PORTS: &str = "tools-ports";
 pub const ACTION_TOOLS_DISK: &str = "tools-disk";
+/// 「这一项得换管理员身份才量得到」——前端据此给提权重跑的出口。
+pub const ACTION_ELEVATE: &str = "elevate";
+
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -46,9 +54,16 @@ const BIN_BYTES_MEDIUM: u64 = 1 * GIB;
 const BIN_BYTES_HIGH: u64 = 10 * GIB;
 const TEMP_BYTES_MEDIUM: u64 = 2 * GIB;
 const TEMP_BYTES_HIGH: u64 = 10 * GIB;
+/// 缩略图与图标缓存：几百兆很常见，上 G 才值得说一句。
+const THUMB_BYTES_MEDIUM: u64 = 512 * 1024 * 1024;
+const THUMB_BYTES_HIGH: u64 = 2 * GIB;
 
 /// 自启项超过这个数才算「有点多」。Windows 上 5 条以内很常见。
 const STARTUP_CROWD: usize = 8;
+
+/// 进桌面之后系统还在忙多久算问题——用户实际等的是这段时间。
+const BOOT_POST_HIGH_MS: u64 = 60_000;
+const BOOT_POST_MEDIUM_MS: u64 = 30_000;
 
 /// 一条体检结论。
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +115,8 @@ pub struct HealthReport {
     pub issues: Vec<HealthIssue>,
     pub unmeasured: Vec<HealthUnmeasured>,
     pub startup: HealthStartup,
+    /// 系统自己记的开机账。读不到（非管理员）就是 `None`，此时 `unmeasured` 里会有 `boot`。
+    pub boot: Option<boot_perf::BootPerf>,
     /// 清单里这些空间项加起来的量：清掉大概能回来多少。
     pub reclaimable_bytes: u64,
 }
@@ -113,6 +130,23 @@ fn now_secs() -> i64 {
 
 fn gib_text(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / GIB as f64)
+}
+
+fn secs_text(ms: u64) -> String {
+    format!("{:.1}", ms as f64 / 1000.0)
+}
+
+/// 开机账的严重度：看进桌面之后还在忙多久，系统自己判定退化时最少也报一条。
+fn boot_severity(post_ms: u64, degraded: bool) -> Option<&'static str> {
+    if post_ms >= BOOT_POST_HIGH_MS {
+        Some(SEV_HIGH)
+    } else if post_ms >= BOOT_POST_MEDIUM_MS {
+        Some(SEV_MEDIUM)
+    } else if degraded {
+        Some(SEV_LOW)
+    } else {
+        None
+    }
 }
 
 fn issue(kind: &str, severity: &str, action: &str) -> HealthIssue {
@@ -368,6 +402,53 @@ pub fn checkup() -> HealthReport {
         }
     }
 
+    // 缩略图与图标缓存：只列一个目录里的几十个 .db，量一次不到几十毫秒。
+    match thumbnail_cache::scan() {
+        Ok(info) => {
+            let bytes = info.size_bytes.max(0) as u64;
+            if let Some(severity) = size_severity(bytes, THUMB_BYTES_MEDIUM, THUMB_BYTES_HIGH) {
+                let mut row = issue(KIND_THUMB_CACHE, severity, ACTION_CLEANUP);
+                row = with(row, "size", gib_text(bytes));
+                row = with(row, "count", info.file_count.to_string());
+                issues.push(row);
+                reclaimable += bytes;
+            }
+        }
+        Err(_) => unmeasured.push(HealthUnmeasured {
+            key: KIND_THUMB_CACHE.to_string(),
+            action: ACTION_CLEANUP.to_string(),
+        }),
+    }
+
+    // 开机账：系统自己记的，要管理员才读得到。读不到就进「没量过」。
+    let boot = match boot_perf::read() {
+        Ok(perf) => {
+            if let Some(sample) = perf.samples.first() {
+                if let Some(severity) = boot_severity(sample.post_boot_ms, sample.degraded) {
+                    let mut row = issue(KIND_BOOT_SLOW, severity, ACTION_TOOLS_STARTUP);
+                    row = with(row, "at", sample.at.clone());
+                    row = with(row, "boot", secs_text(sample.boot_ms));
+                    row = with(row, "post", secs_text(sample.post_boot_ms));
+                    row = with(row, "apps", sample.startup_apps.to_string());
+                    if let Some(top) = perf.slow_apps.first() {
+                        row = with(row, "top", top.name.clone());
+                        row = with(row, "topsec", secs_text(top.total_ms));
+                        row = with(row, "extrasec", secs_text(top.extra_ms));
+                    }
+                    issues.push(row);
+                }
+            }
+            Some(perf)
+        }
+        Err(_) => {
+            unmeasured.push(HealthUnmeasured {
+                key: "boot".to_string(),
+                action: ACTION_ELEVATE.to_string(),
+            });
+            None
+        }
+    };
+
     // 严重度优先、同级按 kind 和 id 排，保证同一台机器两次体检顺序一致。
     issues.sort_by(|a, b| {
         severity_rank(&a.severity)
@@ -381,6 +462,7 @@ pub fn checkup() -> HealthReport {
         issues,
         unmeasured,
         startup,
+        boot,
         reclaimable_bytes: reclaimable,
     }
 }
@@ -443,5 +525,22 @@ mod tests {
     fn severity_rank_orders_high_first() {
         assert!(severity_rank(SEV_HIGH) < severity_rank(SEV_MEDIUM));
         assert!(severity_rank(SEV_MEDIUM) < severity_rank(SEV_LOW));
+    }
+
+    #[test]
+    fn boot_severity_follows_post_boot_wait() {
+        // 进桌面后还在忙半分钟以下、系统也没判退化：不值得占一条清单。
+        assert_eq!(boot_severity(29_000, false), None);
+        assert_eq!(boot_severity(30_000, false), Some(SEV_MEDIUM));
+        assert_eq!(boot_severity(60_000, false), Some(SEV_HIGH));
+        // 系统自己判定这次比平时慢：哪怕等得不长也说一声。
+        assert_eq!(boot_severity(5_000, true), Some(SEV_LOW));
+    }
+
+    #[test]
+    fn secs_text_keeps_one_decimal() {
+        assert_eq!(secs_text(86_279), "86.3");
+        assert_eq!(secs_text(1_003), "1.0");
+        assert_eq!(secs_text(0), "0.0");
     }
 }

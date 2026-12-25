@@ -1,4 +1,5 @@
 pub mod context_menu;
+pub mod boot_perf;
 pub mod cleanup_log;
 pub mod cleanup_skip;
 pub mod cleanup_plan;
