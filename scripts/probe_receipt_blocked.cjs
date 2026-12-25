@@ -900,6 +900,12 @@ for (const [variant, name] of [
   need("single_instance/mod.rs", inst, `LaunchSource::${variant} => "${name}"`);
 }
 need("single_instance/mod.rs", inst, "pub fn pick_launch_source(");
+// 装完更新那次重启同时带 --elevated-restart，两个信号必然同时在：更新必须优先，
+// 否则「更新后重启」在提权设置下永远判不过（2026-12-25 真机踩到）。
+const pickFn = (inst.split("pub fn pick_launch_source")[1] || "").split("fn origin_log_path")[0];
+if (pickFn.indexOf("LaunchSource::Update") < 0 || pickFn.indexOf("LaunchSource::Update") > pickFn.indexOf("LaunchSource::Elevated")) {
+  problems.push("来源合成里「更新」没排在「提权」之前：提权设置一开，更新永远记成提权");
+}
 need("single_instance/mod.rs", inst, "pub fn parse_origins(");
 need("single_instance/mod.rs", inst, "pub fn origin_summary(");
 need("single_instance/mod.rs", inst, "const ORIGIN_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;");

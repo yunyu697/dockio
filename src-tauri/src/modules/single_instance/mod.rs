@@ -281,13 +281,17 @@ impl LaunchSource {
 
 /// 三个已经被别的模块认过的信号，在这里合成一个来源。
 ///
-/// 提权最先判：用户点的是「以管理员重启」，按开机自启记就把人做的事记成了
-/// 系统做的事。更新其次——它同样会带着重启标记，但那是更新流程而不是开机。
+/// 更新最先判：装完更新那次重启**同时**带着 `--elevated-restart`（提权设置要求
+/// 新进程也提权起来），两个信号必然同时在场。这时问的是「这一次为什么起来」，
+/// 答案是更新；提权只是它起来的方式。反过来让提权优先，就会把更新永久记成提权，
+/// 「更新后重启」这条判据在这台机器上永远判不过——2026-12-25 就这么挂了一次。
+/// 提权排在更新之后：用户点「以管理员重启」时没有交接标记，仍如实记提权。
+/// 开机自启最后：它同样会带着重启标记，但那是系统做的事而不是人做的事。
 pub fn pick_launch_source(login: bool, update: bool, elevated: bool) -> LaunchSource {
-    if elevated {
-        LaunchSource::Elevated
-    } else if update {
+    if update {
         LaunchSource::Update
+    } else if elevated {
+        LaunchSource::Elevated
     } else if login {
         LaunchSource::Boot
     } else {
@@ -1639,9 +1643,16 @@ mod tests {
 
     #[test]
     fn the_source_picker_prefers_what_the_user_actually_did() {
-        // 提权 > 更新 > 开机 > 手动：前两个都是用户点的按钮，不该记成系统行为。
+        // 更新 > 提权 > 开机 > 手动：装完更新那次重启同时带着 --elevated-restart，
+        // 两个信号必然同时在；这时「为什么起来」的答案是更新。让提权优先会把更新
+        // 永久记成提权，判据永远红（2026-12-25 真机就是这么挂的）。
         assert_eq!(
             pick_launch_source(true, true, true),
+            LaunchSource::Update
+        );
+        // 没有交接标记的提权重启仍如实记提权：⑭ 靠这条。
+        assert_eq!(
+            pick_launch_source(true, false, true),
             LaunchSource::Elevated
         );
         assert_eq!(pick_launch_source(true, true, false), LaunchSource::Update);

@@ -85,7 +85,7 @@ fn main() {
         modules::single_instance::launch_intent(std::env::args().skip(1)),
         modules::single_instance::restart_marker_set(),
     );
-    // 这一份是谁拉起来的：合成放在模块里，判据（提权 > 更新 > 开机 > 手动）才测得到。
+    // 这一份是谁拉起来的：合成放在模块里，判据（更新 > 提权 > 开机 > 手动）才测得到。
     // 「装完更新」有两条来源：同一个进程自己 re-exec（环境变量），以及安装器另起一份
     // （落盘标记）。后者才是 NSIS 更新真正走的路，缺了它启动台账会把更新记成手动打开。
     let updated = modules::single_instance::take_update_handoff()

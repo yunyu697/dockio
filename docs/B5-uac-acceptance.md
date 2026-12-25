@@ -119,17 +119,29 @@ npm run probe:instance -- --expect 1.5.0-Alpha6 --expect-all   # 三项任缺即
 结论：⑮ 需要一个**比当前安装版本更高的在线版本**，且必须从设置页点「下载并安装」。
 `stable` 与 `test` 现在都是 2.0.0，所以下一步是发 2.0.1，再从 2.0.0 走一次应用内更新。
 
-## 复验怎么走（2.0.1）
+## 复验怎么走（2.0.2）
 
 ⑯ 与 ⑭ 已在 2.0.0 通过，不用重做。只差 ⑮ 一项：
 
-1. 本机现在装的是 `2.0.0`，保持不动。
-2. 设置页 → 检查更新 → 出现「发现新版本 v2.0.1」→ 点「下载并安装」→ UAC 点「是」。
-3. 装完后跑 `npm run probe:instance -- --expect 2.0.1 --expect-all`，`3/3` 才算过。
+1. 本机现在装的是 `2.0.1`（**含**交接修复的那一版），保持不动——这一条是关键：发起更新的版本必须已经含修复。
+2. 设置页 → 检查更新 → 出现「发现新版本 v2.0.2」→ 点「下载并安装」→ UAC 点「是」。
+3. 装完后跑 `npm run probe:instance -- --expect 2.0.2 --expect-all`，`3/3` 才算过。
 
-判定口径（四样缺一不算通过）：`instance.origins.log` 里出现 `update` 来源行；`instance.runs.log` 里旧进程那一块以 `E …update` 收尾；注册表 `DisplayVersion` 变成 `2.0.1`；应用日志里有 `Executing updater` 那一行（防止「安装失败留下标记、下次手动打开被记成更新」这种假通过）。
-`instance.runs.log` 里旧进程那一块以 `E …update` 收尾、注册表 `DisplayVersion` 变成 `2.0.1`。
+判定口径（四样缺一不算通过）：`instance.origins.log` 里出现 `update` 来源行；`instance.runs.log` 里旧进程那一块以 `E …update` 收尾；注册表 `DisplayVersion` 变成 `2.0.2`；应用日志里有 `Executing updater` 那一行（防止「安装失败留下标记、下次手动打开被记成更新」这种假通过）。
 
 若这次的 `origins` 仍记 `manual`，先看应用日志里 `.await` 之前那段有没有执行——
 按现有判据，探针绿了就代表写法是对的，那问题就落在插件回调时机上，需要换交接点（例如改由安装器
 参数把来源带进去），不要再往「用户点错了」上归因。
+
+### 2026-12-25 第二次（2.0.0 → 2.0.1，仍未通过）
+
+版本装上了（`DisplayVersion = 2.0.1`），但 `origins` 最新是 `elevated`、`runs` 里没有 `E …update`。
+日志：`Executing updater "...Dockio-2.0.1-installer.exe" with parameters: "/P /UPDATE /R /ARGS --elevated-restart"`。
+
+两条都记在这里，都不是用户的问题：
+
+1. **发起更新的是 2.0.0**。修复在 2.0.1 里，而更新动作由被替换掉的旧二进制执行。要验证
+   更新链路的修复，发起更新的那一版必须已经含修复——2.0.0 → 2.0.1 只能验证 2.0.0，验证不了 2.0.1。
+2. **`pick_launch_source` 让提权优先于更新**。安装器重启时带 `--elevated-restart`（提权设置要求
+   新进程也提权），两个信号必然同时在，提权把更新盖掉——只要有提权设置，⑮ 就永远判不过。
+   2.0.2 改为更新优先。
