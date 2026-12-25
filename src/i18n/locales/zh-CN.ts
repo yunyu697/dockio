@@ -2061,6 +2061,7 @@ export const zhCN = {
     retry: "重试",
     sizeBytes: "字节",
     items: "项",
+    allTools: "全部工具",
     search: "搜索页面或工具…",
     searchPage: "页面",
     searchTool: "工具",

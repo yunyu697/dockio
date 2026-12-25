@@ -243,6 +243,52 @@
     background: color-mix(in srgb, var(--color-border-strong) 60%, transparent);
   }
 
+  /* ---- Detail header ----
+     One place owns "where am I / how do I get back / what is this". The back
+     entry used to live inside the first card of 28 different views, each with
+     its own wording; the title row was spending its left edge on it. Breadcrumb
+     first, title second, actions right — same order on every tool page. */
+  .detail-head {
+    margin-bottom: 16px;
+  }
+  .detail-crumb {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+  }
+  .detail-back {
+    @apply inline-flex h-7 items-center gap-1.5 rounded-sm pl-1 pr-2 text-callout font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:shadow-focus;
+    color: var(--color-text-secondary);
+  }
+  .detail-back:hover {
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
+  }
+  .detail-crumb-sep {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-text-tertiary);
+  }
+  /* Category badge borrows the grid's tile variables, so a group cannot drift
+     into two colours: the tone class sets --tile-from and nothing else here. */
+  .detail-gbadge {
+    @apply inline-flex h-[22px] items-center gap-1.5 rounded-pill px-2.5 text-caption font-semibold;
+    color: var(--tile-from);
+    background: color-mix(in srgb, var(--tile-from) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--tile-from) 32%, transparent);
+  }
+  .detail-gdot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+  }
+  .detail-titlerow {
+    @apply flex items-start justify-between gap-4;
+    margin-top: 6px;
+  }
+
   /* ---- Buttons ----
      Spec §8.1: default height 36px; small variant 28px for compact inline
      rows. Role is conveyed by style, not size; buttons in a row share height. */

@@ -1,0 +1,126 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Dockio · 工具页搜索</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --color-bg:#202534; --color-sidebar:#262a3a; --color-surface:#272c3a;
+  --color-surface-hover:#2e3444; --color-surface-raised:#333a4c; --color-inset:#1c2130;
+  --color-border:rgba(255,255,255,.06); --color-border-strong:rgba(255,255,255,.14);
+  --color-text-primary:#eef2f9; --color-text-secondary:#9aa7bf; --color-text-tertiary:#8b98ae;
+  --color-accent:#4c86f7;
+  --color-accent-soft:color-mix(in srgb,var(--color-accent) 18%,transparent);
+  --color-accent-line:color-mix(in srgb,var(--color-accent) 42%,transparent);
+  --shadow-card:0 1px 0 rgba(255,255,255,.04) inset,0 10px 26px rgba(4,8,18,.42);
+  --shadow-pop:0 18px 44px rgba(3,6,14,.62),0 2px 8px rgba(3,6,14,.45);
+  --radius-sm:6px; --radius-md:8px; --radius-lg:12px; --radius-xl:14px; --radius-pill:999px;
+  --shell-gradient:radial-gradient(120% 70% at 6% -14%,rgba(70,112,196,.16) 0%,rgba(70,112,196,0) 56%),radial-gradient(80% 60% at 100% -6%,rgba(34,211,238,.05) 0%,rgba(34,211,238,0) 60%),#202534;
+  --tone-cleanup:#2dd4bf; --tone-hardware:#38bdf8; --tone-network:#4ade80; --tone-interaction:#fbbf24;
+}
+html,body{height:100%}
+body{font-family:"Segoe UI","Microsoft YaHei UI",Inter,system-ui,sans-serif;background:var(--shell-gradient);background-attachment:fixed;color:var(--color-text-primary);-webkit-font-smoothing:antialiased}
+.shell{display:flex;height:100%}
+aside{width:248px;flex:0 0 248px;display:flex;flex-direction:column;padding:0 12px 12px;border-right:1px solid var(--color-border);background:var(--color-sidebar)}
+.brand{height:56px;margin-bottom:20px;display:flex;align-items:center;padding:0 10px}
+.brand .mark{font-size:17px;font-weight:600;letter-spacing:-.01em}
+.brand .tag{margin-top:2px;font-size:11px;line-height:14px;color:var(--color-text-tertiary)}
+nav{display:flex;flex-direction:column;gap:2px;width:100%}
+.nav-item{height:40px;display:flex;align-items:center;gap:10px;padding:0 10px;border-radius:var(--radius-md);font-size:14px;font-weight:500;color:var(--color-text-secondary)}
+.nav-item.active{background-image:linear-gradient(135deg,#4a76d8 0%,#3a5fae 100%);color:#fff}
+.nav-item .ic{width:18px;height:18px;border:1.6px solid currentColor;border-radius:5px;opacity:.8}
+.nav-spacer{flex:1}
+.side-foot{padding-top:8px;border-top:1px solid var(--color-border);display:flex;justify-content:flex-end}
+.icon-btn{width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:var(--radius-md);color:var(--color-text-secondary);border:1px solid var(--color-border)}
+
+main{flex:1;min-width:0;padding:22px 28px 28px;overflow:hidden}
+.title-1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:-.01em}
+.title-2{font-size:18px;line-height:24px;font-weight:600}
+.sub{font-size:13px;line-height:18px;color:var(--color-text-tertiary);margin-top:4px}
+
+/* search row */
+.searchbar{display:flex;align-items:center;gap:10px;margin:18px 0 12px}
+.field{display:flex;align-items:center;gap:8px;height:34px;padding:0 10px;border-radius:var(--radius-md);
+  background:var(--color-inset);border:1px solid var(--color-border);width:320px}
+.field.focus{border-color:var(--color-accent-line);box-shadow:0 0 0 3px var(--color-accent-soft)}
+.field .mag{width:15px;height:15px;border:1.7px solid var(--color-text-tertiary);border-radius:50%;position:relative;flex:0 0 15px}
+.field .mag::after{content:"";position:absolute;right:-4px;bottom:-3px;width:6px;height:1.7px;background:var(--color-text-tertiary);transform:rotate(45deg);border-radius:2px}
+.field .q{font-size:13px;line-height:18px;color:var(--color-text-primary)}
+.field .ph{font-size:13px;color:var(--color-text-tertiary)}
+.field .clr{margin-left:auto;font-size:12px;color:var(--color-text-tertiary);border:0;background:none}
+.hint{font-size:12px;line-height:16px;color:var(--color-text-tertiary)}
+.hint b{color:var(--color-text-secondary);font-weight:600}
+
+/* chips */
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.chip{height:28px;padding:0 10px;display:inline-flex;align-items:center;gap:6px;border-radius:var(--radius-pill);
+  font-size:12px;line-height:16px;font-weight:500;color:var(--color-text-secondary);
+  border:1px solid var(--color-border);background:var(--color-surface)}
+.chip-on{background:var(--color-accent-soft);border-color:var(--color-accent-line);color:var(--color-accent)}
+.chip-n{font-size:11px;line-height:14px;font-variant-numeric:tabular-nums;color:var(--color-text-tertiary)}
+.chip-on .chip-n{color:var(--color-accent);opacity:.8}
+
+/* sections */
+section{margin-bottom:22px}
+.sec-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.sec-title{font-size:13px;line-height:18px;font-weight:600;color:var(--color-text-secondary)}
+.sec-n{font-size:11px;line-height:14px;color:var(--color-text-tertiary);font-variant-numeric:tabular-nums}
+.sec-rule{flex:1;height:1px;background:color-mix(in srgb,var(--color-border-strong) 60%,transparent)}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.tool-card{display:flex;align-items:flex-start;gap:12px;padding:14px;border-radius:var(--radius-lg);
+  background:var(--color-surface);border:1px solid var(--color-border);box-shadow:var(--shadow-card);text-align:left}
+.tile{width:38px;height:38px;flex:0 0 38px;border-radius:var(--radius-md);display:flex;align-items:center;justify-content:center}
+.tile-cleanup{background:linear-gradient(150deg,rgba(45,212,191,.22),rgba(13,148,136,.16));color:var(--tone-cleanup);border:1px solid rgba(45,212,191,.3)}
+.tile-hardware{background:linear-gradient(150deg,rgba(56,189,248,.22),rgba(37,99,235,.16));color:var(--tone-hardware);border:1px solid rgba(56,189,248,.3)}
+.tile-network{background:linear-gradient(150deg,rgba(74,222,128,.22),rgba(21,128,61,.16));color:var(--tone-network);border:1px solid rgba(74,222,128,.3)}
+.tile-interaction{background:linear-gradient(150deg,rgba(251,191,36,.22),rgba(234,88,12,.16));color:var(--tone-interaction);border:1px solid rgba(251,191,36,.3)}
+.tile i{width:20px;height:20px;border:1.9px solid currentColor;border-radius:6px;display:block}
+.card-name{font-size:15px;line-height:20px;font-weight:600}
+.card-desc{margin-top:2px;font-size:12px;line-height:16px;color:var(--color-text-tertiary)}
+mark{background:color-mix(in srgb,var(--color-accent) 28%,transparent);color:#fff;border-radius:3px;padding:0 2px}
+
+/* empty */
+.empty{margin-top:8px;padding:22px;border-radius:var(--radius-lg);border:1px dashed var(--color-border-strong);
+  background:color-mix(in srgb,var(--color-inset) 60%,transparent);text-align:center}
+.empty .t{font-size:14px;line-height:20px;font-weight:600}
+.empty .d{margin-top:4px;font-size:12px;line-height:16px;color:var(--color-text-tertiary)}
+.empty .btn{margin-top:12px;display:inline-flex;height:30px;align-items:center;padding:0 12px;border-radius:var(--radius-md);
+  font-size:12px;font-weight:600;color:var(--color-text-primary);border:1px solid var(--color-border-strong);background:var(--color-surface-raised)}
+.note{margin-top:6px;font-size:11px;line-height:17px;color:var(--color-text-tertiary);max-width:760px}
+</style></head><body><div class="shell">
+<aside>
+  <div class="brand"><div><div class="mark">Dockio</div><div class="tag">本机系统管家</div></div></div>
+  <nav>
+    <div class="nav-item"><span class="ic"></span>仪表盘</div>
+    <div class="nav-item"><span class="ic"></span>监测</div>
+    <div class="nav-item active"><span class="ic"></span>实用工具</div>
+    <div class="nav-item"><span class="ic"></span>规则</div>
+    <div class="nav-item"><span class="ic"></span>设置</div>
+  </nav>
+  <div class="nav-spacer"></div>
+  <div class="side-foot"><div class="icon-btn">‹‹</div></div>
+</aside>
+<main>
+  <div class="title-1">实用工具</div>
+  <div class="sub">28 个工具，按功能分成四类；搜索可跨类直达</div>
+
+  <div class="searchbar">
+    <div class="field focus"><span class="mag"></span><span class="q">端口</span><span class="clr">清除</span></div>
+    <div class="hint">命中 <b>3</b> 个工具 · <b>Esc</b> 清空</div>
+  </div>
+
+  <div class="chips">
+    <span class="chip chip-on">全部<span class="chip-n">28</span></span>
+    <span class="chip">清理与空间<span class="chip-n">8</span></span>
+    <span class="chip">系统与硬件<span class="chip-n">6</span></span>
+    <span class="chip">网络<span class="chip-n">4</span></span>
+    <span class="chip">交互与外观<span class="chip-n">10</span></span>
+  </div>
+
+  <section>
+    <div class="sec-head"><span class="sec-title">网络</span><span class="sec-n">3 / 4 命中</span><span class="sec-rule"></span></div>
+    <div class="grid">
+      <div class="tool-card"><div class="tile tile-network"><i></i></div><div><div class="card-name"><mark>端口</mark>与连接</div><div class="card-desc">谁占着<mark>端口</mark>、连到哪、能不能释放</div></div></div>
+      <div class="tool-card"><div class="tile tile-network"><i></i></div><div><div class="card-name">网络诊断</div><div class="card-desc">连通性、DNS、<mark>端口</mark>可达性自检</div></div></div>
+      <div class="tool-card"><div class="tile tile-network"><i></i></div><div><div class="card-name">防火墙规则</div><div class="card-desc">入站/出站规则与<mark>端口</mark>放行</div></div></div>
+    </div>
+  </section>
+
+  <div class="note">搜索时只渲染有命中的分类，未命中的分类整段不出现；四类都没有命中时，整页只留一处空态：「没有工具匹配「端口」」＋「清除搜索」，不铺四段空壳。筛选胶囊同时作为搜索范围：选中某类时只在该类里搜。</div>
+</main></div></body></html>

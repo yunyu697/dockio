@@ -207,3 +207,14 @@ export function gridToolsInGroup(group: ToolGroup): ToolEntry[] {
   );
   return [HARDWARE_ENTRY, ...rest];
 }
+
+/**
+ * Which group a detail view belongs to — the detail header shows it as a badge,
+ * so a tool opened from the palette or a deep link still says where it lives.
+ * The six hardware views are in TOOLS already; anything unmapped falls back to
+ * the group that owns the most views, never to a silent "no category".
+ */
+export function groupOfView(view: ToolView): ToolGroup {
+  const hit = TOOLS.find((tool) => tool.view === view);
+  return hit ? hit.group : "interaction";
+}

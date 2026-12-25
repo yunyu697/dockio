@@ -1,0 +1,118 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>Dockio · 工具详情头部</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --color-bg:#202534; --color-sidebar:#262a3a; --color-surface:#272c3a;
+  --color-surface-hover:#2e3444; --color-surface-raised:#333a4c; --color-inset:#1c2130;
+  --color-border:rgba(255,255,255,.06); --color-border-strong:rgba(255,255,255,.14);
+  --color-text-primary:#eef2f9; --color-text-secondary:#9aa7bf; --color-text-tertiary:#8b98ae;
+  --color-accent:#4c86f7;
+  --color-accent-soft:color-mix(in srgb,var(--color-accent) 18%,transparent);
+  --color-accent-line:color-mix(in srgb,var(--color-accent) 42%,transparent);
+  --shadow-card:0 1px 0 rgba(255,255,255,.04) inset,0 10px 26px rgba(4,8,18,.42);
+  --radius-sm:6px; --radius-md:8px; --radius-lg:12px; --radius-xl:14px; --radius-pill:999px;
+  --shell-gradient:radial-gradient(120% 70% at 6% -14%,rgba(70,112,196,.16) 0%,rgba(70,112,196,0) 56%),radial-gradient(80% 60% at 100% -6%,rgba(34,211,238,.05) 0%,rgba(34,211,238,0) 60%),#202534;
+  --tone-network:#4ade80;
+}
+html,body{height:100%}
+body{font-family:"Segoe UI","Microsoft YaHei UI",Inter,system-ui,sans-serif;background:var(--shell-gradient);background-attachment:fixed;color:var(--color-text-primary);-webkit-font-smoothing:antialiased}
+.shell{display:flex;height:100%}
+aside{width:64px;flex:0 0 64px;display:flex;flex-direction:column;align-items:center;padding:0 8px 12px;border-right:1px solid var(--color-border);background:var(--color-sidebar)}
+.brand{height:56px;margin-bottom:12px;display:flex;align-items:center;justify-content:center;width:100%}
+.brand .mark{width:26px;height:26px;border-radius:7px;background:linear-gradient(150deg,#4c86f7,#22d3ee);position:relative}
+.brand .mark::after{content:"";position:absolute;inset:7px;border-radius:3px;background:#262a3a}
+nav{display:flex;flex-direction:column;gap:2px;align-items:center;width:100%}
+.nav-item{width:40px;height:40px;display:flex;align-items:center;justify-content:center;border-radius:var(--radius-md);color:var(--color-text-secondary)}
+.nav-item .ic{width:18px;height:18px;border:1.7px solid currentColor;border-radius:5px}
+.nav-item.active{background-image:linear-gradient(135deg,#4a76d8 0%,#3a5fae 100%);color:#fff}
+.nav-spacer{flex:1}
+.side-foot{width:100%;padding-top:8px;border-top:1px solid var(--color-border);display:flex;justify-content:center}
+.icon-btn{width:32px;height:32px;display:flex;align-items:center;justify-content:center;border-radius:var(--radius-md);color:var(--color-text-secondary);border:1px solid var(--color-border)}
+main{flex:1;min-width:0;padding:20px 28px 28px;overflow:hidden}
+
+/* detail head */
+.crumb{display:flex;align-items:center;gap:8px;height:28px}
+.back{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 8px 0 4px;border-radius:var(--radius-sm);
+  font-size:13px;line-height:18px;font-weight:500;color:var(--color-text-secondary);border:0;background:none}
+.back:hover{background:var(--color-surface-hover);color:var(--color-text-primary)}
+.back .arw{width:14px;height:14px;position:relative}
+.back .arw::before{content:"";position:absolute;left:1px;top:6px;width:12px;height:1.8px;background:currentColor;border-radius:2px}
+.back .arw::after{content:"";position:absolute;left:1px;top:3px;width:7px;height:7px;border-left:1.8px solid currentColor;border-bottom:1.8px solid currentColor;transform:rotate(45deg);border-radius:1px}
+.sep{color:var(--color-text-tertiary);font-size:12px}
+.gbadge{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border-radius:var(--radius-pill);
+  font-size:11px;line-height:14px;font-weight:600;color:var(--tone-network);
+  background:color-mix(in srgb,var(--tone-network) 14%,transparent);border:1px solid color-mix(in srgb,var(--tone-network) 34%,transparent)}
+.gbadge .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
+
+.hrow{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin:6px 0 16px}
+.title-1{font-size:22px;line-height:28px;font-weight:700;letter-spacing:-.01em}
+.sub{font-size:13px;line-height:18px;color:var(--color-text-tertiary);margin-top:4px}
+.actions{display:flex;gap:8px;flex:0 0 auto;padding-top:2px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border-radius:var(--radius-md);
+  font-size:13px;line-height:18px;font-weight:500;color:var(--color-text-primary);
+  background:var(--color-surface-raised);border:1px solid var(--color-border-strong)}
+.btn .ri{width:13px;height:13px;border:1.7px solid currentColor;border-radius:4px}
+
+.card{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);
+  box-shadow:var(--shadow-card);padding:16px 18px}
+.tabs{display:flex;gap:4px;margin-bottom:12px}
+.tab{height:28px;padding:0 10px;display:inline-flex;align-items:center;border-radius:var(--radius-sm);font-size:12px;font-weight:500;color:var(--color-text-secondary)}
+.tab.on{background:var(--color-accent-soft);color:var(--color-accent);border:1px solid var(--color-accent-line)}
+.row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:var(--radius-md);border:1px solid var(--color-border)}
+.row+.row{margin-top:8px}
+.row .nm{font-size:13px;line-height:18px;font-weight:600}
+.row .mt{margin-top:2px;font-size:12px;line-height:16px;color:var(--color-text-tertiary)}
+.pill{margin-left:auto;font-size:11px;line-height:14px;padding:2px 8px;border-radius:var(--radius-pill);
+  color:var(--color-text-secondary);background:var(--color-inset);border:1px solid var(--color-border)}
+.sw{width:34px;height:20px;border-radius:var(--radius-pill);background:var(--color-accent);position:relative;flex:0 0 34px}
+.sw::after{content:"";position:absolute;right:3px;top:3px;width:14px;height:14px;border-radius:50%;background:#fff}
+.note{margin-top:14px;font-size:11px;line-height:16px;color:var(--color-text-tertiary)}
+</style></head><body><div class="shell">
+<aside>
+  <div class="brand"><div class="mark"></div></div>
+  <nav>
+    <div class="nav-item"><span class="ic"></span></div>
+    <div class="nav-item"><span class="ic"></span></div>
+    <div class="nav-item active"><span class="ic"></span></div>
+    <div class="nav-item"><span class="ic"></span></div>
+    <div class="nav-item"><span class="ic"></span></div>
+  </nav>
+  <div class="nav-spacer"></div>
+  <div class="side-foot"><div class="icon-btn">››</div></div>
+</aside>
+<main>
+  <div class="crumb">
+    <button class="back"><span class="arw"></span>全部工具</button>
+    <span class="sep">·</span>
+    <span class="gbadge"><span class="dot"></span>网络</span>
+  </div>
+
+  <div class="hrow">
+    <div>
+      <div class="title-1">防火墙规则</div>
+      <div class="sub">入站/出站规则与配置档状态，改动前会先说明影响范围</div>
+    </div>
+    <div class="actions">
+      <button class="btn"><span class="ri"></span>刷新</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tabs">
+      <span class="tab on">入站</span><span class="tab">出站</span><span class="tab">配置档</span>
+    </div>
+    <div class="row">
+      <div><div class="nm">远程桌面（TCP 3389）</div><div class="mt">专用网络 · 允许 · 组：远程桌面</div></div>
+      <span class="pill">已启用</span><span class="sw"></span>
+    </div>
+    <div class="row">
+      <div><div class="nm">文件和打印机共享</div><div class="mt">专用网络 · 允许 · 组：网络发现</div></div>
+      <span class="pill">已启用</span><span class="sw"></span>
+    </div>
+    <div class="row">
+      <div><div class="nm">Docker Desktop Backend</div><div class="mt">所有网络 · 阻止 · 组：Docker</div></div>
+      <span class="pill">已禁用</span>
+      <span class="sw" style="background:color-mix(in srgb,#6b7793 70%,transparent)"></span>
+    </div>
+    <div class="note">头部口径：返回入口在页面顶部（面包屑），标题与分类徽标一行，操作靠右；内容卡的标题行不再承担「返回」。</div>
+  </div>
+</main></div></body></html>

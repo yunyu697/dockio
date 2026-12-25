@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity,
-  ArrowLeft,
   ChevronDown,
   ChevronRight,
   ClipboardList,
@@ -31,6 +30,7 @@ import { WslView } from "@/components/WslView";
 import { CleanupPlanView } from "@/components/CleanupPlanView";
 import { CleanupLogView } from "@/components/CleanupLogView";
 import { SystemJunkView } from "@/components/SystemJunkView";
+import { DetailHeader } from "@/components/DetailHeader";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
 import { VirtualRows } from "@/components/VirtualRows";
@@ -135,6 +135,7 @@ import {
   HARDWARE_TABS,
   TOOL_GROUPS,
   gridToolsInGroup,
+  groupOfView,
   toneForGroup,
   type ToolDetailView,
   type ToolGroup,
@@ -1477,13 +1478,9 @@ export function Tools() {
 
     return (
       <div>
-        <PageHeader title={t("tools.policy")} subtitle={t("tools.policySubtitle")} />
+        <DetailHeader title={t("tools.policy")} subtitle={t("tools.policySubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.policyBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadPolicy()}
@@ -1564,15 +1561,13 @@ export function Tools() {
 
     return (
       <div>
-        <PageHeader
+        <DetailHeader
           title={t("tools.thisPc")}
           subtitle={t("tools.nsSubtitle")}
+          group={groupOfView(view)}
+          onBack={() => setView("grid")}
           action={
             <div className="flex items-center gap-2">
-              <button className="btn btn-secondary" onClick={() => setView("grid")}>
-                <ArrowLeft className="h-4 w-4" />
-                {t("tools.nsBack")}
-              </button>
               <button className="btn btn-accent" onClick={() => void load()} disabled={loading}>
                 <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
                 {t("tools.nsRefresh")}
@@ -1700,14 +1695,10 @@ export function Tools() {
   if (view === "startup") {
     return (
       <div className="write-shell">
-        <PageHeader title={t("tools.startup")} subtitle={t("tools.startupSubtitle")} />
+        <DetailHeader title={t("tools.startup")} subtitle={t("tools.startupSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <button className="btn btn-ghost" onClick={() => setView("grid")}>
-                <ArrowLeft className="h-4 w-4" />
-                {t("tools.startupBack")}
-              </button>
               <span className="truncate text-footnote text-tertiary" data-start-count="">
                 {loading ? "" : t("tools.startupCount", { count: startupItems.length })}
               </span>
@@ -1885,14 +1876,10 @@ export function Tools() {
             : "text-tertiary";
     return (
       <div className="write-shell">
-        <PageHeader title={t("tools.processes")} subtitle={t("tools.processesSubtitle")} />
+        <DetailHeader title={t("tools.processes")} subtitle={t("tools.processesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <button className="btn btn-ghost" onClick={() => setView("grid")}>
-                <ArrowLeft className="h-4 w-4" />
-                {t("tools.processesBack")}
-              </button>
               <span className="truncate text-footnote text-tertiary" data-proc-count="">
                 {procTab === "process"
                   ? loading
@@ -2181,14 +2168,10 @@ export function Tools() {
 
     return (
       <div className="write-shell">
-        <PageHeader title={t("tools.firewall")} subtitle={t("tools.firewallSubtitle")} />
+        <DetailHeader title={t("tools.firewall")} subtitle={t("tools.firewallSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <button className="btn btn-ghost" onClick={() => setView("grid")}>
-                <ArrowLeft className="h-4 w-4" />
-                {t("tools.fwBack")}
-              </button>
               <span className="truncate text-footnote text-tertiary" data-fw-count="">
                 {loading && !fw
                   ? ""
@@ -2482,14 +2465,10 @@ export function Tools() {
 
     return (
       <div>
-        <PageHeader title={t("tools.systemInfo")} subtitle={t("tools.sysSubtitle")} />
+        <DetailHeader title={t("tools.systemInfo")} subtitle={t("tools.sysSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <HardwareTabs current={view} onSelect={setView} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.sysBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadSystemInfo()}
@@ -2542,14 +2521,10 @@ export function Tools() {
       pct >= 90 ? "bg-danger" : pct >= 70 ? "bg-warning" : "bg-success";
     return (
       <div>
-        <PageHeader title={t("tools.disks")} subtitle={t("tools.disksSubtitle")} />
+        <DetailHeader title={t("tools.disks")} subtitle={t("tools.disksSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <HardwareTabs current={view} onSelect={setView} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.disksBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadVolumes()}
@@ -2631,13 +2606,9 @@ export function Tools() {
     ];
     return (
       <div>
-        <PageHeader title={t("tools.envVars")} subtitle={t("tools.envSubtitle")} />
+        <DetailHeader title={t("tools.envVars")} subtitle={t("tools.envSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.envBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadEnvVars()}
@@ -2704,13 +2675,9 @@ export function Tools() {
     ];
     return (
       <div>
-        <PageHeader title={t("tools.fonts")} subtitle={t("tools.fontsSubtitle")} />
+        <DetailHeader title={t("tools.fonts")} subtitle={t("tools.fontsSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.fontsBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadFonts()}
@@ -2775,13 +2742,9 @@ export function Tools() {
     const TASK_ROW_H = 44;
     return (
       <div className="write-shell">
-        <PageHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} />        <div className="card write-pane">
+        <DetailHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />        <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <button className="btn btn-ghost" onClick={() => setView("grid")}>
-                <ArrowLeft className="h-4 w-4" />
-                {t("tools.tasksBack")}
-              </button>
               <span className="truncate text-footnote text-tertiary" data-task-count="">
                 {loading ? "" : t("tools.taskCount", { count: tasks.length })}
               </span>
@@ -2930,13 +2893,9 @@ export function Tools() {
   if (view === "power") {
     return (
       <div className="write-shell">
-        <PageHeader title={t("tools.powerSchemes")} subtitle={t("tools.powerSubtitle")} />
+        <DetailHeader title={t("tools.powerSchemes")} subtitle={t("tools.powerSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card write-pane">
-          <div className="mb-4 flex shrink-0 items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.powerBack")}
-            </button>
+          <div className="mb-4 flex shrink-0 items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadPowerSchemes()}
@@ -3038,13 +2997,9 @@ export function Tools() {
   if (view === "profiles") {
     return (
       <div>
-        <PageHeader title={t("tools.userProfiles")} subtitle={t("tools.profilesSubtitle")} />
+        <DetailHeader title={t("tools.userProfiles")} subtitle={t("tools.profilesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.profilesBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadUserProfiles()}
@@ -3096,13 +3051,9 @@ export function Tools() {
   if (view === "updates") {
     return (
       <div>
-        <PageHeader title={t("tools.installedUpdates")} subtitle={t("tools.updatesSubtitle")} />
+        <DetailHeader title={t("tools.installedUpdates")} subtitle={t("tools.updatesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.updatesBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadInstalledUpdates()}
@@ -3150,14 +3101,10 @@ export function Tools() {
   if (view === "graphics") {
     return (
       <div>
-        <PageHeader title={t("tools.graphicsAdapters")} subtitle={t("tools.graphicsSubtitle")} />
+        <DetailHeader title={t("tools.graphicsAdapters")} subtitle={t("tools.graphicsSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <HardwareTabs current={view} onSelect={setView} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.graphicsBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadGraphicsAdapters()}
@@ -3211,14 +3158,10 @@ export function Tools() {
   if (view === "diskDrives") {
     return (
       <div>
-        <PageHeader title={t("tools.diskDrives")} subtitle={t("tools.diskDrivesSubtitle")} />
+        <DetailHeader title={t("tools.diskDrives")} subtitle={t("tools.diskDrivesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <HardwareTabs current={view} onSelect={setView} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.diskDrivesBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadDiskDrives()}
@@ -3270,14 +3213,10 @@ export function Tools() {
   if (view === "memoryModules") {
     return (
       <div>
-        <PageHeader title={t("tools.memoryModules")} subtitle={t("tools.memoryModulesSubtitle")} />
+        <DetailHeader title={t("tools.memoryModules")} subtitle={t("tools.memoryModulesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <HardwareTabs current={view} onSelect={setView} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.memoryModulesBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadMemoryModules()}
@@ -3325,13 +3264,9 @@ export function Tools() {
   if (view === "networkShares") {
     return (
       <div>
-        <PageHeader title={t("tools.networkShares")} subtitle={t("tools.networkSharesSubtitle")} />
+        <DetailHeader title={t("tools.networkShares")} subtitle={t("tools.networkSharesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.networkSharesBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadNetworkShares()}
@@ -3383,14 +3318,10 @@ export function Tools() {
   if (view === "monitors") {
     return (
       <div>
-        <PageHeader title={t("tools.monitors")} subtitle={t("tools.monitorsSubtitle")} />
+        <DetailHeader title={t("tools.monitors")} subtitle={t("tools.monitorsSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <HardwareTabs current={view} onSelect={setView} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.monitorsBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadMonitors()}
@@ -3453,13 +3384,9 @@ export function Tools() {
     };
     return (
       <div>
-        <PageHeader title={t("tools.netdiag")} subtitle={t("tools.netdiagSubtitle")} />
+        <DetailHeader title={t("tools.netdiag")} subtitle={t("tools.netdiagSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.netdiagBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <div className="flex items-center gap-2">
               {netDiag && (
                 <button
@@ -4029,17 +3956,10 @@ export function Tools() {
       );
     return (
       <div className="write-shell">
-        <PageHeader title={t("tools.network")} subtitle={t("tools.netSubtitle")} />
+        <DetailHeader title={t("tools.network")} subtitle={t("tools.netSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card write-pane">
           <div className="mb-4 flex shrink-0 items-center justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <button
-                className="btn btn-ghost shrink-0 whitespace-nowrap"
-                onClick={() => setView("grid")}
-              >
-                <ArrowLeft className="h-4 w-4" />
-                {t("tools.netBack")}
-              </button>
               {/* Count is the least load-bearing item in this row and the list
                   already shows every connection: at 1024 it would only ever be
                   readable as "共 8 个连接 · 2 个正在…", so it yields whole rather
@@ -4797,13 +4717,9 @@ export function Tools() {
   if (view === "contextMenu") {
     return (
       <div>
-        <PageHeader title={t("tools.contextMenu")} subtitle={t("tools.menuSubtitle")} />
+        <DetailHeader title={t("tools.contextMenu")} subtitle={t("tools.menuSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.menuBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               onClick={() => void loadContextMenu()}
@@ -4860,14 +4776,8 @@ export function Tools() {
   if (view === "hash") {
     return (
       <div>
-        <PageHeader title={t("tools.hash")} subtitle={t("tools.hashSubtitle")} />
+        <DetailHeader title={t("tools.hash")} subtitle={t("tools.hashSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.hashBack")}
-            </button>
-          </div>
 
           {error && <div className="mb-3 text-body text-danger">{error}</div>}
 
@@ -4948,13 +4858,7 @@ export function Tools() {
   if (view === "largeFiles") {
     return (
       <div>
-        <PageHeader title={t("tools.largeFiles")} subtitle={t("tools.lfSubtitle")} />
-        <div className="mb-3 flex items-center justify-between">
-          <button className="btn btn-ghost" onClick={() => setView("grid")}>
-            <ArrowLeft className="h-4 w-4" />
-            {t("tools.lfBack")}
-          </button>
-        </div>
+        <DetailHeader title={t("tools.largeFiles")} subtitle={t("tools.lfSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <LargeFilesView />
       </div>
     );
@@ -4970,14 +4874,8 @@ export function Tools() {
 
     return (
       <div>
-        <PageHeader title={t("tools.duplicates")} subtitle={t("tools.dupSubtitle")} />
+        <DetailHeader title={t("tools.duplicates")} subtitle={t("tools.dupSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.dupBack")}
-            </button>
-          </div>
 
           {error && <div className="mb-3 text-body text-danger">{error}</div>}
 
@@ -5064,13 +4962,9 @@ export function Tools() {
   if (view === "clipboard") {
     return (
       <div>
-        <PageHeader title={t("tools.clipboard")} subtitle={t("tools.clipSubtitle")} />
+        <DetailHeader title={t("tools.clipboard")} subtitle={t("tools.clipSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.clipBack")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               disabled={clipBusy}
@@ -5180,14 +5074,8 @@ export function Tools() {
 
     return (
       <div>
-        <PageHeader title={t("tools.rename")} subtitle={t("tools.renSubtitle")} />
+        <DetailHeader title={t("tools.rename")} subtitle={t("tools.renSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.renBack")}
-            </button>
-          </div>
 
           {error && <div className="mb-3 text-body text-danger">{error}</div>}
 
@@ -5391,13 +5279,9 @@ export function Tools() {
   if (view === "trayToggles") {
     return (
       <div>
-        <PageHeader title={t("tools.trayToggles")} subtitle={t("tools.traySubtitle")} />
+        <DetailHeader title={t("tools.trayToggles")} subtitle={t("tools.traySubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-between">
-            <button className="btn btn-ghost" onClick={() => setView("grid")}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.back")}
-            </button>
+          <div className="mb-4 flex items-center justify-end">
             <button
               className="btn btn-secondary"
               disabled={trayBusy}
@@ -5470,13 +5354,7 @@ export function Tools() {
   if (view === "systemJunk") {
     return (
       <div>
-        <PageHeader title={t("tools.systemJunk")} subtitle={t("tools.sysJunkSubtitle")} />
-        <div className="mb-3 flex items-center justify-between">
-          <button className="btn btn-ghost" onClick={() => setView("grid")}>
-            <ArrowLeft className="h-4 w-4" />
-            {t("common.back")}
-          </button>
-        </div>
+        <DetailHeader title={t("tools.systemJunk")} subtitle={t("tools.sysJunkSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <SystemJunkView />
       </div>
     );

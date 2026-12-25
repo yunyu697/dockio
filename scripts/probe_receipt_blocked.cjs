@@ -1414,6 +1414,36 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   }
   const cfg = read("src-tauri/src/core/config.rs");
   need("config.rs", cfg, "pub sidebar_collapsed: bool,");
+
+  // 详情页头部只有一处：28 个视图各自写一份 PageHeader + 卡内返回按钮时，
+  // 同一个动作有 28 种位置和十几种说法。判据盯的是「结构只剩一处」，不是
+  // 某个页面的像素：Tools.tsx 里不许再出现第二个返回箭头，每个视图都得走
+  // DetailHeader，且分类必须从目录算出来（不许在页面里手写分类名）。
+  need("Tools.tsx", toolsPage, '<DetailHeader');
+  need("Tools.tsx", toolsPage, "group={groupOfView(view)}");
+  if (/<ArrowLeft/.test(toolsPage)) {
+    problems.push("Tools.tsx 里又长出第二个返回箭头：详情页头部不再只有一处");
+  }
+  const detailCount = (toolsPage.match(/<DetailHeader /g) || []).length;
+  if (detailCount < 25) {
+    problems.push(`走 DetailHeader 的视图只有 ${detailCount} 个：还有详情页留着旧头部`);
+  }
+  const detailHeader = read("src/components/DetailHeader.tsx");
+  need("DetailHeader.tsx", detailHeader, "common.allTools");
+  need("DetailHeader.tsx", detailHeader, "tools.group.");
+  need("DetailHeader.tsx", detailHeader, "toneForGroup(");
+  need("main.css", css, ".detail-head");
+  need("main.css", css, ".detail-crumb");
+  need("main.css", css, ".detail-gbadge");
+  // 分类徽标复用 tile 的色变量，别再自己开一套色值（否则分类会出现第二种颜色）。
+  // 盯的是 `color: var(--tile-from)` 这一条：只查 `var(--tile-from)` 会被
+  // background 里那处命中糊过去（反例自检时就这么漏过一次）。
+  const badgeRules = css.split("}").filter((block) => /\.detail-gbadge/.test(block + "}"));
+  if (!badgeRules.some((block) => /color:\s*var\(--tile-from\)/.test(block))) {
+    problems.push(".detail-gbadge 没有复用 --tile-from：分类徽标会长出第二套颜色");
+  }
+  const toolCatalog = read("src/lib/toolsCatalog.ts");
+  need("toolsCatalog.ts", toolCatalog, "export function groupOfView(");
 }
 
 if (problems.length) {

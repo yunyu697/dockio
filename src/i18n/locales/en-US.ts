@@ -2120,6 +2120,7 @@ export const enUS: Messages = {
     retry: "Retry",
     sizeBytes: "bytes",
     items: "items",
+    allTools: "All tools",
     search: "Search pages or tools…",
     searchPage: "Page",
     searchTool: "Tool",
