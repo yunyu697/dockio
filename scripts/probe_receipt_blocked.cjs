@@ -772,7 +772,13 @@ for (const key of [
 // 判据是「关机前那一笔还找得到」——流水必须落盘、必须能读坏文件、必须裁得住，
 // 界面上两段必须各自标出来源；缺任一条，两段就退化成一句「合并了 N 次」。
 need("single_instance/mod.rs", inst, 'const RUN_LOG_FILE: &str = "instance.runs.log"');
-need("single_instance/mod.rs", inst, "const RUN_LOG_BLOCKS: usize = 2");
+need("single_instance/mod.rs", inst, "saturating_sub(RUN_LOG_BLOCKS)");
+// 留存窗口必须覆盖一次验收流程：⑭ 与 ⑮ 各自要一块不同的收尾记录，
+// 只留 2 块会让两项判据互相挤掉（2026-12-25 真机踩到）。
+const runBlocks = (inst.match(/const RUN_LOG_BLOCKS: usize = (\d+);/) || [])[1];
+if (!runBlocks || Number(runBlocks) < 6) {
+  problems.push("运行块只留 " + runBlocks + " 块：验完一项，另一项的证据就被挤掉了");
+}
 need("single_instance/mod.rs", inst, "const RUN_LOG_RECORDS: usize = 20");
 need("single_instance/mod.rs", inst, "const PREV_DISPLAY_LIMIT: usize");
 need("single_instance/mod.rs", inst, "const BURST_WINDOW_MS: u64");

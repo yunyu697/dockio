@@ -50,10 +50,15 @@ const MUTEX_NAME: &str = "Local\\Dockio.SingleInstance.v1";
 
 const ENDPOINT_FILE: &str = "instance.endpoint";
 
-/// 跨运行的合并流水。只留「上次」与「本次」两块：它是回执的底稿，不是审计日志。
+/// 跨运行的合并流水。给「上次是怎么结束的」当底稿，同时是提权/更新两项真机验收的物证。
 const RUN_LOG_FILE: &str = "instance.runs.log";
-/// 文件里最多留几个运行块。留多了没人看，还会让每次读盘都变慢。
-const RUN_LOG_BLOCKS: usize = 2;
+/// 文件里最多留几个运行块。
+///
+/// 原来是 2。真机验收踩到：⑭ 提权重启与 ⑮ 更新后重启各自要一块**不同**的收尾记录，
+/// 而两次重启之间只隔一次启动——第 3 块一写，第 1 块就被挤掉，于是验完 ⑮ ⑭ 的证据
+/// 就消失了，两项判据互相打架、轮流红。验收本来就是连着做几次重启的动作，留存窗口
+/// 必须覆盖「一次验收流程」，按 10 块给（每块另有 24 小时与 200 条两道闸）。
+const RUN_LOG_BLOCKS: usize = 10;
 /// 一个运行块留多久的记录。之前是「每块 20 条」，一周被合并 30 次的人
 /// 在第三天就丢掉了当天的账——上限该按时间给，不该按条数给。
 const RUN_ENTRY_KEEP_MS: u64 = 24 * 60 * 60 * 1000;
@@ -1498,10 +1503,16 @@ mod tests {
         assert!(parse_runs("").is_empty());
     }
 
+    /// 留存窗口要让「一次验收流程」里几次重启的收尾都能同时查到：
+    /// ⑭ 提权重启与 ⑮ 更新后重启各占一块，只留 2 块时会互相顶掉。
     #[test]
-    fn run_log_keeps_only_the_last_two_blocks() {
+    fn run_log_keeps_a_window_wide_enough_for_one_acceptance_pass() {
+        assert!(
+            RUN_LOG_BLOCKS >= 6,
+            "留存块数少于一次验收要用的次数：验完一项，另一项的证据就被挤掉"
+        );
         let mut blocks = Vec::new();
-        for run in 0..4u64 {
+        for run in 0..(RUN_LOG_BLOCKS as u64 + 2) {
             blocks.push(RunBlock {
                 started_ms: run * 1000,
                 entries: (0..(RUN_LOG_RECORDS as u64 + 5))
@@ -1518,13 +1529,16 @@ mod tests {
             });
         }
         let kept = parse_runs(&format_runs(&blocks));
-        assert_eq!(kept.len(), RUN_LOG_BLOCKS, "文件里只该留最后两块");
-        assert_eq!(kept[1].started_ms, 3000);
+        assert_eq!(kept.len(), RUN_LOG_BLOCKS, "文件里只该留最后 RUN_LOG_BLOCKS 块");
+        let newest = (RUN_LOG_BLOCKS as u64 + 1) * 1000;
+        assert_eq!(kept.last().map(|b| b.started_ms), Some(newest), "最后一块是刚写的");
+        assert_eq!(kept[0].started_ms, 2000, "最旧的两块已被裁掉");
         // 205 条全在一天之内：只由 200 行安全上限兜底，一天之内不按条数砍成 20。
-        assert_eq!(kept[1].entries.len(), RUN_LOG_RECORDS, "安全上限该是 200 条");
+        let last = kept.last().unwrap();
+        assert_eq!(last.entries.len(), RUN_LOG_RECORDS, "安全上限该是 200 条");
         // 留下的是新的那一段，不是最旧的那一段。
-        assert_eq!(kept[1].entries.first().map(|e| e.wall_ms), Some(3005));
-        assert_eq!(kept[1].entries.last().map(|e| e.wall_ms), Some(3204));
+        assert_eq!(last.entries.first().map(|e| e.wall_ms), Some(newest + 5));
+        assert_eq!(last.entries.last().map(|e| e.wall_ms), Some(newest + 204));
     }
 
     #[test]
