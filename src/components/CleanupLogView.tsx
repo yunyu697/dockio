@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Download, Loader2, RefreshCw } from "lucide-react";
+import { Download, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { PageHeader } from "@/components/PageHeader";
+import { DetailHeader } from "@/components/DetailHeader";
+import { groupOfView } from "@/lib/toolsCatalog";
 import { CleanupChangeLedger } from "@/components/CleanupChangeLedger";
 import { CleanupTrend } from "@/components/CleanupTrend";
 import { CleanupAdvice } from "@/components/CleanupAdvice";
@@ -127,15 +128,13 @@ export function CleanupLogView({
 
   return (
     <div>
-      <PageHeader
+      <DetailHeader
         title={t("tools.cleanupLog")}
         subtitle={t("tools.clSubtitle")}
+        group={groupOfView("cleanupLog")}
+        onBack={onBack}
         action={
           <div className="flex items-center gap-2">
-            <button className="btn btn-ghost" onClick={onBack}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.cpBack")}
-            </button>
             <button className="btn btn-secondary" onClick={() => void load()} disabled={busy}>
               <RefreshCw className={`h-4 w-4 ${busy ? "animate-spin" : ""}`} />
               {t("tools.cpRefresh")}

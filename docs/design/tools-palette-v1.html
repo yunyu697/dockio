@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Dockio · 命令面板分类（2.3.0 稿）</title>
+<style>
+  :root{
+    --bg:#202534; --sidebar:#262a3a; --surface:#272c3a; --surface-hover:#2e3444;
+    --surface-raised:#333a4c; --inset:#1c2130; --border:#3a4152;
+    --text-primary:#eef2f9; --text-secondary:#9aa7bf; --text-tertiary:#8b98ae;
+    --accent:#4c86f7;
+    --tile-from:#38bdf8;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text-primary);
+       font-family:"Microsoft YaHei UI","Segoe UI",system-ui,sans-serif;font-size:14px;line-height:20px}
+  .win{display:flex;min-height:560px}
+  .side{width:248px;background:var(--sidebar);border-right:1px solid var(--border);padding:14px 12px;display:flex;flex-direction:column;gap:4px}
+  .brand{display:flex;align-items:center;gap:10px;padding:6px 8px 14px}
+  .brand .mark{width:28px;height:28px;border-radius:8px;background:linear-gradient(150deg,#38bdf8,#2563eb)}
+  .brand .nm{font-weight:700;font-size:15px}
+  .nav{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:var(--text-secondary);font-size:13px}
+  .nav.on{background:linear-gradient(90deg,#4a76d8,#3a5fae);color:#fff}
+  .nav i{width:16px;height:16px;border-radius:4px;background:#3f475c;display:block}
+  .nav.on i{background:rgba(255,255,255,.85)}
+  .main{flex:1;display:flex;flex-direction:column}
+  .top{height:52px;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:1px solid var(--border)}
+  .search{position:relative;flex:0 0 420px}
+  .field{height:34px;border-radius:999px;background:var(--inset);border:1px solid var(--accent);
+         display:flex;align-items:center;gap:8px;padding:0 14px;color:var(--text-secondary);font-size:13px}
+  .field .k{margin-left:auto;font-size:11px;color:var(--text-tertiary)}
+  .menu{position:absolute;left:0;right:0;top:40px;z-index:5;border:1px solid var(--border);border-radius:8px;background:var(--surface-raised);
+        padding:6px;box-shadow:0 12px 32px rgba(8,10,16,.45)}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;border-radius:6px;
+       color:var(--text-secondary);font-size:14px}
+  .row.on{background:var(--surface-hover);color:var(--text-primary)}
+  .row .lab{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .row .tag{display:flex;align-items:center;gap:6px;flex:none;font-size:12px;color:var(--text-tertiary)}
+  .dot{width:6px;height:6px;border-radius:999px;background:var(--tile-from)}
+  .page{flex:1;padding:300px 24px 20px;color:var(--text-secondary);font-size:13px}
+  .note{border:1px solid var(--border);border-radius:8px;background:var(--surface);padding:12px 14px;
+        color:var(--text-secondary);font-size:12px;line-height:18px;max-width:760px}
+  .note b{color:var(--text-primary);font-weight:600}
+  .legend{display:flex;gap:18px;margin-top:14px;font-size:12px;color:var(--text-tertiary)}
+  .legend span{display:flex;align-items:center;gap:6px}
+</style>
+</head>
+<body>
+<div class="win">
+  <aside class="side">
+    <div class="brand"><div class="mark"></div><div class="nm">Dockio</div></div>
+    <div class="nav on"><i></i>实用工具</div>
+    <div class="nav"><i></i>概览</div>
+    <div class="nav"><i></i>规则与计划</div>
+    <div class="nav"><i></i>流水</div>
+    <div class="nav"><i></i>设置</div>
+  </aside>
+  <div class="main">
+    <div class="top">
+      <div class="search">
+        <div class="field">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          清理
+          <span class="k">Ctrl K</span>
+        </div>
+        <div class="menu">
+          <div class="row on"><span class="lab">清理计划</span><span class="tag"><span class="dot" style="--tile-from:#2dd4bf"></span>清理与空间</span></div>
+          <div class="row"><span class="lab">清理日志</span><span class="tag"><span class="dot" style="--tile-from:#2dd4bf"></span>清理与空间</span></div>
+          <div class="row"><span class="lab">大文件</span><span class="tag"><span class="dot" style="--tile-from:#2dd4bf"></span>清理与空间</span></div>
+          <div class="row"><span class="lab">重复文件</span><span class="tag"><span class="dot" style="--tile-from:#2dd4bf"></span>清理与空间</span></div>
+          <div class="row"><span class="lab">防火墙规则</span><span class="tag"><span class="dot" style="--tile-from:#4ade80"></span>网络</span></div>
+          <div class="row"><span class="lab">剪贴板</span><span class="tag"><span class="dot" style="--tile-from:#fbbf24"></span>交互与外观</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="page">
+      <div class="note">
+        <b>命令面板说清「这条属于哪一类」</b><br />
+        每条工具右侧是一个分类点 + 分类名：点读网格那套 <b>--tile-from</b>，面板不另开颜色。<br />
+        结果按分类顺序排列（清理与空间 → 系统与硬件 → 网络 → 交互与外观），同类相邻。<br />
+        点开一条工具，工具页筛选跟着跳到它所属分类 —— 返回落点与详情页头部徽标是同一个答案。<br /><br />
+        页面类结果保持原样，只标「页面」。
+      </div>
+      <div class="legend">
+        <span><span class="dot" style="--tile-from:#2dd4bf"></span>清理与空间</span>
+        <span><span class="dot" style="--tile-from:#38bdf8"></span>系统与硬件</span>
+        <span><span class="dot" style="--tile-from:#4ade80"></span>网络</span>
+        <span><span class="dot" style="--tile-from:#fbbf24"></span>交互与外观</span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

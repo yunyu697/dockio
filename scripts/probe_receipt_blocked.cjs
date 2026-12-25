@@ -1429,7 +1429,9 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
     problems.push(`走 DetailHeader 的视图只有 ${detailCount} 个：还有详情页留着旧头部`);
   }
   const detailHeader = read("src/components/DetailHeader.tsx");
-  need("DetailHeader.tsx", detailHeader, "common.allTools");
+  // 返回文案只说「实用工具」：它回的是工具页，落到哪一类由网格筛选决定，
+  // 别在面包屑上替它承诺「全部」（2.2.0 写的 allTools 就是这么撒的谎）。
+  need("DetailHeader.tsx", detailHeader, "nav.tools");
   need("DetailHeader.tsx", detailHeader, "tools.group.");
   need("DetailHeader.tsx", detailHeader, "toneForGroup(");
   need("main.css", css, ".detail-head");
@@ -1442,8 +1444,67 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   if (!badgeRules.some((block) => /color:\s*var\(--tile-from\)/.test(block))) {
     problems.push(".detail-gbadge 没有复用 --tile-from：分类徽标会长出第二套颜色");
   }
+  // 「有一处合规」不等于「只有一处」：再补一条 .detail-gbadge 把 color 写死，
+  // 上面那条照样绿，第二套颜色也照样出现。所以同一个类只许定义一次。
+  if ((css.match(/\.detail-gbadge\s*\{/g) || []).length !== 1) {
+    problems.push(".detail-gbadge 被定义了不止一次：后一条会把分类色盖成写死色");
+  }
   const toolCatalog = read("src/lib/toolsCatalog.ts");
   need("toolsCatalog.ts", toolCatalog, "export function groupOfView(");
+
+  // 从 Tools.tsx 里拆出去的子视图（卸载 / 清理计划 / 清理日志）曾各自留着
+  // PageHeader + action 里的「返回工具列表」，28 个视图统一了、这三个没统一。
+  const subViews = [
+    "UninstallView.tsx",
+    "CleanupPlanView.tsx",
+    "CleanupLogView.tsx",
+  ];
+  for (const name of subViews) {
+    const body = read(`src/components/${name}`);
+    need(`components/${name}`, body, "<DetailHeader");
+    need(`components/${name}`, body, "groupOfView(");
+    if (/<PageHeader/.test(body)) {
+      problems.push(`${name} 又用回 PageHeader：拆出去的视图也得走同一处头部`);
+    }
+    if (/<ArrowLeft/.test(body)) {
+      problems.push(`${name} 又长出第二个返回箭头：头部之外不许再有返回入口`);
+    }
+  }
+
+  // 命令面板也得说清「这条属于哪一类」：分类来自目录，色来自同一套 tile 变量。
+  const topBar = read("src/components/TopBar.tsx");
+  need("TopBar.tsx", topBar, "toolsInGroup(group)");
+  need("TopBar.tsx", topBar, "toneForGroup(hit.group)");
+  need("TopBar.tsx", topBar, "state: { view: hit.view, group: hit.group }");
+  need("main.css", css, ".hit-gdot");
+  const hitDotRules = css.split("}").filter((block) => /\.hit-gdot/.test(block + "}"));
+  if (!hitDotRules.some((block) => /background:\s*var\(--tile-from\)/.test(block))) {
+    problems.push(".hit-gdot 没有复用 --tile-from：命令面板会长出第二套分类色");
+  }
+  if ((css.match(/\.hit-gdot\s*\{/g) || []).length !== 1) {
+    problems.push(".hit-gdot 被定义了不止一次：后一条会把分类色盖成写死色");
+  }
+
+  // 一个动作一种说法：返回文案统一成导航名，别再有「返回 XX」的十几种写法。
+  // 只留 unBack（「让它回来」，是放回待办的意思，不是返回导航）。
+  const zhLocale = read("src/i18n/locales/zh-CN.ts");
+  const enLocale = read("src/i18n/locales/en-US.ts");
+  // 允许保留的 Back 键：unBack（「让它回来」，放回待办，不是返回导航），
+  // 以及 un*BackDone（「已回来」这类回执）。其余 *Back 一律算返回专用词条。
+  const backAllowed = (key) => key === "unBack" || /^un[A-Za-z]*BackDone$/.test(key);
+  for (const [name, body] of [
+    ["zh-CN.ts", zhLocale],
+    ["en-US.ts", enLocale],
+  ]) {
+    const backKeys = [...body.matchAll(/^ {4}(\w*Back):\s/gm)].map((m) => m[1]);
+    const navBack = backKeys.filter((key) => !backAllowed(key));
+    if (navBack.length) {
+      problems.push(`${name} 里又出现返回专用词条 ${navBack.join("/")}：返回文案只留导航名`);
+    }
+    if (!backKeys.includes("unBack")) {
+      problems.push(`${name} 丢了 unBack：「让它回来」不是返回导航，别一起清掉`);
+    }
+  }
 }
 
 if (problems.length) {

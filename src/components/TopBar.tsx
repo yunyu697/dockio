@@ -4,7 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "@/stores/app.store";
 import { useEventsStore } from "@/stores/events.store";
-import { TOOLS, type ToolDetailView } from "@/lib/toolsCatalog";
+import { TOOL_GROUPS, toneForGroup, toolsInGroup, type ToolDetailView, type ToolGroup } from "@/lib/toolsCatalog";
 import { dragRegionHandlers } from "@/lib/dragRegion";
 import { WindowControls } from "./WindowControls";
 import { formatBytes } from "@/bridge/tauri";
@@ -25,7 +25,7 @@ const PAGES: PageEntry[] = [
 
 type Hit =
   | { kind: "page"; id: string; label: string; path: string }
-  | { kind: "tool"; id: string; label: string; view: ToolDetailView };
+  | { kind: "tool"; id: string; label: string; view: ToolDetailView; group: ToolGroup };
 
 export function TopBar() {
   const { t } = useTranslation();
@@ -55,12 +55,15 @@ export function TopBar() {
       label: t(p.labelKey),
       path: p.path,
     }));
-    const tools: Hit[] = TOOLS.map((tool) => ({
-      kind: "tool",
-      id: `tool:${tool.key}`,
-      label: t(`tools.${tool.key}`),
-      view: tool.view,
-    }));
+    const tools: Hit[] = TOOL_GROUPS.flatMap((group) =>
+      toolsInGroup(group).map((tool) => ({
+        kind: "tool" as const,
+        id: `tool:${tool.key}`,
+        label: t(`tools.${tool.key}`),
+        view: tool.view,
+        group,
+      })),
+    );
     const all = [...pages, ...tools];
     if (!q) return all;
     // Match the localized label and the stable key, so "clip" finds 剪贴板.
@@ -111,7 +114,8 @@ export function TopBar() {
     if (hit.kind === "page") {
       navigate(hit.path);
     } else {
-      navigate("/tools", { state: { view: hit.view } });
+      // 带上分类：工具页的网格筛选跟着走，返回时落点与详情页那个徽标是同一类。
+      navigate("/tools", { state: { view: hit.view, group: hit.group } });
     }
   };
 
@@ -178,8 +182,19 @@ export function TopBar() {
                     }`}
                   >
                     <span className="truncate">{hit.label}</span>
-                    <span className="shrink-0 text-caption text-tertiary">
-                      {hit.kind === "page" ? t("common.searchPage") : t("common.searchTool")}
+                    <span className="flex shrink-0 items-center gap-1.5 text-caption text-tertiary">
+                      {hit.kind === "page" ? (
+                        t("common.searchPage")
+                      ) : (
+                        <>
+                          {/* 分类点读的就是网格那套 --tile-from，命令面板不另开一套颜色。 */}
+                          <span
+                            className={`hit-gdot tile-${toneForGroup(hit.group)}`}
+                            aria-hidden
+                          />
+                          {t(`tools.group.${hit.group}`)}
+                        </>
+                      )}
                     </span>
                   </button>
                 ))

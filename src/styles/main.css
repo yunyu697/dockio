@@ -284,6 +284,16 @@
     border-radius: 999px;
     background: currentColor;
   }
+
+  /* 命令面板里的分类点：与详情页徽标同一个来源（tile-* 给的 --tile-from），
+     只是一个点 + 分类名，不占一行、不加底色。 */
+  .hit-gdot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--tile-from);
+    flex: none;
+  }
   .detail-titlerow {
     @apply flex items-start justify-between gap-4;
     margin-top: 6px;

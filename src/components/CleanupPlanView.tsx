@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlarmClock,
   AlertTriangle,
-  ArrowLeft,
   FolderOpen,
   Loader2,
   RefreshCw,
@@ -10,7 +9,8 @@ import {
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { PageHeader } from "@/components/PageHeader";
+import { DetailHeader } from "@/components/DetailHeader";
+import { groupOfView } from "@/lib/toolsCatalog";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { Switch } from "@/components/Switch";
 import { JunkGrantField } from "@/components/JunkGrantField";
@@ -1583,15 +1583,13 @@ export function CleanupPlanView({
 
   return (
     <div>
-      <PageHeader
+      <DetailHeader
         title={t("tools.cleanupPlan")}
         subtitle={t("tools.cpSubtitle")}
+        group={groupOfView("cleanupPlan")}
+        onBack={onBack}
         action={
           <div className="flex items-center gap-2">
-            <button className="btn btn-ghost" onClick={onBack}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.cpBack")}
-            </button>
             <button
               className="btn btn-secondary"
               onClick={() => void load()}

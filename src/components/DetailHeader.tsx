@@ -18,7 +18,8 @@ interface Props {
  * 个动作在 28 个页面上有 28 种位置和说法，标题行反而被「返回」占着。
  *
  * 现在只有一处：面包屑（返回 + 分类）一行，标题与副标题一行，操作靠右。分类徽标
- * 沿用网格的分类色，进详情后仍知道自己在哪一类；返回文案统一成「全部工具」。
+ * 沿用网格的分类色，进详情后仍知道自己在哪一类；返回文案只说「实用工具」——它回
+ * 的是工具页，落到哪一类由网格自己的筛选决定，别在这里替它承诺「全部」。
  */
 export function DetailHeader({ title, subtitle, group, onBack, action }: Props) {
   const { t } = useTranslation();
@@ -27,7 +28,7 @@ export function DetailHeader({ title, subtitle, group, onBack, action }: Props) 
       <div className="detail-crumb">
         <button type="button" className="detail-back" onClick={onBack}>
           <ArrowLeft className="h-3.5 w-3.5" />
-          {t("common.allTools")}
+          {t("nav.tools")}
         </button>
         <span className="detail-crumb-sep" aria-hidden>
           ·

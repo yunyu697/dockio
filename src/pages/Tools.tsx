@@ -300,10 +300,13 @@ export function Tools() {
     groupFilter === "all" ? TOOL_GROUPS : [groupFilter];
 
   // Top-bar search navigates here with a target view; follow later navigations
-  // too, since the page stays mounted while already on /tools.
+  // too, since the page stays mounted while already on /tools. The palette also
+  // sends the hit's group: the grid filter follows it, so coming back from a
+  // detail page lands on the same category the header badge just showed.
   useEffect(() => {
-    const requested = (location.state as { view?: ToolDetailView } | null)?.view;
-    if (requested) setView(requested);
+    const state = location.state as { view?: ToolDetailView; group?: ToolGroup } | null;
+    if (state?.view) setView(state.view);
+    if (state?.group) setGroupFilter(state.group);
   }, [location.state]);
   const [icons, setIcons] = useState<NamespaceIcon[]>([]);
   const [tweaks, setTweaks] = useState<PolicyTweak[]>([]);
@@ -5423,13 +5426,17 @@ export function Tools() {
       </div>
       {visibleGroups.map((group) => (
         <section key={group} className="mb-6">
-          <div className="mb-2.5 flex items-center gap-2.5">
-            <span className="section-title">{t(`tools.group.${group}`)}</span>
-            <span className="text-caption tabular-nums text-tertiary">
-              {gridToolsInGroup(group).length}
-            </span>
-            <span className="sec-rule" aria-hidden />
-          </div>
+          {/* 单类筛选时 chip 已经把这类写在上面了，标题行会变成同一句话念两遍；
+              只有「全部」视图才需要分节标题把四段隔开。 */}
+          {groupFilter === "all" && (
+            <div className="mb-2.5 flex items-center gap-2.5">
+              <span className="section-title">{t(`tools.group.${group}`)}</span>
+              <span className="text-caption tabular-nums text-tertiary">
+                {gridToolsInGroup(group).length}
+              </span>
+              <span className="sec-rule" aria-hidden />
+            </div>
+          )}
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
             {gridToolsInGroup(group).map(({ key, view: target, icon: Icon }) => (
               <button
