@@ -330,30 +330,35 @@ export function Settings() {
           // 「系统行为」段原本是提权卡 + 自启卡：两张卡各自带一张 16px 标题，
           // 而左栏已经写着段名。现在按「一个问题一张卡」排：范围与自启各占半列，
           // 提权那张内容最多（两档单选 + 当前事实 + 重启提示），跨整行。
+          // 范围读不到也留这张卡（显示「—」）：否则半列空一格，比没有信息更像坏掉。
         <div className="settings-grid">
-          {scope && (
             <div className="card">
             <div className="field-row">
               <div className="field-label">{t("settings.scope")}</div>
               <div className="field-value">
-                <div className="text-body text-primary">
-                  {scope.kind === "machine"
-                    ? t("settings.scopeMachine")
-                    : scope.kind === "user"
-                      ? t("settings.scopeUser")
-                      : t("settings.scopePortable")}
-                </div>
-                <div className="mt-1 text-footnote text-tertiary">
-                  {scope.kind === "machine"
-                    ? t("settings.scopeHintMachine")
-                    : scope.kind === "user"
-                      ? t("settings.scopeHintUser")
-                      : t("settings.scopeHintPortable")}
-                </div>
+                {scope ? (
+                  <>
+                    <div className="text-body text-primary">
+                      {scope.kind === "machine"
+                        ? t("settings.scopeMachine")
+                        : scope.kind === "user"
+                          ? t("settings.scopeUser")
+                          : t("settings.scopePortable")}
+                    </div>
+                    <div className="mt-1 text-footnote text-tertiary">
+                      {scope.kind === "machine"
+                        ? t("settings.scopeHintMachine")
+                        : scope.kind === "user"
+                          ? t("settings.scopeHintUser")
+                          : t("settings.scopeHintPortable")}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-body text-tertiary">—</div>
+                )}
               </div>
             </div>
             </div>
-          )}
 
           <div className="card">
             <div className="field-row">
