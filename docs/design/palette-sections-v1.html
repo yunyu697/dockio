@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.5.0 · 命令面板全量 + 设置分段</title>
+<style>
+  :root {
+    --bg: #202534; --surface: #272c3a; --hover: #2e3444; --raised: #333a4c;
+    --t1: #eef2f9; --t2: #9aa7bf; --t3: #8b98ae;
+    --accent: #4c86f7; --line: rgba(255,255,255,.08); --line-strong: rgba(255,255,255,.14);
+    --teal: #2dd4bf; --blue: #38bdf8; --green: #4ade80; --orange: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px; background: #14161f; color: var(--t1);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .head { max-width: 1200px; margin: 0 auto 24px; }
+  .head h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
+  .head p { margin: 0; font-size: 13px; line-height: 20px; color: var(--t2); }
+  .stage { max-width: 1200px; margin: 0 auto; }
+  .cap { display: flex; align-items: baseline; gap: 10px; margin: 26px 0 10px; font-size: 13px; color: var(--t2); }
+  .cap b { color: var(--t1); font-size: 14px; font-weight: 600; }
+  .cap span { color: #6f7c92; font-size: 12px; }
+
+  .frame {
+    position: relative; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--line-strong); background: var(--bg);
+    box-shadow: 0 30px 60px -40px #000;
+  }
+  .topbar { height: 56px; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 0 20px; }
+  .topbar .grow { flex: 1; }
+  .search {
+    width: 288px; height: 36px; display: flex; align-items: center; gap: 8px;
+    padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-strong);
+    background: rgba(32,37,52,.6); font-size: 13px; color: var(--t1);
+  }
+  .search .kbd { margin-left: auto; font-size: 11px; color: #66738a; }
+  .icon-btn { width: 36px; height: 36px; border-radius: 999px; display: grid; place-items: center; color: var(--t2); font-size: 13px; }
+  .win-btns { display: flex; gap: 12px; padding: 0 16px; margin-left: 6px; color: #7d8aa0; font-size: 12px; }
+
+  /* ---- 命令面板 ---- */
+  .body-p1 { padding: 20px 28px 24px; min-height: 520px; display: flex; gap: 32px; align-items: flex-start; }
+  .aside-note { width: 300px; flex: none; padding-top: 6px; }
+  .panel {
+    width: 460px; margin-left: auto; margin-top: 2px;
+    border-radius: 10px; border: 1px solid var(--line-strong);
+    background: var(--raised); padding: 6px; box-shadow: 0 24px 48px -28px #000;
+  }
+  .group-h {
+    padding: 8px 12px 4px; font-size: 11px; line-height: 14px;
+    letter-spacing: .06em; text-transform: uppercase; color: #6f7c92;
+  }
+  .item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    height: 32px; padding: 0 12px; border-radius: 6px; font-size: 14px; color: var(--t2);
+  }
+  .item.on { background: var(--hover); color: var(--t1); }
+  .dot { width: 6px; height: 6px; border-radius: 999px; flex: none; }
+  .dot.teal { background: var(--teal); } .dot.blue { background: var(--blue); }
+  .dot.green { background: var(--green); } .dot.orange { background: var(--orange); }
+  .panel-foot { padding: 6px 12px 4px; font-size: 11px; color: #66738a; }
+  .fade {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 34px;
+    background: linear-gradient(to top, var(--raised), rgba(51,58,76,0));
+    border-radius: 0 0 10px 10px;
+  }
+
+  /* ---- 设置分段 ---- */
+  .body-p2 { padding: 20px 28px 26px; }
+  .page-title { font-size: 22px; line-height: 28px; font-weight: 700; margin: 0 0 14px; }
+  .split { display: flex; align-items: flex-start; gap: 20px; }
+  .rail {
+    width: 180px; flex: none; display: flex; flex-direction: column; gap: 2px;
+    padding: 4px; border-radius: 8px; border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--surface) 70%, transparent);
+  }
+  .rail-item { height: 32px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 500; color: var(--t2); display: flex; align-items: center; }
+  .rail-item.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+  .card {
+    flex: 1; min-width: 0; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--surface); padding: 16px;
+  }
+  .row-between { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .t-body { font-size: 14px; line-height: 20px; color: var(--t1); }
+  .t-foot { font-size: 12px; line-height: 16px; color: var(--t2); }
+  .t-tert { font-size: 12px; line-height: 16px; color: var(--t3); }
+  .q { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center; border-radius: 999px; border: 1px solid var(--line-strong); font-size: 9px; color: var(--t3); }
+  .state { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+  .live { width: 6px; height: 6px; border-radius: 999px; background: #4ade80; }
+  .btn-ghost {
+    display: inline-flex; align-items: center; height: 28px; padding: 0 10px;
+    border-radius: 6px; border: 1px solid var(--line-strong);
+    background: transparent; font-family: inherit; font-size: 13px; color: var(--t1);
+  }
+  .note-line { margin-top: 10px; }
+  .tag { display: inline-flex; align-items: center; gap: 6px; margin-right: 12px; }
+  .legend { display: flex; gap: 18px; margin-top: 14px; font-size: 12px; color: var(--t3); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>Dockio 2.5.0 · 命令面板全量 + 设置分段</h1>
+    <p>两处都是「同一屏装不下、却装作装得下」的问题：面板把 34 条命中截成 12 条，设置把六张卡堆成一页。</p>
+  </div>
+
+  <div class="stage">
+    <div class="cap"><b>命令面板：命中全量 + 分组标题</b><span>输入为空时的全量 34 条；分类名只出现在分组标题，行内只留色标</span></div>
+    <div class="frame">
+      <div class="topbar">
+        <div class="grow"></div>
+        <div class="search">搜索页面或工具…<kbd class="kbd">Ctrl K</kbd></div>
+        <div class="icon-btn">◐</div>
+        <div class="icon-btn">◔</div>
+        <div class="win-btns"><span>—</span><span>▢</span><span>✕</span></div>
+      </div>
+      <div class="body-p1">
+        <div class="aside-note">
+          <div class="t-body" style="font-weight:600">以前</div>
+          <div class="t-foot" style="margin-top:4px">命中 34 条，只画前 12 条，剩下的没有任何提示——搜「系统」时后面 20 多条无声消失。</div>
+          <div class="t-body" style="font-weight:600;margin-top:14px">现在</div>
+          <div class="t-foot" style="margin-top:4px">全量渲染、结果区自己滚（最高 320px），底部报总数；分类名移到分组标题，行尾只留色标。</div>
+          <div class="t-foot" style="margin-top:14px">键盘：↑↓ 移动、Home/End 首末条、Enter 打开、Esc 关闭。</div>
+        </div>
+        <div class="panel">
+          <div class="group-h">页面</div>
+          <div class="item"><span>实用工具</span></div>
+          <div class="item on"><span>概览</span></div>
+          <div class="group-h">清理与空间</div>
+          <div class="item"><span>大文件</span><i class="dot teal"></i></div>
+          <div class="item"><span>磁盘占用</span><i class="dot teal"></i></div>
+          <div class="item"><span>系统垃圾</span><i class="dot teal"></i></div>
+          <div class="item"><span>卸载残留</span><i class="dot teal"></i></div>
+          <div class="group-h">系统与硬件</div>
+          <div class="item"><span>进程</span><i class="dot blue"></i></div>
+          <div class="item"><span>端口占用</span><i class="dot blue"></i></div>
+          <div class="item"><span>WSL 发行版</span><i class="dot blue"></i></div>
+          <div class="group-h">网络</div>
+          <div class="item"><span>连接对账</span><i class="dot green"></i></div>
+          <div class="item"><span>DNS 缓存</span><i class="dot green"></i></div>
+          <div class="group-h">交互与外观</div>
+          <div class="item"><span>剪贴板</span><i class="dot orange"></i></div>
+          <div class="item"><span>快捷启动</span><i class="dot orange"></i></div>
+          <div class="panel-foot">共 34 条</div>
+          <div class="fade"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cap"><b>设置：左栏分段 + 右侧单段</b><span>段落在 URL 上（<code style="color:#8ea3c6">#/settings?tab=instance</code>）；窄窗时段导航摊成一行</span></div>
+    <div class="frame">
+      <div class="topbar">
+        <div class="grow"></div>
+        <div class="search">搜索页面或工具…<kbd class="kbd">Ctrl K</kbd></div>
+        <div class="icon-btn">◐</div>
+        <div class="icon-btn">◔</div>
+        <div class="win-btns"><span>—</span><span>▢</span><span>✕</span></div>
+      </div>
+      <div class="body-p2">
+        <h2 class="page-title">设置</h2>
+        <div class="split">
+          <nav class="rail">
+            <div class="rail-item">外观与语言</div>
+            <div class="rail-item">系统行为</div>
+            <div class="rail-item on">单实例</div>
+            <div class="rail-item">更新</div>
+          </nav>
+          <div class="card">
+            <div class="row-between">
+              <div>
+                <div class="t-body">单实例 <span class="q">?</span></div>
+                <div class="state"><i class="live"></i><span class="t-foot">只允许运行一个实例，重复启动会合并进来</span></div>
+              </div>
+              <div class="t-foot" style="flex:none">本次运行合并了 2 次重复启动</div>
+            </div>
+            <div class="note-line t-tert tag-row">
+              <span class="tag">用户双击 · 12 分钟前</span><span class="tag">开机自启 · 3 小时前</span>
+            </div>
+            <div class="note-line t-tert">上次运行 · 12-25 09:14 · 合并 1 次 · 正常退出 · 时长 5 小时 18 分</div>
+            <div class="note-line t-tert">启动来源 · 用户双击 &nbsp;&nbsp; 一周被拉起 7 次 &nbsp;&nbsp; 开机自启 5 &nbsp; 用户 2</div>
+            <div class="note-line t-tert">7 天内 1 次重复启动没能送达端点</div>
+            <div class="note-line"><button class="btn-ghost">复制诊断回执</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="legend">
+      <span><i class="dot teal"></i>清理与空间</span>
+      <span><i class="dot blue"></i>系统与硬件</span>
+      <span><i class="dot green"></i>网络</span>
+      <span><i class="dot orange"></i>交互与外观</span>
+      <span style="margin-left:auto">色标与网格 tile 同一来源（--tile-from）</span>
+    </div>
+  </div>
+</body>
+</html>

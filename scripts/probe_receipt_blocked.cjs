@@ -1549,6 +1549,41 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   }
   need("zh-CN.ts", zhLocale, "railAuto");
   need("en-US.ts", enLocale, "railAuto");
+
+  // 命令面板是产品里唯一的搜索入口：命中全量给出、分组带标题、结果自己滚。
+  // 「有没有截断」只认一处——slice(0, N) 一旦回来，后面 20 多条就无声消失。
+  if (/hits\.slice\(\s*0\s*,\s*\d+\s*\)/.test(topBar)) {
+    problems.push("命令面板又只显示前 N 条：命中被静默截断，用户会以为没有别的结果");
+  }
+  need("TopBar.tsx", topBar, "sections.map");
+  need("TopBar.tsx", topBar, "indexOfHit");
+  need("TopBar.tsx", topBar, 't("common.searchTotal"');
+  need("TopBar.tsx", topBar, 'e.key === "Home"');
+  if (!/toLowerCase\(\)\.includes\(q\)/.test(topBar)) {
+    problems.push("面板又不认原始键名了：搜 clip 找不到「剪贴板」");
+  }
+
+  // 设置页分段：六张卡必须落到四个段里，且段落写在 URL 上（能贴给人看）。
+  const settings = read("src/pages/Settings.tsx");
+  need("Settings.tsx", settings, "useSearchParams");
+  need("Settings.tsx", settings, "data-settings-section");
+  need("Settings.tsx", settings, "settings-rail-item-on");
+  for (const key of ["appearance", "system", "instance", "update"]) {
+    if (!settings.includes(`section === "${key}"`)) {
+      problems.push(`设置页缺「${key}」段：这一段的卡会掉到所有段外面，等于没分段`);
+    }
+  }
+  need("main.css", css, ".settings-rail-item-on");
+  // 同一个类只许定义一次：后一条会把选中态盖成普通文字色（同 DT-2132 的坑）。
+  // 数「行首选择器」而不是数裸词：`.settings-rail-item-on:hover` 属于同一个选择器列表，
+  // 按 `类名 + {` 数会漏掉它（列表用逗号结尾），按裸词数又会把 hover 那条算成第二次。
+  if ((css.match(/^\s*\.settings-rail-item-on[,\s{]/gm) || []).length !== 1) {
+    problems.push(".settings-rail-item-on 被定义了不止一次：选中态会被后一条盖掉");
+  }
+  const railOnRules = css.split("}").filter((block) => /\.settings-rail-item-on/.test(block + "}"));
+  if (!railOnRules.some((block) => /color:\s*var\(--color-accent\)/.test(block))) {
+    problems.push("设置段选中态没落到 accent：亮着的段会与未选中段分不出来");
+  }
 }
 
 if (problems.length) {

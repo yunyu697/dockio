@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
 import { Switch } from "@/components/Switch";
@@ -35,8 +36,35 @@ function toUpdateChannel(v: string): UpdateChannel {
 /** 设置页这一行只给三次：再多就成日志了，要查全的去看回执。 */
 const RECENT_SHOWN = 3;
 
+/** 六张卡单页纵排时要滚过外观、语言、提权才看得到单实例，所以按「你在改什么」分段。
+ *  段落在 URL 上：`#/settings?tab=instance` 可直接贴给人看。 */
+const SETTINGS_SECTIONS = ["appearance", "system", "instance", "update"] as const;
+type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
+const SECTION_LABEL: Record<SettingsSection, string> = {
+  appearance: "settings.secAppearance",
+  system: "settings.secSystem",
+  instance: "settings.secInstance",
+  update: "settings.secUpdate",
+};
+
+function toSection(raw: string | null): SettingsSection {
+  return SETTINGS_SECTIONS.includes(raw as SettingsSection)
+    ? (raw as SettingsSection)
+    : "appearance";
+}
+
 export function Settings() {
   const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const section = toSection(searchParams.get("tab"));
+  const gotoSection = (next: SettingsSection) => {
+    const params = new URLSearchParams(searchParams);
+    // 第一段是默认段，不留参数：地址栏干净，返回时也不会多出一条历史。
+    if (next === "appearance") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
   const { theme, locale, elevation, settings, patchPreference } = useAppStore();
   const [scope, setScope] = useState<InstallScope | null>(null);
   // 真实提权状态（token 里有没有提权），不是用户偏好。
@@ -214,7 +242,25 @@ export function Settings() {
     <div>
       <PageHeader title={t("settings.title")} />
 
-      <div className="max-w-2xl space-y-4">
+      <div className="settings-split">
+        <nav className="settings-rail" aria-label={t("settings.sections")}>
+          {SETTINGS_SECTIONS.map((key) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => gotoSection(key)}
+              aria-current={section === key ? "page" : undefined}
+              data-settings-section={key}
+              className={`settings-rail-item ${section === key ? "settings-rail-item-on" : ""}`}
+            >
+              {t(SECTION_LABEL[key])}
+            </button>
+          ))}
+        </nav>
+
+        <div className="settings-body max-w-2xl space-y-4">
+        {section === "appearance" && (
+          <>
         <div className="card">
           <div className="mb-3 text-headline text-primary">{t("settings.appearance")}</div>
           <div className="flex gap-2">
@@ -248,6 +294,11 @@ export function Settings() {
           </div>
         </div>
 
+          </>
+        )}
+
+        {section === "system" && (
+          <>
         <div className="card">
           <div className="mb-3 text-headline text-primary">{t("settings.elevation")}</div>
           {scope && (
@@ -344,6 +395,11 @@ export function Settings() {
           </div>
         </div>
 
+          </>
+        )}
+
+        {section === "instance" && (
+          <>
         {/* 单实例：不是开关，是事实。重复启动走的是合并，界面只报「开没开、合了几次」。 */}
         <div className="card" data-single-instance={instance?.primary ? "1" : "0"}>
           <div className="flex items-center justify-between gap-3">
@@ -479,6 +535,11 @@ export function Settings() {
           </div>
         </div>
 
+          </>
+        )}
+
+        {section === "update" && (
+          <>
         <div className="card">
           <div className="mb-1 flex items-baseline justify-between">
             <div className="text-headline text-primary">{t("settings.update")}</div>
@@ -561,7 +622,11 @@ export function Settings() {
           <div className="mt-3 text-footnote text-tertiary">{t("settings.updateNote")}</div>
         </div>
 
+          </>
+        )}
+
         {error && <div className="text-footnote text-danger">{error}</div>}
+        </div>
       </div>
     </div>
   );

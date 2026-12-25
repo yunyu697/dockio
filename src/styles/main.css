@@ -235,6 +235,55 @@
     color: color-mix(in srgb, var(--color-accent) 78%, transparent);
   }
 
+  /* ---- Settings sections ----
+     六张卡纵排时，找「单实例」要滚过外观、语言、提权三段。改成左栏段导航 + 右侧单段。
+     选中态沿用 chip-on 这一套（面 + 线 + accent 字），不借导航渐变：渐变在这个产品里
+     只有一个含义——「你现在在这一页」。 */
+  .settings-split {
+    display: flex;
+    align-items: flex-start;
+    gap: 20px;
+  }
+  .settings-rail {
+    flex: none;
+    width: 180px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--color-border);
+    background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  }
+  .settings-rail-item {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 500;
+    color: var(--color-text-secondary);
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+  .settings-rail-item:hover {
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
+  }
+  .settings-rail-item:focus-visible {
+    outline: none;
+    box-shadow: var(--shadow-focus);
+  }
+  .settings-rail-item-on,
+  .settings-rail-item-on:hover {
+    background: var(--color-accent-soft);
+    color: var(--color-accent);
+  }
+  .settings-body {
+    flex: 1;
+    min-width: 0;
+  }
+
   /* Group heading rule: identity is the title + count on the left, a hairline
      fills the rest of the row so the section reads as one block. */
   .sec-rule {
@@ -507,6 +556,19 @@
     }
     .search-kbd {
       display: none;
+    }
+    /* 窄窗放不下第二条纵栏：段导航摊成一行 chip，段落仍在 URL 上。 */
+    .settings-split {
+      flex-direction: column;
+      gap: 12px;
+    }
+    .settings-rail {
+      width: 100%;
+      flex-direction: row;
+      flex-wrap: wrap;
+    }
+    .settings-rail-item {
+      flex: none;
     }
     .detail-crumb {
       flex-wrap: wrap;

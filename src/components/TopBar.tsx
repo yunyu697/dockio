@@ -47,32 +47,51 @@ export function TopBar() {
 
   const ThemeIcon = theme === "dark" ? Moon : theme === "light" ? Sun : Laptop;
 
-  const hits = useMemo<Hit[]>(() => {
+  // 结果按「页面 → 四类工具」分组，顺序与工具网格一致。命令面板是产品里唯一的
+  // 搜索入口，所以命中全量给出、结果区自己滚；分组标题让「这条属于哪一类」一眼可见，
+  // 不用再去读右侧那行小字。
+  const sections = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const pages: Hit[] = PAGES.map((p) => ({
-      kind: "page",
-      id: `page:${p.path}`,
-      label: t(p.labelKey),
-      path: p.path,
-    }));
-    const tools: Hit[] = TOOL_GROUPS.flatMap((group) =>
-      toolsInGroup(group).map((tool) => ({
-        kind: "tool" as const,
-        id: `tool:${tool.key}`,
-        label: t(`tools.${tool.key}`),
-        view: tool.view,
-        group,
-      })),
-    );
-    const all = [...pages, ...tools];
-    if (!q) return all;
-    // Match the localized label and the stable key, so "clip" finds 剪贴板.
-    return all.filter(
-      (hit) =>
-        hit.label.toLowerCase().includes(q) ||
-        hit.id.slice(hit.id.indexOf(":") + 1).toLowerCase().includes(q),
-    );
+    const matches = (label: string, id: string) =>
+      !q ||
+      label.toLowerCase().includes(q) ||
+      id.slice(id.indexOf(":") + 1).toLowerCase().includes(q);
+
+    const buckets: { key: string; label: string; items: Hit[] }[] = [
+      {
+        key: "page",
+        label: t("common.searchPage"),
+        items: PAGES.map((p) => ({
+          kind: "page" as const,
+          id: `page:${p.path}`,
+          label: t(p.labelKey),
+          path: p.path,
+        })).filter((hit) => matches(hit.label, hit.id)),
+      },
+    ];
+    for (const group of TOOL_GROUPS) {
+      buckets.push({
+        key: group,
+        label: t(`tools.group.${group}`),
+        items: toolsInGroup(group)
+          .map((tool) => ({
+            kind: "tool" as const,
+            id: `tool:${tool.key}`,
+            label: t(`tools.${tool.key}`),
+            view: tool.view,
+            group,
+          }))
+          .filter((hit) => matches(hit.label, hit.id)),
+      });
+    }
+    return buckets.filter((bucket) => bucket.items.length > 0);
   }, [query, t]);
+
+  const hits = useMemo(() => sections.flatMap((section) => section.items), [sections]);
+  const indexOfHit = useMemo(
+    () => new Map(hits.map((hit, index) => [hit.id, index])),
+    [hits],
+  );
 
   useEffect(() => {
     setActive(0);
@@ -126,6 +145,12 @@ export function TopBar() {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       setActive((i) => Math.max(i - 1, 0));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setActive(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setActive(Math.max(hits.length - 1, 0));
     } else if (e.key === "Enter" && hits[active]) {
       openHit(hits[active]);
     }
@@ -170,34 +195,49 @@ export function TopBar() {
                   {t("common.searchEmpty")}
                 </div>
               ) : (
-                hits.slice(0, 12).map((hit, index) => (
-                  <button
-                    key={hit.id}
-                    role="option"
-                    aria-selected={index === active}
-                    onMouseEnter={() => setActive(index)}
-                    onClick={() => openHit(hit)}
-                    className={`flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-body ${
-                      index === active ? "bg-surface-hover text-primary" : "text-secondary"
-                    }`}
-                  >
-                    <span className="truncate">{hit.label}</span>
-                    <span className="flex shrink-0 items-center gap-1.5 text-caption text-tertiary">
-                      {hit.kind === "page" ? (
-                        t("common.searchPage")
-                      ) : (
-                        <>
-                          {/* 分类点读的就是网格那套 --tile-from，命令面板不另开一套颜色。 */}
-                          <span
-                            className={`hit-gdot tile-${toneForGroup(hit.group)}`}
-                            aria-hidden
-                          />
-                          {t(`tools.group.${hit.group}`)}
-                        </>
-                      )}
-                    </span>
-                  </button>
-                ))
+                <>
+                  {/* 命中全量渲染、容器自己滚：以前只取前 12 条，搜「系统」时后面 20 多条
+                      无声消失，用户会以为没有别的了。分类名由分组标题给，行内只留色标。 */}
+                  {sections.map((section) => (
+                    <div key={section.key}>
+                      <div
+                        role="presentation"
+                        className="px-3 pb-1 pt-2 text-caption uppercase tracking-wide text-tertiary"
+                      >
+                        {section.label}
+                      </div>
+                      {section.items.map((hit) => {
+                        const index = indexOfHit.get(hit.id) ?? 0;
+                        return (
+                          <button
+                            key={hit.id}
+                            role="option"
+                            aria-selected={index === active}
+                            onMouseEnter={() => setActive(index)}
+                            onClick={() => openHit(hit)}
+                            className={`flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-body ${
+                              index === active ? "bg-surface-hover text-primary" : "text-secondary"
+                            }`}
+                          >
+                            <span className="truncate">{hit.label}</span>
+                            {hit.kind === "tool" && (
+                              /* 分类点读的就是网格那套 --tile-from，命令面板不另开一套颜色。 */
+                              <span
+                                className={`hit-gdot tile-${toneForGroup(hit.group)}`}
+                                aria-hidden
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                  {hits.length > 8 && (
+                    <div className="px-3 pb-1 pt-1.5 text-caption text-tertiary">
+                      {t("common.searchTotal", { count: hits.length })}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}
