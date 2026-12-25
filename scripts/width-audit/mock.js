@@ -1,22 +1,257 @@
 // Dockio 多宽度布局取证用的最小 Tauri 替身 + 几何探针。
 // 由 scripts\width-audit.ps1 注入到 dist 副本的 index.html 之前。
-// 只喂「系统清理」页要读的命令，其它命令一律 reject（页面显示错误条，布局照常渲染）。
+// 只喂取证要读的命令，其它命令一律 reject（页面显示错误条，布局照常渲染）。
 // ?geom=1 时把几何结果写进 document.body[data-geom]，供 --dump-dom 读；
-// ?arm=1 时自动点一次主按钮，摊出两段式确认按钮的 armed 态（这一态最容易挤坏）。
+// ?arm=1 时自动点一次主按钮，摊出两段式确认按钮的 armed 态（这一态最容易挤坏）；
+// ?view=<tool view> 时自动点开某个工具详情视图（工具网格没有 URL 深链，只能点）；
+// ?long=1 时用「长名称 / 长路径 / 长域名」型真实字段值喂数据，专查横向溢出与硬切。
 (function () {
   var now = Math.floor(Date.now() / 1000);
   var GB = 1024 * 1024 * 1024;
   var binSize = Math.round(23.7 * GB);
   var thumbSize = Math.round(7 * 1024 * 1024);
   var tempSize = Math.round(21.7 * GB);
+
+  // 参数必须在造数据之前解析：long 模式的数据本身就是「超长字段」。
+  var params = new URLSearchParams(location.search);
+  var wantArm = params.get("arm") === "1";
+  var wantGeom = params.get("geom") === "1";
+  var wantLong = params.get("long") === "1";
+  var wantView = (params.get("view") || "").trim();
+
+  // 真实数据里这几类最长：用户起的计划名、目录路径、文件名、域名、进程名。
+  var LONG_NAME = wantLong
+    ? "每周日深夜对系统盘做一次彻底清理（含回收站、旧系统目录与休眠文件，保留最近七天）"
+    : "周日晚间清理";
+  var LONG_DIR = wantLong
+    ? "C:\\Users\\Tyler Zhang\\AppData\\Local\\Packages\\Microsoft.Windows.Search_cw5n1h2txyewy\\LocalState\\VeryLongNestedFolderName\\deeper-level-cache\\archive"
+    : "D:\\Downloads";
+  var LONG_FILE = wantLong
+    ? "Quarterly-Business-Review-Archive-2019-2024-consolidated-master-copy-final-approved-v12.iso"
+    : "build-cache.iso";
+  var LONG_HOST = wantLong
+    ? "very-long-service-endpoint-name.tenant-with-long-name.internal.corporate.example.net"
+    : "localhost";
+
+  var plan = {
+    id: "p1",
+    name: LONG_NAME,
+    days: ["sun"],
+    time: "23:30",
+    actions: {
+      temp_files: true,
+      recycle_bin: true,
+      thumbnail_cache: false,
+      wsl_compact: false,
+      system_junk: true,
+    },
+    enabled: true,
+    last_run: null,
+    last_key: 0,
+    min_bytes: 2 * GB,
+    notify: false,
+    dry_run: true,
+    targets: [{ path: LONG_DIR, older_days: 30 }],
+    review_minutes: 10,
+  };
+
+  var rule = {
+    id: "r-folder",
+    enabled: true,
+    target: "folder",
+    threshold_bytes: 4 * GB,
+    schedule: null,
+    action: "notify_only",
+    path: LONG_DIR,
+    older_days: 30,
+    junk_scope: null,
+    junk_exclude: [],
+  };
+
+  var hit = {
+    name: LONG_FILE,
+    path: LONG_DIR + "\\" + LONG_FILE,
+    size_bytes: Math.round(3.4 * GB),
+    modified_ms: (now - 86400 * 120) * 1000,
+    age_days: 120,
+    group: "archive",
+  };
+
+  var largeResult = {
+    roots: ["D:\\"],
+    threshold_bytes: 100 * 1024 * 1024,
+    older_days: 30,
+    scanned_files: 986415,
+    matched: 42,
+    bytes: Math.round(61.3 * GB),
+    denied: 7,
+    stop_reason: "none",
+    elapsed_ms: 92500,
+    truncated: false,
+    groups: [{ label: "archive", bytes: Math.round(3.4 * GB), count: 1 }],
+    entries: [hit],
+    tree: [
+      {
+        path: "D:\\",
+        label: "D:\\",
+        depth: 0,
+        bytes: Math.round(61.3 * GB),
+        files: 986415,
+        direct_bytes: 0,
+        direct_files: 0,
+        hit_bytes: Math.round(61.3 * GB),
+        hit_count: 42,
+        children: [
+          {
+            path: LONG_DIR,
+            label: LONG_DIR.split("\\").pop(),
+            depth: 1,
+            bytes: Math.round(3.4 * GB),
+            files: 128,
+            direct_bytes: Math.round(3.4 * GB),
+            direct_files: 128,
+            hit_bytes: Math.round(3.4 * GB),
+            hit_count: 1,
+            children: [],
+          },
+        ],
+      },
+    ],
+  };
+
+  var ports = [
+    {
+      protocol: "TCP",
+      family: "IPv4",
+      local_addr: LONG_HOST,
+      local_port: 54321,
+      remote_addr: LONG_HOST,
+      remote_port: 443,
+      state: "established",
+      pid: 88760,
+      process: wantLong
+        ? "Microsoft.Photos.ServiceHost.auxiliary.signature.verification.worker.exe"
+        : "dockio.exe",
+      terminable: true,
+      risky: false,
+      risky_kind: "",
+    },
+    {
+      protocol: "TCP",
+      family: "IPv6",
+      local_addr: "::",
+      local_port: 135,
+      remote_addr: "",
+      remote_port: 0,
+      state: "listen",
+      pid: 1088,
+      process: "svchost.exe",
+      terminable: false,
+      risky: false,
+      risky_kind: "",
+    },
+  ];
+
+  var adapters = [
+    {
+      name: LONG_HOST,
+      description: wantLong
+        ? "Intel(R) Wi-Fi 6E AX211 160MHz Wireless Network Adapter with Extended Vendor Description Field"
+        : "Intel(R) Wi-Fi 6E AX211 160MHz",
+      guid: "{0c9a4a4e-2a3b-4a5b-9c3d-7f1e2b3c4d5e}",
+      if_index: 12,
+      mac: "9C:2F:9D:11:22:33",
+      admin: "up",
+      status: "up",
+      addresses: ["192.168.100.234/24", "fe80::1234:5678:9abc:def0/64"],
+      gateways: ["192.168.100.1"],
+      dns: ["192.168.100.1", "223.5.5.5"],
+      mtu: 1500,
+    },
+  ];
+
   var data = {
     query_recycle_bin: { size_bytes: binSize, item_count: 104761, drives: [], skipped: [], measured_at: now },
     query_thumbnail_cache: { file_count: 30, size_bytes: thumbSize, entries: [] },
     query_temp_files: { size_bytes: tempSize, file_count: 246439, entries: [], measured_at: now },
     scan_temp_files: { size_bytes: tempSize, file_count: 246439, entries: [], measured_at: now },
-    get_settings: {},
+    get_settings: wantLong
+      ? { theme: "dark", locale: "zh-CN", rules: [rule], toolUse: {} }
+      : {},
     query_system_metrics: null,
     is_elevated: true,
+
+    // ---- 规则页（#/rules）----
+    cleanup_plan_list: [plan],
+    cleanup_plan_history: [],
+    rule_watches: [],
+    rule_fire_states: [
+      {
+        id: "r-folder",
+        fires_as: "under",
+        metric: Math.round(0.8 * GB),
+        threshold: 4 * GB,
+        why: "",
+        cooling_secs: 0,
+        last_fire_at: null,
+        trail_since: now - 86400 * 20,
+        crossings_30d: 0,
+        covered_30d: true,
+        say: null,
+      },
+    ],
+    cleanup_log_rule_receipts: [],
+    cleanup_log_folder_history: {
+      path: LONG_DIR,
+      days: 90,
+      runs: 6,
+      files: 1842,
+      bytes: Math.round(12.4 * GB),
+      last_at: now - 86400 * 3,
+    },
+    cleanup_log_folder_rollup: [],
+    // 清理计划详情还会拉「排除清单」与「成效读数」：缺了它们整页在错误态，
+    // 计划卡根本不渲染，量到的 PASS 就是「什么都没显示」的 PASS。
+    cleanup_skip_list: [],
+    cleanup_skip_audit: { days: 7, rules: [], rows: [] },
+    cleanup_skip_narrow_state: [],
+    cleanup_skip_narrow_receipts: [],
+    cleanup_skip_narrow_sweep: [],
+    cleanup_plan_pending: [],
+    cleanup_plan_stats: {
+      days: 7,
+      runs: 4,
+      dry_runs: 2,
+      gated: 1,
+      freed_bytes: Math.round(38.2 * GB),
+      by_action: [],
+      last_at: now - 86400 * 2,
+      last_freed: Math.round(9.4 * GB),
+      last_failed: 0,
+      next_run: null,
+      plans_enabled: 1,
+    },
+
+    // ---- 大文件视图（tools?view=largeFiles）----
+    large_files_roots: [
+      { path: "C:\\", label: "C:", kind: "drive" },
+      { path: LONG_DIR, label: LONG_DIR, kind: "folder" },
+    ],
+    large_files_scan: null,
+    large_files_cancel: null,
+    large_files_status: {
+      running: false,
+      roots: ["D:\\"],
+      progress: { scanned: 986415, matched: 42, bytes: Math.round(61.3 * GB), current: "", elapsed_ms: 92500 },
+      finished: true,
+      stop_reason: "none",
+      result: largeResult,
+    },
+
+    // ---- 网络视图（tools?view=network）----
+    query_port_usage: ports,
+    query_network_adapters: adapters,
+    query_network_shares: [],
   };
 
   window.__TAURI_INTERNALS__ = {
@@ -32,12 +267,21 @@
     },
   };
 
-  var params = new URLSearchParams(location.search);
-  var wantArm = params.get("arm") === "1";
-  var wantGeom = params.get("geom") === "1";
-  // ?long=1：把叶子文本替换成「长名称 + 长路径」型超长串，专查横向溢出与硬切。
-  // 真实数据里这几类最长：规则名（用户自己起）、文件路径、域名、程序名。
-  var wantLong = params.get("long") === "1";
+  function clickWhenReady(selector, done) {
+    var tries = 0;
+    var tick = setInterval(function () {
+      tries += 1;
+      var el = document.querySelector(selector);
+      if (el) {
+        el.click();
+        window.__viewOpened = true;
+        clearInterval(tick);
+        if (done) done();
+      } else if (tries > 60) {
+        clearInterval(tick);
+      }
+    }, 100);
+  }
 
   function pickAccent() {
     var btns = Array.prototype.slice.call(document.querySelectorAll("button"));
@@ -49,12 +293,13 @@
   }
 
   if (wantArm) {
+    // armed 态要的是「主操作那一个」按钮：按文案挑，挑不到再退到最后一个 accent。
     var tries = 0;
     var tick = setInterval(function () {
       tries += 1;
-      var hit = pickAccent();
-      if (hit) {
-        hit.click();
+      var hitBtn = pickAccent();
+      if (hitBtn) {
+        hitBtn.click();
         clearInterval(tick);
       } else if (tries > 40) {
         clearInterval(tick);
@@ -62,9 +307,16 @@
     }, 100);
   }
 
-  if (wantLong) {
+  // 工具详情没有 URL 深链（view 是组件内部 state），只能点工具卡：
+  // 卡片带 data-tool=<view>，比按中文标题匹配稳。
+  if (wantView) {
+    clickWhenReady('[data-tool="' + wantView + '"]', null);
+  }
+
+  if (wantLong && !wantView) {
     // 只污染「像名字的」文本：读数（23.7 GB · 104761 项、已索引 986415 项）一律跳过。
     // 否则量到的全是「把读数字段拉长」这种真机上不存在的越界，白红一片还指错对象。
+    // 工具详情视图用数据级长字段（见上），不再叠一层 DOM 注入。
     function nameish(s) {
       if (!/[\u4e00-\u9fa5]{2,}|[A-Za-z]{6,}/.test(s)) return false; // 至少两个汉字或六个字母
       if (/\d{3,}/.test(s)) return false; // 带大数字的是读数，不是名字
@@ -139,6 +391,22 @@
       parts.push("HARDCLIP=" + (hardClip.slice(0, 6).join(" ") || "none"));
       parts.push("OUTCARD=" + (outOfCard.slice(0, 6).join(" ") || "none"));
       parts.push("OFFVIEW=" + (offView.slice(0, 6).join(" ") || "none"));
+      // 自证位：深链到底点开没点开、长字段到底进没进 DOM。
+      // 没有这两个读数，「视图没打开」会被当成「布局没问题」，PASS 全是假的。
+      if (wantView) {
+        parts.push("VIEW=" + wantView + "/" + (window.__viewOpened ? "hit" : "miss"));
+      }
+      if (wantLong) {
+        var bodyText = document.body.innerText || "";
+        var marks = [];
+        if (bodyText.indexOf("Quarterly-Business-Review") >= 0) marks.push("file");
+        if (bodyText.indexOf("very-long-service-endpoint") >= 0) marks.push("host");
+        if (bodyText.indexOf("每周日深夜对系统盘") >= 0) marks.push("plan");
+        if (bodyText.indexOf("VeryLongNestedFolderName") >= 0) marks.push("path");
+        // DOM 注入路子（网格类页面）没有固定长串，用注入标记自证。
+        if (bodyText.indexOf("（长名称）") >= 0) marks.push("dom");
+        parts.push("LONG=" + (marks.join("+") || "miss"));
+      }
       document.body.setAttribute("data-geom", parts.join("|"));
     }, 2600);
   }

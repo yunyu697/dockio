@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.8.0 · 长字段承载页取证</title>
+<style>
+  :root, [data-theme="dark"] {
+    --bg:#202534; --surface:#272c3a; --raised:#333a4c; --inset:#1c2130;
+    --line:rgba(255,255,255,.08);
+    --text:#eef2f9; --text-2:#9aa7bf; --text-3:#8b98ae;
+    --accent:#4c86f7; --ok:#3ddc97; --bad:#e5484d; --warn:#f0b429;
+    --r8:8px; --r12:12px;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; background:var(--bg); color:var(--text); padding:24px 30px 26px;
+    font:13.5px/1.5 -apple-system,"Segoe UI Variable Display","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;
+  }
+  h1 { font-size:19px; font-weight:600; margin:0 0 3px; letter-spacing:-.01em; }
+  .sub { color:var(--text-2); font-size:12.5px; margin:0 0 18px; }
+  h2 { font-size:11.5px; font-weight:600; color:var(--text-3); text-transform:uppercase;
+       letter-spacing:.07em; margin:0 0 7px; }
+  .grid { display:grid; grid-template-columns:1.15fr .85fr; gap:16px; }
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--r12); padding:13px 14px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { color:var(--text-3); font-weight:600; font-size:11.5px; }
+  tr:last-child td { border-bottom:0; }
+  code { font-family:ui-monospace,Consolas,monospace; font-size:11.5px; color:#9dc0ff; }
+  .ok { color:var(--ok); font-weight:600; }
+  .bad { color:#ff9a9d; font-weight:600; }
+  .dim { color:var(--text-3); }
+  .pill { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px;
+          border:1px solid var(--line); color:var(--text-3); }
+  .pill.hit { color:#7cf0c4; border-color:rgba(61,220,151,.35); }
+  .pill.miss { color:#ff9a9d; border-color:rgba(229,72,77,.4); }
+  .why { margin-top:10px; font-size:12px; color:var(--text-2); }
+  .why b { color:var(--text); font-weight:600; }
+  .bar { display:flex; height:9px; border-radius:999px; overflow:hidden; margin:10px 0 6px; }
+  .bar i { display:block; height:100%; }
+  .bar .r { background:rgba(76,134,247,.75); }
+  .bar .l { background:rgba(61,220,151,.7); }
+  .legend { display:flex; gap:14px; font-size:11.5px; color:var(--text-3); }
+  .legend span::before { content:""; display:inline-block; width:8px; height:8px; border-radius:2px;
+                         margin-right:5px; vertical-align:0px; }
+  .legend .a::before { background:rgba(76,134,247,.75); }
+  .legend .b::before { background:rgba(61,220,151,.7); }
+  .foot { margin-top:14px; color:var(--text-3); font-size:11.5px; }
+</style>
+</head>
+<body>
+  <h1>Dockio 2.8.0 · 长字段承载页取证</h1>
+  <p class="sub">字段长度由用户或系统决定的地方，现在都在量；「没量到」也当作错误，而不是当作干净。</p>
+
+  <div class="grid">
+    <div>
+      <h2>四处承载页 · 端到端读数</h2>
+      <div class="card">
+        <table>
+          <thead>
+            <tr><th>视图</th><th>长字段</th><th>打开</th><th>进 DOM</th><th>结论</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>规则页 <code>#/rules</code></td><td class="dim">目录路径</td>
+                <td><span class="pill">—</span></td><td><span class="pill hit">path</span></td><td class="ok">PASS</td></tr>
+            <tr><td>大文件 <code>largeFiles</code></td><td class="dim">文件名 + 路径</td>
+                <td><span class="pill hit">hit</span></td><td><span class="pill hit">file+path</span></td><td class="ok">PASS</td></tr>
+            <tr><td>网络 <code>network</code></td><td class="dim">域名 + 进程名</td>
+                <td><span class="pill hit">hit</span></td><td><span class="pill hit">host</span></td><td class="ok">PASS</td></tr>
+            <tr><td>清理计划 <code>cleanupPlan</code></td><td class="dim">计划名 + 目标目录</td>
+                <td><span class="pill hit">hit</span></td><td><span class="pill hit">plan+path</span></td><td class="ok">PASS</td></tr>
+            <tr><td colspan="5" class="dim" style="font-size:11.5px;padding-top:7px">
+              反证：清理计划缺三条命令时 → <span class="pill miss">LONG=miss</span> <span class="bad">FAIL</span>　（此前这种状态会被静默放过）</td></tr>
+          </tbody>
+        </table>
+        <p class="why"><b>为什么不看「页面干净」：</b>详情视图没有 URL 深链，靠点工具卡进；缺一条命令整页停在错误态。
+          ／两种情况下布局都「没有问题」——因为什么都没渲染。所以判据改成先证明「测到了」，再判好坏。</p>
+      </div>
+
+      <h2 style="margin-top:14px">46 组 = 裕度 + 长字段</h2>
+      <div class="card">
+        <div class="bar"><i class="r" style="width:43.5%"></i><i class="l" style="width:56.5%"></i></div>
+        <div class="legend"><span class="a">常规 20 组（4 页 × 5 档）</span><span class="b">长字段 26 组（3 + 17，三档宽）</span></div>
+        <p class="why">三档宽 = 1920 / 1280 / 1024。1920 是 4K 屏 200% 缩放下窗口的逻辑宽，此前从未量过。</p>
+      </div>
+    </div>
+
+    <div>
+      <h2>分批跑，别再被掐断</h2>
+      <div class="card">
+        <table>
+          <thead><tr><th>批次</th><th>页</th><th>组</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td class="dim">清理 / 总览 / 工具 / 设置</td><td>20</td></tr>
+            <tr><td>2a</td><td class="dim">三页长文案</td><td>9</td></tr>
+            <tr><td>2b</td><td class="dim">规则 + 三个详情视图</td><td>17</td></tr>
+            <tr><td colspan="2" class="dim">合并（同组冲突按 FAIL 优先）</td><td><b>46</b></td></tr>
+          </tbody>
+        </table>
+        <p class="why">一次跑满 46 组会超时被掐断；<b>掐断那次只有 28 组，看起来却像跑完了</b>——
+          这是本轮最先暴露的问题，所以先把分批与合并做进脚本。</p>
+      </div>
+
+      <h2 style="margin-top:14px">判据落点</h2>
+      <div class="card">
+        <table>
+          <tbody>
+            <tr><td><code>VIEW=&lt;view&gt;/miss</code></td><td class="bad">FAIL</td><td class="dim">视图没打开</td></tr>
+            <tr><td><code>LONG=miss</code></td><td class="bad">FAIL</td><td class="dim">长字段没进 DOM</td></tr>
+            <tr><td><code>HARDCLIP</code></td><td class="bad">FAIL</td><td class="dim">叶子文本被硬切</td></tr>
+            <tr><td><code>OUTCARD</code> / <code>OFFVIEW</code></td><td class="bad">FAIL</td><td class="dim">越出卡 / 越出视口</td></tr>
+            <tr><td><code>scrollW &gt; W</code></td><td class="bad">FAIL</td><td class="dim">文档横向滚动</td></tr>
+          </tbody>
+        </table>
+        <p class="why">前两条是「测没测到」，后三条是「好不好」。混在一起判，就会把「没测」当成「好」。</p>
+      </div>
+    </div>
+  </div>
+
+  <p class="foot">稿侧渲染 1160×620 ／ 读数来源 <code>docs/width-audit-latest.md</code>（46 组）／ 判据见 <code>docs/design-spec.md §10.2</code></p>
+</body>
+</html>

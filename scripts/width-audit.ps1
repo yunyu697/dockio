@@ -18,6 +18,10 @@ param(
   [int]$Port = 8791,
   [string]$Widths = "1920x1080,1440x900,1280x860,1120x800,1024x700",
   [string]$Report = "",
+  # 只跑指定的页面键（逗号分隔）；分批取证时用，避免一次跑满全量超时。
+  [string]$Only = "",
+  # 把本批结果落成 JSON（rows + fail），供分批跑完后合并成一份报告。
+  [string]$RowsOut = "",
   [switch]$KeepArtifacts
 )
 
@@ -70,10 +74,19 @@ $pages = @(
   @{ Key = "settings"; Path = "?geom=1#/settings"; Widths = $null },
   @{ Key = "cleanup-long"; Path = "?long=1&geom=1#/cleanup"; Widths = $longWidths },
   @{ Key = "tools-long"; Path = "?long=1&geom=1#/tools"; Widths = $longWidths },
-  @{ Key = "settings-long"; Path = "?long=1&geom=1#/settings"; Widths = $longWidths }
+  @{ Key = "settings-long"; Path = "?long=1&geom=1#/settings"; Widths = $longWidths },
+  # 规则页与两个「长字段承载页」：工具详情没有 URL 深链，靠 mock 点 data-tool 卡进入。
+  @{ Key = "rules"; Path = "?geom=1#/rules"; Widths = $null },
+  @{ Key = "rules-long"; Path = "?long=1&geom=1#/rules"; Widths = $longWidths },
+  @{ Key = "largefiles-long"; Path = "?long=1&geom=1&view=largeFiles#/tools"; Widths = $longWidths },
+  @{ Key = "network-long"; Path = "?long=1&geom=1&view=network#/tools"; Widths = $longWidths },
+  # 计划名是用户自己起的最长一段文字，只在「清理计划」详情里出现。
+  @{ Key = "cleanupplan-long"; Path = "?long=1&geom=1&view=cleanupPlan#/tools"; Widths = $longWidths }
 )
 $rows = New-Object System.Collections.Generic.List[object]
 $fail = New-Object System.Collections.Generic.List[string]
+$onlyKeys = @()
+if ($Only) { $onlyKeys = @($Only.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 $shot = 0
 try {
   foreach ($size in $Widths.Split(",")) {
@@ -84,6 +97,7 @@ try {
     $winSize = $size -replace "x", ","
     foreach ($page in $pages) {
       if ($page.Widths -and ($page.Widths -notcontains $size)) { continue }
+      if ($onlyKeys -and ($onlyKeys -notcontains $page.Key)) { continue }
       $shot += 1
       # 每次一个独立 profile：同一 profile 的第二次启动会把参数交给已运行实例，
       # --window-size 就被忽略，所有宽度都按默认窗口量（实测全变 754 宽）。
@@ -112,6 +126,13 @@ try {
       $bad = @()
       foreach ($key in @("CLIPPED", "HARDCLIP", "OUTCARD", "OFFVIEW")) {
         if ($bits.ContainsKey($key) -and $bits[$key] -ne "none") { $bad += "$key=$($bits[$key])" }
+      }
+      # 自证位：视图没点开 / 长字段没进 DOM 时，布局再「干净」也是没测到，必须算 FAIL。
+      if ($bits.ContainsKey("VIEW") -and $bits["VIEW"] -match "/miss$") {
+        $bad += "VIEW=$($bits['VIEW'])（工具详情没点开，这一组等于没测）"
+      }
+      if ($bits.ContainsKey("LONG") -and $bits["LONG"] -eq "miss") {
+        $bad += "LONG=miss（长字段没进 DOM，注入没生效）"
       }
       if ($bits.ContainsKey("W") -and $bits.ContainsKey("scrollW") -and [int]$bits["scrollW"] -gt [int]$bits["W"]) {
         $bad += "scrollW=$($bits['scrollW'])>W=$($bits['W'])"
@@ -151,6 +172,16 @@ if ($fail.Count -eq 0) {
 }
 $text = $lines -join "`n"
 Write-Output $text
+if ($RowsOut) {
+  $rowsPath = if ([IO.Path]::IsPathRooted($RowsOut)) { $RowsOut } else { Join-Path $repo $RowsOut }
+  $rowsDir = Split-Path -Parent $rowsPath
+  if ($rowsDir -and -not (Test-Path -LiteralPath $rowsDir)) { New-Item -ItemType Directory -Path $rowsDir -Force | Out-Null }
+  # 用 -InputObject 而不是管道：管道会把 List 逐元素摊开，序列化出来的结构不是「一批结果」。
+  $payloadObj = [ordered]@{ dist = $Dist; rows = $rows.ToArray(); fail = $fail.ToArray() }
+  $payload = ConvertTo-Json -InputObject $payloadObj -Depth 6
+  [IO.File]::WriteAllText($rowsPath, $payload, (New-Object Text.UTF8Encoding($false)))
+  Write-Output ("rows: " + $rowsPath)
+}
 if ($Report) {
   $reportPath = if ([IO.Path]::IsPathRooted($Report)) { $Report } else { Join-Path $repo $Report }
   $reportDir = Split-Path -Parent $reportPath

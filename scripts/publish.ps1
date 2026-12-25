@@ -23,6 +23,17 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# 被 Agent 拉起的 shell 的 PATH 可能只有 sandbox runtime（没有 gh / git），
+# 那样发布会在第 97 行才炸，前面已经改过本地清单文件，属于半途而废。
+# 发布前先把外部命令补齐，缺就直接退出。
+foreach ($d in @('C:\Windows\System32','C:\Windows','C:\Program Files\GitHub CLI','C:\Program Files\Git\cmd', (Join-Path $env:USERPROFILE '.cargo\bin'))) {
+    if ((Test-Path -LiteralPath $d) -and ($env:PATH -notlike "*$d*")) { $env:PATH = "$d;$env:PATH" }
+}
+foreach ($cmdName in 'gh','git') {
+    if (-not (Get-Command $cmdName -ErrorAction SilentlyContinue)) { throw "publish: 缺外部命令 $cmdName（PATH 不完整），未做任何远端改动" }
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 

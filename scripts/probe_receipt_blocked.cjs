@@ -1731,6 +1731,35 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   }
   need("Cleanup.tsx", cleanup, 'className="min-w-0 truncate text-secondary" title={t(row.titleKey)}');
   need("Cleanup.tsx", cleanup, 'className={"shrink-0 " + (selected[row.key]');
+
+  // ---- 2.8.0 长字段承载页 ----
+  // 「量不到」有两种假 PASS：页面根本没打开（工具详情没有 URL 深链）、
+  // 数据没进来（缺一条命令整页就停在错误态）。这两种都会让判据全绿。
+  need("width-audit\\mock.js", mockJs, 'params.get("view")');
+  need("width-audit\\mock.js", mockJs, "data-tool=");
+  need("width-audit\\mock.js", mockJs, "__viewOpened");
+  for (const cmd of ["cleanup_plan_stats", "cleanup_skip_audit", "cleanup_plan_pending"]) {
+    need("width-audit\\mock.js", mockJs, cmd);
+  }
+  need("width-audit\\mock.js", mockJs, 'parts.push("VIEW=');
+  need("width-audit\\mock.js", mockJs, 'parts.push("LONG=');
+  need("width-audit.ps1", widthAudit, "/miss$");
+  if (!/VIEW=\$\(\$bits\['VIEW'\]\)/.test(widthAudit) && !/\$bits\["VIEW"\] -match "\/miss\$"/.test(widthAudit)) {
+    problems.push("宽度审计没有把 VIEW=miss 判成 FAIL：视图没打开时布局照样「干净」，假 PASS 会被当成合格");
+  }
+  if (!/\$bits\["LONG"\] -eq "miss"/.test(widthAudit)) {
+    problems.push("宽度审计没有把 LONG=miss 判成 FAIL：长字段没进 DOM 时等于没测");
+  }
+  for (const page of ["rules-long", "largefiles-long", "network-long", "cleanupplan-long"]) {
+    need("width-audit.ps1", widthAudit, page);
+  }
+  need("width-audit.ps1", widthAudit, "[string]$Only");
+  need("width-audit.ps1", widthAudit, "[string]$RowsOut");
+  const mergeScript = read("scripts/width-audit-merge.ps1");
+  need("width-audit-merge.ps1", mergeScript, "分批");
+  if (!/Verdict -eq "PASS" -and \$r\.Verdict -eq "FAIL"/.test(mergeScript)) {
+    problems.push("合并器没有 FAIL 优先：同组跑出两条相反结论时报告会自相矛盾");
+  }
 }
 
 if (problems.length) {

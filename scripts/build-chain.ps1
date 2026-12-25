@@ -25,6 +25,29 @@ param(
 )
 
 $ErrorActionPreference = 'Continue'
+
+# 这台机器上被 Agent 拉起的 shell，PATH 常常只含 sandbox runtime（没有 git / cargo），
+# 于是整条链在 prepare 阶段 14 秒就红，日志里只有一句 "program not found"。
+# 出包链不能假定 PATH 完整：缺谁就按绝对路径补谁，补不到才报错。
+$needDirs = @(
+  'C:\Windows\System32',
+  'C:\Windows',
+  'C:\Program Files\Git\cmd',
+  (Join-Path $env:USERPROFILE '.cargo\bin')
+)
+foreach ($d in $needDirs) {
+  if ((Test-Path -LiteralPath $d) -and ($env:PATH -notlike "*$d*")) {
+    $env:PATH = "$d;$env:PATH"
+  }
+}
+foreach ($exe in 'git', 'cargo', 'node') {
+  if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {
+    Write-Output "build-chain: 缺外部命令 $exe（PATH 不完整），链不会跑通"
+    [IO.File]::WriteAllText($sentinel, "TEST_EXIT=`nGATE_EXIT=1`nBUILD_EXIT=1`nALL_ELAPSED=0`n")
+    exit 1
+  }
+}
+
 $repo = Split-Path -Parent $PSScriptRoot
 $sentinel = Join-Path $TmpDir 'sentinel.txt'
 Write-Output "build-chain: $PSCommandPath"
