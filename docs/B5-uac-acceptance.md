@@ -7,9 +7,12 @@
 
 | 证据 | 位置 | 说明 |
 | --- | --- | --- |
-| 启动台账 | `%APPDATA%\com.dockio.desktop\instance.origins.log` | 每行 `<ms>\t<来源>`；来源 `elevated` / `update` 就是这两件事的物证 |
+| 启动台账 | `%LOCALAPPDATA%\com.dockio.desktop\instance.origins.log` | 每行 `<ms>\t<来源>`；来源 `elevated` / `update` 就是这两件事的物证 |
 | 运行台账 | 同目录 `instance.runs.log` | `E <ms>\t<结束原因>`，旧进程以 `elevated` / `update` 收尾 |
 | 安装形态 | 注册表 `…\Uninstall\Dockio` 的 `DisplayVersion` + `InstallLocation` | 版本对不对、是不是装进 `Program Files`（机器级＝真的过了一次 UAC） |
+
+> 台账在 **Local** 那份 app data 目录（Rust 侧 `instance_dir` 取的是 `LOCALAPPDATA`），
+> 设置、指标那些 json 在 Roaming。读取器两个都看，Local 有就认 Local。
 
 一键读证据：
 
@@ -65,8 +68,10 @@ npm run probe:instance -- --expect 1.5.0-Alpha6 --expect-all   # 三项任缺即
 
 **步骤**
 
-1. 机器上先装一个**较旧**的版本（本轮用它上一位：`1.5.0-Alpha5`）。
-2. 打开它，走应用内更新到新版本（`1.5.0-Alpha6`），在 UAC 上点「是」。
+1. 装好 `1.5.0-Alpha6`（先完成 ⑯），并让它正常起过一次——交接标记是这个版本才会写的。
+2. 从 Alpha6 走应用内更新到**下一版**（Alpha7），在 UAC 上点「是」。
+   > 本机原先的 `1.0.6-Alpha6` 早于交接标记这个功能，从它升到 Alpha6 这一趟一定被记成
+   > `manual`——那是正确行为。⑮ 必须有「旧版写过标记」这一端，所以只能 Alpha6 → Alpha7。
 3. 安装器装完会自己把新版本拉起来，不要手动再去点图标。
 
 **判据**
@@ -78,16 +83,20 @@ npm run probe:instance -- --expect 1.5.0-Alpha6 --expect-all   # 三项任缺即
 **失败分支**
 
 - 装完没有任何新进程：安装器没拉起（静默安装或被杀），⑮ 不算通过。
-- 起来了但记成 `manual`：更新拉起没带标记，代码缺陷。
+- 起来了但记成 `manual`：更新交接标记没读到。本批已把「只靠环境变量」改成
+  「落盘标记 `instance.update-handoff`，读完即删、十分钟有效」，若仍记成 `manual`，
+  先查这份文件在不在 `%LOCALAPPDATA%\com.dockio.desktop\` 下——不在就是更新器没写标记。
 
-## 这一批怎么走（建议）
+## 这一批怎么走
 
-B5 不改产品代码，所以不单独占一个版本号：
+B5 在核查 ⑮ 时发现一处真会假失败的代码缺口（更新交接只靠环境变量，安装器拉起的
+新进程继承不到），已在 `1.5.0-Alpha6` 里改为落盘标记，因此这一批**占一个版本号**：
 
-1. 先用**已发布的 1.5.0-Alpha5** 做 ⑯ + ⑭ 两项（有 UAC 点击，需要人在）。
-2. 若两项都过，就出 `1.5.0-Alpha6`（内容＝本证据脚本 + 本文档，顺手把 ⑮ 的
-   「Alpha5 → Alpha6」升级作为第三项实测）。
-3. 三项齐了再勾 `docs/PLAN-2.0.0.md` 的 B5 行，并把 `--expect-all` 接进发布前检查。
+1. 装 `Dockio_1.5.0-Alpha6_x64-setup.exe`，UAC 点「是」→ ⑯。
+2. 设置页点「以管理员身份重启」，UAC 点「是」→ ⑭。
+3. 装回较旧版本，走应用内更新到 Alpha6 → ⑮（也是那处落盘标记的唯一验收点）。
+4. 三项后跑 `npm run probe:instance -- --expect 1.5.0-Alpha6 --expect-all`，
+   `3/3` 才勾 `docs/PLAN-2.0.0.md` 的 B5 行。
 
 若 ⑭ 实测发现换手没记账，那就不是「实测走流程」，而是 B5 里真的有一块代码要修——
 按缺陷处理，改完重测。

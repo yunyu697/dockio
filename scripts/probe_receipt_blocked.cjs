@@ -922,8 +922,13 @@ if (!/if \*ms > now_ms \|\| now_ms - \*ms > ORIGIN_WINDOW_MS/.test(inst)) {
   problems.push("启动频次没排掉「记录比现在还晚」的行：改过系统时间会算出假频次");
 }
 // main.rs 的三个信号必须都传进来：只传一个，提权重启会被记成「手动打开」。
-if (!/pick_launch_source\([\s\S]{0,200}?launched_at_login[\s\S]{0,200}?restart_marker_set\(\)[\s\S]{0,200}?--elevated-restart/.test(mainRs)) {
+// 「更新」这个信号现在由落盘标记与环境变量合成一个变量（updated）再传，判据随之改名；
+// 两个来源缺一不可，单靠环境变量认不出安装器拉起的那一份。
+if (!/pick_launch_source\([\s\S]{0,200}?launched_at_login[\s\S]{0,200}?updated[\s\S]{0,200}?--elevated-restart/.test(mainRs)) {
   problems.push("main.rs 没把三个启动信号一起交给来源判定：提权/更新会被记成手动");
+}
+if (!/let updated = [\s\S]{0,160}?take_update_handoff\(\)[\s\S]{0,120}?restart_marker_set\(\)/.test(mainRs)) {
+  problems.push("main.rs 的更新信号只认了其中一路：安装器拉起的或自重启的会有一路记成手动");
 }
 need("tauri.ts", bridge, 'export type LaunchSourceName = "boot" | "manual" | "update" | "elevated";');
 need("tauri.ts", bridge, "export interface OriginCount");
@@ -1257,6 +1262,36 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   for (const key of ["ruleSkipped", "sysJunkRuleSkipped"]) {
     need("zh-CN.ts", zh, key + ":");
     need("en-US.ts", en, key + ":");
+  }
+
+  // ⑮ 更新后重启的「交接标记」必须落盘，不能只靠环境变量。
+  // 环境变量只在同一进程自己 re-exec 时被继承；装完更新拉起新版本的是 NSIS 安装器，
+  // 它继承的是自己的环境，标记传不过去——这一条漏了，启动台账会把更新记成手动打开。
+  need("single_instance/mod.rs", inst, 'const UPDATE_HANDOFF_FILE: &str = "instance.update-handoff"');
+  need("single_instance/mod.rs", inst, "const UPDATE_HANDOFF_KEEP_MS: u64");
+  need("single_instance/mod.rs", inst, "pub fn mark_update_handoff()");
+  need("single_instance/mod.rs", inst, "pub fn take_update_handoff() -> bool");
+  if (!/remove_file\(dir\.join\(UPDATE_HANDOFF_FILE\)\)/.test(inst)) {
+    problems.push("交接标记读完没删：一笔标记会被反复认领，用户之后每次双击都被记成更新重启");
+  }
+  if (!/now\.saturating_sub\(stamp\) <= UPDATE_HANDOFF_KEEP_MS/.test(inst)) {
+    problems.push("交接标记没有有效期：盘上留一份旧标记，很久以后的手动启动也会记成更新");
+  }
+  // 顺序也要对：先落盘、再退出，退出后进程就没了。
+  if (
+    !/mark_update_handoff\(\);[\s\S]{0,600}?DOCKIO_HANDOFF/.test(updaterRs) &&
+    !/DOCKIO_HANDOFF[\s\S]{0,600}?mark_update_handoff\(\);/.test(updaterRs)
+  ) {
+    problems.push("更新器没写交接标记：装完更新新版本起来只能记成「手动打开」，⑮ 永远判不过");
+  }
+  if (!/take_update_handoff\(\)[\s\S]{0,120}?restart_marker_set\(\)/.test(mainRs)) {
+    problems.push("启动来源没同时认落盘标记与环境变量：安装器拉起的那一份认不出自己是更新交接");
+  }
+  // 证据读取器必须去 Local 那份 app data 找台账（Rust 侧 instance_dir 就是它）。
+  const evidenceScript = read("scripts/check_instance_evidence.cjs");
+  need("check_instance_evidence.cjs", evidenceScript, "LOCALAPPDATA");
+  if (!/LOCALAPPDATA[\s\S]{0,200}?APPDATA/.test(evidenceScript)) {
+    problems.push("证据脚本没落回 Roaming：老机器上台账在哪一份都判不出来");
   }
 }
 

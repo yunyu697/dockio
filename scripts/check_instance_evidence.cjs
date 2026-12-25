@@ -25,8 +25,16 @@ function opt(name, dflt = null) {
   const i = args.indexOf(name);
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : dflt;
 }
+// 三份 instance 台账落在 LOCALAPPDATA\com.dockio.desktop（Rust 侧 instance_dir 就是这里），
+// 而设置、指标那些 json 在 Roaming。以前只认 Roaming，结果台账明明写出来了也判「不存在」。
+// 两个都看：Local 有就认 Local，没有落回 Roaming，都没有才算没写出台账。
 const APP_DATA =
-  opt("--dir") || path.join(process.env.APPDATA || "", "com.dockio.desktop");
+  opt("--dir") ||
+  [
+    path.join(process.env.LOCALAPPDATA || "", "com.dockio.desktop"),
+    path.join(process.env.APPDATA || "", "com.dockio.desktop"),
+  ].find((dir) => dir && fs.existsSync(dir)) ||
+  path.join(process.env.LOCALAPPDATA || "", "com.dockio.desktop");
 const EXPECT_VERSION = opt("--expect");
 const EXPECT_ALL = args.includes("--expect-all");
 

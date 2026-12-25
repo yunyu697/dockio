@@ -159,6 +159,10 @@ pub async fn update_install(app: AppHandle, channel: String) -> Result<(), Strin
     // 命令行走的是「先起新的、旧的后退」，新的那份正好撞上单实例闸门：不打这个
     // 标记就会被判成「第二个用户」合并退出，用户装完更新发现 Dockio 没了。
     std::env::set_var("DOCKIO_HANDOFF", "1");
+    // 环境变量只覆盖「本进程自己 re-exec」；NSIS 安装器是独立进程，它拉起的那一份
+    // 继承不到这个变量。所以在数据目录里再落一笔，新版本第一次起来才认得出自己
+    // 是「装完更新交接上来的」，而不是用户手动双击。
+    crate::modules::single_instance::mark_update_handoff();
     // 这一笔必须在 restart 之前落盘：restart 之后代码就不归我们执行了，而
     // 「上次是装完更新自己重启的」正是用户下次开机想看到的那句。
     crate::modules::single_instance::note_exit(

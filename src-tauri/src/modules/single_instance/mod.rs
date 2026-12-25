@@ -193,6 +193,53 @@ pub fn restart_marker_set() -> bool {
     std::env::var_os("DOCKIO_HANDOFF").is_some()
 }
 
+/// 「装完更新交接中」的落盘标记。环境变量只够同一个进程自己重启，见下。
+const UPDATE_HANDOFF_FILE: &str = "instance.update-handoff";
+
+/// 交接标记的有效期。安装器从启动到拉起新版本，真机上是几十秒；
+/// 十分钟已经宽松，过期就当作废——留着一份旧标记会让下一次手动双击被记成更新。
+const UPDATE_HANDOFF_KEEP_MS: u64 = 10 * 60 * 1000;
+
+/// 装完更新的那一刻，在数据目录里留一笔「下面是交接」。
+///
+/// 为什么不用环境变量：`DOCKIO_HANDOFF` 只在「同一个进程自己 re-exec」时被子进程继承。
+/// 装完更新真正拉起新版本的是 NSIS 安装器——一个独立进程，它继承的是安装器的环境，
+/// 我们设的变量根本传不过去。于是启动台账会把「装完更新顶上来的那一份」记成手动打开，
+/// 而这条账正是 B5 要看的东西。落盘标记不依赖父子关系，谁起来都能读到。
+pub fn mark_update_handoff() {
+    let Some(dir) = instance_dir() else {
+        return;
+    };
+    let path = dir.join(UPDATE_HANDOFF_FILE);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(&path, format!("{}\n", wall_ms_now()));
+}
+
+/// 这一份是不是「装完更新交接上来的」。读过就删，一笔标记只认一次。
+///
+/// 认一次就够：更新只会有一次「新版本第一次起来」。留着不删，用户第二天双击
+/// 也会被记成更新重启，账就假了。
+pub fn take_update_handoff() -> bool {
+    let Some(dir) = instance_dir() else {
+        return false;
+    };
+    let taken = read_update_handoff(&dir, wall_ms_now());
+    let _ = std::fs::remove_file(dir.join(UPDATE_HANDOFF_FILE));
+    taken
+}
+
+fn read_update_handoff(dir: &Path, now: u64) -> bool {
+    let Ok(text) = std::fs::read_to_string(dir.join(UPDATE_HANDOFF_FILE)) else {
+        return false;
+    };
+    let Ok(stamp) = text.trim().parse::<u64>() else {
+        return false;
+    };
+    // 时间被往回调过（stamp 在未来）也算有效：宁可多认一次交接，
+    // 也别让一次真实更新因为改了系统时间就被记成手动打开。
+    stamp > now || now.saturating_sub(stamp) <= UPDATE_HANDOFF_KEEP_MS
+}
+
 /// 这一份 Dockio 是谁拉起来的。
 ///
 /// 「被挡掉的第二次启动」有合并回执说得清，但「这台机器上的 Dockio 到底是怎么
@@ -1654,5 +1701,52 @@ mod tests {
         let text = format_runs(&[block]);
         assert_eq!(text.matches("M ").count(), 30);
         assert!(!text.contains(&format!("M {}\t", base - 2 * day)));
+    }
+
+    /// 更新交接标记：认得出、过期不认、没有不认。
+    ///
+    /// 这三种情况对应三次真实的坑：认不出＝更新被记成手动打开；过期还认＝
+    /// 用户第二天双击也被记成更新；没有却认＝凭空多一条更新记录。
+    #[test]
+    fn update_handoff_is_fresh_once_and_only_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "dockio-update-handoff-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = 1_700_000_000_000;
+
+        // 没有标记：不认。第一版 Dockio 装好第一次启动就走这条路。
+        assert!(!read_update_handoff(&dir, now), "没有标记却认成交接");
+
+        std::fs::write(
+            dir.join(UPDATE_HANDOFF_FILE),
+            format!("{}\n", now - 5_000),
+        )
+        .unwrap();
+        assert!(read_update_handoff(&dir, now), "刚写下的标记认不出");
+
+        // 过期：不认。留着一份旧标记会把下一次手动双击记成更新。
+        std::fs::write(
+            dir.join(UPDATE_HANDOFF_FILE),
+            format!("{}\n", now - UPDATE_HANDOFF_KEEP_MS - 1),
+        )
+        .unwrap();
+        assert!(!read_update_handoff(&dir, now), "过期标记仍被认成交接");
+
+        // 系统时间被往回拨：仍然认。宁可多认一次，也别让真实更新记成手动。
+        std::fs::write(
+            dir.join(UPDATE_HANDOFF_FILE),
+            format!("{}\n", now + 60_000),
+        )
+        .unwrap();
+        assert!(read_update_handoff(&dir, now), "时间回调后标记失效");
+
+        // 半截写入 / 手改：不认，但也不该崩。
+        std::fs::write(dir.join(UPDATE_HANDOFF_FILE), "").unwrap();
+        assert!(!read_update_handoff(&dir, now), "空标记被当成有效");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
