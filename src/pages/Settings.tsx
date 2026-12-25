@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
@@ -59,13 +59,25 @@ export function Settings() {
   const { t } = useTranslation();
   const narrow = useNarrowViewport();
   const [searchParams, setSearchParams] = useSearchParams();
-  const section = toSection(searchParams.get("tab"));
+  const fromUrl = toSection(searchParams.get("tab"));
+  // 四段常驻之后，「当前段」只决定左栏哪一条亮着、滚到哪里，不再决定谁渲染：
+  // 切换式分段在宽窗口里只留两行设置项，其余全是空的。
+  const [active, setActive] = useState<SettingsSection>(fromUrl);
+  const initialSection = useRef(fromUrl).current;
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  const scrollToSection = (key: SettingsSection) => {
+    document.getElementById(`settings-${key}`)?.scrollIntoView({ block: "start" });
+  };
+
   const gotoSection = (next: SettingsSection) => {
     const params = new URLSearchParams(searchParams);
     // 第一段是默认段，不留参数：地址栏干净，返回时也不会多出一条历史。
     if (next === "appearance") params.delete("tab");
     else params.set("tab", next);
     setSearchParams(params, { replace: true });
+    setActive(next);
+    scrollToSection(next);
   };
   const { theme, locale, elevation, settings, patchPreference } = useAppStore();
   const [scope, setScope] = useState<InstallScope | null>(null);
@@ -114,6 +126,30 @@ export function Settings() {
     void getBuildInfo()
       .then(setBuild)
       .catch(() => undefined);
+  }, []);
+
+  // 深链（#/settings?tab=instance）进来直接落到那一段。只认第一次：
+  // 之后滚动只看位置，不再回头改写地址。
+  useEffect(() => {
+    if (initialSection === "appearance") return undefined;
+    const id = window.setTimeout(() => scrollToSection(initialSection), 60);
+    return () => window.clearTimeout(id);
+  }, [initialSection]);
+
+  // 滚动时点亮「最靠上、且已经越过段首的那一段」，让左栏和眼前的内容对得上。
+  useEffect(() => {
+    const scroller = bodyRef.current?.closest(".app-main");
+    if (!scroller) return undefined;
+    const onScroll = () => {
+      let current: SettingsSection = "appearance";
+      for (const key of SETTINGS_SECTIONS) {
+        const el = document.getElementById(`settings-${key}`);
+        if (el && el.getBoundingClientRect().top <= 140) current = key;
+      }
+      setActive((prev) => (prev === current ? prev : current));
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => scroller.removeEventListener("scroll", onScroll);
   }, []);
 
   // 下载进度由后端主动推；安装器接管后进程会重启，这层监听随窗口一起消失。
@@ -241,7 +277,7 @@ export function Settings() {
   };
 
   return (
-    <div>
+    <div className="page">
       <PageHeader title={t("settings.title")} />
 
       <div className="settings-split">
@@ -251,9 +287,9 @@ export function Settings() {
           <select
             className="settings-select"
             aria-label={t("settings.sections")}
-            value={section}
+            value={active}
             onChange={(e) => gotoSection(toSection(e.target.value))}
-            data-settings-section={section}
+            data-settings-section={active}
           >
             {SETTINGS_SECTIONS.map((key) => (
               <option key={key} value={key}>
@@ -268,9 +304,9 @@ export function Settings() {
                 key={key}
                 type="button"
                 onClick={() => gotoSection(key)}
-                aria-current={section === key ? "page" : undefined}
+                aria-current={active === key ? "page" : undefined}
                 data-settings-section={key}
-                className={`settings-rail-item ${section === key ? "settings-rail-item-on" : ""}`}
+                className={`settings-rail-item ${active === key ? "settings-rail-item-on" : ""}`}
               >
                 {t(SECTION_LABEL[key])}
               </button>
@@ -278,11 +314,16 @@ export function Settings() {
           </nav>
         )}
 
-        <div className="settings-body">
-        {section === "appearance" && (
-          // 2.10.0 之前这一段是一张长条卡、两个字段行竖排，窗口一宽右侧整片空着。
-          // 现在「一个问题一张卡」，两列并排（窄窗自动收成一列）。
-        <div className="settings-grid">
+        <div className="settings-body" ref={bodyRef}>
+        <section
+          id="settings-appearance"
+          data-settings-block="appearance"
+          className="settings-block"
+        >
+          <h2 className="settings-block-title">{t(SECTION_LABEL.appearance)}</h2>
+          {/* 2.10.0 之前这一段是一张长条卡、两个字段行竖排，窗口一宽右侧整片空着。
+              现在「一个问题一张卡」，两列并排（窄窗自动收成一列）。 */}
+          <div className="settings-grid">
           <div className="card">
             <div className="field-row">
               <div className="field-label">{t("settings.theme")}</div>
@@ -324,13 +365,18 @@ export function Settings() {
             </div>
           </div>
         </div>
-        )}
+        </section>
 
-        {section === "system" && (
-          // 「系统行为」段原本是提权卡 + 自启卡：两张卡各自带一张 16px 标题，
-          // 而左栏已经写着段名。现在按「一个问题一张卡」排：范围与自启各占半列，
-          // 提权那张内容最多（两档单选 + 当前事实 + 重启提示），跨整行。
-          // 范围读不到也留这张卡（显示「—」）：否则半列空一格，比没有信息更像坏掉。
+        <section
+          id="settings-system"
+          data-settings-block="system"
+          className="settings-block"
+        >
+          <h2 className="settings-block-title">{t(SECTION_LABEL.system)}</h2>
+          {/* 「系统行为」段原本是提权卡 + 自启卡：两张卡各自带一张 16px 标题，
+              而左栏已经写着段名。现在按「一个问题一张卡」排：范围与自启各占半列，
+              提权那张内容最多（两档单选 + 当前事实 + 重启提示），跨整行。
+              范围读不到也留这张卡（显示「—」）：否则半列空一格，比没有信息更像坏掉。 */}
         <div className="settings-grid">
             <div className="card">
             <div className="field-row">
@@ -441,11 +487,16 @@ export function Settings() {
           </div>
           </div>
         </div>
-        )}
+        </section>
 
         {/* 单实例：不是开关，是事实。重复启动走的是合并，界面只报「开没开、合了几次」。
             这一卡带若干行事实（最近合并、上次运行、启动来源、端点），跨整行不挤。 */}
-        {section === "instance" && (
+        <section
+          id="settings-instance"
+          data-settings-block="instance"
+          className="settings-block"
+        >
+          <h2 className="settings-block-title">{t(SECTION_LABEL.instance)}</h2>
         <div className="settings-grid">
         <div className="card settings-card-wide" data-single-instance={instance?.primary ? "1" : "0"}>
           <div className="flex items-center justify-between gap-3">
@@ -581,9 +632,14 @@ export function Settings() {
           </div>
         </div>
         </div>
-        )}
+        </section>
 
-        {section === "update" && (
+        <section
+          id="settings-update"
+          data-settings-block="update"
+          className="settings-block"
+        >
+          <h2 className="settings-block-title">{t(SECTION_LABEL.update)}</h2>
         <div className="settings-grid">
         <div className="card settings-card-wide">
           <div className="field-row">
@@ -675,7 +731,7 @@ export function Settings() {
           </div>
         </div>
         </div>
-        )}
+        </section>
 
         {error && <div className="text-footnote text-danger">{error}</div>}
         </div>

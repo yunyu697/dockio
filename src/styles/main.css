@@ -394,6 +394,22 @@
      2.10.0 之前段内是一张卡纵排字段行，窗口一宽右侧整片空着；现在
      每个字段自己一张卡，两列把宽度用掉。
      1600 以上不再加第三列：设置项一行读不完就成表格了，扫读反而更慢。 */
+  /* 四段常驻：左栏是「跳到哪一段」，不是「只显示哪一段」。切换式分段在
+     1920×1080 上只剩两行设置项，剩下八百多像素全是空的。 */
+  .settings-block + .settings-block {
+    margin-top: 22px;
+  }
+  .settings-block {
+    scroll-margin-top: 8px;
+  }
+  .settings-block-title {
+    margin-bottom: 10px;
+    font-size: 13px;
+    line-height: 18px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--color-text-tertiary);
+  }
   .settings-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -683,6 +699,56 @@
   .write-pane-head {
     padding-left: 1rem;
     padding-right: calc(1rem + var(--scrollbar-w));
+  }
+
+  /* ---- Page skeleton ----
+     宽窗口（1280×800 起）里正文天然比视口短：过去是「顶部堆完、下面空一大
+     片」，看着像没做完。正文因此占满窗口——短内容要么由 .page-fill 撑开
+     （图表 / 列表 / 零态面板），要么由补位块承载信息；空白只留在页脚方向
+     是最坏的一种，因为它什么也没说。 */
+  .page {
+    display: flex;
+    min-height: 100%;
+    flex-direction: column;
+    gap: 16px;
+  }
+  /* 正文里唯一允许被拉高的那一块。 */
+  .page-fill {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    flex-direction: column;
+  }
+  /* 同一行并排的卡：等高、底边对齐；卡内最后一行用 .card-foot 压到底。 */
+  .card-row {
+    display: grid;
+    gap: 16px;
+    align-items: stretch;
+  }
+  .card-row > .card {
+    display: flex;
+    flex-direction: column;
+  }
+  .card-row .card-foot {
+    margin-top: auto;
+  }
+  /* 零态：一句话说清「为什么空、下一步点哪」。高度只到内容需要，不充高。 */
+  .empty-panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 20px 16px;
+    text-align: center;
+  }
+  .empty-panel-icon {
+    color: var(--color-text-tertiary);
+  }
+  /* 清理页右栏：概览与主按钮在左列滚动时跟着走，不让「一键清理」被滚出视野。 */
+  .cleanup-summary {
+    position: sticky;
+    top: 0;
   }
 
   /* ---- Section headings ---- */

@@ -56,6 +56,7 @@ export const zhCN = {
     tempScannedAt: "扫描于 {time}",
     recentActivity: "最近维护记录",
     noActivity: "暂无维护记录",
+    noActivityHint: "规则自动执行或手动清理完成后，这里按时间倒序列出最近几次。",
     cleanupEffect: "清理成效",
     cleanupPlanTopup: "其中续跑 {n} 条 · {size}",
   cleanupBreakOwed: "上次断在半路 · 还差 {left} 项",
@@ -145,6 +146,8 @@ export const zhCN = {
     receiptSpan: "用时 {span}",
     partialFail: "清理完成，{count} 项没清成",
     partialFailHint: "没清成：{names}（多半是权限或被安全软件拦住，可重试一次）",
+    receiptTitle: "上次清理",
+    receiptEmpty: "本次启动还没有跑过清理",
   },
   rules: {
     title: "自动化规则",
@@ -250,6 +253,8 @@ export const zhCN = {
     invalidThreshold: "请输入大于 0 的阈值",
     operations: "操作",
     emptyRule: "暂无规则，点击「新建规则」开始",
+    emptyHint:
+      "规则按阈值或时间自动跑维护动作。可以先建一条：C 盘可用空间低于 10% 时清空回收站。",
   },
   monitor: {
     title: "监控中心",
@@ -257,6 +262,14 @@ export const zhCN = {
     diskTrend: "磁盘占用趋势",
     cpuMemTrend: "CPU / 内存趋势",
     noData: "暂无采样数据，等待后台巡检…",
+    noDataHint: "后台每 5 分钟采样一次，攒到两个点就会画出来；CPU 与内存在本页每 5 秒刷新一次。",
+    sampledAt: "最近一次采样 {time}",
+    neverSampled: "本次启动还没有采到数据",
+    cadenceTitle: "这一页在盯什么",
+    cadenceDisk: "磁盘体积（回收站 / 搜索索引 / 缩略图缓存）：后台每 5 分钟采一次。",
+    cadenceCpu: "CPU 与内存：本页打开时每 5 秒采一次。",
+    cadenceKeep: "图上保留最近 60 个点，够看近几小时的变化。",
+    cadenceWhere: "采样同时落盘，重启后能接上前面的曲线。",
   },
   tools: {
     title: "实用工具",

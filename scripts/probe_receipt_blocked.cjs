@@ -1599,8 +1599,10 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   need("Settings.tsx", settings, "data-settings-section");
   need("Settings.tsx", settings, "settings-rail-item-on");
   for (const key of ["appearance", "system", "instance", "update"]) {
-    if (!settings.includes(`section === "${key}"`)) {
-      problems.push(`设置页缺「${key}」段：这一段的卡会掉到所有段外面，等于没分段`);
+    // 判据认「段容器」而不是某种写法：四段常驻后不再有 `section === "x"` 的
+    // 条件渲染，但只要每段有自己的容器，卡就不会掉到所有段外面。
+    if (!settings.includes(`data-settings-block="${key}"`)) {
+      problems.push(`设置页缺「${key}」段容器：这一段的卡会掉到所有段外面，等于没分段`);
     }
   }
   need("main.css", css, ".settings-rail-item-on");

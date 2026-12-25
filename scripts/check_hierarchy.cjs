@@ -118,7 +118,31 @@ const RULES = [
     hint: "PORT_COL_ENDPOINT 必须包含 port-ep，窄窗靠它折两行",
     re: /const PORT_COL_ENDPOINT = "(?![^"]*port-ep)[^"]*"/g,
   },
+  {
+    id: "R4",
+    name: "页面级固定窄宽",
+    hint: "正文不许用 max-w-xl 以上把内容钉成一条：宽窗口里它只在左边留一条字，右边整片空",
+    re: /max-w-(?:xl|2xl|3xl|4xl|5xl|6xl|7xl)\b/g,
+  },
+  {
+    id: "R5",
+    name: "页面空态固定充高",
+    hint: "页面里的空态用 .empty-panel（高度只到内容需要）；h-60/h-72/h-80 撑出来的空框比一句话更像坏了",
+    // 只看页面：弹层里的 max-h-80 与加载态 fallback 的 h-60 不是空态。
+    scope: "pages",
+    re: /(?<![\w-])h-(?:60|72|80)(?![\w-])/g,
+  },
 ];
+
+/** 零态词条必须和空态容器同文件出现：一句话落在裸 div 里，页面上就是一片空白。 */
+const EMPTY_KEYS = [
+  't("monitor.noData")',
+  't("dashboard.noActivity")',
+  't("rules.emptyRule")',
+];
+
+/** 版式骨架的四个出口：页面铺满、可拉伸块、等高行、零态面板。少一个，判据就落不下来。 */
+const SKELETON_CSS = [".page {", ".page-fill {", ".card-row > .card {", ".empty-panel {"];
 
 function collectFiles(dir, acc) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -141,7 +165,9 @@ function scan(files) {
   for (const file of files) {
     const raw = fs.readFileSync(file, "utf8");
     const code = stripComments(raw);
+    const isPage = /[\\/]src[\\/]pages[\\/][^\\/]+\.tsx$/.test(file);
     for (const rule of RULES) {
+      if (rule.scope === "pages" && !isPage) continue;
       rule.re.lastIndex = 0;
       let m;
       while ((m = rule.re.exec(code)) !== null) {
@@ -159,11 +185,51 @@ function scan(files) {
   return hits;
 }
 
+function structureScan(files) {
+  const hits = [];
+  const root = ROOT ?? ".";
+  for (const file of files) {
+    const rel = path.relative(root, file).replace(/\\/g, "/");
+    if (!/^src\/pages\/.+\.tsx$/.test(rel)) continue;
+    const code = stripComments(fs.readFileSync(file, "utf8"));
+    const key = EMPTY_KEYS.find((k) => code.includes(k));
+    if (key && !code.includes("empty-panel")) {
+      hits.push({
+        rule: "R6",
+        name: "零态未落空态容器",
+        hint: "零态文案要放进 .empty-panel：一句字落在裸 div 里，宽窗口下就是一片空白",
+        file: rel,
+        line: lineOf(code, code.indexOf(key)),
+        text: key,
+      });
+    }
+  }
+  const cssPath = path.join(root, "src/styles/main.css");
+  if (fs.existsSync(cssPath)) {
+    const css = fs.readFileSync(cssPath, "utf8");
+    for (const sel of SKELETON_CSS) {
+      if (!css.includes(sel)) {
+        hits.push({
+          rule: "R7",
+          name: "版式骨架缺失",
+          hint: `main.css 缺少 ${sel}：页面铺满 / 等高 / 零态就落不下来`,
+          file: "src/styles/main.css",
+          line: 1,
+          text: sel,
+        });
+      }
+    }
+  }
+  return hits;
+}
+
 if (SELF_TEST) {
   const samples = {
     R1: 'className={`btn ${a === b ? "btn-accent" : "btn-secondary"}`}',
     R2: '<div className="flex gap-1 rounded-lg border border-border p-0.5">',
     R3: 'const PORT_COL_ENDPOINT = "min-w-0 shrink truncate [flex:0.85_1_0%]";',
+    R4: '<div className="settings-body max-w-2xl">',
+    R5: '<div className="flex h-60 items-center justify-center">',
   };
   let bad = 0;
   for (const rule of RULES) {
@@ -181,6 +247,23 @@ if (SELF_TEST) {
   } else {
     console.log("R1 反问：启停动作未误报（正确）");
   }
+  // R6 反证：零态落在裸 div 里要被抓到，落在 .empty-panel 里不该报。
+  const bareEmpty = stripComments('<div className="text-footnote">{t("monitor.noData")}</div>');
+  const bareHit = EMPTY_KEYS.some((k) => bareEmpty.includes(k)) && !bareEmpty.includes("empty-panel");
+  const okEmpty = stripComments('<div className="empty-panel">{t("monitor.noData")}</div>');
+  const okHit = EMPTY_KEYS.some((k) => okEmpty.includes(k)) && !okEmpty.includes("empty-panel");
+  if (bareHit && !okHit) {
+    console.log("R6 self-test / 反问：裸空态命中、落容器不摸（正确）");
+  } else {
+    console.log("R6 self-test / 反问：判定不对（裸命中=" + bareHit + "，容器命中=" + okHit + "）");
+    bad += 1;
+  }
+  if (SKELETON_CSS.length === 4) {
+    console.log("R7 self-test：骨架清单 4 项（页面/拉伸/等高/零态）");
+  } else {
+    console.log("R7 self-test：骨架清单不完整");
+    bad += 1;
+  }
   process.exit(bad === 0 ? 0 : 1);
 }
 
@@ -191,10 +274,10 @@ if (!fs.existsSync(srcDir)) {
 }
 
 const files = collectFiles(srcDir, []);
-const hits = scan(files);
+const hits = scan(files).concat(structureScan(files));
 
 if (hits.length === 0) {
-  console.log(`层级门禁：${files.length} 个源文件，R1/R2/R3 全部通过`);
+  console.log(`层级门禁：${files.length} 个源文件，R1–R7 全部通过`);
   process.exit(0);
 }
 

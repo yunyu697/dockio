@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Activity } from "lucide-react";
 import {
   CartesianGrid,
   Legend,
@@ -147,19 +148,35 @@ export function Monitor() {
     };
   }, []);
 
+  // 有数据时两张图各占一半高度、把页面撑满；没数据时卡只到内容需要，
+  // 一个 240px 高的空框比一句「暂无数据」更让人以为哪里坏了。
+  const hasTrend = points.length > 0 || cpuMem.length > 0;
+
   return (
-    <div>
+    <div className="page">
       <PageHeader title={t("monitor.title")} subtitle={t("monitor.subtitle")} />
 
-      <div className="grid grid-cols-1 gap-4">
-        <div className="card">
-          <div className="mb-3 text-headline text-primary">{t("monitor.diskTrend")}</div>
+      <div className={`grid grid-cols-1 gap-4 ${hasTrend ? "page-fill" : ""}`}>
+        <div className={`card ${points.length > 0 ? "flex min-h-[220px] flex-col" : ""}`}>
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <span className="text-headline text-primary">{t("monitor.diskTrend")}</span>
+            <span
+              className="shrink-0 text-caption text-tertiary"
+              data-last-sample={points.length}
+            >
+              {points.length > 0
+                ? t("monitor.sampledAt", { time: points[points.length - 1].time })
+                : t("monitor.neverSampled")}
+            </span>
+          </div>
           {points.length === 0 ? (
-            <div className="flex h-60 items-center justify-center text-body text-tertiary">
-              {t("monitor.noData")}
+            <div className="empty-panel" data-empty-panel="1">
+              <span className="text-body text-tertiary">{t("monitor.noData")}</span>
+              <span className="text-caption text-tertiary">{t("monitor.noDataHint")}</span>
             </div>
           ) : (
-            <ResponsiveContainer width="100%" height={260}>
+            <div className="min-h-0 flex-1">
+              <ResponsiveContainer width="100%" height="100%">
               <LineChart data={points} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
                 <XAxis dataKey="time" tick={{ fontSize: 11 }} stroke="var(--color-text-secondary)" />
@@ -192,18 +209,28 @@ export function Monitor() {
                   />
                 ))}
               </LineChart>
-            </ResponsiveContainer>
+              </ResponsiveContainer>
+            </div>
           )}
         </div>
 
-        <div className="card">
-          <div className="mb-3 text-headline text-primary">{t("monitor.cpuMemTrend")}</div>
+        <div className={`card ${cpuMem.length > 0 ? "flex min-h-[220px] flex-col" : ""}`}>
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <span className="text-headline text-primary">{t("monitor.cpuMemTrend")}</span>
+            <span className="shrink-0 text-caption text-tertiary" data-cpu-sample={cpuMem.length}>
+              {cpuMem.length > 0
+                ? t("monitor.sampledAt", { time: cpuMem[cpuMem.length - 1].time })
+                : t("monitor.neverSampled")}
+            </span>
+          </div>
           {cpuMem.length === 0 ? (
-            <div className="flex h-60 items-center justify-center text-body text-tertiary">
-              {t("monitor.noData")}
+            <div className="empty-panel" data-empty-panel="1">
+              <span className="text-body text-tertiary">{t("monitor.noData")}</span>
+              <span className="text-caption text-tertiary">{t("monitor.noDataHint")}</span>
             </div>
           ) : (
-            <ResponsiveContainer width="100%" height={260}>
+            <div className="min-h-0 flex-1">
+              <ResponsiveContainer width="100%" height="100%">
               <LineChart data={cpuMem} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
                 <XAxis
@@ -243,8 +270,26 @@ export function Monitor() {
                   />
                 ))}
               </LineChart>
-            </ResponsiveContainer>
+              </ResponsiveContainer>
+            </div>
           )}
+        </div>
+      </div>
+
+      {/* 没数据时页面下方原本是整片空：把「这一页在盯什么、多久采一次、留多久」
+          落成一张卡，空态自己也说得清，不靠留白解释。 */}
+      <div className="card">
+        <div className="flex items-center gap-2.5">
+          <div className="tile tile-blue tile-sm">
+            <Activity className="h-4 w-4" />
+          </div>
+          <span className="text-callout font-medium text-primary">{t("monitor.cadenceTitle")}</span>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-footnote text-secondary">
+          <div>{t("monitor.cadenceDisk")}</div>
+          <div>{t("monitor.cadenceCpu")}</div>
+          <div>{t("monitor.cadenceKeep")}</div>
+          <div>{t("monitor.cadenceWhere")}</div>
         </div>
       </div>
     </div>

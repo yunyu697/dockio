@@ -968,7 +968,7 @@ export function Rules() {
   };
 
   return (
-    <div>
+    <div className="page">
       <PageHeader
         title={t("rules.title")}
         subtitle={t("rules.subtitle")}
@@ -1013,7 +1013,7 @@ export function Rules() {
         </div>
       </div>
 
-      <div className="space-y-3">
+      <div className="page-fill flex flex-col gap-3">
         {creating && (
           <div className="card">
             {renderForm(
@@ -1211,9 +1211,14 @@ export function Rules() {
         })}
 
         {!rules.length && !creating && (
-          <div className="card flex flex-col items-center gap-2 py-10 text-center">
-            <ListChecks className="h-6 w-6 text-tertiary" />
-            <div className="text-footnote text-tertiary">{t("rules.emptyRule")}</div>
+          // 零态居中于剩余高度，但面板本身只到内容需要：撑成一张 700px 的空卡，
+          // 读者还是只看到一行字，只是被框住了。
+          <div className="page-fill flex flex-col justify-center" data-empty-panel="1">
+            <div className="card empty-panel">
+              <ListChecks className="empty-panel-icon h-6 w-6" />
+              <div className="text-footnote text-tertiary">{t("rules.emptyRule")}</div>
+              <div className="max-w-md text-caption text-tertiary">{t("rules.emptyHint")}</div>
+            </div>
           </div>
         )}
       </div>

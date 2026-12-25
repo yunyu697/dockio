@@ -59,6 +59,7 @@ export const enUS: Messages = {
     tempScannedAt: "Scanned at {time}",
     recentActivity: "Recent Activity",
     noActivity: "No maintenance activity yet",
+    noActivityHint: "After a rule fires or a cleanup finishes, the latest few runs are listed here, newest first.",
     cleanupEffect: "Cleanup payoff",
     cleanupPlanTopup: "{n} of them finished · {size}",
   cleanupBreakOwed: "A run was cut off · {left} still owed",
@@ -148,6 +149,8 @@ export const enUS: Messages = {
     receiptSpan: "took {span}",
     partialFail: "Cleanup finished; {count} step(s) failed",
     partialFailHint: "Failed: {names} (usually permissions or security software — you can retry)",
+    receiptTitle: "Last cleanup",
+    receiptEmpty: "No cleanup has run since this launch",
   },
   rules: {
     title: "Automation Rules",
@@ -260,6 +263,8 @@ export const enUS: Messages = {
     invalidThreshold: "Enter a threshold greater than 0",
     operations: "Actions",
     emptyRule: "No rules yet — click “New Rule” to start",
+    emptyHint:
+      "Rules run maintenance on a threshold or a schedule. Try one: empty the recycle bin when C: drops below 10% free.",
   },
   monitor: {
     title: "Monitor",
@@ -267,6 +272,14 @@ export const enUS: Messages = {
     diskTrend: "Disk usage trend",
     cpuMemTrend: "CPU / Memory trend",
     noData: "No samples yet; waiting for the background poll…",
+    noDataHint: "The background poll samples every 5 minutes and plots once two points exist; CPU and memory refresh every 5 seconds on this page.",
+    sampledAt: "Last sample {time}",
+    neverSampled: "No samples since this launch",
+    cadenceTitle: "What this page watches",
+    cadenceDisk: "Disk sizes (recycle bin / search index / thumbnail cache): sampled every 5 minutes in the background.",
+    cadenceCpu: "CPU and memory: sampled every 5 seconds while this page is open.",
+    cadenceKeep: "Charts keep the latest 60 points — enough for the last few hours.",
+    cadenceWhere: "Samples are also persisted, so a restart picks up the same curve.",
   },
   tools: {
     title: "Tools",

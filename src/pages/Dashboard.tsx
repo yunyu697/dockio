@@ -1026,7 +1026,7 @@ export function Dashboard() {
         </div>
 
         {/* Recent activity */}
-        <div className="card">
+        <div className="card flex flex-col">
           <CardHead
             icon={<History className="h-4 w-4" />}
             title={t("dashboard.recentActivity")}
@@ -1034,7 +1034,14 @@ export function Dashboard() {
           />
           <div className="mt-3.5 space-y-2.5">
             {events.length === 0 ? (
-              <div className="text-footnote text-tertiary">{t("dashboard.noActivity")}</div>
+              // 空态不充高：一行「还没有记录」+ 一行「什么会出现在这里」，
+              // 剩下交给 card-foot 压到卡底，卡被别人拉高时也不见一片空。
+              <div className="empty-panel" data-empty-panel="1">
+                <span className="text-footnote text-tertiary">{t("dashboard.noActivity")}</span>
+                <span className="text-caption text-tertiary">
+                  {t("dashboard.noActivityHint")}
+                </span>
+              </div>
             ) : (
               events.slice(0, 4).map((ev, i) => {
                 const key = RULE_TARGET_KEYS[ev.target] ?? ev.target;
