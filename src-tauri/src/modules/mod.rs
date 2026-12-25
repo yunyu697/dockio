@@ -14,6 +14,7 @@ pub mod firewall;
 pub mod folder_usage;
 pub mod env_vars;
 pub mod fonts;
+pub mod health;
 pub mod graphics_adapters;
 pub mod installed_programs;
 pub mod installed_updates;

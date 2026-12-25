@@ -16,6 +16,7 @@ interface PageEntry {
 
 const PAGES: PageEntry[] = [
   { path: "/", labelKey: "nav.dashboard" },
+  { path: "/health", labelKey: "nav.health" },
   { path: "/cleanup", labelKey: "nav.cleanup" },
   { path: "/rules", labelKey: "nav.rules" },
   { path: "/monitor", labelKey: "nav.monitor" },

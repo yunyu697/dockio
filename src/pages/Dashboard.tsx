@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   Sparkles,
   Check,
+  Activity,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
@@ -410,7 +411,20 @@ export function Dashboard() {
 
   return (
     <div>
-      <PageHeader title={t("dashboard.title")} subtitle={t("dashboard.subtitle")} />
+      <PageHeader
+        title={t("dashboard.title")}
+        subtitle={t("dashboard.subtitle")}
+        action={
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => navigate("/health")}
+          >
+            <Activity className="h-[15px] w-[15px]" strokeWidth={1.9} />
+            {t("nav.health")}
+          </button>
+        }
+      />
 
       {error && <div className="alert mb-4">{error}</div>}
 
@@ -958,7 +972,11 @@ export function Dashboard() {
               <div className="text-caption text-tertiary">{t("dashboard.indexStatus")}</div>
               <div className="mt-0.5 inline-flex items-center gap-1.5 text-footnote text-success">
                 <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                {index ? t(`dashboard.status.${index.status}`) : t("common.loading")}
+                {index
+                  ? t(`dashboard.status.${index.status}`, {
+                      defaultValue: t("dashboard.status.Unknown"),
+                    })
+                  : t("common.loading")}
               </div>
             </div>
           </div>

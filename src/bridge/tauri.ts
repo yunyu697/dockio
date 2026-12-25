@@ -227,6 +227,56 @@ export function queryStartupItems(): Promise<StartupItem[]> {
   return invoke<StartupItem[]>("query_startup_items");
 }
 
+/** 一条体检结论。`kind` 决定文案，`params` 只是填进去的数。 */
+export interface HealthIssue {
+  id: string;
+  /** disk_low | recycle_bin | temp_files | startup_dead | startup_crowd | port_owner_gone */
+  kind: string;
+  /** high | medium | low */
+  severity: string;
+  /** 已经量出来的占位值，前端按 kind 取词条再填。 */
+  params: Record<string, string>;
+  /** cleanup | tools-startup | tools-ports | tools-disk */
+  action: string;
+  /** 这条结论背后的读数时刻（Unix 秒）；沿用缓存时比体检时刻旧。 */
+  measured_at?: number | null;
+}
+
+/** 没量过、这一轮报不出来的项。 */
+export interface HealthUnmeasured {
+  key: string;
+  action: string;
+}
+
+/** 命令指向的文件已经不在了的自启项。 */
+export interface HealthDeadStartup {
+  id: string;
+  name: string;
+  command: string;
+  /** 目前只有 missing_file。 */
+  reason: string;
+}
+
+export interface HealthStartup {
+  total: number;
+  disabled: number;
+  dead: HealthDeadStartup[];
+}
+
+export interface HealthReport {
+  checked_at: number;
+  issues: HealthIssue[];
+  unmeasured: HealthUnmeasured[];
+  startup: HealthStartup;
+  /** 清单里空间项合计：清掉大概能回来多少字节。 */
+  reclaimable_bytes: number;
+}
+
+/** 跑一次体检。只读、不阻断：单项失败只让那一项退化成「没量过」。 */
+export function runHealthCheckup(): Promise<HealthReport> {
+  return invoke<HealthReport>("run_health_checkup");
+}
+
 /** Remove one autostart entry by its id. Machine-wide entries need elevation. */
 export function removeStartupItem(id: string): Promise<StartupOutcome> {
   return invoke<StartupOutcome>("remove_startup_item", { id });

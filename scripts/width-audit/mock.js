@@ -275,7 +275,188 @@ var wantTab = (params.get("tab") || "").trim();
     query_port_usage: ports,
     query_network_adapters: adapters,
     query_network_shares: [],
+
+    // ---- 仪表盘（#/dashboard）----
+    // 这七项曾长期缺席：缺的 invoke 一律 reject，state 停在 null，而首屏有几处
+    // 直接读字段。于是整棵树在首帧前被 React 卸载——截出来是一张纯背景，
+    // 连侧栏都没有，只有 `#root` 剩 0 个子节点。补齐后首屏才可截图取证。
+    query_system_metrics: {
+      cpu_percent: 23,
+      mem_total_bytes: Math.round(31.9 * GB),
+      mem_available_bytes: Math.round(11.4 * GB),
+      disk_total_bytes: Math.round(476.9 * GB),
+      disk_free_bytes: Math.round(27.2 * GB),
+      disk_root: "C:",
+    },
+    recycle_bin_last: { at: now - 7200, bytes: Math.round(12.4 * GB), ok: true },
+    query_search_index: {
+      edb_size_bytes: Math.round(2.1 * GB),
+      item_count: 148203,
+      items_to_index: 0,
+      status: "Idle",
+    },
+    cleanup_log_list: [],
+    cleanup_log_summary: {
+      days: 7,
+      bytes: Math.round(38.2 * GB),
+      entries: 12,
+      dry: 3,
+      skipped: 1,
+      failed: 0,
+      plan_bytes: Math.round(30.4 * GB),
+      rule_bytes: Math.round(7.8 * GB),
+      manual_bytes: 0,
+      unknown_bytes: 0,
+      plan_entries: 8,
+      rule_entries: 4,
+      manual_entries: 0,
+      unknown_entries: 0,
+      interrupted_runs: 1,
+      topup_entries: 2,
+      topup_bytes: Math.round(6.1 * GB),
+    },
+    cleanup_plan_receipts: [],
+    disk_guard_status: {
+      enabled: true,
+      root: "C:",
+      roots: ["C:", "D:"],
+      free_gb: 30,
+      plan_id: "p1",
+      cooldown_min: 30,
+      last_at: now - 86400,
+      last_try: now - 3600,
+      last_note: "",
+      free_bytes: Math.round(27.2 * GB),
+      total_bytes: Math.round(476.9 * GB),
+      plan_exists: true,
+      plan_name: LONG_NAME,
+      plan_enabled: true,
+      state: "short",
+      next_at: now + 1800,
+      report: {
+        fires: 2,
+        freed_bytes: Math.round(18.6 * GB),
+        tightest: null,
+        last: null,
+        settled: true,
+        empty: 1,
+        empty_streak: 1,
+        spell_secs: 5400,
+        spell_freed: Math.round(18.6 * GB),
+        tried: [],
+        stuck: false,
+      },
+      cooldown_now: 60,
+      hands: [],
+      drives: [
+        {
+          root: "C:",
+          free_bytes: Math.round(27.2 * GB),
+          total_bytes: Math.round(476.9 * GB),
+          state: "short",
+        },
+        {
+          root: "D:",
+          free_bytes: Math.round(412 * GB),
+          total_bytes: Math.round(931.5 * GB),
+          state: "ok",
+        },
+      ],
+    },
+
+    // ---- 一键体检（#/health）----
+    // 三档严重度各给两条，启动项给两条失效行：截图要能同时量到红/橙/蓝三种行、
+    // 清单分隔线与死项两栏截断，否则「版式正常」只是「只有一种行看起来正常」。
+    run_health_checkup: {
+      checked_at: now,
+      issues: [
+        {
+          id: "disk_low:C:\\",
+          kind: "disk_low",
+          severity: "high",
+          params: { root: "C:\\", free: "27.2", total: "476.9", percent: "6" },
+          action: "tools-disk",
+          measured_at: now - 60,
+        },
+        {
+          id: "recycle_bin",
+          kind: "recycle_bin",
+          severity: "high",
+          params: { size: "23.7", count: "104761" },
+          action: "cleanup",
+          measured_at: now - 300,
+        },
+        {
+          id: "temp_files",
+          kind: "temp_files",
+          severity: "medium",
+          params: { size: "21.7", count: "246439" },
+          action: "cleanup",
+          measured_at: now - 300,
+        },
+        {
+          id: "startup_dead",
+          kind: "startup_dead",
+          severity: "medium",
+          params: { count: "3" },
+          action: "tools-startup",
+          measured_at: now - 60,
+        },
+        {
+          id: "startup_crowd",
+          kind: "startup_crowd",
+          severity: "low",
+          params: { count: "12" },
+          action: "tools-startup",
+          measured_at: now - 60,
+        },
+        {
+          id: "port_owner_gone",
+          kind: "port_owner_gone",
+          severity: "low",
+          params: { count: "2" },
+          action: "tools-ports",
+          measured_at: now - 60,
+        },
+      ],
+      unmeasured: [],
+      startup: {
+        total: 12,
+        disabled: 4,
+        dead: [
+          {
+            id: "hkcu_run:AdobeUpdater",
+            name: "Adobe Updater Startup Utility",
+            command:
+              "\"C:\\Program Files (x86)\\Common Files\\Adobe\\Updater\\UpdaterStartupUtility.exe\" -mode=silent",
+            reason: "missing_file",
+          },
+          {
+            id: "hklm_run:LenovoVantage",
+            name: "Lenovo Vantage Service Launcher",
+            command:
+              "\"C:\\Program Files (x86)\\Lenovo\\Vantage\\Service\\Launch\\LenovoVantageLauncher.exe\" /boot",
+            reason: "missing_file",
+          },
+          {
+            id: "hkcu_run:OldTool",
+            name: "OldTool",
+            command: "D:\\Green\\oldtool\\run.bat",
+            reason: "missing_file",
+          },
+        ],
+      },
+      reclaimable_bytes: Math.round(45.4 * GB),
+    },
   };
+
+  // ?unmeasured=1：让「本轮没量到的项」出现，量未测量卡与它的出口按钮。
+  if (params.get("unmeasured") === "1") {
+    data.run_health_checkup.unmeasured = [
+      { key: "temp_files", action: "cleanup" },
+      { key: "startup", action: "tools-startup" },
+    ];
+  }
 
   // 事件通道：Tauri 2 的 listen 走 invoke('plugin:event|listen') + transformCallback 生成的
   // 回调号，回调形如 window['_<id>']({event, id, payload})。清理进度要靠它，不能只 reject。

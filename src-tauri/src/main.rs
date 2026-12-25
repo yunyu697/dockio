@@ -250,6 +250,7 @@ fn main() {
             bridge::query_startup_items,
             bridge::remove_startup_item,
             bridge::set_startup_enabled,
+            bridge::run_health_checkup,
             bridge::query_processes,
             bridge::query_services,
             bridge::query_system_metrics,

@@ -9,6 +9,7 @@ export const enUS: Messages = {
   },
   nav: {
     dashboard: "Dashboard",
+    health: "Checkup",
     cleanup: "Cleanup",
     rules: "Rules",
     monitor: "Monitor",
@@ -17,6 +18,70 @@ export const enUS: Messages = {
     collapseSidebar: "Collapse sidebar",
     expandSidebar: "Expand sidebar",
     railAuto: "Window is narrow, so the sidebar is a rail; widen it to use your own setting",
+  },
+  health: {
+    title: "Checkup",
+    subtitle:
+      "Every reading we already have, in one pass: free space, recycle bin and temp files, startup entries, stuck ports. Read-only — changes are confirmed by you on each page.",
+    run: "Run again",
+    running: "Checking…",
+    listTitle: "What we found",
+    checkedAt: "Checked at {time}",
+    readAt: "Read at {time}",
+    goFix: "Open",
+    kpi: {
+      issues: "Issues",
+      reclaim: "Reclaimable",
+      startup: "Startup",
+    },
+    empty: {
+      title: "Nothing to report",
+      hint: "Free space, recycle bin, temp files, startup entries and stuck ports are all fine. Run it again after installing something or when the machine slows down.",
+    },
+    unmeasuredTitle: "Not measured this round",
+    unmeasuredCta: "Measure",
+    unmeasured: {
+      recycle_bin: "Recycle bin size has not been measured, so this round has no verdict on it.",
+      temp_files: "Temp folder size has not been measured (a full pass takes minutes), so this round has no verdict on it.",
+      startup: "The startup list could not be read this round.",
+      other: "Not measured this round.",
+    },
+    kind: {
+      disk_low: {
+        title: "{root} has only {free} GB left ({percent}%)",
+        detail:
+          "Below 15% free, updates, temp files and hibernation start failing. Find what takes the most room on that drive first, then decide what to clean.",
+      },
+      recycle_bin: {
+        title: "Recycle bin holds {size} GB",
+        detail: "{count} deleted items. Emptying it frees that space immediately and cannot be undone.",
+      },
+      temp_files: {
+        title: "Temp files take {size} GB",
+        detail: "{count} files. Cleaning skips files in use and never touches your documents.",
+      },
+      startup_dead: {
+        title: "{count} startup entries point to missing files",
+        detail:
+          "These run at every boot, but their target files are gone. Disabling or deleting them changes nothing else on the system.",
+      },
+      startup_crowd: {
+        title: "{count} startup entries are active",
+        detail:
+          "Past 8 entries, boot time starts to show. Go through them and turn off whatever does not need to start with Windows.",
+      },
+      port_owner_gone: {
+        title: "{count} ports are held by processes that already exited",
+        detail:
+          "The process is gone but the listener remains: connecting gets no reply. Releasing them does not affect running programs.",
+      },
+    },
+    startup: {
+      deadTitle: "Startup entries with missing files",
+      summary: "{total} total, {disabled} disabled",
+      deadEmpty: "Every startup entry points to a file that exists.",
+      needRun: "Run the checkup to list them here.",
+    },
   },
   dashboard: {
     title: "Dashboard",

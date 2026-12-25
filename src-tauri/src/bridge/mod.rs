@@ -22,6 +22,7 @@ use crate::modules::duplicates::{self, DuplicatesResult};
 use crate::modules::file_hash::{self, FileHashResult};
 use crate::modules::env_vars::{self, EnvVar};
 use crate::modules::fonts::{self, FontEntry};
+use crate::modules::health::{self, HealthReport};
 use crate::modules::installed_programs::{self, InstalledProgram};
 use crate::modules::installed_updates::{self, InstalledUpdate};
 use crate::modules::graphics_adapters::{self, GraphicsAdapter};
@@ -694,6 +695,13 @@ pub async fn apply_policy_tweak(id: String, enabled: bool) -> Result<(), String>
 #[tauri::command]
 pub async fn query_startup_items() -> Result<Vec<StartupItem>, String> {
     run_blocking(|| startup::query()).await
+}
+
+/// 一键体检：把已经量过的读数聚成一张「哪里不对劲」的清单。
+/// 只读、不阻断——单项失败只让那一项退化成「没量过」，不会让整张清单出不来。
+#[tauri::command]
+pub async fn run_health_checkup() -> Result<HealthReport, String> {
+    run_blocking(|| Ok(health::checkup())).await
 }
 
 /// Remove one autostart entry by its id. Machine-wide entries need elevation.

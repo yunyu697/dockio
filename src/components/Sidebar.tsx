@@ -1,6 +1,7 @@
 import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard,
+  Activity,
   Brush,
   ListChecks,
   MonitorSmartphone,
@@ -17,6 +18,7 @@ import appIcon from "@/assets/app-icon.png";
 
 const items = [
   { to: "/", icon: LayoutDashboard, key: "dashboard" },
+  { to: "/health", icon: Activity, key: "health" },
   { to: "/cleanup", icon: Brush, key: "cleanup" },
   { to: "/rules", icon: ListChecks, key: "rules" },
   { to: "/monitor", icon: MonitorSmartphone, key: "monitor" },

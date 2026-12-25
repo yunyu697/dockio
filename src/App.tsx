@@ -17,6 +17,7 @@ const Rules = lazy(() => import("@/pages/Rules").then((m) => ({ default: m.Rules
 const Monitor = lazy(() => import("@/pages/Monitor").then((m) => ({ default: m.Monitor })));
 const Tools = lazy(() => import("@/pages/Tools").then((m) => ({ default: m.Tools })));
 const Settings = lazy(() => import("@/pages/Settings").then((m) => ({ default: m.Settings })));
+const Health = lazy(() => import("@/pages/Health").then((m) => ({ default: m.Health })));
 
 function applyTheme(theme: "dark" | "light" | "system") {
   const root = document.documentElement;
@@ -86,6 +87,7 @@ export default function App() {
         <Routes>
           <Route element={<Layout />}>
             <Route index element={<Dashboard />} />
+            <Route path="health" element={<Health />} />
             <Route path="cleanup" element={<Cleanup />} />
             <Route path="rules" element={<Rules />} />
             <Route path="monitor" element={<Monitor />} />

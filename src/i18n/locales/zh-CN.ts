@@ -7,6 +7,7 @@ export const zhCN = {
   },
   nav: {
     dashboard: "仪表盘",
+    health: "一键体检",
     cleanup: "系统清理",
     rules: "自动化规则",
     monitor: "监控中心",
@@ -15,6 +16,70 @@ export const zhCN = {
     collapseSidebar: "收起侧栏",
     expandSidebar: "展开侧栏",
     railAuto: "窗口较窄，侧栏自动收起；拉宽后按你的设置恢复",
+  },
+  health: {
+    title: "一键体检",
+    subtitle:
+      "把已经量到的读数集中过一遍：磁盘余量、回收站与临时文件、自启项、卡住的端口。只读，不动手——要改的地方都由你在对应页面确认。",
+    run: "重新体检",
+    running: "正在查…",
+    listTitle: "查到的问题",
+    checkedAt: "检查于 {time}",
+    readAt: "读数时间 {time}",
+    goFix: "去处理",
+    kpi: {
+      issues: "问题",
+      reclaim: "可释放",
+      startup: "自启项",
+    },
+    empty: {
+      title: "没有查到问题",
+      hint: "磁盘余量、回收站、临时文件、自启项、卡住的端口都正常。装了新软件或者机器变慢时，再跑一次。",
+    },
+    unmeasuredTitle: "这一轮没量到的项",
+    unmeasuredCta: "去测量",
+    unmeasured: {
+      recycle_bin: "回收站体积还没量过，这一项本轮没有结论。",
+      temp_files: "临时文件体积还没量过（走一遍 %TEMP% 要几分钟），这一项本轮没有结论。",
+      startup: "自启项清单这一轮没读出来。",
+      other: "这一项本轮没量到。",
+    },
+    kind: {
+      disk_low: {
+        title: "{root} 只剩 {free} GB（{percent}%）",
+        detail:
+          "可用低于 15% 之后，系统更新、临时文件和休眠文件都会开始失败。先看这个盘里谁最占地方，再决定清什么。",
+      },
+      recycle_bin: {
+        title: "回收站占着 {size} GB",
+        detail: "{count} 项已删内容。清空后这份空间立刻回来，且不可恢复。",
+      },
+      temp_files: {
+        title: "临时文件占着 {size} GB",
+        detail: "{count} 个文件。清理会跳过正在使用的，不会动个人文档。",
+      },
+      startup_dead: {
+        title: "{count} 条自启项指向的文件已经不在",
+        detail:
+          "这些项每次开机都会尝试执行，但目标文件没有了。禁用或删掉它们对系统没有任何影响。",
+      },
+      startup_crowd: {
+        title: "{count} 条自启项在跑",
+        detail:
+          "超过 8 条之后，开机要等的时间开始明显。逐条看一遍，把不需要随开机启动的关掉。",
+      },
+      port_owner_gone: {
+        title: "{count} 个端口被已结束的进程占着",
+        detail:
+          "进程已经没了但监听还挂着：连上去没有任何响应。释放它们不会影响正在运行的程序。",
+      },
+    },
+    startup: {
+      deadTitle: "指向已不存在文件的自启项",
+      summary: "共 {total} 条，{disabled} 条已禁用",
+      deadEmpty: "自启项都指向存在的文件。",
+      needRun: "点「重新体检」后这里才会列出结果。",
+    },
   },
   dashboard: {
     title: "仪表盘",
