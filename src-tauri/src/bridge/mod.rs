@@ -256,6 +256,16 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
     cleanup_log::note_rule_changes(&app, &before, &after)
 }
 
+/// 记一次「打开过这个工具」，返回整张计数表。网格的「最近用过」排序读它。
+/// 只写计数，不碰提权选择与规则表（见 `settings::bump_tool_use`）。
+#[tauri::command]
+pub fn bump_tool_use(
+    app: AppHandle,
+    view: String,
+) -> Result<std::collections::BTreeMap<String, u32>, String> {
+    settings::bump_tool_use(&app, &view)
+}
+
 /// 只翻一条规则的开关。返回是否真的变了（已经是目标值时返回 false）。
 /// 体检页里「规则·停用」那一行要能就地打开，但不能因此把整份设置重写一遍。
 #[tauri::command]

@@ -16,7 +16,16 @@ function stamp(unix: number): string {
  * 一条计划的最近一次。这一块补的是整本账：有预演的轮次排在一起，短了的必须
  * 能指出是哪几项跳过/失败，指不出来的单独点名——那才是真正要人看的那几轮。
  */
-export function CleanupReconcile({ days, tick }: { days: number; tick: number }) {
+export function CleanupReconcile({
+  days,
+  tick,
+  onGoPlans,
+}: {
+  days: number;
+  tick: number;
+  /** 对账为空时给一个出去的口子：去计划页看这条计划到底跑没跑过。 */
+  onGoPlans?: () => void;
+}) {
   const { t } = useTranslation();
   const [deck, setDeck] = useState<ReconcileDeck | null>(null);
 
@@ -54,7 +63,16 @@ export function CleanupReconcile({ days, tick }: { days: number; tick: number })
         )}
       </div>
       {rounds.length === 0 ? (
-        <div className="mt-2 text-footnote text-tertiary">{t("tools.crEmpty")}</div>
+        // 空着的时候要说清「为什么还没有」并且给出下一步：对账为空要么是计划没跑过，
+        // 要么是还没到点，两种都只有一条出路——去计划页看一眼。
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div className="text-footnote text-tertiary">{t("tools.crEmpty")}</div>
+          {onGoPlans && (
+            <button type="button" className="btn btn-sm btn-secondary" onClick={onGoPlans}>
+              {t("tools.crGoPlans")}
+            </button>
+          )}
+        </div>
       ) : (
         <>
           <div className="mt-2 flex flex-col">

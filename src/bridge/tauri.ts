@@ -490,6 +490,18 @@ export interface AppSettings {
   update_channel?: string;
   /** 侧栏是否收成大图标栏（界面偏好）。 */
   sidebar_collapsed?: boolean;
+  /** 每个工具被打开过几次（key = 视图名）。网格「最近用过」排序读它。 */
+  tool_use?: Record<string, number>;
+}
+
+/**
+ * 记一次「打开过这个工具」，返回整张计数表。
+ *
+ * 单独一条写路径，不走 `save_settings`：那条会把 `elevation_chosen` 置 true，
+ * 点开一个工具不该被理解成选定了提权方式。
+ */
+export function bumpToolUse(view: string): Promise<Record<string, number>> {
+  return invoke<Record<string, number>>("bump_tool_use", { view });
 }
 
 /**

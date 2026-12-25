@@ -235,6 +235,26 @@
     color: color-mix(in srgb, var(--color-accent) 78%, transparent);
   }
 
+  /* 筛选与排序之间的竖线：左边「看哪一类」，右边「怎么排」，两种语义之间要有可见的缝。 */
+  .chip-sep {
+    width: 1px;
+    height: 16px;
+    margin: 0 2px;
+    background: var(--color-border);
+  }
+
+  /* 工具卡上的使用次数。只回答「这个我开过几次」：排序的依据要看得见，
+     否则「最近用过」就是一张顺序说不清的网。
+     排在描述下面而不是卡片右侧：四列时卡片只有 285px，横排会把描述挤断成
+     「快速扫描大文件，释放 / 磁盘空间」这种半句话换行。 */
+  .tool-card-count {
+    margin-top: 2px;
+    font-size: 11px;
+    line-height: 14px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text-tertiary);
+  }
+
   /* ---- Settings sections ----
      六张卡纵排时，找「单实例」要滚过外观、语言、提权三段。改成左栏段导航 + 右侧单段。
      选中态沿用 chip-on 这一套（面 + 线 + accent 字），不借导航渐变：渐变在这个产品里

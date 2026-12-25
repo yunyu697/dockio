@@ -1385,7 +1385,10 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   }
   const toolsPage = read("src/pages/Tools.tsx");
   need("Tools.tsx", toolsPage, "toneForGroup(");
-  if (/TOOL_GROUPS\.flatMap\(\(group\) => gridToolsInGroup\(group\)\)/.test(toolsPage)) {
+  // 默认网格必须仍按分组分段渲染。「最近用过」那一支本来就是一片连续流（按次数整体排序，
+  // 分组在那里没有意义），所以判据不能只禁 flatMap——要看默认那一支有没有分段。
+  need("Tools.tsx", toolsPage, "visibleGroups.map(");
+  if (!/visibleGroups\.map\([\s\S]{0,600}?gridToolsInGroup\(group\)/.test(toolsPage)) {
     problems.push("网格又摊回一段连续流：分组会跨行断开，分类看不见");
   }
   need("Tools.tsx", toolsPage, "tools.group.${group}");
@@ -1584,6 +1587,34 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   if (!railOnRules.some((block) => /color:\s*var\(--color-accent\)/.test(block))) {
     problems.push("设置段选中态没落到 accent：亮着的段会与未选中段分不出来");
   }
+
+  // 「最近用过」的计数：网格排序的依据必须真的落盘、真的加一，且不许借
+  // save_settings 那条路（它会把 elevation_chosen 置 true，点开工具会被当成选定提权方式）。
+  const configSrc = read("src-tauri/src/core/config.rs");
+  const settingsSrc = read("src-tauri/src/core/settings.rs");
+  need("config.rs", configSrc, "tool_use: BTreeMap<String, u32>");
+  need("settings.rs", settingsSrc, "pub fn bump_tool_use");
+  if (/fn bump_tool_use[\s\S]{0,1200}?save_settings\(/.test(settingsSrc)) {
+    problems.push("bump_tool_use 走了 save_settings：点开一个工具会被记成「用户选定了提权方式」");
+  }
+  need("bridge/mod.rs", bridgeRs, "pub fn bump_tool_use");
+  need("main.rs", mainRs, "bridge::bump_tool_use");
+  need("tauri.ts", bridge, '"bump_tool_use"');
+
+  // 网格排序：卡片必须一处渲染（两种排序同一张卡），次数徽标与开关要同一屏可见。
+  need("Tools.tsx", tools, "function ToolGridCard");
+  need("Tools.tsx", tools, 'sortMode === "recent"');
+  need("Tools.tsx", tools, 't("tools.sortRecent"');
+  need("Tools.tsx", tools, 't("tools.usedTimes"');
+  if ((tools.match(/className="tool-card"/g) || []).length !== 1) {
+    problems.push("网格卡片被画了两遍：分组视图与「最近用过」各写一套，迟早长成两个样子");
+  }
+  need("main.css", css, ".tool-card-count");
+  need("main.css", css, ".chip-sep");
+
+  // 空态出口：这两处以前只有一句话，用户看完不知道该干嘛。
+  need("CleanupReconcile.tsx", read("src/components/CleanupReconcile.tsx"), 't("tools.crGoPlans"');
+  need("Tools.tsx", tools, 't("tools.fwRuleClearFilter"');
 }
 
 if (problems.length) {

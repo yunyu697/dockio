@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  bumpToolUse as apiBumpToolUse,
   getSettings,
   saveSettings,
   type AppSettings,
@@ -24,6 +25,8 @@ interface AppState {
   autostart: boolean;
   /** 侧栏是否收成大图标栏。 */
   sidebarCollapsed: boolean;
+  /** 每个工具被打开过几次：网格「最近用过」用它排序。 */
+  toolUse: Record<string, number>;
   /** Full persisted settings cache, including rules. Null until hydrated. */
   settings: AppSettings | null;
   loaded: boolean;
@@ -42,6 +45,8 @@ interface AppState {
   updateRules: (rules: RuleConfig[]) => Promise<void>;
   /** Replace the blocked This PC CLSID list and persist the merged settings. */
   updateBlockedNamespace: (blocked: string[]) => Promise<void>;
+  /** 记一次「打开过这个工具」：本地先加一，写完盘用后端返回的表对齐。 */
+  bumpToolUse: (view: string) => Promise<void>;
 }
 
 function toTheme(v: string): ThemeMode {
@@ -62,6 +67,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   elevation: "uac",
   autostart: false,
   sidebarCollapsed: false,
+  toolUse: {},
   settings: null,
   loaded: false,
 
@@ -76,6 +82,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         elevation: toElevation(s.elevation),
         autostart: s.autostart,
         sidebarCollapsed: s.sidebar_collapsed ?? false,
+        toolUse: s.tool_use ?? {},
         loaded: true,
       });
     } catch {
@@ -95,6 +102,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         elevation: toElevation(s.elevation),
         autostart: s.autostart,
         sidebarCollapsed: s.sidebar_collapsed ?? false,
+        toolUse: s.tool_use ?? {},
         loaded: true,
       });
     } catch {
@@ -153,6 +161,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       await saveSettings(merged);
     } catch {
       // Keep local mirror; retry on the next change.
+    }
+  },
+
+  bumpToolUse: async (view) => {
+    // 先本地加一：网格排序要立刻跟着动，不能等一次往返。
+    set((state) => ({
+      toolUse: { ...state.toolUse, [view]: (state.toolUse[view] ?? 0) + 1 },
+    }));
+    try {
+      const table = await apiBumpToolUse(view);
+      set({ toolUse: table });
+    } catch {
+      // 写盘失败就保留本地计数：这一版排序仍然对，下次打开会再写一次。
     }
   },
 }));

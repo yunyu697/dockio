@@ -124,6 +124,45 @@ pub fn save_settings(app: &AppHandle, mut settings: AppSettings) -> Result<(), S
     write_settings(app, &settings)
 }
 
+/// 记一次「打开过这个工具」，返回最新的计数表。网格的「最近用过」排序读它。
+///
+/// 刻意不走 `save_settings`：那条路会把 `elevation_chosen` 置 true（用户只是点开
+/// 一个工具，不该被理解成选定了提权方式），还要跑一遍规则表校验。这里只搬计数。
+pub fn bump_tool_use(
+    app: &AppHandle,
+    view: &str,
+) -> Result<std::collections::BTreeMap<String, u32>, String> {
+    let mut settings = load_settings(app);
+    if view.is_empty() || view.len() > 48 {
+        return Ok(settings.tool_use);
+    }
+    let next = settings
+        .tool_use
+        .get(view)
+        .copied()
+        .unwrap_or(0)
+        .saturating_add(1)
+        .min(99_999);
+    settings.tool_use.insert(view.to_string(), next);
+    // 键最多留 64 个：TOOLS 只有 34 个视图，余量留给改过名的旧键。再多就是脏数据，
+    // 按最小计数先扔——否则 settings.json 会无限长，而这个表只影响一种排序。
+    while settings.tool_use.len() > 64 {
+        let victim = settings
+            .tool_use
+            .iter()
+            .min_by_key(|(_, n)| **n)
+            .map(|(k, _)| k.clone());
+        match victim {
+            Some(key) => {
+                settings.tool_use.remove(&key);
+            }
+            None => break,
+        }
+    }
+    write_settings(app, &settings)?;
+    Ok(settings.tool_use)
+}
+
 /// 打开或关闭**一个目标下**的所有规则。返回真的变了的条数。
 ///
 /// 体检表里「配了没跑」最常见的原因就是这一组规则全被停着，而它们往往不止一条。

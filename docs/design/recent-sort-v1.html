@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.6.0 · 网格「最近用过」</title>
+<style>
+  :root {
+    --bg: #202534; --surface: #272c3a; --hover: #2e3444; --raised: #333a4c; --inset: #1c2130;
+    --t1: #eef2f9; --t2: #9aa7bf; --t3: #8b98ae;
+    --accent: #4c86f7; --line: rgba(255,255,255,.08); --line-strong: rgba(255,255,255,.14);
+    --teal-a: #2dd4bf; --teal-b: #0f9f93;
+    --blue-a: #38bdf8; --blue-b: #2f7fd8;
+    --green-a: #4ade80; --green-b: #22a35b;
+    --orange-a: #fbbf24; --orange-b: #e07a24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px; background: #14161f; color: var(--t1);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  }
+  .head { max-width: 1200px; margin: 0 auto 22px; }
+  .head h1 { margin: 0 0 6px; font-size: 22px; font-weight: 700; }
+  .head p { margin: 0; font-size: 13px; line-height: 20px; color: var(--t2); }
+  .stage { max-width: 1200px; margin: 0 auto; }
+  .cap { display: flex; align-items: baseline; gap: 10px; margin: 26px 0 10px; font-size: 13px; color: var(--t2); }
+  .cap b { color: var(--t1); font-size: 14px; font-weight: 600; }
+  .cap span { color: #6f7c92; font-size: 12px; }
+
+  .frame { border-radius: 12px; overflow: hidden; border: 1px solid var(--line-strong); background: var(--bg); box-shadow: 0 30px 60px -40px #000; }
+  .topbar { height: 56px; display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--line); padding: 0 20px; }
+  .topbar .grow { flex: 1; }
+  .search {
+    width: 288px; height: 36px; display: flex; align-items: center; gap: 8px;
+    padding: 0 12px; border-radius: 10px; border: 1px solid var(--line-strong);
+    background: rgba(32,37,52,.6); font-size: 13px; color: #66738a;
+  }
+  .search .kbd { margin-left: auto; font-size: 11px; color: #66738a; }
+  .icon-btn { width: 36px; height: 36px; border-radius: 999px; display: grid; place-items: center; color: var(--t2); }
+  .win-btns { display: flex; gap: 12px; padding: 0 16px; margin-left: 6px; color: #7d8aa0; font-size: 12px; }
+
+  .body { padding: 20px 28px 26px; }
+  .page-title { font-size: 22px; line-height: 28px; font-weight: 700; margin: 0 0 4px; }
+  .page-sub { font-size: 13px; line-height: 18px; color: var(--t2); margin: 0 0 18px; }
+
+  .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 20px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px;
+    border-radius: 999px; border: 1px solid var(--line); font-size: 13px; font-weight: 500; color: var(--t2);
+  }
+  .chip.on { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); color: var(--accent); }
+  .chip .n { font-size: 11px; line-height: 14px; color: var(--t3); font-variant-numeric: tabular-nums; }
+  .chip.on .n { color: color-mix(in srgb, var(--accent) 78%, transparent); }
+  .chip-sep { width: 1px; height: 16px; margin: 0 2px; background: var(--line); }
+
+  .sec-head { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
+  .sec-title { font-size: 13px; font-weight: 600; letter-spacing: .02em; color: var(--t2); }
+  .sec-n { font-size: 11px; color: var(--t3); font-variant-numeric: tabular-nums; }
+  .sec-rule { flex: 1; height: 1px; background: var(--line); }
+  .sec-note { font-size: 12px; color: var(--t3); }
+
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 22px; }
+  .tool-card {
+    display: flex; align-items: center; gap: 12px; min-height: 84px;
+    padding: 14px 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface);
+  }
+  .tile { width: 44px; height: 44px; border-radius: 12px; flex: none; display: grid; place-items: center; color: #fff;
+          box-shadow: 0 8px 16px -10px rgba(0,0,0,.9), inset 0 0 0 1px rgba(255,255,255,.1); }
+  .t-teal { background-image: linear-gradient(150deg, var(--teal-a), var(--teal-b)); }
+  .t-blue { background-image: linear-gradient(150deg, var(--blue-a), var(--blue-b)); }
+  .t-green { background-image: linear-gradient(150deg, var(--green-a), var(--green-b)); }
+  .t-orange { background-image: linear-gradient(150deg, var(--orange-a), var(--orange-b)); }
+  .tx { min-width: 0; }
+  .tx .nm { font-size: 15px; line-height: 20px; font-weight: 600; color: var(--t1); }
+  .tx .ds { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--t3); }
+  .count { margin-top: 3px; font-size: 11px; line-height: 14px; color: var(--t3); font-variant-numeric: tabular-nums; }
+
+  .foot { max-width: 1200px; margin: 22px auto 0; display: flex; gap: 18px; font-size: 12px; color: #6f7c92; }
+  .lg { display: inline-flex; align-items: center; gap: 6px; }
+  .lg i { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
+</style>
+</head>
+<body>
+<div class="head">
+  <h1>Dockio 2.6.0 · 网格「最近用过」</h1>
+  <p>同一个网格两种排序。上：默认按分类分段。下：按你打开过的次数排，次数写在卡片右侧。<br />
+     分类与排序之间有一条竖线——两种语义，不能看起来像五个分类。</p>
+</div>
+
+<div class="stage">
+  <div class="cap"><b>① 默认：按分类分段</b><span>排序开关未激活，网格形态与 2.5.0 一致</span></div>
+  <div class="frame">
+    <div class="topbar">
+      <div class="grow"></div>
+      <div class="search">搜索页面或工具…<span class="kbd">Ctrl K</span></div>
+      <div class="icon-btn">◐</div><div class="icon-btn">⟳</div>
+      <div class="win-btns"><span>—</span><span>☐</span><span>✕</span></div>
+    </div>
+    <div class="body">
+      <div class="page-title">实用工具</div>
+      <p class="page-sub">28 张工具卡，按功能分四类（硬件的 6 个视图合成 1 张）。颜色只回答「这是哪一类」。</p>
+
+      <div class="chips">
+        <span class="chip on">全部<span class="n">28</span></span>
+        <span class="chip">清理与空间<span class="n">8</span></span>
+        <span class="chip">系统与硬件<span class="n">6</span></span>
+        <span class="chip">网络<span class="n">4</span></span>
+        <span class="chip">交互与外观<span class="n">10</span></span>
+        <span class="chip-sep"></span>
+        <span class="chip">⟳ 最近用过<span class="n">8</span></span>
+      </div>
+
+      <div class="sec-head"><span class="sec-title">清理与空间</span><span class="sec-n">8</span><span class="sec-rule"></span></div>
+      <div class="grid">
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div><div class="tx"><div class="nm">大文件</div><div class="ds">快速扫描大文件，释放磁盘空间</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="4" width="10" height="12" rx="2"/><rect x="5" y="8" width="10" height="12" rx="2"/></svg></div><div class="tx"><div class="nm">重复文件</div><div class="ds">按内容找出重复的副本</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4v8h8"/></svg></div><div class="tx"><div class="nm">磁盘占用</div><div class="ds">看空间都去了哪一层目录</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="6" width="16" height="12" rx="2"/><path d="M8 18v2h8v-2"/></svg></div><div class="tx"><div class="nm">WSL 发行版</div><div class="ds">发行版占的磁盘与虚拟盘回收</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></div><div class="tx"><div class="nm">清理计划</div><div class="ds">到点自动清，先预演再执行</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4h9l3 3v13H6z"/><path d="M9 9h6M9 13h6"/></svg></div><div class="tx"><div class="nm">清理日志</div><div class="ds">每一轮清了多少、被什么挡住</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12"/></svg></div><div class="tx"><div class="nm">系统垃圾</div><div class="ds">临时文件、缩略图缓存与日志</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/></svg></div><div class="tx"><div class="nm">卸载残留</div><div class="ds">程序卸了，目录与注册表还在</div></div></div>
+      </div>
+
+      <div class="sec-head"><span class="sec-title">系统与硬件</span><span class="sec-n">6</span><span class="sec-rule"></span></div>
+      <div class="grid">
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="12" rx="2"/><path d="M9 21h6M12 17v4"/></svg></div><div class="tx"><div class="nm">硬件与系统概览</div><div class="ds">处理器、内存、磁盘、显卡与显示器</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l5-6 4 3 6-8"/><path d="M4 20h16"/></svg></div><div class="tx"><div class="nm">进程</div><div class="ds">谁在跑、占多少内存与服务</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></div><div class="tx"><div class="nm">端口占用</div><div class="ds">端口被谁占着，卡住多久了</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9z"/></svg></div><div class="tx"><div class="nm">启动项</div><div class="ds">开机自启的清单与来源</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18"/></svg></div><div class="tx"><div class="nm">计划任务</div><div class="ds">系统排了哪些自动任务</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 3L6 14h5l-1 7 8-11h-5z"/></svg></div><div class="tx"><div class="nm">电源方案</div><div class="ds">平衡、高性能与自定义方案</div></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cap"><b>② 最近用过：按次数排序</b><span>同一批卡片，同一套颜色；只多了次数与顺序</span></div>
+  <div class="frame">
+    <div class="topbar">
+      <div class="grow"></div>
+      <div class="search">搜索页面或工具…<span class="kbd">Ctrl K</span></div>
+      <div class="icon-btn">◐</div><div class="icon-btn">⟳</div>
+      <div class="win-btns"><span>—</span><span>☐</span><span>✕</span></div>
+    </div>
+    <div class="body">
+      <div class="page-title">实用工具</div>
+      <p class="page-sub">28 张工具卡，按功能分四类（硬件的 6 个视图合成 1 张）。颜色只回答「这是哪一类」。</p>
+
+      <div class="chips">
+        <span class="chip">全部<span class="n">28</span></span>
+        <span class="chip">清理与空间<span class="n">8</span></span>
+        <span class="chip">系统与硬件<span class="n">6</span></span>
+        <span class="chip">网络<span class="n">4</span></span>
+        <span class="chip">交互与外观<span class="n">10</span></span>
+        <span class="chip-sep"></span>
+        <span class="chip on">⟳ 最近用过<span class="n">8</span></span>
+      </div>
+
+      <div class="sec-head">
+        <span class="sec-title">最近用过</span><span class="sec-n">28</span><span class="sec-rule"></span>
+        <span class="sec-note">按你打开过的次数从多到少排；没开过的排在后面</span>
+      </div>
+      <div class="grid">
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4v8h8"/></svg></div><div class="tx"><div class="nm">磁盘占用</div><div class="ds">看空间都去了哪一层目录</div><div class="count">用过 14 次</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div><div class="tx"><div class="nm">大文件</div><div class="ds">快速扫描大文件，释放磁盘空间</div><div class="count">用过 9 次</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17l5-6 4 3 6-8"/><path d="M4 20h16"/></svg></div><div class="tx"><div class="nm">进程</div><div class="ds">谁在跑、占多少内存与服务</div><div class="count">用过 7 次</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12"/></svg></div><div class="tx"><div class="nm">系统垃圾</div><div class="ds">临时文件、缩略图缓存与日志</div><div class="count">用过 6 次</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></div><div class="tx"><div class="nm">端口占用</div><div class="ds">端口被谁占着，卡住多久了</div><div class="count">用过 4 次</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/></svg></div><div class="tx"><div class="nm">卸载残留</div><div class="ds">程序卸了，目录与注册表还在</div><div class="count">用过 3 次</div></div></div>
+        <div class="tool-card"><div class="tile t-green"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></div><div class="tx"><div class="nm">网络诊断</div><div class="ds">网关、出口与 DNS 一次测完</div><div class="count">用过 2 次</div></div></div>
+        <div class="tool-card"><div class="tile t-orange"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 9h6M9 13h4"/></svg></div><div class="tx"><div class="nm">剪贴板</div><div class="ds">剪贴板里现在有什么</div><div class="count">用过 2 次</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg></div><div class="tx"><div class="nm">清理计划</div><div class="ds">到点自动清，先预演再执行</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4h9l3 3v13H6z"/><path d="M9 9h6M9 13h6"/></svg></div><div class="tx"><div class="nm">清理日志</div><div class="ds">每一轮清了多少、被什么挡住</div></div></div>
+        <div class="tool-card"><div class="tile t-teal"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="4" width="10" height="12" rx="2"/><rect x="5" y="8" width="10" height="12" rx="2"/></svg></div><div class="tx"><div class="nm">重复文件</div><div class="ds">按内容找出重复的副本</div></div></div>
+        <div class="tool-card"><div class="tile t-blue"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="5" width="16" height="12" rx="2"/><path d="M9 21h6M12 17v4"/></svg></div><div class="tx"><div class="nm">硬件与系统概览</div><div class="ds">处理器、内存、磁盘、显卡与显示器</div></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="foot">
+  <span class="lg"><i style="background:var(--teal-a)"></i>清理与空间</span>
+  <span class="lg"><i style="background:var(--blue-a)"></i>系统与硬件</span>
+  <span class="lg"><i style="background:var(--green-a)"></i>网络</span>
+  <span class="lg"><i style="background:var(--orange-a)"></i>交互与外观</span>
+  <span style="margin-left:auto">次数只存在本机设置里，不进清理台账；同一张卡两种排序下长得一样。</span>
+</div>
+</body>
+</html>

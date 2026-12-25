@@ -197,7 +197,7 @@ export function CleanupLogView({
         </div>
       )}
 
-      <CleanupReconcile days={days} tick={tick} />
+      <CleanupReconcile days={days} tick={tick} onGoPlans={onGoPlans} />
       {/* 重试成功会新增一条流水：整页（含摘要与趋势）跟着重取，别让两张卡互相打架。 */}
       <CleanupFailureTally days={days} tick={tick} onChanged={() => void load()} />
 

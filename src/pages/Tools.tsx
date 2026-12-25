@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  Clock3,
   Copy,
   Download,
   Globe,
@@ -138,6 +139,7 @@ import {
   groupOfView,
   toneForGroup,
   type ToolDetailView,
+  type ToolEntry,
   type ToolGroup,
   type ToolView,
 } from "@/lib/toolsCatalog";
@@ -285,19 +287,86 @@ function SortHeader({
   );
 }
 
+/**
+ * 网格里的一张工具卡。分组视图和「最近用过」共用：两处只差一个次数徽标，
+ * 卡片本体必须一致——同一张卡在两种排序下长得不一样，用户会以为是另一个入口。
+ */
+function ToolGridCard({
+  entry,
+  count,
+  onOpen,
+}: {
+  entry: ToolEntry;
+  /** 用过几次；只在「最近用过」里给，0 次不画徽标。 */
+  count?: number;
+  onOpen: (view: ToolDetailView) => void;
+}) {
+  const { t } = useTranslation();
+  const Icon = entry.icon;
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(entry.view)}
+      className="tool-card"
+      data-tool={entry.view}
+    >
+      <div className={`tile tile-${toneForGroup(entry.group)}`}>
+        <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
+      </div>
+      <div className="min-w-0">
+        <div className="line-clamp-2 text-[15px] font-semibold leading-5 text-primary">
+          {t(`tools.${entry.key}`)}
+        </div>
+        <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-tertiary">
+          {t(`tools.desc.${entry.key}`)}
+        </div>
+        {count ? (
+          <div className="tool-card-count" data-tool-use={count}>
+            {t("tools.usedTimes", { count })}
+          </div>
+        ) : null}
+      </div>
+    </button>
+  );
+}
+
 export function Tools() {
   const { t, i18n } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
-  const [view, setView] = useState<ToolView>(() => {
+  const [view, setViewRaw] = useState<ToolView>(() => {
     const requested = (location.state as { view?: ToolDetailView } | null)?.view;
     return requested ?? "grid";
   });
+  const toolUse = useAppStore((state) => state.toolUse);
+  const bumpToolUse = useAppStore((state) => state.bumpToolUse);
+
+  /**
+   * 进详情统一走这里：网格点击、搜索跳转、深链、硬件页签切换都记一次使用，
+   * 回网格不计。计数只喂「最近用过」排序，不参与任何判定，也不影响功能。
+   */
+  const setView = useCallback(
+    (next: ToolView) => {
+      if (next !== "grid") void bumpToolUse(next);
+      setViewRaw(next);
+    },
+    [bumpToolUse],
+  );
 
   // 分类筛选只作用于网格；进详情页再返回时保留用户选的那一类，不悄悄跳回「全部」。
   const [groupFilter, setGroupFilter] = useState<ToolGroup | "all">("all");
   const visibleGroups: readonly ToolGroup[] =
     groupFilter === "all" ? TOOL_GROUPS : [groupFilter];
+  /** 网格排序：按分组（默认）或按使用次数。 */
+  const [sortMode, setSortMode] = useState<"group" | "recent">("group");
+  /** 按次数降序的工具清单；次数相同时保持目录顺序，排序结果才稳定。 */
+  const recentTools = useMemo(() => {
+    const all = TOOL_GROUPS.flatMap((group) => gridToolsInGroup(group));
+    return all
+      .map((entry, index) => ({ entry, index, count: toolUse[entry.view] ?? 0 }))
+      .sort((a, b) => b.count - a.count || a.index - b.index);
+  }, [toolUse]);
+  const usedCount = recentTools.filter((row) => row.count > 0).length;
 
   // Top-bar search navigates here with a target view; follow later navigations
   // too, since the page stays mounted while already on /tools. The palette also
@@ -2365,7 +2434,20 @@ export function Tools() {
                 </span>
               </div>
               {rules.length === 0 ? (
-                <div className="text-body text-secondary">{t("tools.fwRuleEmpty")}</div>
+                // 「没有匹配的规则」有两种成因：筛选挡住了，或者这条目本来就没规则。
+                // 前者必须能一键把筛选清掉，否则用户只能猜是不是自己输错了。
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <div className="text-body text-secondary">{t("tools.fwRuleEmpty")}</div>
+                  {fwFilter.trim() !== "" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      onClick={() => setFwFilter("")}
+                    >
+                      {t("tools.fwRuleClearFilter")}
+                    </button>
+                  )}
+                </div>
               ) : (
                 <div className="write-pane-list" data-fw-rule-list="">
                   {rules.map((rule, index) => (
@@ -5401,7 +5483,7 @@ export function Tools() {
           Columns are derived from the space the grid actually gets (container,
           not viewport): a card needs 44px tile + 12px gap + 32px padding +
           ~150px of text, so 240px is the floor and 15px titles fit. */}
-      <div className="mb-5 flex flex-wrap gap-2">
+      <div className="mb-5 flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={() => setGroupFilter("all")}
@@ -5423,44 +5505,57 @@ export function Tools() {
             <span className="chip-n">{gridToolsInGroup(group).length}</span>
           </button>
         ))}
+        {/* 排序不是第五个分类，所以用一条竖线隔开：左边是「看哪一类」，右边是「怎么排」。
+            混在一排不加分隔，用户会点开「最近用过」以为它是类目。 */}
+        <span className="chip-sep" aria-hidden />
+        <button
+          type="button"
+          onClick={() => setSortMode(sortMode === "recent" ? "group" : "recent")}
+          aria-pressed={sortMode === "recent"}
+          className={`chip ${sortMode === "recent" ? "chip-on" : ""}`}
+          title={t("tools.sortRecentHint")}
+        >
+          <Clock3 className="h-3.5 w-3.5" />
+          {t("tools.sortRecent")}
+          <span className="chip-n">{usedCount}</span>
+        </button>
       </div>
-      {visibleGroups.map((group) => (
-        <section key={group} className="mb-6">
-          {/* 单类筛选时 chip 已经把这类写在上面了，标题行会变成同一句话念两遍；
-              只有「全部」视图才需要分节标题把四段隔开。 */}
-          {groupFilter === "all" && (
-            <div className="mb-2.5 flex items-center gap-2.5">
-              <span className="section-title">{t(`tools.group.${group}`)}</span>
-              <span className="text-caption tabular-nums text-tertiary">
-                {gridToolsInGroup(group).length}
-              </span>
-              <span className="sec-rule" aria-hidden />
-            </div>
-          )}
+      {sortMode === "recent" ? (
+        <section className="mb-6">
+          <div className="mb-2.5 flex items-center gap-2.5">
+            <span className="section-title">{t("tools.sortRecent")}</span>
+            <span className="text-caption tabular-nums text-tertiary">{recentTools.length}</span>
+            <span className="sec-rule" aria-hidden />
+            <span className="text-caption text-tertiary">{t("tools.sortRecentHint")}</span>
+          </div>
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
-            {gridToolsInGroup(group).map(({ key, view: target, icon: Icon }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setView(target)}
-                className="tool-card"
-              >
-                <div className={`tile tile-${toneForGroup(group)}`}>
-                  <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
-                </div>
-                <div className="min-w-0">
-                  <div className="line-clamp-2 text-[15px] font-semibold leading-5 text-primary">
-                    {t(`tools.${key}`)}
-                  </div>
-                  <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-tertiary">
-                    {t(`tools.desc.${key}`)}
-                  </div>
-                </div>
-              </button>
+            {recentTools.map(({ entry, count }) => (
+              <ToolGridCard key={entry.key} entry={entry} count={count} onOpen={setView} />
             ))}
           </div>
         </section>
-      ))}
+      ) : (
+        visibleGroups.map((group) => (
+          <section key={group} className="mb-6">
+            {/* 单类筛选时 chip 已经把这类写在上面了，标题行会变成同一句话念两遍；
+                只有「全部」视图才需要分节标题把四段隔开。 */}
+            {groupFilter === "all" && (
+              <div className="mb-2.5 flex items-center gap-2.5">
+                <span className="section-title">{t(`tools.group.${group}`)}</span>
+                <span className="text-caption tabular-nums text-tertiary">
+                  {gridToolsInGroup(group).length}
+                </span>
+                <span className="sec-rule" aria-hidden />
+              </div>
+            )}
+            <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
+              {gridToolsInGroup(group).map((entry) => (
+                <ToolGridCard key={entry.key} entry={entry} onOpen={setView} />
+              ))}
+            </div>
+          </section>
+        ))
+      )}
     </div>
   );
 }

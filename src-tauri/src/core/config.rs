@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Persisted application settings and automation rules.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +29,11 @@ pub struct AppSettings {
     /// 或重装后恢复同一形态，也不会出现「缓存清了界面就变样」。
     #[serde(default)]
     pub sidebar_collapsed: bool,
+    /// 每个工具被打开过几次，网格的「最近用过」排序读它。只存次数、不存时间：
+    /// 界面上要回答的是「哪几个我常开」，不是「几点开的」。本地文件、不联网、
+    /// 不进清理台账（它属于界面偏好，跟 sidebar_collapsed 同类）。
+    #[serde(default)]
+    pub tool_use: BTreeMap<String, u32>,
 }
 
 impl Default for AppSettings {
@@ -43,6 +49,7 @@ impl Default for AppSettings {
             blocked_namespace: Vec::new(),
             update_channel: String::new(),
             sidebar_collapsed: false,
+            tool_use: BTreeMap::new(),
             rules: vec![
                 // 默认一律 **不启用**、也不自动执行：装完就删用户数据不是「默认」，
                 // 是事故。真机 2026-12-21 就是因为这三条默认 enabled + auto_execute，

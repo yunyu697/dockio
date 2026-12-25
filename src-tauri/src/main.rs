@@ -225,6 +225,7 @@ fn main() {
             bridge::cleanup_thumbnail_cache,
             bridge::get_settings,
             bridge::save_settings,
+            bridge::bump_tool_use,
             bridge::get_install_scope,
             bridge::is_elevated,
             bridge::relaunch_elevated,
