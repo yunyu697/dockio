@@ -488,6 +488,8 @@ export interface AppSettings {
   blocked_namespace: string[];
   /** 订阅的更新通道；空串表示跟随当前构建所在通道。 */
   update_channel?: string;
+  /** 侧栏是否收成大图标栏（界面偏好）。 */
+  sidebar_collapsed?: boolean;
 }
 
 /**

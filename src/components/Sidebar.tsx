@@ -6,9 +6,13 @@ import {
   MonitorSmartphone,
   Wrench,
   Settings,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { dragRegionHandlers } from "@/lib/dragRegion";
+import { useAppStore } from "@/stores/app.store";
+import appIcon from "@/assets/app-icon.png";
 
 const items = [
   { to: "/", icon: LayoutDashboard, key: "dashboard" },
@@ -21,39 +25,99 @@ const items = [
 
 export function Sidebar() {
   const { t } = useTranslation();
+  const collapsed = useAppStore((s) => s.sidebarCollapsed);
+  const patchPreference = useAppStore((s) => s.patchPreference);
+
+  const toggle = () => {
+    void patchPreference({ sidebar_collapsed: !collapsed });
+  };
 
   return (
     <aside
-      className="flex h-full w-[248px] shrink-0 flex-col border-r border-border px-3 pb-3"
+      className={`side flex h-full shrink-0 flex-col pb-3 ${
+        collapsed ? "side-rail px-2" : "w-[248px] px-3"
+      }`}
       style={{ background: "var(--color-sidebar)" }}
+      data-sidebar={collapsed ? "rail" : "full"}
     >
       {/* 无边框窗口之后，这一块就是窗口的左上角：品牌位同时充当拖动区。
-          这里只放字标、不放图形：22px 的图形在这一排里读不清，带底板又和侧栏
-          底色打架，而且 2x2 网格和下面「仪表盘」的导航图标是同一个轮廓。 */}
+          展开态只放字标：22px 的 2x2 图形在这一排里读不清，带底板又和侧栏底色
+          打架。折叠态反过来——只剩一列图标，字标放不下，"D" 又像个临时占位，
+          所以这里交给产品图标本身（32px，无底板）。 */}
       <div
-        className="mb-5 flex h-14 select-none items-center px-2.5"
+        className={`brand flex select-none items-center ${
+          collapsed ? "justify-center" : "h-14 px-2.5"
+        }`}
         {...dragRegionHandlers()}
         data-titlebar-brand=""
       >
-        <div className="leading-tight">
-          <div className="text-[17px] font-semibold tracking-tight text-primary">Dockio</div>
-          <div className="mt-0.5 text-caption text-tertiary">{t("app.tagline")}</div>
-        </div>
+        {collapsed ? (
+          <img
+            src={appIcon}
+            alt="Dockio"
+            width={32}
+            height={32}
+            draggable={false}
+            className="h-8 w-8"
+          />
+        ) : (
+          <div className="leading-tight">
+            <div className="text-[17px] font-semibold tracking-tight text-primary">Dockio</div>
+            <div className="mt-0.5 text-caption text-tertiary">{t("app.tagline")}</div>
+          </div>
+        )}
       </div>
 
-      <nav className="flex flex-col gap-0.5">
-        {items.map(({ to, icon: Icon, key }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={to === "/"}
-            className={({ isActive }) => `nav-item ${isActive ? "nav-item-active" : ""}`}
-          >
-            <Icon className="h-[18px] w-[18px]" strokeWidth={1.8} />
-            {t(`nav.${key}`)}
-          </NavLink>
-        ))}
+      <nav className={`flex flex-col gap-0.5 ${collapsed ? "items-center" : ""}`}>
+        {items.map(({ to, icon: Icon, key }) => {
+          const label = t(`nav.${key}`);
+          return (
+            <NavLink
+              key={to}
+              to={to}
+              end={to === "/"}
+              aria-label={label}
+              className={({ isActive }) =>
+                `nav-item ${isActive ? "nav-item-active" : ""} ${collapsed ? "nav-item-rail" : ""}`
+              }
+            >
+              <Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
+              {collapsed ? (
+                <span className="nav-tip" role="tooltip">
+                  {label}
+                </span>
+              ) : (
+                <span className="truncate">{label}</span>
+              )}
+            </NavLink>
+          );
+        })}
       </nav>
+
+      <div className="flex-1" />
+
+      <div className={`flex flex-col gap-0.5 border-t border-border pt-2 ${collapsed ? "items-center" : ""}`}>
+        <button
+          type="button"
+          onClick={toggle}
+          aria-label={t(collapsed ? "nav.expandSidebar" : "nav.collapseSidebar")}
+          aria-expanded={!collapsed}
+          className={`nav-item ${collapsed ? "nav-item-rail" : ""} w-full text-left`}
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
+          ) : (
+            <PanelLeftClose className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
+          )}
+          {collapsed ? (
+            <span className="nav-tip" role="tooltip">
+              {t("nav.expandSidebar")}
+            </span>
+          ) : (
+            <span className="truncate">{t("nav.collapseSidebar")}</span>
+          )}
+        </button>
+      </div>
     </aside>
   );
 }

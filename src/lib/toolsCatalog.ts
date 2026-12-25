@@ -90,8 +90,8 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
   "interaction",
 ];
 
-/** Tile flavours the .tile-* CSS still defines. The grid itself only uses the
- * two families below, but Cleanup / Rules / inline chips keep the older pair. */
+/** Tile flavours the .tile-* CSS still defines. The grid uses one tone per
+ * group (GROUP_TONE); Cleanup / Rules / inline chips keep reusing the names. */
 export type ToolTone =
   | "blue"
   | "teal"
@@ -103,58 +103,24 @@ export type ToolTone =
   | "cyan";
 
 /**
- * Eight colours made the grid read like a toy shelf and left the user guessing
- * what a colour meant. Two families now carry the only distinction that
- * matters at a glance:
+ * 分类色：颜色只回答一个问题——这张卡属于哪一类。
  *
- *   cyan   — read-only: looks at the machine, changes nothing
- *   orange — writes: uninstalls, renames, deletes, flips a system setting
+ * 2026-12-25 之前这里是按「只读 / 会写」分两族（青 / 橙）。问题是网格上还有
+ * 第二个维度（功能分类），一条颜色通道塞不下两件事：要么分类看不见，要么读写
+ * 看不见。用户要的是分类，所以颜色让给分类，「会不会改系统」交给详情页的确认框。
  *
- * Violet is deliberately unused: colour on this page is a semantics channel,
- * not decoration.
+ * 四色取自既有 tile 词表，紫色不用（它是 Palune 之类的可选支，不当语义色）：
+ * 青 172° / 蓝 199° / 绿 142° / 橙 32°，最小色相隔 32°。
  */
-const TOOL_TONES: Record<string, ToolTone> = {
-  // Read-only
-  largeFiles: "cyan",
-  duplicates: "cyan",
-  diskUsage: "cyan",
-  hardware: "cyan",
-  systemInfo: "cyan",
-  processes: "cyan",
-  disks: "cyan",
-  diskDrives: "cyan",
-  memoryModules: "cyan",
-  graphics: "cyan",
-  monitors: "cyan",
-  tasks: "cyan",
-  envVars: "cyan",
-  fonts: "cyan",
-  network: "cyan",
-  netdiag: "cyan",
-  firewall: "orange",
-  networkShares: "cyan",
-  hash: "cyan",
-  profiles: "cyan",
-  updates: "cyan",
-
-  // Writes system or file state
-  uninstall: "orange",
-  startup: "orange",
-  thisPc: "orange",
-  contextMenu: "orange",
-  clipboard: "orange",
-  rename: "orange",
-  trayToggles: "orange",
-  policy: "orange",
-  power: "orange",
-  wsl: "orange",
-  cleanupPlan: "orange",
-  cleanupLog: "cyan",
-  systemJunk: "orange",
+export const GROUP_TONE: Record<ToolGroup, ToolTone> = {
+  cleanup: "teal",
+  hardware: "blue",
+  network: "green",
+  interaction: "orange",
 };
 
-export function toneForTool(key: string): ToolTone {
-  return TOOL_TONES[key] ?? "cyan";
+export function toneForGroup(group: ToolGroup): ToolTone {
+  return GROUP_TONE[group];
 }
 
 export interface ToolEntry {

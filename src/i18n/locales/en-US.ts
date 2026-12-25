@@ -14,6 +14,8 @@ export const enUS: Messages = {
     monitor: "Monitor",
     tools: "Tools",
     settings: "Settings",
+    collapseSidebar: "Collapse sidebar",
+    expandSidebar: "Expand sidebar",
   },
   dashboard: {
     title: "Dashboard",
@@ -265,6 +267,7 @@ export const enUS: Messages = {
       network: "Network",
       interaction: "Interaction & Appearance",
     },
+    filterAll: "All",
     groupDesc: {
       cleanup: "Find what is taking up space, then decide what to remove",
       hardware: "CPU, memory, disks, graphics adapters and monitors on this machine",

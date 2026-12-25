@@ -24,6 +24,10 @@ pub struct AppSettings {
     /// 通道（装 Alpha 默认订 alpha），由 load_settings 补齐。
     #[serde(default)]
     pub update_channel: String,
+    /// 侧栏收成大图标栏。界面偏好，跟着设置走而不是浏览器本地存储：换机器
+    /// 或重装后恢复同一形态，也不会出现「缓存清了界面就变样」。
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for AppSettings {
@@ -38,6 +42,7 @@ impl Default for AppSettings {
             autostart: false,
             blocked_namespace: Vec::new(),
             update_channel: String::new(),
+            sidebar_collapsed: false,
             rules: vec![
                 // 默认一律 **不启用**、也不自动执行：装完就删用户数据不是「默认」，
                 // 是事故。真机 2026-12-21 就是因为这三条默认 enabled + auto_execute，

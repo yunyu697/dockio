@@ -135,8 +135,9 @@ import {
   HARDWARE_TABS,
   TOOL_GROUPS,
   gridToolsInGroup,
-  toneForTool,
+  toneForGroup,
   type ToolDetailView,
+  type ToolGroup,
   type ToolView,
 } from "@/lib/toolsCatalog";
 
@@ -291,6 +292,11 @@ export function Tools() {
     const requested = (location.state as { view?: ToolDetailView } | null)?.view;
     return requested ?? "grid";
   });
+
+  // 分类筛选只作用于网格；进详情页再返回时保留用户选的那一类，不悄悄跳回「全部」。
+  const [groupFilter, setGroupFilter] = useState<ToolGroup | "all">("all");
+  const visibleGroups: readonly ToolGroup[] =
+    groupFilter === "all" ? TOOL_GROUPS : [groupFilter];
 
   // Top-bar search navigates here with a target view; follow later navigations
   // too, since the page stays mounted while already on /tools.
@@ -5505,35 +5511,71 @@ export function Tools() {
           </div>
         }
       />
-      {/* design-04: one flat grid of cards, no section headings — tools stay
-          ordered by catalogue group so related entries sit together. Columns are
-          derived from the space the grid actually gets (container, not viewport):
-          a card needs 44px tile + 12px gap + 32px padding + ~150px of text, so
-          240px is the floor and 15px titles fit without breaking. */}
-      <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
-        {TOOL_GROUPS.flatMap((group) => gridToolsInGroup(group)).map(
-          ({ key, view: target, icon: Icon }) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setView(target)}
-              className="tool-card"
-            >
-              <div className={`tile tile-${toneForTool(key)}`}>
-                <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
-              </div>
-              <div className="min-w-0">
-                <div className="line-clamp-2 text-[15px] font-semibold leading-5 text-primary">
-                  {t(`tools.${key}`)}
-                </div>
-                <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-tertiary">
-                  {t(`tools.desc.${key}`)}
-                </div>
-              </div>
-            </button>
-          ),
-        )}
+      {/* design-05: grouped sections + a category filter. The old single grid
+          flowed 28 cards across rows, so a group ended mid-row and the order was
+          invisible — the catalogue said "cleanup → hardware → network →
+          interaction" and the screen said nothing. Each section now carries its
+          own heading, count and hairline; the chips hide everything but one
+          group. Colour answers one question only (which group), see GROUP_TONE.
+          Columns are derived from the space the grid actually gets (container,
+          not viewport): a card needs 44px tile + 12px gap + 32px padding +
+          ~150px of text, so 240px is the floor and 15px titles fit. */}
+      <div className="mb-5 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => setGroupFilter("all")}
+          aria-pressed={groupFilter === "all"}
+          className={`chip ${groupFilter === "all" ? "chip-on" : ""}`}
+        >
+          {t("tools.filterAll")}
+          <span className="chip-n">{TOOL_GROUPS.reduce((n, g) => n + gridToolsInGroup(g).length, 0)}</span>
+        </button>
+        {TOOL_GROUPS.map((group) => (
+          <button
+            key={group}
+            type="button"
+            onClick={() => setGroupFilter(group)}
+            aria-pressed={groupFilter === group}
+            className={`chip ${groupFilter === group ? "chip-on" : ""}`}
+          >
+            {t(`tools.group.${group}`)}
+            <span className="chip-n">{gridToolsInGroup(group).length}</span>
+          </button>
+        ))}
       </div>
+      {visibleGroups.map((group) => (
+        <section key={group} className="mb-6">
+          <div className="mb-2.5 flex items-center gap-2.5">
+            <span className="section-title">{t(`tools.group.${group}`)}</span>
+            <span className="text-caption tabular-nums text-tertiary">
+              {gridToolsInGroup(group).length}
+            </span>
+            <span className="sec-rule" aria-hidden />
+          </div>
+          <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
+            {gridToolsInGroup(group).map(({ key, view: target, icon: Icon }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setView(target)}
+                className="tool-card"
+              >
+                <div className={`tile tile-${toneForGroup(group)}`}>
+                  <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
+                </div>
+                <div className="min-w-0">
+                  <div className="line-clamp-2 text-[15px] font-semibold leading-5 text-primary">
+                    {t(`tools.${key}`)}
+                  </div>
+                  <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-tertiary">
+                    {t(`tools.desc.${key}`)}
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      ))}
     </div>
   );
 }

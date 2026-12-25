@@ -1371,6 +1371,49 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   if (/app\.restart\(\)[\s\S]{0,200}?mark_update_handoff/.test(installFn)) {
     problems.push("交接标记又放回 restart 之后了");
   }
+
+  // 工具页「按分类」这件事要在三处同名：目录的分类定义、网格的分段、筛选标签。
+  // 颜色只能回答一个问题，两套映射并存 = 又回到「颜色到底什么意思」。
+  const catalog = read("src/lib/toolsCatalog.ts");
+  need("toolsCatalog.ts", catalog, "export const GROUP_TONE");
+  if (catalog.includes("TOOL_TONES") || catalog.includes("toneForTool")) {
+    problems.push("工具色又有第二套映射（TOOL_TONES/toneForTool）：颜色同时表达分类和读写，等于什么都没表达");
+  }
+  const tones = ["cleanup: \"teal\"", "hardware: \"blue\"", "network: \"green\"", "interaction: \"orange\""];
+  for (const t of tones) {
+    if (!catalog.includes(t)) problems.push(`GROUP_TONE 少了 ${t}：四类必须一色一类，缺一类就会落回默认色`);
+  }
+  const toolsPage = read("src/pages/Tools.tsx");
+  need("Tools.tsx", toolsPage, "toneForGroup(");
+  if (/TOOL_GROUPS\.flatMap\(\(group\) => gridToolsInGroup\(group\)\)/.test(toolsPage)) {
+    problems.push("网格又摊回一段连续流：分组会跨行断开，分类看不见");
+  }
+  need("Tools.tsx", toolsPage, "tools.group.${group}");
+  need("Tools.tsx", toolsPage, "tools.filterAll");
+  need("Tools.tsx", toolsPage, "chip-on");
+
+  // 侧栏折叠：宽度只有两档、折叠态用产品图标而不是字标、状态进设置而不是 localStorage。
+  const sidebar = read("src/components/Sidebar.tsx");
+  need("Sidebar.tsx", sidebar, 'from "@/assets/app-icon.png"');
+  need("Sidebar.tsx", sidebar, "sidebarCollapsed");
+  need("Sidebar.tsx", sidebar, "sidebar_collapsed");
+  if (/localStorage/.test(sidebar)) {
+    problems.push("折叠状态写进了 localStorage：清缓存界面就变样，也不跟设置走");
+  }
+  const css = read("src/styles/main.css");
+  need("main.css", css, ".side-rail");
+  need("main.css", css, ".nav-tip");
+  // 选中态不能用导航那条渐变：这条渐变已经独占「当前页」的含义。
+  // 按「整条规则」扫，不按某个选择器切片：切片只看得到紧跟其后的块，
+  // 另起一条 .chip-on 规则就漏了（反例自检时就是这么漏的）。
+  const chipRules = css
+    .split("}")
+    .filter((block) => /(^|\n)\s*\.chip[-\w]*,?\s*(\{|,)/.test(block + "}"));
+  if (chipRules.some((block) => /linear-gradient/.test(block))) {
+    problems.push("筛选标签选中态用了导航渐变：一个屏幕上出现两处「这就是当前页」");
+  }
+  const cfg = read("src-tauri/src/core/config.rs");
+  need("config.rs", cfg, "pub sidebar_collapsed: bool,");
 }
 
 if (problems.length) {

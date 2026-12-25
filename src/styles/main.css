@@ -137,6 +137,25 @@
   }
 
   /* ---- Navigation ---- */
+  /* Sidebar geometry: the shell owns the two widths (248 / 64) and nothing else
+     sets a column width. Collapsing only drops the label column and the inner
+     padding — the 40px row height and 18px glyph stay, so switching states does
+     not reflow the icons. */
+  .side {
+    transition: width 150ms ease;
+  }
+  .side-rail {
+    width: 64px;
+    align-items: center;
+  }
+  .brand {
+    margin-bottom: 0.75rem;
+  }
+  .side:not(.side-rail) .brand {
+    height: 3.5rem;
+    margin-bottom: 1.25rem;
+  }
+
   .nav-item {
     @apply flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-[14px] font-medium transition-all duration-150;
     color: var(--color-text-secondary);
@@ -144,6 +163,36 @@
   .nav-item:hover {
     background: color-mix(in srgb, var(--color-surface-hover) 70%, transparent);
     color: var(--color-text-primary);
+  }
+  /* Rail row: same 40px height, square 40px hit area, label replaced by a
+     floating tip that opens to the right of the rail. */
+  .nav-item-rail {
+    position: relative;
+    width: 40px;
+    padding: 0;
+    justify-content: center;
+  }
+  .nav-tip {
+    display: none;
+    position: absolute;
+    left: calc(100% + 10px);
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 40;
+    white-space: nowrap;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface-raised);
+    box-shadow: var(--shadow-pop);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--color-text-primary);
+  }
+  .nav-item-rail:hover .nav-tip,
+  .nav-item-rail:focus-visible .nav-tip {
+    display: block;
   }
   /* The active pill stays on the shell accent (blue → cyan family). Gold is the
      application icon's identity and never a UI colour. */
@@ -153,6 +202,45 @@
     color: #fff;
     font-weight: 500;
     box-shadow: 0 8px 18px -12px rgba(58, 95, 174, 0.9), 0 1px 0 rgba(255, 255, 255, 0.18) inset;
+  }
+
+  /* ---- Filter chips ----
+     Same pill language as the search field and badges (999px). The selected
+     chip is surface+line+text in accent, NOT the navigation gradient: a gradient
+     pill already means "this is the page you are on", and a second one on the
+     same screen would claim the same meaning. */
+  .chip {
+    @apply inline-flex h-7 items-center gap-1.5 rounded-pill px-3 text-callout font-medium transition-colors duration-150;
+    border: 1px solid var(--color-border);
+    background: transparent;
+    color: var(--color-text-secondary);
+  }
+  .chip:hover {
+    border-color: var(--color-border-strong);
+    color: var(--color-text-primary);
+  }
+  .chip-on,
+  .chip-on:hover {
+    background: var(--color-accent-soft);
+    border-color: var(--color-accent-line);
+    color: var(--color-accent);
+  }
+  .chip-n {
+    font-size: 11px;
+    line-height: 14px;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text-tertiary);
+  }
+  .chip-on .chip-n {
+    color: color-mix(in srgb, var(--color-accent) 78%, transparent);
+  }
+
+  /* Group heading rule: identity is the title + count on the left, a hairline
+     fills the rest of the row so the section reads as one block. */
+  .sec-rule {
+    flex: 1;
+    height: 1px;
+    background: color-mix(in srgb, var(--color-border-strong) 60%, transparent);
   }
 
   /* ---- Buttons ----

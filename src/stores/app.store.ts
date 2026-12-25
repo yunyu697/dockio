@@ -11,7 +11,10 @@ export type ElevationMode = "uac" | "elevated";
 export type Locale = "zh-CN" | "en-US";
 
 type PreferencePatch = Partial<
-  Pick<AppSettings, "theme" | "locale" | "elevation" | "autostart" | "update_channel">
+  Pick<
+    AppSettings,
+    "theme" | "locale" | "elevation" | "autostart" | "update_channel" | "sidebar_collapsed"
+  >
 >;
 
 interface AppState {
@@ -19,6 +22,8 @@ interface AppState {
   locale: Locale;
   elevation: ElevationMode;
   autostart: boolean;
+  /** 侧栏是否收成大图标栏。 */
+  sidebarCollapsed: boolean;
   /** Full persisted settings cache, including rules. Null until hydrated. */
   settings: AppSettings | null;
   loaded: boolean;
@@ -56,6 +61,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   locale: "zh-CN",
   elevation: "uac",
   autostart: false,
+  sidebarCollapsed: false,
   settings: null,
   loaded: false,
 
@@ -69,6 +75,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         locale: toLocale(s.locale),
         elevation: toElevation(s.elevation),
         autostart: s.autostart,
+        sidebarCollapsed: s.sidebar_collapsed ?? false,
         loaded: true,
       });
     } catch {
@@ -87,6 +94,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         locale: toLocale(s.locale),
         elevation: toElevation(s.elevation),
         autostart: s.autostart,
+        sidebarCollapsed: s.sidebar_collapsed ?? false,
         loaded: true,
       });
     } catch {
@@ -105,6 +113,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? { elevation: toElevation(patch.elevation) }
         : {}),
       ...(patch.autostart !== undefined ? { autostart: patch.autostart } : {}),
+      ...(patch.sidebar_collapsed !== undefined
+        ? { sidebarCollapsed: patch.sidebar_collapsed }
+        : {}),
     });
     const current = get().settings;
     if (!current) return;

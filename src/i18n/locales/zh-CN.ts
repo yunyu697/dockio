@@ -12,6 +12,8 @@ export const zhCN = {
     monitor: "监控中心",
     tools: "实用工具",
     settings: "设置",
+    collapseSidebar: "收起侧栏",
+    expandSidebar: "展开侧栏",
   },
   dashboard: {
     title: "仪表盘",
@@ -255,6 +257,7 @@ export const zhCN = {
       network: "网络",
       interaction: "交互与外观",
     },
+    filterAll: "全部",
     groupDesc: {
       cleanup: "找出占空间的程序与文件，先看再决定删什么",
       hardware: "查看本机的处理器、内存、磁盘、显卡与显示器明细",

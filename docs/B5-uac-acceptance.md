@@ -163,3 +163,14 @@ npm run probe:instance -- --expect 1.5.0-Alpha6 --expect-all   # 三项任缺即
 真因不是留存常量——`start_run_log` 开新块时只把**上一块**写回（`blocks.pop()` 之后只 format
 那一块），常量调多大文件里都只有两块。2.0.4 抽出 `roll_run_log` 按窗口带整段历史，
 并补单测与探针判据。⑮ 需在 2.0.4 上再走一次应用内更新。
+### 2026-12-25 第五次（2.0.3 → 2.0.4）：三项同时绿
+
+一次两连点（应用内更新到 2.0.4，装好后再点提权重启），`npm run probe:instance -- --expect 2.0.4 --expect-all`
+三项全 PASS：
+
+- ⑯：`DisplayVersion = 2.0.4`、`InstallLocation = C:\Program Files\Dockio`（机器级，UAC 被确认过）。
+- ⑮：`origins` 11:51 `更新后重启`，`runs` 里 11:31 那块以 `E …update` 收尾。
+- ⑭：`origins` 11:31 `提权重启`，`runs` 里 11:29 那块以 `E …elevated` 收尾。
+
+关键是 `instance.runs.log` 这次同时留住了三块（11:29 / 11:31 / 11:51）——`roll_run_log` 把整段
+历史带过去，两项验收的证据不再互相顶掉。B5 收口。
