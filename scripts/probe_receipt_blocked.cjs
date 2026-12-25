@@ -1330,6 +1330,28 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   need("publish.ps1", publishPs, "version.py cmp $Version $current");
   need("publish.ps1", publishPs, 'if ($rel -ne "gt")');
   need("version.py", read("scripts/version.py"), "def compare(a: Version, b: Version) -> int:");
+
+  // ⑮ 真机踩到的那条：交接必须写在「下载完成→安装开始」之间。
+  // `.await` 之后跑不到——插件会走 on_before_exit 并 spawn 安装器结束本进程。
+  const updRs2 = read("src-tauri/src/core/updater.rs");
+  const installFn = (updRs2.split("pub async fn update_install")[1] || "");
+  // 注释里也会出现 `.await`（本轮就踩到：切在注释上，判据永远看不到真代码），
+  // 先把注释行剔掉再切，否则判据测的是说明文字。
+  const codeOnly = installFn
+    .split("\n")
+    .filter((l) => !/^\s*(\/\/|\/\*|\*)/.test(l))
+    .join("\n");
+  const installCall = (codeOnly.split("download_and_install")[1] || "");
+  const beforeAwait = installCall.split(".await")[0];
+  if (!beforeAwait.includes("mark_update_handoff")) {
+    problems.push("交接标记不在安装回调里：安装器结束进程后这行跑不到，更新会被记成手动打开");
+  }
+  if (!beforeAwait.includes("ExitKind::Update")) {
+    problems.push("旧进程的 update 退场记账不在安装回调里：runs 会留一块没收尾的 R");
+  }
+  if (/app\.restart\(\)[\s\S]{0,200}?mark_update_handoff/.test(installFn)) {
+    problems.push("交接标记又放回 restart 之后了");
+  }
 }
 
 if (problems.length) {

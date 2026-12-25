@@ -97,27 +97,39 @@ npm run probe:instance -- --expect 1.5.0-Alpha6 --expect-all   # 三项任缺即
 | ⑭ 提权重启 | 通过 | `origins` 有 `1798162937333 elevated`；`runs` 上一块以 `E 1798162937216 elevated` 收尾 |
 | ⑮ 更新后重启 | **未通过** | 无 `update` 来源行；`runs` 里没有 `E …update` |
 
-⑮ 这次的走法不是应用内更新，而是直接跑了安装包。三条证据能把它与真更新区分开：
+**归因更正（同一份日志推翻初判）**：初判写成「走的是手动装包」，错。真机证据是：应用里点了
+「下载并安装」，是我们自己的代码把顺序写错了，交接标记永远等不到执行。
 
-1. `runs` 里没有 `E …\tupdate`——这个收尾是 `update_install` 在 `app.restart()` 之前写的，
-   走了应用内更新就一定有；没有就是那条路没被执行。
-2. 08:53 那一块只有 `R`、没有收尾——安装器直接把旧进程杀掉了，不是应用自己换手退出。
-3. 09:41 起来的那一份记成 `manual` 是**正确**的：没人写过交接标记（`instance.update-handoff`
-   不存在），安装器拉起的新进程本来就该算手动打开。
+1. `%APPDATA%\com.dockio.desktop\settings.json` 里 `update_channel = "stable"`，走的就是应用内更新。
+2. `%TEMP%` 里有 `Dockio-2.0.0-updater-ES23Uu`——tauri updater 的下载目录，双击安装包不会产生。
+3. 应用日志 `%LOCALAPPDATA%\com.dockio.desktop\logs\Dockio.log`（UTC）逐行：
+   `01:41:46 running on_before_exit hook` → `01:41:46 Executing updater "...\Dockio-2.0.0-installer.exe"
+   with parameters: "/P /UPDATE /R /ARGS"` → `01:41:52` 已是新实例（本地 09:41:52）。
+
+真根因：`update_install` 把三项副作用（`DOCKIO_HANDOFF` 环境变量、`mark_update_handoff()`、
+`note_exit(ExitKind::Update)`）写在 `download_and_install(...).await` **之后**。插件在 install
+阶段走 `on_before_exit` 钩子并 spawn 安装器，安装器随即结束旧进程，`.await` 之后的代码没有执行者。
+于是新版本认不出「装完更新交接上来的」，记成 `manual`；旧进程那一块 `R` 也没收尾。
+这不是用户走错路。
+
+修法（2.0.1）：三项副作用移进 `download_and_install` 的第二个回调（下载完成、安装器启动之前），
+尾部只留 `app.restart()` 兜底；`scripts/probe_receipt_blocked.cjs` 加判据——`mark_update_handoff`
+与 `ExitKind::Update` 必须出现在同一个调用的 `.await` 之前，否则探针红。
 
 结论：⑮ 需要一个**比当前安装版本更高的在线版本**，且必须从设置页点「下载并安装」。
 `stable` 与 `test` 现在都是 2.0.0，所以下一步是发 2.0.1，再从 2.0.0 走一次应用内更新。
 
-## 这一批怎么走
+## 复验怎么走（2.0.1）
 
-B5 在核查 ⑮ 时发现一处真会假失败的代码缺口（更新交接只靠环境变量，安装器拉起的
-新进程继承不到），已在 `1.5.0-Alpha6` 里改为落盘标记，因此这一批**占一个版本号**：
+⑯ 与 ⑭ 已在 2.0.0 通过，不用重做。只差 ⑮ 一项：
 
-1. 装 `Dockio_1.5.0-Alpha6_x64-setup.exe`，UAC 点「是」→ ⑯。
-2. 设置页点「以管理员身份重启」，UAC 点「是」→ ⑭。
-3. 装回较旧版本，走应用内更新到 Alpha6 → ⑮（也是那处落盘标记的唯一验收点）。
-4. 三项后跑 `npm run probe:instance -- --expect 1.5.0-Alpha6 --expect-all`，
-   `3/3` 才勾 `docs/PLAN-2.0.0.md` 的 B5 行。
+1. 本机现在装的是 `2.0.0`，保持不动。
+2. 设置页 → 检查更新 → 出现「发现新版本 v2.0.1」→ 点「下载并安装」→ UAC 点「是」。
+3. 装完后跑 `npm run probe:instance -- --expect 2.0.1 --expect-all`，`3/3` 才算过。
 
-若 ⑭ 实测发现换手没记账，那就不是「实测走流程」，而是 B5 里真的有一块代码要修——
-按缺陷处理，改完重测。
+判定口径（四样缺一不算通过）：`instance.origins.log` 里出现 `update` 来源行；`instance.runs.log` 里旧进程那一块以 `E …update` 收尾；注册表 `DisplayVersion` 变成 `2.0.1`；应用日志里有 `Executing updater` 那一行（防止「安装失败留下标记、下次手动打开被记成更新」这种假通过）。
+`instance.runs.log` 里旧进程那一块以 `E …update` 收尾、注册表 `DisplayVersion` 变成 `2.0.1`。
+
+若这次的 `origins` 仍记 `manual`，先看应用日志里 `.await` 之前那段有没有执行——
+按现有判据，探针绿了就代表写法是对的，那问题就落在插件回调时机上，需要换交接点（例如改由安装器
+参数把来源带进去），不要再往「用户点错了」上归因。

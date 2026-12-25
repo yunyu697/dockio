@@ -150,24 +150,32 @@ pub async fn update_install(app: AppHandle, channel: String) -> Result<(), Strin
                         total: None,
                     },
                 );
+                // 交接必须先落盘，再交给安装器。
+                //
+                // `.await` 之后那几行**跑不到**：插件在 install 阶段会走
+                // `on_before_exit` 钩子并 spawn 安装器（真机日志：
+                // `Executing updater "...installer.exe" /P /UPDATE /R /ARGS`），
+                // 安装器随即结束本进程，回来的代码已经没有执行者。
+                // 于是「装完更新交接上来的那一份」被记成手动打开——2026-12-25 的
+                // 2.0.0 真机验收就是这么挂的：日志有 Executing updater、没有 update 行。
+                //
+                // 下载完成到安装开始之间这个回调是最后一个还归我们执行的时机，
+                // 三项副作用只能放这里：
+                //   1) 环境变量：本进程自己 re-exec 时新进程才继承得到；
+                //   2) 落盘标记：安装器是独立进程，继承不到环境变量，只能靠文件；
+                //   3) 旧进程的退场记账：要写成 update，而不是留一块没有收尾的 R。
+                std::env::set_var("DOCKIO_HANDOFF", "1");
+                crate::modules::single_instance::mark_update_handoff();
+                crate::modules::single_instance::note_exit(
+                    crate::modules::single_instance::ExitKind::Update,
+                );
             },
         )
         .await
         .map_err(|e| e.to_string())?;
 
-    // 安装器已启动；重启把控制权交回新版本（安装器自身也会结束旧进程）。
-    // 命令行走的是「先起新的、旧的后退」，新的那份正好撞上单实例闸门：不打这个
-    // 标记就会被判成「第二个用户」合并退出，用户装完更新发现 Dockio 没了。
-    std::env::set_var("DOCKIO_HANDOFF", "1");
-    // 环境变量只覆盖「本进程自己 re-exec」；NSIS 安装器是独立进程，它拉起的那一份
-    // 继承不到这个变量。所以在数据目录里再落一笔，新版本第一次起来才认得出自己
-    // 是「装完更新交接上来的」，而不是用户手动双击。
-    crate::modules::single_instance::mark_update_handoff();
-    // 这一笔必须在 restart 之前落盘：restart 之后代码就不归我们执行了，而
-    // 「上次是装完更新自己重启的」正是用户下次开机想看到的那句。
-    crate::modules::single_instance::note_exit(
-        crate::modules::single_instance::ExitKind::Update,
-    );
+    // 正常路径到不了这里：安装器已经把本进程结束掉了，新版本由安装器拉起。
+    // 留着是为了「安装器没结束我们」的分支——那种情况下也得把控制权交出去。
     app.restart();
 }
 
