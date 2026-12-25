@@ -1,6 +1,6 @@
 {
   "name": "dockio",
-  "version": "2.6.3",
+  "version": "2.7.0",
   "private": true,
   "description": "Dockio — Windows system utility suite",
   "type": "module",
@@ -15,7 +15,7 @@
     "version:test": "python scripts/test_version.py",
     "bundle:clean": "python scripts/cleanup_bundles.py",
     "bundle:clean:dry": "python scripts/cleanup_bundles.py --dry-run",
-    "i18n:check": "node scripts/check_i18n_refs.cjs && node scripts/check_i18n_placeholders.cjs",
+    "i18n:check": "node scripts/check_i18n_refs.cjs && node scripts/check_i18n_placeholders.cjs && node scripts/check_tools_desc.cjs",
     "probe:entry": "node scripts/probe_entry_word.cjs .",
     "probe:ledger": "node scripts/probe_ledger_timeline.cjs .",
     "probe:blocked": "node scripts/probe_receipt_blocked.cjs .",

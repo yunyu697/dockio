@@ -1683,6 +1683,54 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   // 空态出口：这两处以前只有一句话，用户看完不知道该干嘛。
   need("CleanupReconcile.tsx", read("src/components/CleanupReconcile.tsx"), 't("tools.crGoPlans"');
   need("Tools.tsx", tools, 't("tools.fwRuleClearFilter"');
+
+  // ---- 2.7.0 长文案层 ----
+  // ① 工具卡描述是拼 key（tools.desc.${entry.key}），i18n 引用扫描看不见它：
+  //    2.6.3 机侧截图就撞到「系统占用」卡片把 tools.desc.systemJunk 原样打出来。
+  const descGate = read("scripts/check_tools_desc.cjs");
+  need("check_tools_desc.cjs", descGate, "tools.desc");
+  if (!/process\.exit\(1\)/.test(descGate)) {
+    problems.push("词条覆盖脚本不失败退出：缺词条也不会红");
+  }
+  const pkg = read("package.json");
+  // 注意 package.json 里键名后面紧跟一个双引号，正则必须跨过去再匹配命令文本
+  if (!/i18n:check":\s*"[^"\n]*check_tools_desc\.cjs/.test(pkg)) {
+    problems.push("check_tools_desc.cjs 没接进 i18n:check：写了不跑等于没写");
+  }
+  if (!/tools: \{[\s\S]*?desc: \{[\s\S]*?systemJunk: "/.test(zh)) {
+    problems.push("zh-CN 的 tools.desc 缺 systemJunk：工具卡会直接把 key 打在界面上");
+  }
+  if (!/tools: \{[\s\S]*?desc: \{[\s\S]*?systemJunk: "/.test(en)) {
+    problems.push("en-US 的 tools.desc 缺 systemJunk");
+  }
+
+  // ② 长文案取证：判据与注入口径都要在位，且注入不能只污染读数字段（那量的是假缺陷）。
+  const mockJs = read("scripts/width-audit/mock.js");
+  need("width-audit\\mock.js", mockJs, 'params.get("long")');
+  need("width-audit\\mock.js", mockJs, "HARDCLIP=");
+  need("width-audit\\mock.js", mockJs, "nameish");
+  if (!/children\.length === 0/.test(mockJs)) {
+    problems.push("HARDCLIP 判据没限定叶子文本：容器的 scrollWidth 会被子元素溢出带起来，会指错对象");
+  }
+  if (!/\\d\{3,\}/.test(mockJs)) {
+    problems.push("长文案注入没跳过读数字段（含三位以上数字）：量到的会是把 23.7 GB 拉长这种假缺陷");
+  }
+  if (!/nameish\(t\)/.test(mockJs)) {
+    problems.push("长文案注入没走 nameish 过滤");
+  }
+  need("width-audit.ps1", widthAudit, "HARDCLIP");
+  need("width-audit.ps1", widthAudit, "cleanup-long");
+  if (!/Widths = "1920x1080/.test(widthAudit)) {
+    problems.push("默认档位没加 1920：4K 屏上是常态宽度，不量等于不查");
+  }
+
+  // ③ 清理概览的标题与明细行：长名字要省略而不是越出卡，且 title 给全文。
+  const cleanup = read("src/pages/Cleanup.tsx");
+  if (!/min-w-0 truncate text-callout font-medium text-primary"[^>]*title=\{t\("cleanup\.summaryTitle"\)\}/.test(cleanup)) {
+    problems.push("清理概览标题没有 truncate + title：长标题会越出卡片并压到视口外");
+  }
+  need("Cleanup.tsx", cleanup, 'className="min-w-0 truncate text-secondary" title={t(row.titleKey)}');
+  need("Cleanup.tsx", cleanup, 'className={"shrink-0 " + (selected[row.key]');
 }
 
 if (problems.length) {

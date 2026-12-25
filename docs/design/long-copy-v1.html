@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<title>Dockio 2.7.0 · 长文案层</title>
+<style>
+  :root, [data-theme="dark"] {
+    --bg:#202534; --surface:#272c3a; --surface-raised:#333a4c; --inset:#1c2130;
+    --line:rgba(255,255,255,.08);
+    --text:#eef2f9; --text-2:#9aa7bf; --text-3:#8b98ae;
+    --accent:#4c86f7; --danger:#e5484d; --ok:#3ddc97;
+    --r6:6px; --r8:8px; --r12:12px;
+  }
+  * { box-sizing:border-box; }
+  body {
+    margin:0; background:var(--bg); color:var(--text);
+    font:14px/1.5 -apple-system,"Segoe UI Variable Display","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;
+    padding:28px 32px 32px;
+  }
+  h1 { font-size:20px; font-weight:600; margin:0 0 4px; letter-spacing:-.01em; }
+  .sub { color:var(--text-2); font-size:13px; margin:0 0 22px; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin-bottom:20px; }
+  .col h2 { font-size:12px; font-weight:600; color:var(--text-3); text-transform:uppercase;
+            letter-spacing:.06em; margin:0 0 8px; }
+  .tag { display:inline-block; font-size:11px; padding:1px 7px; border-radius:999px;
+         border:1px solid var(--line); color:var(--text-3); margin-left:6px; vertical-align:1px; }
+  .tag.bad { color:#ff9a9d; border-color:rgba(229,72,77,.4); }
+  .tag.good { color:#7cf0c4; border-color:rgba(61,220,151,.35); }
+  .card { background:var(--surface); border:1px solid var(--line); border-radius:var(--r12); padding:16px; }
+  .card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:10px; }
+  .card-title { font-size:15px; font-weight:600; }
+  .clip { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .detail { display:flex; align-items:center; justify-content:space-between; gap:12px;
+            padding:9px 0; border-top:1px solid var(--line); }
+  .detail:first-of-type { border-top:0; }
+  .detail .name { color:var(--text-2); min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .detail .val { color:var(--text); font-variant-numeric:tabular-nums; flex:none; }
+  /* 修前：不省略，直接越出卡片 */
+  .broken .detail { overflow:visible; }
+  .broken .detail .name { white-space:nowrap; overflow:visible; text-overflow:clip; }
+  .broken .card { overflow:visible; border-color:rgba(229,72,77,.45); }
+  .broken .spill { position:relative; }
+  .broken .spill .name { color:#ffb3b3; }
+  .outline { outline:1px dashed rgba(229,72,77,.55); outline-offset:3px; }
+  .tool { display:flex; gap:12px; align-items:flex-start; background:var(--surface);
+          border:1px solid var(--line); border-radius:var(--r12); padding:14px; }
+  .ico { width:36px; height:36px; border-radius:10px; flex:none;
+         background:rgba(76,134,247,.16); border:1px solid rgba(76,134,247,.28);
+         display:grid; place-items:center; color:#9dc0ff; font-size:15px; }
+  .tool .t { font-size:14px; font-weight:600; margin-bottom:2px; }
+  .tool .d { font-size:12px; color:var(--text-3); }
+  .tool .d.key { color:#ffb3b3; font-family:ui-monospace,Consolas,monospace; }
+  .table { width:100%; border-collapse:collapse; margin-top:6px; font-size:12.5px; }
+  .table th, .table td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  .table th { color:var(--text-3); font-weight:600; }
+  .table td.num { font-variant-numeric:tabular-nums; }
+  .foot { margin-top:18px; color:var(--text-3); font-size:12px; }
+  code { font-family:ui-monospace,Consolas,monospace; font-size:12px; color:#9dc0ff; }
+</style>
+</head>
+<body>
+  <h1>Dockio 2.7.0 · 长文案层</h1>
+  <p class="sub">稿侧渲染 1160×620 —— 名字变长时会发生什么，以及现在怎么收场。</p>
+
+  <div class="row">
+    <div class="col">
+      <h2>清理概览<span class="tag bad">修前</span></h2>
+      <div class="broken">
+        <div class="card outline">
+          <div class="card-head">
+            <div class="card-title" style="white-space:nowrap">清理概览 · 系统盘可回收空间与按项清理建议（含回收站与旧系统目录）</div>
+            <div class="val" style="flex:none;color:var(--text-2)">18 项</div>
+          </div>
+          <div class="detail spill">
+            <span class="name">回收站 · 各卷已删除内容，按卷统计并可整卷清空（保留最近 30 天）</span>
+            <span class="val">23.7 GB</span>
+          </div>
+          <div class="detail">
+            <span class="name">临时文件</span>
+            <span class="val">21.7 GB</span>
+          </div>
+        </div>
+      </div>
+      <p class="sub" style="margin:8px 0 0;color:#ff9a9d">标题越出卡片 +65/+81，明细行越出视口 +27/+55</p>
+    </div>
+
+    <div class="col">
+      <h2>清理概览<span class="tag good">修后</span></h2>
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title clip" title="清理概览 · 系统盘可回收空间与按项清理建议（含回收站与旧系统目录）">清理概览 · 系统盘可回收空间与按项清理建议（含回收站与旧系统目录）</div>
+          <div class="val" style="flex:none;color:var(--text-2)">18 项</div>
+        </div>
+        <div class="detail">
+          <span class="name" title="回收站 · 各卷已删除内容，按卷统计并可整卷清空（保留最近 30 天）">回收站 · 各卷已删除内容，按卷统计并可整卷清空（保留最近 30 天）</span>
+          <span class="val">23.7 GB</span>
+        </div>
+        <div class="detail">
+          <span class="name">临时文件</span>
+          <span class="val">21.7 GB</span>
+        </div>
+      </div>
+      <p class="sub" style="margin:8px 0 0;color:#7cf0c4">名称省略号收尾，全文进 title；数值 shrink-0 不被挤走</p>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="col">
+      <h2>工具卡描述<span class="tag bad">2.6.3 机侧实拍</span></h2>
+      <div class="tool" style="border-color:rgba(229,72,77,.45)">
+        <div class="ico">▤</div>
+        <div>
+          <div class="t">系统占用</div>
+          <div class="d key">tools.desc.systemJunk</div>
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <h2>工具卡描述<span class="tag good">2.7.0</span></h2>
+      <div class="tool">
+        <div class="ico">▤</div>
+        <div>
+          <div class="t">系统占用</div>
+          <div class="d">系统更新缓存、崩溃转储与旧系统目录，按项清理</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <table class="table">
+    <thead><tr><th>取证</th><th>读数</th><th>反证</th></tr></thead>
+    <tbody>
+      <tr><td>词条覆盖（34 工具 × 2 语言）</td><td class="num">绿 → 删 zh <code>systemJunk</code> 红 → 恢复绿</td><td>跳过了拼 key，静态扫描对此无感</td></tr>
+      <tr><td>长文案 5 档宽 × 8 页</td><td class="num">29 组 PASS / 0 FAIL</td><td>2.6.2 产物同脚本 3 组 FAIL</td></tr>
+      <tr><td>默认档位</td><td class="num">1920 / 1440 / 1280 / 1120 / 1024</td><td>4K 屏 200% 缩放逻辑宽即 1920</td></tr>
+    </tbody>
+  </table>
+
+  <p class="foot">判据来源：<code>docs/design-spec.md §10.1</code> · <code>scripts/width-audit.ps1</code> · <code>scripts/check_tools_desc.cjs</code>　｜　HARDCLIP 只对叶子文本生效，注入过 nameish 过滤</p>
+</body>
+</html>

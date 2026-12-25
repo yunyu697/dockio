@@ -255,7 +255,9 @@ export function Cleanup() {
             <div className="tile tile-blue tile-sm">
               <Sparkles className="h-4 w-4" />
             </div>
-            <span className="text-callout font-medium text-primary">{t("cleanup.summaryTitle")}</span>
+            {/* 标题与明细行都要能装下长名字（词条会随语言变长、用户目录名更长）：
+                名称 truncate + title 给全文，右侧读数 shrink-0 不被挤走。 */}
+            <span className="min-w-0 truncate text-callout font-medium text-primary" title={t("cleanup.summaryTitle")}>{t("cleanup.summaryTitle")}</span>
           </div>
           <div className="mt-6 text-caption text-tertiary">{t("cleanup.reclaimable")}</div>
           <div className="kpi-value mt-1">{formatBytes(reclaimable)}</div>
@@ -264,9 +266,9 @@ export function Cleanup() {
           </div>
           <div className="mt-5 space-y-2 border-t border-border pt-4">
             {rows.map((row) => (
-              <div key={row.key} className="flex items-center justify-between text-footnote">
-                <span className="text-secondary">{t(row.titleKey)}</span>
-                <span className={selected[row.key] ? "text-primary" : "text-tertiary"}>
+              <div key={row.key} className="flex items-center justify-between gap-3 text-footnote">
+                <span className="min-w-0 truncate text-secondary" title={t(row.titleKey)}>{t(row.titleKey)}</span>
+                <span className={"shrink-0 " + (selected[row.key] ? "text-primary" : "text-tertiary")}>
                   {row.size === null ? "—" : formatBytes(row.size)}
                 </span>
               </div>

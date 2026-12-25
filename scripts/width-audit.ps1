@@ -1,8 +1,9 @@
-# Dockio 多宽度布局取证：同一份 dist 在 4 档窗口宽度 × 4 个页面下各渲染一次，
+# Dockio 多宽度布局取证：同一份 dist 在 5 档窗口宽度 × 7 种页面状态下各渲染一次，
 # 用 mock 顶掉 Tauri 后端（只喂系统清理页要读的命令），再用 --dump-dom 把几何读回来。
 #
 # 判据（任一命中即 FAIL）：
 #   CLIPPED  —— 固定高度装不下自己的内容（中文被压成竖排、第二行被切）
+#   HARDCLIP —— 文本横向溢出且既没 ellipsis 也没 line-clamp（长路径/长规则名被硬切）
 #   OUTCARD  —— 元素右缘越出自己的卡
 #   OFFVIEW  —— 元素右缘越出视口
 #   scrollW  —— 文档横向滚动宽度大于视口
@@ -15,7 +16,7 @@ param(
   [string]$Dist = "",
   [string]$OutDir = "",
   [int]$Port = 8791,
-  [string]$Widths = "1440x900,1280x860,1120x800,1024x700",
+  [string]$Widths = "1920x1080,1440x900,1280x860,1120x800,1024x700",
   [string]$Report = "",
   [switch]$KeepArtifacts
 )
@@ -60,11 +61,16 @@ $srv = Start-Process -FilePath "python" -ArgumentList $srvArgs -WindowStyle Hidd
   -RedirectStandardOutput (Join-Path $OutDir "server.out.txt") -RedirectStandardError (Join-Path $OutDir "server.err.txt")
 Start-Sleep -Seconds 2
 
+# 长文案变体只跑三档：超长串把每组渲染时间拉长，全档跑一遍纯属浪费
+$longWidths = @("1920x1080", "1280x860", "1024x700")
 $pages = @(
-  @{ Key = "cleanup"; Path = "?arm=1&geom=1#/cleanup" },
-  @{ Key = "dashboard"; Path = "?geom=1#/" },
-  @{ Key = "tools"; Path = "?geom=1#/tools" },
-  @{ Key = "settings"; Path = "?geom=1#/settings" }
+  @{ Key = "cleanup"; Path = "?arm=1&geom=1#/cleanup"; Widths = $null },
+  @{ Key = "dashboard"; Path = "?geom=1#/"; Widths = $null },
+  @{ Key = "tools"; Path = "?geom=1#/tools"; Widths = $null },
+  @{ Key = "settings"; Path = "?geom=1#/settings"; Widths = $null },
+  @{ Key = "cleanup-long"; Path = "?long=1&geom=1#/cleanup"; Widths = $longWidths },
+  @{ Key = "tools-long"; Path = "?long=1&geom=1#/tools"; Widths = $longWidths },
+  @{ Key = "settings-long"; Path = "?long=1&geom=1#/settings"; Widths = $longWidths }
 )
 $rows = New-Object System.Collections.Generic.List[object]
 $fail = New-Object System.Collections.Generic.List[string]
@@ -77,6 +83,7 @@ try {
     # （实测 clientWidth 恒为 754，四档量到的其实是同一个窗口）。
     $winSize = $size -replace "x", ","
     foreach ($page in $pages) {
+      if ($page.Widths -and ($page.Widths -notcontains $size)) { continue }
       $shot += 1
       # 每次一个独立 profile：同一 profile 的第二次启动会把参数交给已运行实例，
       # --window-size 就被忽略，所有宽度都按默认窗口量（实测全变 754 宽）。
@@ -103,7 +110,7 @@ try {
         if ($kv.Count -eq 2) { $bits[$kv[0]] = $kv[1] }
       }
       $bad = @()
-      foreach ($key in @("CLIPPED", "OUTCARD", "OFFVIEW")) {
+      foreach ($key in @("CLIPPED", "HARDCLIP", "OUTCARD", "OFFVIEW")) {
         if ($bits.ContainsKey($key) -and $bits[$key] -ne "none") { $bad += "$key=$($bits[$key])" }
       }
       if ($bits.ContainsKey("W") -and $bits.ContainsKey("scrollW") -and [int]$bits["scrollW"] -gt [int]$bits["W"]) {
