@@ -22,6 +22,7 @@
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.Principal;
+using System.ServiceProcess;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -65,6 +66,17 @@ internal static class Program
                 case "--probe":
                     probe = true;
                     break;
+                case "--service":
+                    // SCM 的入口：不解析别的参数，直接进服务循环。
+                    ServiceBase.Run(new SensorsService());
+                    return 0;
+                case "--install-service":
+                    return SensorsService.Install();
+                case "--uninstall-service":
+                    return SensorsService.Uninstall();
+                case "--service-status":
+                    Console.Out.Write(ServiceStatus());
+                    return 0;
             }
         }
 
@@ -110,6 +122,7 @@ internal static class Program
         return payload.Ok ? 0 : 3;
     }
 
+    /// <summary>console 常驻：行进、行出，EOF 收摊。</summary>
     private static int Serve()
     {
         var stdout = new StreamWriter(Console.OpenStandardOutput(), Utf8NoBom) { AutoFlush = true };
@@ -120,56 +133,15 @@ internal static class Program
             string line;
             while ((line = stdin.ReadLine()) is not null)
             {
-                if (line.Length == 0)
+                var reply = HandleRequest(line, out var quit);
+                if (reply is not null)
                 {
-                    continue;
+                    stdout.WriteLine(reply);
                 }
 
-                JsonObject req;
-                try
+                if (quit)
                 {
-                    req = JsonNode.Parse(line) as JsonObject;
-                }
-                catch (Exception ex)
-                {
-                    stdout.WriteLine(Error("bad_json:" + ex.GetType().Name));
-                    continue;
-                }
-
-                if (req is null)
-                {
-                    stdout.WriteLine(Error("bad_json:not_object"));
-                    continue;
-                }
-
-                var cmd = (string)req["cmd"] ?? "";
-                switch (cmd)
-                {
-                    case "ping":
-                        stdout.WriteLine(JsonSerializer.Serialize(
-                            new { ok = true, pong = true, elevated = IsElevated() }, JsonOptions));
-                        break;
-                    case "read":
-                        stdout.WriteLine(JsonSerializer.Serialize(Collect(), JsonOptions));
-                        break;
-                    case "channels":
-                        var probe = req["probe"] is JsonValue pv
-                            && pv.TryGetValue<bool>(out var flag) && flag;
-                        stdout.WriteLine(JsonSerializer.Serialize(ChannelList(probe), JsonOptions));
-                        break;
-                    case "set":
-                        stdout.WriteLine(JsonSerializer.Serialize(
-                            SetChannel((string)req["id"], req["percent"]), JsonOptions));
-                        break;
-                    case "release":
-                        stdout.WriteLine(JsonSerializer.Serialize(
-                            Release((string)req["id"]), JsonOptions));
-                        break;
-                    case "quit":
-                        return 0;
-                    default:
-                        stdout.WriteLine(Error("unknown_cmd:" + cmd));
-                        break;
+                    return 0;
                 }
             }
 
@@ -183,8 +155,90 @@ internal static class Program
         }
     }
 
+    /// <summary>
+    /// 一条请求 → 一条回执。`quit = true` 表示调用方应当收摊（回执可能为 null）。
+    /// 控制台常驻、命名管道服务、将来的任何前端都走这一个入口，行为不会分叉。
+    /// </summary>
+    internal static string HandleRequest(string line, out bool quit)
+    {
+        quit = false;
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return null;
+        }
+
+        JsonObject req;
+        try
+        {
+            req = JsonNode.Parse(line) as JsonObject;
+        }
+        catch (Exception ex)
+        {
+            return Error("bad_json:" + ex.GetType().Name).ToJsonString(JsonOptions);
+        }
+
+        if (req is null)
+        {
+            return Error("bad_json:not_object").ToJsonString(JsonOptions);
+        }
+
+        var cmd = (string)req["cmd"] ?? "";
+        switch (cmd)
+        {
+            case "ping":
+                return JsonSerializer.Serialize(
+                    new { ok = true, pong = true, elevated = IsElevated(), pid = Environment.ProcessId },
+                    JsonOptions);
+            case "read":
+                return JsonSerializer.Serialize(Collect(), JsonOptions);
+            case "channels":
+                var probe = req["probe"] is JsonValue pv
+                    && pv.TryGetValue<bool>(out var flag) && flag;
+                return ChannelList(probe).ToJsonString(JsonOptions);
+            case "set":
+                return SetChannel((string)req["id"], req["percent"]).ToJsonString(JsonOptions);
+            case "release":
+                return Release((string)req["id"]).ToJsonString(JsonOptions);
+            case "quit":
+                quit = true;
+                return new JsonObject { ["ok"] = true, ["bye"] = true }.ToJsonString(JsonOptions);
+            default:
+                return Error("unknown_cmd:" + cmd).ToJsonString(JsonOptions);
+        }
+    }
+
     private static JsonObject Error(string reason) =>
         new() { ["ok"] = false, ["reason"] = reason };
+
+    /// <summary>服务态：服务在不在、跑没跑。给界面一个可判的事实，而不是猜。</summary>
+    private static string ServiceStatus()
+    {
+        try
+        {
+            var ctl = ServiceController.GetServices()
+                .FirstOrDefault(s => s.ServiceName == SensorsService.ServiceId);
+            if (ctl is null)
+            {
+                return "{\"installed\":false,\"state\":\"absent\"}";
+            }
+
+            return "{\"installed\":true,\"state\":\"" + ctl.Status + "\"}";
+        }
+        catch (Exception ex)
+        {
+            return "{\"installed\":false,\"state\":\"unknown\",\"reason\":\"" + ex.GetType().Name + "\"}";
+        }
+    }
+
+    // 服务宿主用的三个口子：打开、交回、关闭。控制台 --serve 走同一套。
+    internal static bool OpenForService(out string error) => OpenComputer(out error);
+
+    internal static void ReleaseAllForService() => ReleaseAll();
+
+    internal static void CloseForService()
+    {
+        try { _computer?.Close(); } catch { }
+    }
 
     private static bool OpenComputer(out string error)
     {

@@ -13,5 +13,6 @@
   <ItemGroup>
     <!-- MPL-2.0。随包分发，保留版权声明与源码获取方式，见 THIRD-PARTY-NOTICES.md。 -->
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="9.0.0" />
   </ItemGroup>
 </Project>
