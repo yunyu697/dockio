@@ -1,0 +1,3 @@
+E:\cargo-target\dockio\out\sidecar-trim\MonoPosixHelper.dll
+E:\cargo-target\dockio\out\sidecar-trim\libMonoPosixHelper.dll
+E:\cargo-target\dockio\out\sidecar-trim\Dockio.Sensors.exe

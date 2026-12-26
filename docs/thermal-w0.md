@@ -43,6 +43,22 @@
 
 界面一律我们自己做，不沿用 LHM 的 WinForms 树。
 
+## sidecar 首版实测（2026-12-26，方案 A）
+
+源码 `sidecar/sensors/`（`Dockio.Sensors`，net10.0-windows，`PackageReference LibreHardwareMonitorLib 0.9.6`），
+只读一次、吐 JSON、退出。
+
+| 发布方式 | 体积 | 结果 |
+| --- | --- | --- |
+| 自包含单文件（不裁剪） | **76,977,466 B（73.4 MiB）** | ✅ 提权跑通：278 条读数、温度 43、风扇 8 |
+| 自包含单文件 + `PublishTrimmed` | 16,485,800 B（15.7 MiB） | ❌ 崩（`0xE0434352`，JSON 序列化被裁），无输出 |
+| 自包含单文件 + `TrimMode=partial` | 16,485,800 B（同上，未生效） | ❌ 同样崩 |
+
+问题：**73.4 MiB 对一个 3.2 MiB 的安装包来说不可接受**（体积放大 23 倍）。
+把裁剪修好有明确路子：JSON 改 `JsonSerializerContext` 源生成 + 对 `LibreHardwareMonitorLib` 加
+`TrimmerRootAssembly`（保整库），预计 16–20 MiB 且传感器不丢。这条路要在批 W 内验证到位。
+若最终仍不可接受，唯一干净的出路是方案 B（Rust 自研 SuperIO + PawnIO），不是「框架依赖 + 让用户装 .NET 运行时」。
+
 ## 已知坑（写进台账）
 
 - `LibreHardwareMonitor.zip` 是 .NET Framework 版，在 .NET 10 宿主里会在
