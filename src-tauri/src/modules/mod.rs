@@ -39,6 +39,7 @@ pub mod single_instance;
 pub mod service;
 pub mod scheduled_tasks;
 pub mod startup;
+pub mod startup_deed;
 pub mod system;
 pub mod system_info;
 pub mod system_junk;

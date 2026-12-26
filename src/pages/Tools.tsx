@@ -43,6 +43,7 @@ import {
   applyPolicyTweak,
   queryStartupItems,
   queryStartupBootCosts,
+  queryStartupDeeds,
   removeStartupItem,
   setStartupEnabled,
   queryProcesses,
@@ -89,6 +90,7 @@ import {
   type PolicyTweak,
   type StartupItem,
   type StartupCost,
+  type DeedLedger,
   type ProcessInfo,
   type ServiceInfo,
   type SystemInfo,
@@ -435,6 +437,10 @@ export function Tools() {
   /** 读不到耗时表且原因是要管理员权限（不是坏了）。 */
   const [startupCostBlocked, setStartupCostBlocked] = useState(false);
   const [startupOrder, setStartupOrder] = useState<"source" | "cost">("source");
+  /** 处置回执：关掉的那几条，下次开机到底跑没跑。 */
+  const [startupDeeds, setStartupDeeds] = useState<DeedLedger | null>(null);
+  /** 回执默认只给一句总账，摊开才逐条看。 */
+  const [startupDeedsOpen, setStartupDeedsOpen] = useState(false);
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
   const [services, setServices] = useState<ServiceInfo[]>([]);
   const [procTab, setProcTab] = useState<"process" | "service">("process");
@@ -606,10 +612,25 @@ export function Tools() {
       const items = await queryStartupItems();
       setStartupItems(items);
       void loadStartupCosts(items);
+      void loadStartupDeeds();
     } catch (e) {
       setError(String(e));
     } finally {
       setLoading(false);
+    }
+  }
+
+  /**
+   * 处置回执：把「关过谁」与「上次开机它跑没跑」对账。
+   *
+   * 与耗时表分开取：回执要读开机事件，同样可能被权限挡住。挡住的后果只是
+   * 这一块不出结论（回到「等着看」），不能说成「已经省下了」。
+   */
+  async function loadStartupDeeds() {
+    try {
+      setStartupDeeds(await queryStartupDeeds());
+    } catch {
+      setStartupDeeds(null);
     }
   }
 
@@ -1583,6 +1604,8 @@ export function Tools() {
     const list = await queryStartupItems();
     setStartupItems(list);
     void loadStartupCosts(list);
+    // 处置刚落账，回执要跟着变（多一笔「等着下次开机」）。
+    void loadStartupDeeds();
     setStartupPicked((prev) => (prev ? list.find((x) => x.id === prev.id) ?? null : null));
   }
 
@@ -2052,6 +2075,78 @@ export function Tools() {
                   data-start-focus-note=""
                 >
                   {t("tools.startupFocusFrom", { name: startupFocus ?? "" })}
+                </div>
+              )}
+
+              {startupDeeds && startupDeeds.receipts.length > 0 && (
+                <div
+                  className="rounded-lg border border-border bg-surface-raised px-3 py-2"
+                  data-start-deeds=""
+                >
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div
+                      className="min-w-0 flex-1 text-footnote text-secondary"
+                      data-start-deed-summary=""
+                    >
+                      <span className="mr-2 text-primary">{t("tools.startupDeedTitle")}</span>
+                      {[
+                        startupDeeds.kept > 0
+                          ? t("tools.startupDeedSummaryKept", {
+                              kept: startupDeeds.kept,
+                              secs: secs(startupDeeds.saved_ms),
+                            })
+                          : "",
+                        startupDeeds.pending > 0
+                          ? t("tools.startupDeedSummaryPending", { pending: startupDeeds.pending })
+                          : "",
+                        startupDeeds.still > 0
+                          ? t("tools.startupDeedSummaryStill", { still: startupDeeds.still })
+                          : "",
+                        startupDeeds.undone > 0
+                          ? t("tools.startupDeedSummaryUndone", { undone: startupDeeds.undone })
+                          : "",
+                        startupDeeds.unknown > 0
+                          ? t("tools.startupDeedSummaryUnknown", { unknown: startupDeeds.unknown })
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(t("tools.startupDeedJoin"))}
+                    </div>
+                    <button
+                      type="button"
+                      className="chip shrink-0"
+                      onClick={() => setStartupDeedsOpen((open) => !open)}
+                      data-start-deeds-toggle=""
+                    >
+                      {startupDeedsOpen ? t("tools.startupDeedClose") : t("tools.startupDeedOpen")}
+                    </button>
+                  </div>
+                  {startupDeedsOpen && (
+                    <ul className="mt-2 flex flex-col gap-1" data-start-deeds-list="">
+                      {startupDeeds.receipts.map((deed) => (
+                        <li
+                          key={deed.id}
+                          className="flex flex-wrap items-baseline gap-x-2 text-footnote"
+                          data-start-deed={deed.verdict}
+                        >
+                          <span className="min-w-0 truncate text-primary">{deed.name}</span>
+                          <span className="text-tertiary">
+                            {deed.verdict === "kept"
+                              ? t("tools.startupDeedKept", {
+                                  secs: secs(deed.saved_ms ?? 0),
+                                })
+                              : deed.verdict === "still"
+                                ? t("tools.startupDeedStill", { secs: secs(deed.seen_ms ?? 0) })
+                                : deed.verdict === "pending"
+                                  ? t("tools.startupDeedPending")
+                                  : deed.verdict === "undone"
+                                    ? t("tools.startupDeedUndone")
+                                    : t("tools.startupDeedUnknown")}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
               )}
 

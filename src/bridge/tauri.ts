@@ -222,6 +222,50 @@ export interface StartupFailure {
   detail: string;
 }
 
+/** 一笔启动项处置的回执。 */
+export interface DeedReceipt {
+  /** `<source>:<name>`。 */
+  id: string;
+  name: string;
+  /** 处置时解析出的镜像名；解析不出是 null。 */
+  image: string | null;
+  /** disable | enable | remove */
+  action: string;
+  /** 处置时刻（epoch 秒）。 */
+  at: number;
+  /** pending | kept | still | undone | unknown */
+  verdict: string;
+  /** 这次开机里它实际花了多久（`still` 时有值）。 */
+  seen_ms: number | null;
+  /** 处置时它花的那段（`kept` 时说「省下」用的就是它）。 */
+  saved_ms: number | null;
+  /** 认账依据的那次开机时刻（UTC ISO）；空串表示还没有新的开机。 */
+  boot_at: string;
+}
+
+/** 处置账的对账结果：每个启动项只算最新一笔。 */
+export interface DeedLedger {
+  receipts: DeedReceipt[];
+  pending: number;
+  kept: number;
+  still: number;
+  undone: number;
+  unknown: number;
+  /** 已认账那几笔当初合计省下的毫秒。 */
+  saved_ms: number;
+  /** 还没认账那几笔当初合计的毫秒。 */
+  waiting_ms: number;
+}
+
+/**
+ * 处置回执：把处置账与上次开机耗时、当前启动项清单对账。
+ *
+ * 每当处置过启动项、又经历过一次开机，结论就会变，所以调用方按需重取。
+ */
+export function queryStartupDeeds(): Promise<DeedLedger> {
+  return invoke<DeedLedger>("startup_deeds");
+}
+
 /** List all autostart entries (Run keys and Startup folders). */
 export function queryStartupItems(): Promise<StartupItem[]> {
   return invoke<StartupItem[]>("query_startup_items");

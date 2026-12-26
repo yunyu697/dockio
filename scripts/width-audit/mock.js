@@ -523,7 +523,7 @@ var wantTab = (params.get("tab") || "").trim();
         source: "hkcu_run",
         scope: "hkcu",
         deletable: true,
-        disabled: false,
+        disabled: true,
       },
       {
         id: "hklm_run:MicrosoftEdgeAutoLaunch",
@@ -551,7 +551,7 @@ var wantTab = (params.get("tab") || "").trim();
         source: "hkcu_run",
         scope: "hkcu",
         deletable: true,
-        disabled: false,
+        disabled: true,
       },
       {
         id: "hklm_run:RtkAudUService",
@@ -813,6 +813,33 @@ var wantTab = (params.get("tab") || "").trim();
   var startupItems = data.query_startup_items.slice();
   data.query_startup_items = startupItems;
 
+  // 处置账也是活的：这里点一下开关，回执里就多一笔「等下次开机」。
+  var deedReceipts = null;
+
+  /** 按账本现算回执的汇总，省得每加一笔手改计数。 */
+  function deedLedgerOf(receipts) {
+    var ledger = {
+      receipts: receipts,
+      pending: 0,
+      kept: 0,
+      still: 0,
+      undone: 0,
+      unknown: 0,
+      saved_ms: 0,
+      waiting_ms: 0,
+    };
+    receipts.forEach(function (r) {
+      if (r.verdict === "kept") {
+        ledger.kept += 1;
+        ledger.saved_ms += r.saved_ms || 0;
+      } else if (r.verdict === "still") ledger.still += 1;
+      else if (r.verdict === "pending") ledger.pending += 1;
+      else if (r.verdict === "undone") ledger.undone += 1;
+      else ledger.unknown += 1;
+    });
+    return ledger;
+  }
+
   // 开机账里逐应用的读数（真机 101 事件）：镜像名小写 → [总耗时, 多花]。
   // 不在这里的镜像就是「那次开机没记到它」，前端留空，不写 0 秒。
   var BOOT_COSTS = {
@@ -955,6 +982,92 @@ var wantTab = (params.get("tab") || "").trim();
         });
       }
 
+      // 处置回执：五态各一条，逼出「哪句是对哪一态说的」。
+      // ?deeds=none 模拟从没处置过——空账不许占位。
+      if (cmd === "startup_deeds") {
+        if (params.get("deeds") === "none") {
+          return Promise.resolve({
+            receipts: [],
+            pending: 0,
+            kept: 0,
+            still: 0,
+            undone: 0,
+            unknown: 0,
+            saved_ms: 0,
+            waiting_ms: 0,
+          });
+        }
+        deedReceipts = deedReceipts || [
+          {
+            id: "hkcu_run:Doubao",
+            name: "Doubao",
+            image: "doubao.exe",
+            action: "disable",
+            at: 1798000000,
+            verdict: "kept",
+            seen_ms: null,
+            saved_ms: 6200,
+            boot_at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            id: "hkcu_run:Thunder",
+            name: "Thunder",
+            image: "thunder.exe",
+            action: "disable",
+            at: 1798000100,
+            verdict: "kept",
+            seen_ms: null,
+            saved_ms: 4100,
+            boot_at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            id: "hkcu_run:OneDrive",
+            name: "OneDrive",
+            image: "onedrive.exe",
+            action: "disable",
+            at: 1798000200,
+            verdict: "still",
+            seen_ms: 2900,
+            saved_ms: null,
+            boot_at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            id: "hklm_run:LenovoVantage",
+            name: "Lenovo Vantage Service Launcher",
+            image: "lenovovantagelauncher.exe",
+            action: "disable",
+            at: 1798000300,
+            verdict: "pending",
+            seen_ms: null,
+            saved_ms: null,
+            boot_at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            id: "hkcu_startup:Steam",
+            name: "Steam",
+            image: "steam.exe",
+            action: "disable",
+            at: 1798000350,
+            verdict: "undone",
+            seen_ms: null,
+            saved_ms: null,
+            boot_at: "2026-12-19T11:04:01.901Z",
+          },
+          {
+            id: "hklm_startup:SecurityHealth",
+            name: "SecurityHealth",
+            image: null,
+            action: "disable",
+            at: 1798000400,
+            verdict: "unknown",
+            seen_ms: null,
+            saved_ms: null,
+            boot_at: "2026-12-19T11:04:01.901Z",
+          },
+        ];
+        return Promise.resolve(deedLedgerOf(deedReceipts));
+      }
+
       // 启动项写操作：行内开关（可逆）与移除（类型确认）共用这份可变清单，
       // 写完按真机口径回读——不 applied 的时候页面要能说出「没落地」。
       if (cmd === "set_startup_enabled" || cmd === "remove_startup_item") {
@@ -968,6 +1081,24 @@ var wantTab = (params.get("tab") || "").trim();
         }
         if (!hit) return Promise.reject({ code: "not_found", detail: "" });
         if (!hit.deletable) return Promise.reject({ code: "denied", detail: "" });
+        // 处置落账：同一个 id 只留最新一笔，刚关掉的那条回到「等下次开机」。
+        if (deedReceipts) {
+          deedReceipts = deedReceipts.filter(function (r) {
+            return r.id !== hit.id;
+          });
+          deedReceipts.unshift({
+            id: hit.id,
+            name: hit.name,
+            image: imageOfCommand(hit.command),
+            action: cmd === "set_startup_enabled" && payload && payload.enabled ? "enable" : "disable",
+            at: 1798000500,
+            verdict:
+              cmd === "set_startup_enabled" && payload && payload.enabled ? "undone" : "pending",
+            seen_ms: null,
+            saved_ms: null,
+            boot_at: "2026-12-19T11:04:01.901Z",
+          });
+        }
         if (cmd === "set_startup_enabled") {
           hit.disabled = !(payload && payload.enabled);
           return Promise.resolve({
@@ -1089,6 +1220,22 @@ var wantTab = (params.get("tab") || "").trim();
         clearInterval(togTick);
       } else if (togTries > 100) {
         clearInterval(togTick);
+      }
+    }, 100);
+  }
+
+  // 处置回执的摊开态也没有深链：?deeds=open 替用户点一下「逐条看」。
+  if (params.get("deeds") === "open") {
+    var deedTries = 0;
+    var deedTick = setInterval(function () {
+      deedTries += 1;
+      var el = document.querySelector("[data-start-deeds-toggle]");
+      if (el) {
+        el.click();
+        window.__deedsOpened = true;
+        clearInterval(deedTick);
+      } else if (deedTries > 120) {
+        clearInterval(deedTick);
       }
     }, 100);
   }

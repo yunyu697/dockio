@@ -49,6 +49,7 @@ use crate::modules::user_profiles::{self, UserProfile};
 use crate::modules::processes::{self, ProcessInfo};
 use crate::modules::rename::{self, RenameEntry, RenameOutcome, RenamePlan};
 use crate::modules::startup::{self, StartupItem};
+use crate::modules::startup_deed;
 use crate::modules::scheduled_tasks::{self, ScheduledTask};
 use crate::modules::system::{self, SystemMetrics};
 use crate::modules::system_info::{self, SystemInfo};
@@ -732,19 +733,76 @@ pub async fn run_health_checkup() -> Result<HealthReport, String> {
 /// can say why in the reader's language instead of shipping Chinese from Rust.
 #[tauri::command]
 pub async fn remove_startup_item(
+    app: AppHandle,
     id: String,
 ) -> Result<startup::StartupOutcome, startup::StartupFailure> {
-    run_blocking(move || startup::remove(&id)).await
+    run_blocking(move || {
+        // 处置账要记的是「写之前」的现场：写成功后这一行就查不到了。
+        let item = startup::query()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|i| i.id == id);
+        let costs = boot_perf::app_costs().ok();
+        let out = startup::remove(&id)?;
+        if out.applied {
+            let _ = startup_deed::record(
+                &app,
+                &out,
+                startup_deed::ACT_REMOVE,
+                item.as_ref(),
+                costs.as_ref(),
+            );
+        }
+        Ok(out)
+    })
+    .await
 }
 
 /// Enable or disable an autostart entry via StartupApproved, retaining it, then
 /// report the state StartupApproved reads back.
 #[tauri::command]
 pub async fn set_startup_enabled(
+    app: AppHandle,
     id: String,
     enabled: bool,
 ) -> Result<startup::StartupOutcome, startup::StartupFailure> {
-    run_blocking(move || startup::set_enabled(&id, enabled)).await
+    run_blocking(move || {
+        let item = startup::query()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|i| i.id == id);
+        let costs = boot_perf::app_costs().ok();
+        let out = startup::set_enabled(&id, enabled)?;
+        if out.applied {
+            let action = if enabled {
+                startup_deed::ACT_ENABLE
+            } else {
+                startup_deed::ACT_DISABLE
+            };
+            let _ = startup_deed::record(&app, &out, action, item.as_ref(), costs.as_ref());
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// 处置回执：把处置账与「上次开机全量应用耗时」和「当前启动项清单」对账。
+///
+/// 三样都是现读的：清单变了（有人又开回来）、开机事件换了（经历新开机），
+/// 结论就跟着变，所以不留缓存，也不把结论写进账里。
+#[tauri::command]
+pub async fn startup_deeds(app: AppHandle) -> Result<startup_deed::DeedLedger, String> {
+    run_blocking(move || {
+        // 提权受限时读不到开机事件：这时给空表，回执只能停在「等着看」，
+        // 不许把「没读到」说成「省下了」。
+        let costs = boot_perf::app_costs().unwrap_or(boot_perf::AppCosts {
+            at: String::new(),
+            apps: Vec::new(),
+        });
+        let items = startup::query().unwrap_or_default();
+        Ok(startup_deed::ledger(&app, &items, &costs))
+    })
+    .await
 }
 
 /// List all running processes, sorted by working-set size descending.
