@@ -434,3 +434,197 @@ mod tests {
             .starts_with("sidecar_bad_output:"));
     }
 }
+
+// ---------- 风扇控制通道（批 X）----------
+//
+// 通道清单由 sidecar 运行时枚举：几路、叫什么、能不能写，全部是当场读到的，
+// 代码里没有「本机第几路是 CPU 风扇」这类事实。换一台机器，清单跟着变。
+
+/// 一个控制通道（通常是 SuperIO/EC 上的一路 PWM，也可能是 GPU 自己的风扇）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FanChannel {
+    /// 稳定标识：`<硬件路径>::<通道名>`，例如 `… / Nuvoton NCT6797D::Fan Control #1`
+    pub id: String,
+    /// 硬件类别（Motherboard / GpuAmd …）
+    pub kind: String,
+    /// 硬件路径
+    pub hardware: String,
+    /// 通道名（`Fan Control #1` / `GPU Fan`）
+    pub name: String,
+    /// 通道在硬件内的序号；没有尾号的通道（如 GPU）为 null
+    #[serde(default)]
+    pub index: Option<i32>,
+    /// 当前控制模式：`Default`（跟随 BIOS/驱动）/ `Software`（被本程序占用）/ `Undefined`
+    #[serde(default)]
+    pub mode: String,
+    /// 当前占位百分比；读不到为 null，不给 0
+    #[serde(default)]
+    pub percent: Option<f64>,
+    /// 配对到的风扇传感器名（同硬件同序号）
+    #[serde(default, rename = "fanName")]
+    pub fan_name: Option<String>,
+    /// 配对风扇的实时转速（RPM）
+    #[serde(default, rename = "fanRpm")]
+    pub fan_rpm: Option<f64>,
+    /// 可写性：`yes` / `no` / `unknown` / `readback_mismatch`
+    pub writable: String,
+    /// 不可写或不确定时的原因码（`needs_elevation` / `write_failed:…`）
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// 一次通道枚举的结果。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelSnapshot {
+    /// sidecar 自己说成没成
+    pub ok: bool,
+    /// 枚举时刻
+    #[serde(default, rename = "collectedAt")]
+    pub collected_at: String,
+    /// sidecar 是不是以管理员身份跑的（决定 writable 有没有意义）
+    #[serde(default)]
+    pub elevated: bool,
+    /// 本次有没有做写探
+    #[serde(default)]
+    pub probed: bool,
+    /// ok=false 时的原因码
+    #[serde(default)]
+    pub reason: String,
+    /// 通道清单
+    #[serde(default)]
+    pub channels: Vec<FanChannel>,
+}
+
+/// 解析 `--channels` 的 JSON。空清单要能说清是「没提权看不到」还是「这台机器真没有通道」。
+pub fn parse_channels(text: &str) -> Result<ChannelSnapshot, SensorError> {
+    let mut snap: ChannelSnapshot =
+        serde_json::from_str(text).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+
+    if snap.ok && snap.channels.is_empty() {
+        snap.reason = if snap.elevated {
+            "no_control_channel".to_string()
+        } else {
+            "not_elevated".to_string()
+        };
+    }
+
+    Ok(snap)
+}
+
+/// 提权枚举一次控制通道。`probe=true` 时 sidecar 会写入「当前值」再交回自动，只为判可写性。
+pub fn run_sidecar_channels(
+    exe: &Path,
+    out: &Path,
+    probe: bool,
+) -> Result<ChannelSnapshot, SensorError> {
+    let text = run_elevated(
+        exe,
+        out,
+        if probe { "--channels --probe" } else { "--channels" },
+        Duration::from_secs(45),
+    )?;
+    parse_channels(&text)
+}
+
+/// 通用提权一次、等文件落盘、读回来的小工具（不常驻）。
+fn run_elevated(
+    exe: &Path,
+    out: &Path,
+    flags: &str,
+    timeout: Duration,
+) -> Result<String, SensorError> {
+    if !exe.is_file() {
+        return Err(SensorError::SidecarMissing(exe.display().to_string()));
+    }
+    let _ = std::fs::remove_file(out);
+
+    let op = wide("runas");
+    let file = wide(&exe.display().to_string());
+    let params = wide(&format!("{flags} --out {}", out.display()));
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::from_raw(op.as_ptr()),
+            PCWSTR::from_raw(file.as_ptr()),
+            PCWSTR::from_raw(params.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (result.0 as isize) <= 32 {
+        return Err(SensorError::ElevationFailed(format!(
+            "ShellExecuteW code {}",
+            result.0 as isize
+        )));
+    }
+
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if out.is_file() {
+            let first = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+            std::thread::sleep(Duration::from_millis(120));
+            let second = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+            if first == second && first > 0 {
+                return std::fs::read_to_string(out)
+                    .map_err(|e| SensorError::SidecarBadOutput(e.to_string()));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    Err(SensorError::SidecarTimeout(timeout))
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"{"ok":true,"elevated":true,"probed":true,
+        "collectedAt":"2026-12-26T22:44:45+08:00","channels":[
+        {"id":"MSI MS-7B18 / Nuvoton NCT6797D::Fan Control #1","kind":"Motherboard",
+         "hardware":"MSI MS-7B18 / Nuvoton NCT6797D","name":"Fan Control #1","index":1,
+         "mode":"Default","percent":37.5,"fanName":"Fan #1","fanRpm":890.5,
+         "writable":"yes","note":null},
+        {"id":"AMD Radeon RX 5700 XT::GPU Fan","kind":"GpuAmd","hardware":"AMD Radeon RX 5700 XT",
+         "name":"GPU Fan","index":null,"mode":"Undefined","percent":20,"fanName":null,
+         "fanRpm":null,"writable":"no","note":"needs_elevation"}]}"#;
+
+    #[test]
+    fn channels_keep_pairing_and_writability() {
+        let snap = parse_channels(SAMPLE).expect("应能解析");
+        assert!(snap.ok && snap.elevated && snap.probed);
+        assert_eq!(snap.channels.len(), 2);
+
+        let first = &snap.channels[0];
+        assert_eq!(first.index, Some(1));
+        assert_eq!(first.percent, Some(37.5));
+        assert_eq!(first.fan_rpm, Some(890.5));
+        assert_eq!(first.writable, "yes");
+
+        // 没有尾号的通道不给假序号，也不编转速
+        let gpu = &snap.channels[1];
+        assert_eq!(gpu.index, None);
+        assert_eq!(gpu.fan_rpm, None);
+        assert_eq!(gpu.writable, "no");
+        assert_eq!(gpu.note.as_deref(), Some("needs_elevation"));
+    }
+
+    #[test]
+    fn empty_channel_list_says_whether_elevation_or_hardware() {
+        let not_elevated = r#"{"ok":true,"elevated":false,"probed":false,"channels":[]}"#;
+        assert_eq!(
+            parse_channels(not_elevated).unwrap().reason,
+            "not_elevated"
+        );
+        let elevated = r#"{"ok":true,"elevated":true,"probed":true,"channels":[]}"#;
+        assert_eq!(
+            parse_channels(elevated).unwrap().reason,
+            "no_control_channel"
+        );
+    }
+
+    #[test]
+    fn channel_parse_failure_is_loud() {
+        assert!(parse_channels("not json").is_err());
+    }
+}

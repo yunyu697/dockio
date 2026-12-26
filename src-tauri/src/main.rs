@@ -229,6 +229,7 @@ fn main() {
             bridge::get_install_scope,
             bridge::is_elevated,
             bridge::query_thermal,
+            bridge::query_fan_channels,
             bridge::relaunch_elevated,
             bridge::cleanup_plan_topup_admin,
             bridge::cleanup_plan_blocked_items,

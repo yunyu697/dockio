@@ -395,6 +395,39 @@ pub async fn query_thermal(app: AppHandle, full: bool) -> Result<sensors::Snapsh
     })
 }
 
+/// 风扇控制通道清单（批 X）。
+///
+/// 通道数、通道名、是否可写全部由 sidecar 运行时枚举：换一台机器，清单跟着变。
+/// `probe = true` 时做一次写探（写入当前值再交回自动），只为判「能不能写」，不改转速。
+///
+/// 提权被拒 / sidecar 没跑通时返回 `ok=false` 的空清单并带稳定原因码，
+/// 界面按码发言（`elevation_declined` / `sidecar_missing` / `sidecar_timeout` …），不编通道。
+#[tauri::command]
+pub async fn query_fan_channels(
+    app: AppHandle,
+    probe: bool,
+) -> Result<sensors::ChannelSnapshot, String> {
+    let exe = resolve_sidecar_exe(&app);
+    let out = std::env::temp_dir().join("dockio-fan-channels.json");
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        sensors::run_sidecar_channels(&exe, &out, probe)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    Ok(match result {
+        Ok(snap) => snap,
+        Err(err) => sensors::ChannelSnapshot {
+            ok: false,
+            collected_at: String::new(),
+            elevated: false,
+            probed: probe,
+            reason: sensors::sidecar_failure_reason(&err),
+            channels: Vec::new(),
+        },
+    })
+}
+
 /// sidecar 落在哪：优先安装目录的 resources，其次可执行文件旁的 `sidecars/`，
 /// 最后认 `DOCKIO_SENSORS_EXE` 环境变量（开发期与取证时指过去，免去装一遍）。
 fn resolve_sidecar_exe(app: &AppHandle) -> std::path::PathBuf {
