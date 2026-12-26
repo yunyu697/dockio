@@ -373,6 +373,31 @@ export interface SlowApp {
   task_path?: string | null;
   /** 拉起它的服务短名；不是服务拉起、或共享宿主（svchost）命中多条时是 null。 */
   service_name?: string | null;
+  /** 命中多条时摊开的候选（只有计划任务与服务）。唯一命中不进这里。 */
+  candidates: SlowCandidate[];
+  /** 匹配到的候选总条数，含没列出来的。0 表示一个都没命中。 */
+  candidate_total: number;
+  /** 这一行背后的处置账；只有处置还在位（kept / pending）时才有值。 */
+  deed?: SlowDeed | null;
+}
+
+/** 一个「可能是它」的候选。 */
+export interface SlowCandidate {
+  /** `task` / `service`。 */
+  kind: string;
+  /** 计划任务全路径，或服务短名。 */
+  id: string;
+  /** 给人看的名字。 */
+  label: string;
+}
+
+/** 慢应用背后那笔处置账的当前结论。 */
+export interface SlowDeed {
+  kind: string;
+  action: string;
+  at: number;
+  /** 只有 `kept` / `pending` 才会被后端放进来。 */
+  verdict: string;
 }
 
 /** 开机账。`null` 表示这一轮读不到（要管理员权限）。 */

@@ -17,8 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::modules::{
-    boot_perf, disk_volumes, port_usage, recycle_bin, scheduled_tasks, service, startup, temp_files,
-    thumbnail_cache,
+    boot_perf, disk_volumes, port_usage, recycle_bin, scheduled_tasks, service, startup, startup_deed,
+    temp_files, thumbnail_cache,
 };
 
 pub const SEV_HIGH: &str = "high";
@@ -292,7 +292,10 @@ fn startup_section(items: &[startup::StartupItem]) -> HealthStartup {
 }
 
 /// 跑一次体检。只读，不动手，不阻断：单项失败只让那一项退化成「没量过」。
-pub fn checkup() -> HealthReport {
+///
+/// 需要 `app` 只为读处置账（3.7/3.8 记的那本）：慢应用背后有没有一笔处置还在位，
+/// 只有那份账知道。读不到就当作没有账，结论退回「没处置过」，不假装认账。
+pub fn checkup(app: &tauri::AppHandle) -> HealthReport {
     let mut issues: Vec<HealthIssue> = Vec::new();
     let mut unmeasured: Vec<HealthUnmeasured> = Vec::new();
     let mut reclaimable: u64 = 0;
@@ -442,9 +445,34 @@ pub fn checkup() -> HealthReport {
             // 的另一半。按镜像名对一遍，**只有唯一命中才给出口**——
             // 同一个 exe 被一串任务共用（更新器、遥测），或者 svchost.exe 这种
             // 共享宿主挂了十几个服务时，指哪一条都是猜，猜错比不给更糟。
+            // 命中多条不等于没法给出路：把它们列成候选让人自己认（R1）。
+            // 唯一命中仍走 `task_path` / `service_name`，那是唯一真身；
+            // 候选只在「没有唯一答案」时才有内容，不把同一条说两遍。
             // 顺序是任务优先：同一条目两边都命中极罕见，界面只留一个出口。
             let tasks = scheduled_tasks::query().ok();
             let services = service::query().ok();
+            let mut facts = startup_deed::Facts::default();
+            if let Some(costs) = boot_perf::app_costs().ok() {
+                facts.boot_at = costs.at.clone();
+                facts.apps = costs.apps;
+            }
+            if let Some(items) = startup_items.as_ref() {
+                facts.startup = items.iter().map(|i| (i.id.clone(), i.disabled)).collect();
+            }
+            if let Some(list) = tasks.as_ref() {
+                facts.tasks = list
+                    .iter()
+                    .map(|t| (t.path.to_lowercase(), t.enabled))
+                    .collect();
+            }
+            if let Some(list) = services.as_ref() {
+                facts.services = list
+                    .iter()
+                    .map(|s| (s.name.to_lowercase(), s.start_type.clone()))
+                    .collect();
+            }
+            let deeds = startup_deed::latest(&startup_deed::all(app));
+
             for app in perf.slow_apps.iter_mut() {
                 if app.startup_id.is_some() {
                     continue;
@@ -459,6 +487,19 @@ pub fn checkup() -> HealthReport {
                         app.task_path = Some(hit[0].path.clone());
                         continue;
                     }
+                    if hit.len() > 1 {
+                        // 多条任务共用一个 exe：不指哪一条，但把候选摊开。
+                        app.candidate_total = hit.len();
+                        app.candidates = hit
+                            .iter()
+                            .take(candidate_slots(0, hit.len()))
+                            .map(|task| boot_perf::SlowCandidate {
+                                kind: startup_deed::KIND_TASK.to_string(),
+                                id: task.path.clone(),
+                                label: task.name.clone(),
+                            })
+                            .collect();
+                    }
                 }
                 if let Some(list) = services.as_ref() {
                     let hit = list
@@ -469,9 +510,70 @@ pub fn checkup() -> HealthReport {
                         .collect::<Vec<_>>();
                     if hit.len() == 1 {
                         app.service_name = Some(hit[0].name.clone());
+                        // 任务已经给出候选时，服务这条唯一命中仍是更准的答案：
+                        // 候选留着不影响出口，但结论按唯一的那条算。
+                    } else if hit.len() > 1 {
+                        let carried = app.candidates.len();
+                        app.candidate_total += hit.len();
+                        app.candidates.extend(
+                            hit.iter()
+                                .take(candidate_slots(carried, hit.len()))
+                                .map(|svc| boot_perf::SlowCandidate {
+                                    kind: startup_deed::KIND_SERVICE.to_string(),
+                                    id: svc.name.clone(),
+                                    label: svc.display_name.clone(),
+                                }),
+                        );
                     }
                 }
             }
+
+            // 处置账认账：这一行背后有没有一笔处置还在位。只有「还在位」
+            // （kept / pending）才标出来——still / undone / unknown 正是该报的问题，
+            // 标成「已处置」就是把没做好的事说成做好了。
+            // 历史读数一个字节都不改：秒数、行数都照旧，处置另标一处。
+            for app in perf.slow_apps.iter_mut() {
+                let want = app.name.to_ascii_lowercase();
+                let hit = deeds
+                    .iter()
+                    .filter(|deed| match deed.kind.as_str() {
+                        startup_deed::KIND_TASK => {
+                            app.task_path.as_deref() == Some(deed.id.as_str())
+                                || app
+                                    .candidates
+                                    .iter()
+                                    .any(|c| c.kind == deed.kind && c.id.eq_ignore_ascii_case(&deed.id))
+                                || deed
+                                    .image
+                                    .as_deref()
+                                    .map(|img| img.eq_ignore_ascii_case(&want))
+                                    .unwrap_or(false)
+                        }
+                        startup_deed::KIND_SERVICE => {
+                            app.service_name.as_deref() == Some(deed.id.as_str())
+                                || app
+                                    .candidates
+                                    .iter()
+                                    .any(|c| c.kind == deed.kind && c.id.eq_ignore_ascii_case(&deed.id))
+                        }
+                        _ => app.startup_id.as_deref() == Some(deed.id.as_str()),
+                    })
+                    .max_by_key(|deed| deed.at);
+                let Some(deed) = hit else {
+                    continue;
+                };
+                let verdict = startup_deed::verdict(deed, &facts);
+                if verdict != startup_deed::V_KEPT && verdict != startup_deed::V_PENDING {
+                    continue;
+                }
+                app.deed = Some(boot_perf::SlowDeed {
+                    kind: deed.kind.clone(),
+                    action: deed.action.clone(),
+                    at: deed.at,
+                    verdict: verdict.to_string(),
+                });
+            }
+            let handled = perf.slow_apps.iter().filter(|a| a.deed.is_some()).count();
             if let Some(sample) = perf.samples.first() {
                 if let Some(severity) = boot_severity(sample.post_boot_ms, sample.degraded) {
                     let mut row = issue(KIND_BOOT_SLOW, severity, ACTION_TOOLS_STARTUP);
@@ -483,6 +585,11 @@ pub fn checkup() -> HealthReport {
                         row = with(row, "top", top.name.clone());
                         row = with(row, "topsec", secs_text(top.total_ms));
                         row = with(row, "extrasec", secs_text(top.extra_ms));
+                    }
+                    // 已处置几项单列一个数：这一行说的还是那次开机的事实，
+                    // 只是顺带把「其中 N 项已经动过手」摆出来，不让人以为没治理过。
+                    if handled > 0 {
+                        row = with(row, "handled", handled.to_string());
                     }
                     issues.push(row);
                 }
@@ -514,6 +621,16 @@ pub fn checkup() -> HealthReport {
         boot,
         reclaimable_bytes: reclaimable,
     }
+}
+
+/// 候选还剩几个位置：已经收了 `already` 条，最多到 [`boot_perf::CANDIDATE_LIMIT`]。
+///
+/// 单独拿出来是为了能测：上限算错的表现是「界面说 5 条却列了 9 条」，
+/// 而那种错在真机上极难按出证据。
+fn candidate_slots(already: usize, hits: usize) -> usize {
+    boot_perf::CANDIDATE_LIMIT
+        .saturating_sub(already)
+        .min(hits)
 }
 
 fn severity_rank(severity: &str) -> u8 {
@@ -591,5 +708,17 @@ mod tests {
         assert_eq!(secs_text(86_279), "86.3");
         assert_eq!(secs_text(1_003), "1.0");
         assert_eq!(secs_text(0), "0.0");
+    }
+
+    #[test]
+    fn candidate_slots_stops_at_limit() {
+        // 没占位：给到上限为止。
+        assert_eq!(candidate_slots(0, 3), 3);
+        assert_eq!(candidate_slots(0, 9), boot_perf::CANDIDATE_LIMIT);
+        // 任务侧已经吃掉一部分：服务侧只补剩下的空位，合计不超上限。
+        assert_eq!(candidate_slots(2, 9), boot_perf::CANDIDATE_LIMIT - 2);
+        // 位子用完了不是「负数」而是 0：宁可不列，也不能 panic。
+        assert_eq!(candidate_slots(boot_perf::CANDIDATE_LIMIT, 4), 0);
+        assert_eq!(candidate_slots(boot_perf::CANDIDATE_LIMIT + 3, 4), 0);
     }
 }

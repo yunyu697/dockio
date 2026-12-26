@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   Cable,
@@ -100,6 +100,12 @@ function IssueRow({ issue }: { issue: HealthIssue }) {
         <p className="mt-1 text-callout text-secondary">
           {t(detailKey, issue.params)}
         </p>
+        {/* 已处置几项单起一行：结论里的秒数是那次开机的事实，处置情况是另一件事。 */}
+        {issue.kind === "boot_slow" && issue.params.handled ? (
+          <p className="mt-1 text-caption text-tertiary" data-health-handled={issue.params.handled}>
+            {t("health.boot.handledNote", { count: Number(issue.params.handled) })}
+          </p>
+        ) : null}
       </div>
       {route ? (
         <button
@@ -149,6 +155,8 @@ function BootStat({ label, value, tone }: { label: string; value: string; tone?:
 function BootCard({ boot }: { boot: BootPerf }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  // 候选清单一次只摊开一行：摊开三行会把这张卡拉得比结论还长。
+  const [expanded, setExpanded] = useState<string | null>(null);
   const latest = boot.samples[0];
   if (!latest) return null;
 
@@ -205,63 +213,142 @@ function BootCard({ boot }: { boot: BootPerf }) {
           <div className="border-t border-[color:var(--line)] px-5 pt-3 pb-1 text-caption text-tertiary">
             {t("health.boot.slowTitle")}
           </div>
-          {boot.slow_apps.map((app) => (
-            <div
-              key={`${app.name}:${app.path}`}
-              className="flex items-baseline gap-4 border-t border-[color:var(--line)] px-5 py-2.5"
-              data-health-slow={app.name}
-            >
-              <span className="min-w-0 flex-1 truncate text-body text-primary" title={app.path}>
-                {app.name}
-              </span>
-              <span className="shrink-0 text-callout tabular-nums text-secondary">
-                {secOf(app.total_ms)} s
-              </span>
-              <span className="w-[132px] shrink-0 text-right text-caption text-tertiary">
-                {t("health.boot.extra", { sec: secOf(app.extra_ms) })}
-              </span>
-              {/* 按来源给出口：自启项、计划任务、服务各去各的页；三处都认不出来
-                  就不给按钮——点了扑空的出口比没有出口更让人怀疑这份体检。 */}
-              {app.startup_id ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm shrink-0"
-                  onClick={() =>
-                    navigate("/tools", { state: { view: "startup", focus: app.name } })
-                  }
-                  data-health-startup={app.name}
+          {boot.slow_apps.map((app) => {
+            const key = `${app.name}:${app.path}`;
+            const open = expanded === key;
+            const hasExit = Boolean(app.startup_id || app.task_path || app.service_name);
+            const candidates = app.candidates ?? [];
+            // 唯一出口、候选清单、什么都没有：三种情形给三种东西，不叠着给。
+            const canList = !hasExit && candidates.length > 0;
+            return (
+              <div key={key} className="border-t border-[color:var(--line)]" data-health-slow-row={app.name}>
+                <div
+                  className="flex items-baseline gap-4 px-5 py-2.5"
+                  data-health-slow={app.name}
                 >
-                  {t("health.boot.openStartup")}
-                </button>
-              ) : app.task_path ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm shrink-0"
-                  onClick={() =>
-                    navigate("/tools", {
-                      state: { view: "tasks", focus: app.name, focusPath: app.task_path },
-                    })
-                  }
-                  data-health-task={app.name}
-                >
-                  {t("health.boot.openTask")}
-                </button>
-              ) : app.service_name ? (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm shrink-0"
-                  onClick={() =>
-                    navigate("/tools", {
-                      state: { view: "processes", procTab: "service", focus: app.name },
-                    })
-                  }
-                  data-health-service={app.name}
-                >
-                  {t("health.boot.openService")}
-                </button>
-              ) : null}
-            </div>
-          ))}
+                  <span className="min-w-0 flex-1 truncate text-body text-primary" title={app.path}>
+                    {app.name}
+                  </span>
+                  <span className="shrink-0 text-callout tabular-nums text-secondary">
+                    {secOf(app.total_ms)} s
+                  </span>
+                  <span className="w-[132px] shrink-0 text-right text-caption text-tertiary">
+                    {t("health.boot.extra", { sec: secOf(app.extra_ms) })}
+                  </span>
+                  {/* 处置过就标出来：这一行的秒数是处置前那次开机的，不标的话
+                      用户关完回来看到同一行红字，会以为处置没生效。 */}
+                  {app.deed ? (
+                    <span
+                      className={`chip shrink-0 ${app.deed.verdict === "kept" ? "chip-on" : ""}`}
+                      data-health-deed={app.deed.verdict}
+                      title={t(
+                        app.deed.verdict === "pending"
+                          ? "health.boot.deedPendingHint"
+                          : "health.boot.deedHeldHint",
+                      )}
+                    >
+                      {t(
+                        app.deed.verdict === "pending"
+                          ? "health.boot.deedPending"
+                          : "health.boot.deedHeld",
+                      )}
+                    </span>
+                  ) : null}
+                  {/* 按来源给出口：自启项、计划任务、服务各去各的页；三处都认不出来
+                      就列出候选让人自己认——命中多条不是「没法给出口」，是「答案不止一个」。 */}
+                  {app.startup_id ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm shrink-0"
+                      onClick={() =>
+                        navigate("/tools", { state: { view: "startup", focus: app.name } })
+                      }
+                      data-health-startup={app.name}
+                    >
+                      {t("health.boot.openStartup")}
+                    </button>
+                  ) : app.task_path ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm shrink-0"
+                      onClick={() =>
+                        navigate("/tools", {
+                          state: { view: "tasks", focus: app.name, focusPath: app.task_path },
+                        })
+                      }
+                      data-health-task={app.name}
+                    >
+                      {t("health.boot.openTask")}
+                    </button>
+                  ) : app.service_name ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm shrink-0"
+                      onClick={() =>
+                        navigate("/tools", {
+                          state: { view: "processes", procTab: "service", focus: app.name },
+                        })
+                      }
+                      data-health-service={app.name}
+                    >
+                      {t("health.boot.openService")}
+                    </button>
+                  ) : canList ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm shrink-0"
+                      aria-expanded={open}
+                      onClick={() => setExpanded(open ? null : key)}
+                      data-health-candidates={app.name}
+                    >
+                      {t("health.boot.candidatesTitle")}
+                    </button>
+                  ) : null}
+                </div>
+                {canList && open ? (
+                  <div className="flex flex-col gap-1 bg-[color:var(--color-surface-hover)] px-5 pt-1 pb-3">
+                    {candidates.map((c) => (
+                      <div
+                        key={`${c.kind}:${c.id}`}
+                        className="flex items-baseline gap-3"
+                        data-health-candidate={c.id}
+                      >
+                        <span
+                          className="min-w-0 flex-1 truncate text-callout text-primary"
+                          title={c.id}
+                        >
+                          {c.label}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm shrink-0"
+                          onClick={() =>
+                            c.kind === "task"
+                              ? navigate("/tools", {
+                                  state: { view: "tasks", focus: app.name, focusPath: c.id },
+                                })
+                              : navigate("/tools", {
+                                  state: { view: "processes", procTab: "service", focus: app.name },
+                                })
+                          }
+                          data-health-open-candidate={c.id}
+                        >
+                          {t("health.boot.openCandidate")}
+                        </button>
+                      </div>
+                    ))}
+                    {app.candidate_total > candidates.length ? (
+                      <span className="text-caption text-tertiary">
+                        {t("health.boot.candidateMore", {
+                          count: app.candidate_total - candidates.length,
+                        })}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
         </>
       ) : null}
     </div>

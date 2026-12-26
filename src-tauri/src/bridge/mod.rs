@@ -723,8 +723,8 @@ pub async fn startup_boot_costs(
 /// 一键体检：把已经量过的读数聚成一张「哪里不对劲」的清单。
 /// 只读、不阻断——单项失败只让那一项退化成「没量过」，不会让整张清单出不来。
 #[tauri::command]
-pub async fn run_health_checkup() -> Result<HealthReport, String> {
-    run_blocking(|| Ok(health::checkup())).await
+pub async fn run_health_checkup(app: AppHandle) -> Result<HealthReport, String> {
+    run_blocking(move || Ok(health::checkup(&app))).await
 }
 
 /// Remove one autostart entry by its id. Machine-wide entries need elevation.

@@ -53,6 +53,16 @@ export const zhCN = {
       openStartup: "在启动项里看",
       openTask: "在计划任务里看",
       openService: "在服务里看",
+      candidatesTitle: "可能是这几条",
+      candidateMore: "另有 {count} 条没列出",
+      openCandidate: "去这条",
+      deedHeld: "已处置",
+      deedPending: "已处置 · 待确认",
+      deedHeldHint:
+        "这一项处置过、且现在仍然生效。这条读数是处置前那次开机的，不代表现在还在慢。",
+      deedPendingHint:
+        "这一项处置过，但还没有新一次开机可以确认。这条读数来自处置前那次开机。",
+      handledNote: "其中 {count} 项已经处置过，上面的读数是处置前那次开机的。",
     },
     unmeasured: {
       recycle_bin: "回收站体积还没量过，这一项本轮没有结论。",

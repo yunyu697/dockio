@@ -278,6 +278,35 @@ pub fn ledger(app: &AppHandle, kind: &str, facts: &Facts) -> DeedLedger {
     reconcile(&load(app), kind, facts)
 }
 
+/// 读整本账（不分类、不排序）。给体检用：它按 `kind + id` 自己配，不按页面分。
+pub fn all(app: &AppHandle) -> Vec<Deed> {
+    load(app)
+}
+
+/// 单笔现算结论。体检只问一句「这笔还在不在位」，不需要整本回执。
+pub fn verdict(deed: &Deed, facts: &Facts) -> &'static str {
+    verdict_of(deed, facts).0
+}
+
+/// 每个对象（`kind + id`）只留最新一笔。体检对账用：同一对象处置过多次时，
+/// 只有最后一次算数，否则「先禁用后恢复」会被读成还关着。
+pub fn latest(deeds: &[Deed]) -> Vec<Deed> {
+    let mut order: Vec<&Deed> = deeds.iter().collect();
+    order.sort_by_key(|d| d.at);
+    order.reverse();
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    let mut out: Vec<Deed> = Vec::new();
+    for deed in order {
+        let key = (deed.kind.as_str(), deed.id.as_str());
+        if seen.iter().any(|(k, i)| *k == key.0 && *i == key.1) {
+            continue;
+        }
+        seen.push(key);
+        out.push(deed.clone());
+    }
+    out
+}
+
 /// 对账。纯计算，便于单测。
 pub fn reconcile(deeds: &[Deed], kind: &str, facts: &Facts) -> DeedLedger {
     // 每个 id 只认最新一笔：按 at 倒序扫，先见到的就是最新。
@@ -682,5 +711,33 @@ mod tests {
         assert_eq!(reconcile(&d, KIND_TASK, &f).receipts.len(), 1);
         assert_eq!(reconcile(&d, KIND_SERVICE, &f).receipts.len(), 1);
         assert_eq!(reconcile(&d, KIND_TASK, &f).receipts[0].kind, KIND_TASK);
+    }
+
+    /// 同一对象处置过多次：体检只认最后一笔，否则「先禁用后恢复」会被读成还关着。
+    #[test]
+    fn latest_keeps_one_per_object() {
+        let mut a = deed("a:x", Some("x.exe"), ACT_DISABLE, "2026-12-26T01:00:00Z");
+        a.at = 100;
+        let mut b = deed("a:x", Some("x.exe"), ACT_ENABLE, "2026-12-26T01:00:00Z");
+        b.at = 300;
+        let mut c = deed("a:y", Some("y.exe"), ACT_DISABLE, "2026-12-26T01:00:00Z");
+        c.at = 200;
+        let out = latest(&[a, b, c]);
+        assert_eq!(out.len(), 2);
+        let x = out.iter().find(|d| d.id == "a:x").expect("x 应留下");
+        assert_eq!(x.action, ACT_ENABLE, "同一对象取 at 更大的那笔");
+        assert_eq!(x.at, 300);
+    }
+
+    /// 不同类型用同一个 id 时各算各的对象，不许互相盖掉。
+    #[test]
+    fn latest_does_not_merge_across_kinds() {
+        let mut a = deed("w32time", Some("svchost.exe"), ACT_DISABLE, "2026-12-26T01:00:00Z");
+        a.at = 100;
+        let mut b = a.clone();
+        b.kind = KIND_SERVICE.to_string();
+        b.at = 200;
+        let out = latest(&[a, b]);
+        assert_eq!(out.len(), 2);
     }
 }

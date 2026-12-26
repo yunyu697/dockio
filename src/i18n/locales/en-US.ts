@@ -55,6 +55,17 @@ export const enUS: Messages = {
       openStartup: "Show in startup",
       openTask: "Show in scheduled tasks",
       openService: "Show in services",
+      candidatesTitle: "Possibly one of these",
+      candidateMore: "{count} more not listed",
+      openCandidate: "Open this one",
+      deedHeld: "Already handled",
+      deedPending: "Handled · unconfirmed",
+      deedHeldHint:
+        "This one was handled and the change still holds. The reading above comes from the boot before that.",
+      deedPendingHint:
+        "This one was handled, but no newer boot can confirm it yet. The reading above predates the change.",
+      handledNote:
+        "{count} of these have already been handled; the readings above predate the change.",
     },
     unmeasured: {
       recycle_bin: "Recycle bin size has not been measured, so this round has no verdict on it.",

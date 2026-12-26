@@ -80,7 +80,45 @@ pub struct SlowApp {
     /// 只有唯一命中才给：`svchost.exe` 这类共享宿主会挂一串服务，按镜像名匹配
     /// 必然同时命中十几条，指哪一条都是猜。
     pub service_name: Option<String>,
+    /// 命中多条时的候选（只放计划任务与服务）。唯一命中不进这里——那时
+    /// `task_path` / `service_name` 已经是答案，再列一遍是同一条说两次。
+    ///
+    /// 上限 [`CANDIDATE_LIMIT`]，超出的条数记在 `candidate_total` 里，
+    /// 这样界面上能说「还可能有 N 条」而不是假装只有这几条。
+    pub candidates: Vec<SlowCandidate>,
+    /// 匹配到的候选总条数（含没列出来的）。0 表示一个都没命中。
+    pub candidate_total: usize,
+    /// 这一行背后的处置账：处置还在位时体检要说「已处置」，
+    /// 否则用户关完回来看到的还是同一行红字，等于不认账。
+    pub deed: Option<SlowDeed>,
 }
+
+/// 一个「可能是它」的候选。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SlowCandidate {
+    /// `task` / `service`。
+    pub kind: String,
+    /// 计划任务的全路径，或服务的短名。
+    pub id: String,
+    /// 给人看的名字（任务的显示名 / 服务的显示名）。
+    pub label: String,
+}
+
+/// 慢应用背后那笔处置账的当前结论。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SlowDeed {
+    /// `startup` / `task` / `service`。
+    pub kind: String,
+    /// 处置动作：`disable` / `enable` / `remove` / `disable_start`。
+    pub action: String,
+    /// 处置时刻（Unix 秒）。
+    pub at: i64,
+    /// 现算的结论：只有 `kept` / `pending` 才算「处置在位」。
+    pub verdict: String,
+}
+
+/// 候选清单上限：再多就不列了，界面只报「还可能有 N 条」。
+pub const CANDIDATE_LIMIT: usize = 5;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct BootPerf {
@@ -363,6 +401,9 @@ fn slow_app(block: &str) -> Option<SlowApp> {
         startup_id: None,
         task_path: None,
         service_name: None,
+        candidates: Vec::new(),
+        candidate_total: 0,
+        deed: None,
     })
 }
 

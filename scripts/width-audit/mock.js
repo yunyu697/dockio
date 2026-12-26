@@ -783,11 +783,65 @@ var wantTab = (params.get("tab") || "").trim();
             // 服务侧唯一命中 Winmgmt（WMI 自己的宿主服务）。
             service_name: "Winmgmt",
           },
+          {
+            name: "svchost.exe",
+            path: "C:\\Windows\\System32\\svchost.exe",
+            total_ms: 7420,
+            extra_ms: 2420,
+            at: "2026-12-19T11:04:01.901Z",
+            // 共享宿主：同一个 exe 挂了十几个服务，一条都不是唯一答案，
+            // 所以既不给 task_path / service_name，也不闭嘴——列候选（R1）。
+            startup_id: null,
+            task_path: null,
+            service_name: null,
+            candidate_total: 7,
+            candidates: [
+              { kind: "service", id: "DiagTrack", label: "Connected User Experiences and Telemetry" },
+              { kind: "service", id: "DPS", label: "Diagnostic Policy Service" },
+              { kind: "service", id: "WdiServiceHost", label: "Diagnostic Service Host" },
+              { kind: "service", id: "WdiSystemHost", label: "Diagnostic System Host" },
+              { kind: "service", id: "SysMain", label: "SysMain" },
+            ],
+          },
         ],
       },
       reclaimable_bytes: Math.round(45.4 * GB),
     },
   };
+
+  // 慢应用行的三个新字段：老样例没写，这里补默认值，免得每个字面量都要重复一遍。
+  data.run_health_checkup.boot.slow_apps.forEach(function (app) {
+    app.candidates = app.candidates || [];
+    app.candidate_total = app.candidate_total || 0;
+    if (app.deed === undefined) app.deed = null;
+  });
+  // 两态各摆一条：一条已认账（kept），一条还没等到新开机（pending）。
+  data.run_health_checkup.boot.slow_apps.forEach(function (app) {
+    if (app.name === "dwm.exe") {
+      app.deed = { kind: "task", action: "disable", at: now - 172800, verdict: "kept" };
+    }
+    if (app.name === "msedge.exe") {
+      app.deed = { kind: "startup", action: "disable", at: now - 86400, verdict: "pending" };
+    }
+  });
+  // 结论行带「其中 2 项已处置」：与上面两条 deed 自洽，不编第三个数字。
+  data.run_health_checkup.issues.push({
+    id: "boot_slow",
+    kind: "boot_slow",
+    severity: "medium",
+    params: {
+      at: "2026-12-19T11:04:01.901Z",
+      boot: "34.5",
+      post: "18.5",
+      apps: "35",
+      top: "msedge.exe",
+      topsec: "63.2",
+      extrasec: "58.2",
+      handled: "2",
+    },
+    action: "tools-startup",
+    measured_at: now - 60,
+  });
 
   // ?noboot=1：把开机账拿掉，换成「要管理员权限」——量未提权那一态与它的提权出口。
   if (params.get("noboot") === "1") {
@@ -1359,6 +1413,47 @@ var wantTab = (params.get("tab") || "").trim();
         clearInterval(deedTick);
       } else if (deedTries > 120) {
         clearInterval(deedTick);
+      }
+    }, 100);
+  }
+
+  // 候选清单没有深链：?cands=1 替用户点开那一条「可能是这几条」，摊开后截同一页。
+  if (params.get("cands") === "1") {
+    var candTries = 0;
+    var candTick = setInterval(function () {
+      candTries += 1;
+      var el = document.querySelector("[data-health-candidates]");
+      if (el) {
+        el.click();
+        window.__candsOpened = true; // 自证：没点开就别让截图冒充摊开态
+        clearInterval(candTick);
+      } else if (candTries > 120) {
+        clearInterval(candTick);
+      }
+    }, 100);
+  }
+
+  // 慢应用行在首屏之下：?to=boot 替用户把那一行滚到屏幕中间，
+  // 否则一屏截图只有结论、拍不到行上的徽标与候选。配合 ?cands=1 时等摊开再滚。
+  if (params.get("to") === "boot") {
+    var bootTries = 0;
+    var bootTick = setInterval(function () {
+      bootTries += 1;
+      var rows = document.querySelectorAll("[data-health-slow-row]");
+      var needCands = params.get("cands") === "1";
+      if (rows.length && (!needCands || window.__candsOpened)) {
+        var target = rows[0];
+        // 窄窗里摊开的候选会落到折叠线以下：这时改滚候选面板本身，别只滚到行首
+        // （滚到行首的话，一屏只露出候选的前两行，图上分不清是摊开了还是被截断了）。
+        if (needCands && window.innerHeight < 900) {
+          var firstCand = document.querySelector("[data-health-candidate]");
+          if (firstCand && firstCand.parentElement) target = firstCand.parentElement;
+        }
+        target.scrollIntoView({ block: "center" });
+        window.__scrolledToBoot = true;
+        clearInterval(bootTick);
+      } else if (bootTries > 120) {
+        clearInterval(bootTick);
       }
     }, 100);
   }
