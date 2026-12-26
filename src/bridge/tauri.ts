@@ -4282,6 +4282,13 @@ export interface FanCurveSource {
   value: number;
 }
 
+/** 一条通道被多条启用曲线同时指定时的归属：owner 每轮写，others 让位。 */
+export interface FanCurveConflict {
+  channel: string;
+  owner: string;
+  others?: string[];
+}
+
 export interface FanCurveState {
   ok: boolean;
   version?: number;
@@ -4289,6 +4296,7 @@ export interface FanCurveState {
   loadReason?: string | null;
   sources: FanCurveSource[];
   curves: FanCurve[];
+  conflicts?: FanCurveConflict[];
 }
 
 export interface FanCurveTick {
@@ -4296,12 +4304,16 @@ export interface FanCurveTick {
   sourceTemp?: number | null;
   percent?: number | null;
   reason?: string | null;
+  /** 本轮有几路因为被更新的曲线接管而没写。 */
+  shadowed?: number;
+  yieldedTo?: string | null;
 }
 
 export interface FanCurveLive {
   ok: boolean;
   tick?: FanCurveTick[];
   applied?: { id: string; percent: number }[];
+  conflicts?: FanCurveConflict[];
 }
 
 export interface FanCurveAction {

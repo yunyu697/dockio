@@ -406,19 +406,20 @@ internal sealed class SensorsService : ServiceBase
         var steps = new (string args, int expect)[]
         {
             ($"create {ServiceId} binPath= \"{binPath}\" start= auto DisplayName= \"Dockio Sensors\"", 0),
+            // 升级时装到新目录（或换了盘）也要把 binPath 改对；create 遇到已存在只会报 1073 不动它。
+            ($"config {ServiceId} binPath= \"{binPath}\" start= auto", 0),
             ($"description {ServiceId} \"Dockio sensors and fan control service. Releases all fan channels back to BIOS on stop.\"", 0),
             ($"failure {ServiceId} reset= 86400 actions= restart/5000/restart/10000/restart/30000", 0),
-            ($"start {ServiceId}", 0),
         };
 
         foreach (var (args, expect) in steps)
         {
             var code = RunSc(args, out var output);
-            // 已存在（1073）或已在运行（1056）不算失败：装服务是幂等的。
+            // 已存在（1073）或不存在（1060，只有 config 可能遇到）不算失败：装服务是幂等的。
             var tolerated = args.StartsWith("create", StringComparison.Ordinal)
                 ? output.Contains("1073", StringComparison.Ordinal)
-                : args.StartsWith("start", StringComparison.Ordinal)
-                    && output.Contains("1056", StringComparison.Ordinal);
+                : args.StartsWith("config", StringComparison.Ordinal)
+                    && output.Contains("1060", StringComparison.Ordinal);
 
             if (code != expect && !tolerated)
             {
@@ -428,7 +429,56 @@ internal sealed class SensorsService : ServiceBase
             }
         }
 
-        return "{\"ok\":true,\"installed\":\"" + ServiceId + "\",\"pipe\":\"" + PipeName + "\"}";
+        // 装完必须重启到新二进制（批 Z / Z1）。
+        // 安装器已经把 sidecars\Dockio.Sensors.exe 换成新文件，但已在跑的进程仍持有旧映像：
+        // 只看 `sc query` 的 RUNNING 会得到「装的是新版、跑的仍是旧版」。所以这里显式 stop → 等真停 → start。
+        var stopCode = RunSc($"stop {ServiceId}", out var stopOut);
+        var stopTolerated = stopOut.Contains("1062", StringComparison.Ordinal)   // 本就没在跑
+            || stopOut.Contains("1060", StringComparison.Ordinal);              // 服务不存在（兜底）
+        if (stopCode != 0 && !stopTolerated)
+        {
+            return "{\"ok\":false,\"reason\":\"sc_failed\",\"step\":\"stop\",\"exit\":" + stopCode + "}";
+        }
+
+        if (!WaitForState("STOPPED", 20000))
+        {
+            // 停不下来就不要再 start：宁可不装成，也不留一个「旧进程仍持着风扇」的假成功。
+            return "{\"ok\":false,\"reason\":\"service_stop_timeout\",\"hint\":\"service_stop_timeout\"}";
+        }
+
+        var startCode = RunSc($"start {ServiceId}", out var startOut);
+        if (startCode != 0 && !startOut.Contains("1056", StringComparison.Ordinal))
+        {
+            return "{\"ok\":false,\"reason\":\"sc_failed\",\"step\":\"start\",\"exit\":" + startCode + "}";
+        }
+
+        Log("service_installed " + exe + " restarted=true");
+        return "{\"ok\":true,\"installed\":\"" + ServiceId + "\",\"pipe\":\"" + PipeName + "\",\"restarted\":true}";
+    }
+
+    /// <summary>等 SCM 真到某个状态。发现服务消失（1060）也算到达，调用方按容错处理。</summary>
+    private static bool WaitForState(string wanted, int timeoutMs)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            var code = RunSc($"query {ServiceId}", out var output);
+            if (output.Contains("1060", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            // sc 的状态词是英文 token（中文系统也只本地化「状态」这几个字），按 token 判稳。
+            if (code == 0 && output.Contains(wanted, StringComparison.Ordinal)
+                && !output.Contains("STOP_PENDING", StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            Thread.Sleep(250);
+        }
+
+        return false;
     }
 
     internal static string UninstallJson()

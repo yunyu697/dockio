@@ -14,6 +14,7 @@ import {
   fanTouch,
   type FanChannel,
   type FanCurve,
+  type FanCurveConflict,
   type FanCurveLive,
   type FanCurveState,
 } from "@/bridge/tauri";
@@ -109,6 +110,26 @@ export function FanCurveCard() {
   );
 
   const tickOf = (id: string) => live?.tick?.find((row) => row.id === id);
+
+  // 一路只许一条曲线管（批 Z / Z2）：服务侧按「最后保存/启用者」定 owner，
+  // 这里只负责把「谁管、谁让位」当面摆出来，不做第二套判定。
+  const conflicts = useMemo<FanCurveConflict[]>(
+    () => state?.conflicts ?? live?.conflicts ?? [],
+    [state?.conflicts, live?.conflicts],
+  );
+  const nameOf = useCallback(
+    (id: string) => curves.find((c) => c.id === id)?.name || id,
+    [curves],
+  );
+  const channelName = useCallback(
+    (id: string) => channels.find((c) => c.id === id)?.name ?? id.split("::").pop() ?? id,
+    [channels],
+  );
+  const ownerNow = useMemo(() => {
+    const map = new Map<string, string>();
+    conflicts.forEach((row) => map.set(row.channel, row.owner));
+    return map;
+  }, [conflicts]);
 
   const startNew = () => {
     const source = sources[0]?.id ?? "";
@@ -316,6 +337,18 @@ export function FanCurveCard() {
                   >
                     {curve.enabled ? t("monitor.fanCurve.on") : t("monitor.fanCurve.off")}
                   </span>
+                  {tick?.shadowed ? (
+                    <span
+                      className="badge shrink-0 text-warning"
+                      data-fan-curve-shadowed={curve.id}
+                      title={t("monitor.fanCurve.shadowedHint", { n: tick.shadowed })}
+                    >
+                      {t("monitor.fanCurve.shadowed", {
+                        n: tick.shadowed,
+                        owner: nameOf(tick.yieldedTo ?? ""),
+                      })}
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -373,6 +406,32 @@ export function FanCurveCard() {
               </div>
             );
           })}
+        </div>
+      ) : null}
+
+      {running && conflicts.length > 0 ? (
+        <div
+          className="mt-2 rounded-lg border border-border px-3 py-2"
+          data-fan-curve-conflicts={conflicts.length}
+        >
+          <div className="text-caption text-warning">
+            {t("monitor.fanCurve.conflictTitle", { n: conflicts.length })}
+          </div>
+          <div className="mt-1 space-y-0.5">
+            {conflicts.map((row) => (
+              <div
+                key={row.channel}
+                className="text-caption text-secondary"
+                data-fan-curve-conflict={row.channel}
+              >
+                {t("monitor.fanCurve.conflictLine", {
+                  channel: channelName(row.channel),
+                  owner: nameOf(row.owner),
+                  others: (row.others ?? []).map(nameOf).join(" / "),
+                })}
+              </div>
+            ))}
+          </div>
         </div>
       ) : null}
 
@@ -449,6 +508,11 @@ export function FanCurveCard() {
                       data-fan-curve-target={ch.id}
                     />
                     {ch.name}
+                    {ownerNow.get(ch.id) && ownerNow.get(ch.id) !== draft.id ? (
+                      <span className="text-tertiary" data-fan-curve-owner-now={ch.id}>
+                        {t("monitor.fanCurve.ownerNow", { owner: nameOf(ownerNow.get(ch.id) ?? "") })}
+                      </span>
+                    ) : null}
                   </label>
                 ))
               )}

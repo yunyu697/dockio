@@ -25,6 +25,11 @@ internal static class FanCurves
     private static readonly List<JsonObject> Curves = new();
     private static readonly Dictionary<string, double> LastApplied = new(StringComparer.Ordinal);
 
+    // 接管顺序（批 Z / Z2）：同一通道只许一个主人。
+    // 谁最后被保存/启用，谁就是这个通道的 owner——用户新开一条曲线去接管一路风扇时，
+    // 不需要先去把旧曲线停掉；旧的那条会明确标成「让位」，而不是两边每轮互相覆盖。
+    private static long _seq;
+
     private static DateTime _enabledAtUtc = DateTime.UtcNow;
     private static string _loadReason;
 
@@ -70,6 +75,7 @@ internal static class FanCurves
             }
 
             _enabledAtUtc = DateTime.UtcNow;
+            _seq = Curves.Count == 0 ? 0 : Curves.Max(OwnerSeq);
         }
     }
 
@@ -117,6 +123,7 @@ internal static class FanCurves
         ["loadReason"] = _loadReason,
         ["sources"] = Sources(),
         ["curves"] = new JsonArray(Curves.Select(c => c.DeepClone()).ToArray()),
+        ["conflicts"] = Conflicts(),
     };
 
     /// <summary>可选温度源：只列真实读得到数的温度传感器，不猜「哪一路最准」。</summary>
@@ -151,6 +158,9 @@ internal static class FanCurves
             {
                 Curves.Add(curve);
             }
+
+            // 刚保存的这条就是它占的那几路的最新主人（Z2）。
+            curve["ownerSeq"] = NextSeq();
 
             if (!Save(out var error))
             {
@@ -192,6 +202,12 @@ internal static class FanCurves
             }
 
             curve["enabled"] = enabled;
+            if (enabled)
+            {
+                // 重新启用的这条也拿回接管权：启用是个明确动作，用户期望它现在生效。
+                curve["ownerSeq"] = NextSeq();
+            }
+
             _enabledAtUtc = DateTime.UtcNow;
 
             // 关掉一条曲线就必须把它占的通道交回 BIOS，否则风扇会卡在最后一个百分比上。
@@ -247,11 +263,41 @@ internal static class FanCurves
         var warm = false;
         var rows = new JsonArray();
 
+        // 先算这一轮的接管归属：一个通道只写一次，避免两条曲线同轮互相覆盖（Z2）。
+        var owners = Ownership(active);
+
         foreach (var curve in active)
         {
             var id = (string)curve["id"];
             var delay = (int)(Number(curve["startDelaySec"]) ?? DefaultStartDelaySec);
             var percent = Compute(curve, now, delay, out var sourceTemp, out var reason);
+            var shadowed = 0;
+            string yieldedTo = null;
+
+            if (percent is double target)
+            {
+                foreach (var raw in curve["targets"] as JsonArray ?? new JsonArray())
+                {
+                    var channel = (string)raw;
+                    if (channel is null)
+                    {
+                        continue;
+                    }
+
+                    if (owners.TryGetValue(channel, out var holder) && holder != id)
+                    {
+                        // 这一路已被更新的曲线接管：不写，但要把「让位给谁」说清。
+                        shadowed++;
+                        yieldedTo = holder;
+                        continue;
+                    }
+
+                    if (Program.ApplyPercent(channel, target))
+                    {
+                        warm = true;
+                    }
+                }
+            }
 
             rows.Add(new JsonObject
             {
@@ -259,26 +305,9 @@ internal static class FanCurves
                 ["sourceTemp"] = sourceTemp,
                 ["percent"] = percent,
                 ["reason"] = reason,
+                ["shadowed"] = shadowed,
+                ["yieldedTo"] = yieldedTo,
             });
-
-            if (percent is not double target)
-            {
-                continue;
-            }
-
-            foreach (var raw in curve["targets"] as JsonArray ?? new JsonArray())
-            {
-                var channel = (string)raw;
-                if (channel is null)
-                {
-                    continue;
-                }
-
-                if (Program.ApplyPercent(channel, target))
-                {
-                    warm = true;
-                }
-            }
         }
 
         LastTick = rows;
@@ -379,7 +408,107 @@ internal static class FanCurves
         ["applied"] = new JsonArray(LastApplied
             .Select(kv => (JsonNode)new JsonObject { ["id"] = kv.Key, ["percent"] = kv.Value })
             .ToArray()),
+        ["conflicts"] = Conflicts(),
     };
+
+    /// <summary>通道 → 接管它的曲线 id。ownerSeq 大者胜；同值按列表顺序，保证每轮结果一致。</summary>
+    private static Dictionary<string, string> Ownership(IEnumerable<JsonObject> active)
+    {
+        var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var curve in active.OrderByDescending(OwnerSeq))
+        {
+            var id = (string)curve["id"];
+            if (id is null)
+            {
+                continue;
+            }
+
+            foreach (var raw in curve["targets"] as JsonArray ?? new JsonArray())
+            {
+                if ((string)raw is string channel && !owners.ContainsKey(channel))
+                {
+                    owners[channel] = id;
+                }
+            }
+        }
+
+        return owners;
+    }
+
+    /// <summary>启用曲线之间抢同一路通道时，摊成「谁管、谁让位」，让界面能当面说清。</summary>
+    internal static JsonArray Conflicts()
+    {
+        List<JsonObject> enabled;
+        lock (Gate)
+        {
+            enabled = Curves.Where(c => Truthy(c["enabled"])).ToList();
+        }
+
+        var claimants = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var curve in enabled.OrderByDescending(OwnerSeq))
+        {
+            var id = (string)curve["id"];
+            if (id is null)
+            {
+                continue;
+            }
+
+            foreach (var raw in curve["targets"] as JsonArray ?? new JsonArray())
+            {
+                if ((string)raw is not string channel)
+                {
+                    continue;
+                }
+
+                if (!claimants.TryGetValue(channel, out var list))
+                {
+                    list = new List<string>();
+                    claimants[channel] = list;
+                }
+
+                if (!list.Contains(id))
+                {
+                    list.Add(id);
+                }
+            }
+        }
+
+        var sink = new JsonArray();
+        foreach (var (channel, ids) in claimants)
+        {
+            if (ids.Count < 2)
+            {
+                continue;
+            }
+
+            sink.Add(new JsonObject
+            {
+                ["channel"] = channel,
+                ["owner"] = ids[0],
+                ["others"] = new JsonArray(ids.Skip(1).Select(x => (JsonNode)JsonValue.Create(x)).ToArray()),
+            });
+        }
+
+        return sink;
+    }
+
+    // 序号是整数，但 JSON 里可能被写成 1 或 1.0：两种都认，认不出来当 0（老档没有这个字段）。
+    private static long OwnerSeq(JsonObject curve)
+    {
+        if (curve["ownerSeq"] is not JsonValue value)
+        {
+            return 0;
+        }
+
+        if (value.TryGetValue<long>(out var asLong))
+        {
+            return asLong;
+        }
+
+        return value.TryGetValue<double>(out var asDouble) ? (long)asDouble : 0;
+    }
+
+    private static long NextSeq() => ++_seq;
 
     /// <summary>关掉全部曲线并把通道交回 BIOS：不留下「曲线关了自己还在占位」的状态。</summary>
     internal static JsonObject Clear()

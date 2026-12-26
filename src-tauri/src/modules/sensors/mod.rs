@@ -833,6 +833,16 @@ pub struct CurveSource {
     pub value: f64,
 }
 
+/// 一条通道被多条启用曲线抢时的归属：`owner` 每轮写，`others` 是让位者。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct CurveConflict {
+    pub channel: String,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub others: Vec<String>,
+}
+
 /// `curve_get` 的整份状态：曲线 + 可选温度源 + 存储位置与读档结论。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct CurveState {
@@ -848,6 +858,8 @@ pub struct CurveState {
     pub sources: Vec<CurveSource>,
     #[serde(default)]
     pub curves: Vec<FanCurve>,
+    #[serde(default)]
+    pub conflicts: Vec<CurveConflict>,
 }
 
 fn curve_json(reply: String) -> Result<serde_json::Value, SensorError> {
@@ -947,6 +959,19 @@ mod service_tests {
         assert_eq!(state.curves[0].points, vec![(40.0, 30.0), (70.0, 80.0)]);
         assert_eq!(state.curves[0].hysteresis_percent, 3.0);
         assert!(state.curves[0].enabled);
+    }
+
+    #[test]
+    fn curve_state_carries_channel_ownership() {
+        // 两条曲线抢同一路：界面要靠 owner / others 把「谁管、谁让位」说出来。
+        let text = r#"{"ok":true,"version":1,
+            "curves":[{"id":"a","source":"s","targets":["Fan #1"],"points":[[40,30],[70,80]],"enabled":true}],
+            "conflicts":[{"channel":"Fan #1","owner":"b","others":["a"]}]}"#;
+        let state: CurveState = serde_json::from_str(text).unwrap();
+        assert_eq!(state.conflicts.len(), 1);
+        assert_eq!(state.conflicts[0].channel, "Fan #1");
+        assert_eq!(state.conflicts[0].owner, "b");
+        assert_eq!(state.conflicts[0].others, vec!["a".to_string()]);
     }
 
     #[test]

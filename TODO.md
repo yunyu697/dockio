@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 35 · 进行中 0 · 待验收 0 · 已完成 34 · 挂账 1
+> 当前：待办 39 · 进行中 0 · 待验收 0 · 已完成 37 · 挂账 2
 
 ## 4.3.0 批 W · 温度与风扇：先量清「拿得到什么」，再决定要不要驱动
 
@@ -63,6 +63,19 @@
 | Y1 | 曲线引擎与持久化（服务侧执行）：温度源动态枚举、多点折线、滞回、起停延迟；定义落 `%ProgramData%\Dockio\fan-curves.json`，坏档只报原因不覆盖 | 服务启动自己读盘并跑回路，界面关掉也生效；关/删曲线立刻把通道交回 BIOS；坏档保留原文件 | 已完成（`FanCurves.cs` + `curve_get/set/delete/toggle/status/clear` 六命令，`WatchdogLoop` 每 2s 跑 `Tick`。实测：源 `CPU Package` 60 °C → 折线 49% → Fan#1/#2 `mode=Software` 读回 48.6%、1056 RPM；重启服务 `curves_loaded 1` 续跑；`curve_toggle off` 回 `released:2` 且通道回 `Default` 25.9%；`curve_delete` 同样 `released:2`；五类非法入参分别回 `curve_unknown_target` / `curve_points_invalid` / `curve_points_out_of_range` / `curve_missing_source`，假源运行期回 `curve_source_unreadable` 不写入；坏档 `loadReason=curve_store_corrupt:JsonReaderException`、原文件逐字节未动。`cargo test` 555 passed（+3 曲线解析断言）） |
 | Y2 | 曲线编辑器界面 + 托盘切档 + 开机自启 | 界面能建/改/删/启停曲线并看到「源温度 → 算出的占空比」；托盘可一键切；关掉曲线交代回了几路 | 已完成（`FanCurveCard.tsx` 挂 `Monitor` 页、`fanCurve.*` 双语 46 词、`data-fan-curve-*` 探针；托盘新增「风扇曲线」子菜单，逐条勾选 + 「全部交回 BIOS」，保存/删除后由 `fan_curve_refresh_tray` 重建。开机自启此前版本已由 `tauri-plugin-autostart` 落在设置页，本批未改。修一个真缺陷：服务管道单线程导致两张卡并发问时回 `ERROR_PIPE_BUSY 231`，改为「接一条就交线程、主循环立刻等下一个」+ 客户端 231 重试 40×25ms） |
 | Y3 | 窄窗身份字段不许被省略：通道名/曲线名不再被描述串挤成 `Fan ...` | 512 CSS 宽下 `Fan #6`、`cpu-main` 完整可见，长串让位给板型/温度源并保留悬停全串 | 已完成（`FanControlCard` / `FanCurveCard` 行头改为身份字段 `shrink-0 whitespace-nowrap`、描述字段 `min-w-0 flex-1 truncate`；机侧 512 CSS 实测 `Fan #7`+`MSI MAG Z390 … / N…` 并存、曲线行 `cpu-main`+`CPU Package · 63°C` 并存） |
+
+## 批 Z（4.6.0）· 装完必换新服务 + 一路只许一条曲线 + 三处动作当面验
+
+批 Y 收尾实测出两条行为事实，这一批把它们修掉，不再靠「用户自己发现」：
+① 安装器装完不重启已在跑的服务 → 装的是 4.5.0、跑的还是旧进程（PID 未变、内存里仍是旧状态）；
+② 两条启用曲线指向同一通道时，后写的那条默默赢，界面一句提示都没有。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| Z1 | `--install-service` 装完必须重启到新二进制：`sc stop` → 轮询到 STOPPED → `sc start`；未装/未启动按 `1060`/`1062` 容错，重启失败不许静默 | 装完 `Get-Process Dockio.Sensors` 的 CreationDate 晚于安装时刻、日志出现新一轮 `start`/`curves_loaded`，而不是只看 `sc query` 的 RUNNING | 已完成 4.6.0（`ServiceHost.InstallJson` 增 `sc config … start= auto`、去掉裸 start，改为 stop → `WaitForState("STOPPED",20000)` → start，停不下来回 `service_stop_timeout`；`hooks.nsh` 增 `NSIS_HOOK_PREINSTALL` 停服务。实测三遍：手写提权脚本 PID 97472→158356→156356→155892，真安装器 `/S` 端到端 PID 101732→115248，日志 `01:50:06 stop` → `01:50:11 service_installed … restarted=true` → `01:50:15 curves_loaded 2` → `01:50:22 armed guard pid=143032`；装后 exe 版本 4.6.0、sidecar 78,091,470 B） |
+| Z2 | 一路只许一条曲线：启用曲线间通道冲突要判定成 `owner` + 让位者，服务侧每轮只写 owner，`curve_status`/`curve_get` 摊开 `conflicts`，界面给出「哪一路被谁接管、本条让位」 | 两条曲线抢 Fan#1 时：owner 每轮稳定（不抖动），让位行 `shadowed` 计数 > 0，界面有冲突条与行内让位标；口径按启用顺序先到先得 | 已完成 4.6.0（`FanCurves` 增 `_seq`/`ownerSeq`/`Ownership()`/`Conflicts()`，`Tick` 对非 owner 通道不写并记 `shadowed`+`yieldedTo`；修掉一真缺陷：`OwnerSeq` 首版用 `TryGetValue<double>` 读整数取不到、新旧曲线都判 0 导致归属退化成列表顺序，改先 `long` 后 `double`。实测 owner 由 `curve-fan1back`(ownerSeq=2) 稳定持有，`curve-my4np5tn` 每轮 `shadowed:1 yieldedTo=curve-fan1back`；`cargo test` 556 passed（+1 归属断言）；机侧宽窗可见「让位 1 路给 备份线」行内标 + 冲突条「1 路撞车：两条曲线同时指定，后保存的这条接管 / Fan #1 归 备份线；cpu-main 让位」） |
+| Z3 | 三处动作当面验：托盘「风扇曲线」子菜单点开逐条切、卡内暂停/删除/全部交回 BIOS 各点一次 | 带截图与状态读数（勾选态/回执文案/交回路数），不只靠管道 | 已完成 4.6.0（卡内三动作各点一次并留原图：暂停 备份线 → 头「2 条·运行 1」+ 行 `已暂停/等待下一轮` + 回执「已暂停，0 路交回 BIOS」+ 冲突条随 owner 停用消失；删除该行 → 头「1 条·运行 1」+ 回执「已删除，0 路交回 BIOS」+ `fan-curves.json` 只剩 `curve-my4np5tn`；全部交回 BIOS → 头「1 条·运行 0」+ 行 `已暂停/等待下一轮` + 回执「已全部交回 BIOS（8 路）」+ 落盘 `enabled:false`。托盘一项见 Z4） |
+| Z4 | 托盘「风扇曲线」子菜单的真机点击未取到：本机 4.6.0 托盘图标默认落在 Win11 隐藏区，`Shell_TrayWnd` 的 UIA 只暴露任务栏窗口按钮、不含该图标；设置页「其他系统托盘图标」里 4 条同名 Dockio 均为 Off（历次强杀留下的幽灵登记），拨开首条后托盘区仍无图标，溢出面板（XAML island）GDI 抓屏为黑块 | 下批用 CU 视觉定位点一次托盘图标 → 菜单逐条切，留勾选态截图；或先把「托盘图标可见」做成设置项 | 挂账 |
 
 ## 4.2.0 批 V · 账卡归位右栏，账行说清范围
 
