@@ -710,17 +710,11 @@ pub async fn startup_boot_costs(
 ) -> Result<boot_perf::StartupCosts, String> {
     run_blocking(move || {
         let costs = boot_perf::app_costs()?;
-        let items = commands
-            .iter()
-            .map(|command| {
-                boot_perf::image_of(command)
-                    .and_then(|image| costs.apps.iter().find(|a| a.image == image).cloned())
-            })
-            .collect();
-        Ok(boot_perf::StartupCosts {
-            at: costs.at,
-            costs: items,
-        })
+        Ok(boot_perf::startup_costs_for(
+            &commands,
+            &costs.apps,
+            &costs.at,
+        ))
     })
     .await
 }

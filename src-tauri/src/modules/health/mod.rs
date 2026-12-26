@@ -360,9 +360,10 @@ pub fn checkup() -> HealthReport {
     }
 
     // 自启项：只报能验证的两件事——指向的文件没了、数量明显偏多。
-    let startup = match startup::query() {
-        Ok(items) => {
-            let summary = startup_section(&items);
+    let startup_items = startup::query().ok();
+    let startup = match startup_items.as_ref() {
+        Some(items) => {
+            let summary = startup_section(items);
             if !summary.dead.is_empty() {
                 let mut row = issue(KIND_STARTUP_DEAD, SEV_LOW, ACTION_TOOLS_STARTUP);
                 row = with(row, "count", summary.dead.len().to_string());
@@ -376,7 +377,7 @@ pub fn checkup() -> HealthReport {
             }
             summary
         }
-        Err(_) => {
+        None => {
             unmeasured.push(HealthUnmeasured {
                 key: "startup".to_string(),
                 action: ACTION_TOOLS_STARTUP.to_string(),
@@ -422,7 +423,20 @@ pub fn checkup() -> HealthReport {
 
     // 开机账：系统自己记的，要管理员才读得到。读不到就进「没量过」。
     let boot = match boot_perf::read() {
-        Ok(perf) => {
+        Ok(mut perf) => {
+            // 慢应用里哪些本身就是自启项：标出来，体检页才能给一条「在启动项里看」
+            // 的直达路；标不上的（计划任务、服务拉起的）就不给出口，别让人点了扑空。
+            if let Some(items) = startup_items.as_ref() {
+                for app in perf.slow_apps.iter_mut() {
+                    let want = app.name.to_ascii_lowercase();
+                    app.startup_id = items
+                        .iter()
+                        .find(|item| {
+                            boot_perf::image_of(&item.command).as_deref() == Some(want.as_str())
+                        })
+                        .map(|item| item.id.clone());
+                }
+            }
             if let Some(sample) = perf.samples.first() {
                 if let Some(severity) = boot_severity(sample.post_boot_ms, sample.degraded) {
                     let mut row = issue(KIND_BOOT_SLOW, severity, ACTION_TOOLS_STARTUP);

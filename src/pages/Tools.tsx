@@ -391,15 +391,33 @@ export function Tools() {
     if (state?.view) setView(state.view);
     if (state?.group) setGroupFilter(state.group);
   }, [location.state]);
+
+  // 体检页的「在启动项里看」会带着镜像名过来。页面可能已经挂着（不是首次
+  // 挂载），所以这里跟着 location.state 再收一次，接住第二次及以后的跳转。
+  useEffect(() => {
+    const focus = (location.state as { focus?: string } | null)?.focus;
+    if (focus) setStartupFocus(focus);
+  }, [location.state]);
   const [icons, setIcons] = useState<NamespaceIcon[]>([]);
   const [tweaks, setTweaks] = useState<PolicyTweak[]>([]);
   const [startupItems, setStartupItems] = useState<StartupItem[]>([]);
   const [startupPicked, setStartupPicked] = useState<StartupItem | null>(null);
-  const [startupMsg, setStartupMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [startupMsg, setStartupMsg] = useState<{
+    ok: boolean;
+    text: string;
+    /** 可逆的那一类写操作留一个「撤销」：禁用/启用点错了要能一键回去。 */
+    undo?: { id: string; enabled: boolean } | null;
+  } | null>(null);
   const [startupTypographyBusy, setStartupTypographyBusy] = useState(false);
   const [startupRemoveOpen, setStartupRemoveOpen] = useState(false);
   /** 每个启动项在最近一次开机里的耗时；null = 还没取到或取不到。 */
   const [startupCosts, setStartupCosts] = useState<(StartupCost | null)[] | null>(null);
+  /** 每条命令行解析出的镜像名（Rust 侧解析，前端只比较），与 `startupItems` 同序。 */
+  const [startupImages, setStartupImages] = useState<(string | null)[] | null>(null);
+  /** 体检页点了「在启动项里看」带过来的镜像名；启动项里没有它时要说清。 */
+  const [startupFocus, setStartupFocus] = useState<string | null>(
+    () => (location.state as { focus?: string } | null)?.focus ?? null,
+  );
   /** 读不到耗时表且原因是要管理员权限（不是坏了）。 */
   const [startupCostBlocked, setStartupCostBlocked] = useState(false);
   const [startupOrder, setStartupOrder] = useState<"source" | "cost">("source");
@@ -578,8 +596,10 @@ export function Tools() {
     try {
       const out = await queryStartupBootCosts(items.map((item) => item.command));
       setStartupCosts(out.costs);
+      setStartupImages(out.images);
     } catch (e) {
       setStartupCosts(null);
+      setStartupImages(null);
       setStartupCostBlocked(String(e).includes("elevation_required"));
     }
   }
@@ -1526,6 +1546,51 @@ export function Tools() {
     }
   }
 
+  /** 重读启动项清单，但不让整页进 loading——行内开关不该把页面闪一下。 */
+  async function reloadStartupItems() {
+    const list = await queryStartupItems();
+    setStartupItems(list);
+    void loadStartupCosts(list);
+    setStartupPicked((prev) => (prev ? list.find((x) => x.id === prev.id) ?? null : null));
+  }
+
+  /**
+   * 行内开关：禁用/启用一条自启项。
+   *
+   * 与「选中 → 确认条」那套的分工：那条路是有人在犹豫、要看清后果；这里
+   * 是「就想关掉它」——可逆，所以不弹确认，改成事后留一个「撤销」。真删
+   * 除仍然走类型确认。
+   */
+  async function applyStartupEnabled(id: string, enabled: boolean) {
+    setStartupTypographyBusy(true);
+    setStartupMsg(null);
+    try {
+      const out = await setStartupEnabled(id, enabled);
+      setStartupMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: t(enabled ? "tools.startupEnabledDone" : "tools.startupDisabledDone", {
+                name: out.name,
+              }),
+              undo: { id: out.id, enabled: !enabled },
+            }
+          : {
+              ok: false,
+              text: t("tools.startupNotSettled", {
+                name: out.name,
+                state: t(out.disabled ? "tools.startupDisabled" : "tools.startupEnabled"),
+              }),
+            },
+      );
+      await reloadStartupItems();
+    } catch (e) {
+      setStartupMsg({ ok: false, text: t("tools.startupWriteFailed", { reason: startFailureText(e) }) });
+    } finally {
+      setStartupTypographyBusy(false);
+    }
+  }
+
   async function removePickedStartup() {
     if (!startupPicked) return;
     setStartupTypographyBusy(true);
@@ -1813,6 +1878,15 @@ export function Tools() {
     const startupTotalMs = startupCosts
       ? startupCosts.reduce((sum, cost) => sum + (cost?.total_ms ?? 0), 0)
       : 0;
+    // 合计仍是「上次开机」的真实数（那时候它们都跑了），但已禁用的几位得单独
+    // 算出来——否则用户按下开关后看不到自己省下了什么，会以为没生效。
+    const startupOffRows = startupItems.filter((item) => item.disabled);
+    const startupOffMs = startupCosts
+      ? startupOffRows.reduce((sum, item) => {
+          const idx = startupItems.findIndex((row) => row.id === item.id);
+          return sum + (idx >= 0 ? (startupCosts[idx]?.total_ms ?? 0) : 0);
+        }, 0)
+      : 0;
     const startupOrderable = startupCosts !== null;
     const startupRows =
       startupOrder === "cost" && startupCosts
@@ -1822,6 +1896,18 @@ export function Tools() {
           )
         : startupItems;
     const secs = (ms: number) => (ms / 1000).toFixed(1);
+    /** 这条命令行归到了哪个可执行文件（后端算好的，这里只比较）。 */
+    const startupImageOf = (id: string) => {
+      if (!startupImages) return null;
+      const idx = startupItems.findIndex((item) => item.id === id);
+      return idx >= 0 ? (startupImages[idx] ?? null) : null;
+    };
+    // 从体检页「在启动项里看」过来时，要指出是哪一行。
+    const startupFocusId = startupFocus
+      ? (startupItems.find(
+          (item) => (startupImageOf(item.id) ?? "").toLowerCase() === startupFocus.toLowerCase(),
+        )?.id ?? null)
+      : null;
     return (
       <div className="write-shell">
         <DetailHeader title={t("tools.startup")} subtitle={t("tools.startupSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -1832,6 +1918,12 @@ export function Tools() {
                 {loading ? "" : t("tools.startupCount", { count: startupItems.length })}
                 {!loading && startupCosts && startupTotalMs > 0
                   ? t("tools.startupCostTotal", { secs: secs(startupTotalMs) })
+                  : ""}
+                {!loading && startupOffRows.length > 0 && startupOffMs > 0
+                  ? t("tools.startupCostOff", {
+                      count: startupOffRows.length,
+                      secs: secs(startupOffMs),
+                    })
                   : ""}
               </span>
             </div>
@@ -1892,10 +1984,42 @@ export function Tools() {
               )}
               {startupMsg && (
                 <div
-                  className={`text-footnote ${startupMsg.ok ? "text-success" : "text-danger"}`}
+                  className={`flex flex-wrap items-center gap-3 text-footnote ${
+                    startupMsg.ok ? "text-success" : "text-danger"
+                  }`}
                   data-start-msg=""
                 >
-                  {startupMsg.text}
+                  <span className="min-w-0 flex-1">{startupMsg.text}</span>
+                  {startupMsg.undo && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={startupTypographyBusy}
+                      onClick={() => {
+                        const undo = startupMsg.undo;
+                        if (undo) void applyStartupEnabled(undo.id, undo.enabled);
+                      }}
+                      data-start-undo=""
+                    >
+                      {t("tools.startupUndo")}
+                    </button>
+                  )}
+                </div>
+              )}
+              {startupFocus && !loading && startupItems.length > 0 && !startupFocusId && (
+                <div
+                  className="rounded-lg border border-border bg-surface-raised px-3 py-2 text-footnote text-secondary"
+                  data-start-focus-miss=""
+                >
+                  {t("tools.startupFocusMissing", { name: startupFocus })}
+                </div>
+              )}
+              {startupFocusId && !loading && (
+                <div
+                  className="rounded-lg border border-accent-line bg-accent-soft px-3 py-2 text-footnote text-secondary"
+                  data-start-focus-note=""
+                >
+                  {t("tools.startupFocusFrom", { name: startupFocus ?? "" })}
                 </div>
               )}
 
@@ -1969,32 +2093,57 @@ export function Tools() {
                   const cost = startupCostOf(item.id);
                   // 只有「这次开机真把它记下来了」才显示数字；没记到就留空，
                   // 不写 0 秒——0 秒会被读成「它一点也没拖慢开机」。
-                  const costClass =
-                    cost && cost.extra_ms >= 5000
+                  // 已禁用的项不会再拖慢下一次开机：红色留着会让人以为「还没治」。
+                  const costClass = item.disabled
+                    ? "text-tertiary"
+                    : cost && cost.extra_ms >= 5000
                       ? "text-danger"
                       : cost && cost.extra_ms >= 2000
                         ? "text-warning"
                         : "text-tertiary";
+                  const focused = startupFocusId === item.id;
                   return (
-                    <button
-                      type="button"
+                    // 行内要嵌一个开关按钮，所以行不能再是 <button>（按钮里套按钮
+                    // 是非法结构，点击也会互相吞）。改成带 role 的可聚焦容器，
+                    // 键盘 Enter/Space 与鼠标点击走同一件事。
+                    <div
                       key={item.id}
-                      className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
-                        startupPicked?.id === item.id ? "bg-surface-raised" : "row-hover"
+                      role="button"
+                      tabIndex={0}
+                      className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-left ${
+                        focused
+                          ? "border-accent-line bg-accent-soft"
+                          : startupPicked?.id === item.id
+                            ? "border-border bg-surface-raised"
+                            : "border-border row-hover"
                       }`}
                       onClick={() => {
                         setStartupPicked(item);
                         setStartupMsg(null);
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" && e.key !== " ") return;
+                        e.preventDefault();
+                        setStartupPicked(item);
+                        setStartupMsg(null);
+                      }}
                       data-start-row=""
                       data-picked={startupPicked?.id === item.id ? "1" : undefined}
+                      data-start-focus={focused ? "1" : undefined}
                     >
                       <div className="icon-chip text-secondary">
                         <Rocket className="h-4 w-4" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-body text-primary">{item.name}</div>
-                        <div className="truncate font-mono text-footnote text-secondary">
+                        <div className="truncate text-body text-primary" title={item.name}>
+                          {item.name}
+                        </div>
+                        {/* 命令在窄窗会被截断，全文只能靠悬停补——不然用户看不到
+                            它到底启的是哪个程序。 */}
+                        <div
+                          className="truncate font-mono text-footnote text-secondary"
+                          title={item.command}
+                        >
                           {item.command}
                         </div>
                       </div>
@@ -2012,8 +2161,26 @@ export function Tools() {
                       >
                         {item.disabled ? t("tools.startupDisabled") : t("tools.startupEnabled")}
                       </span>
-                      {!item.deletable && <Lock className="h-4 w-4 text-tertiary" />}
-                    </button>
+                      {!item.deletable && (
+                        <Lock
+                          className="h-4 w-4 shrink-0 text-tertiary"
+                          aria-label={t("tools.startupNeedsAdmin")}
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="chip shrink-0"
+                        disabled={!item.deletable || startupTypographyBusy}
+                        title={item.deletable ? undefined : t("tools.startupNeedsAdmin")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void applyStartupEnabled(item.id, item.disabled);
+                        }}
+                        data-start-toggle=""
+                      >
+                        {item.disabled ? t("tools.startupEnable") : t("tools.startupDisable")}
+                      </button>
+                    </div>
                   );
                 })}
               </div>

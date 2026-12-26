@@ -50,6 +50,7 @@ export const zhCN = {
       history: "最近几次开机：{list}（秒）",
       slowTitle: "启动阶段最慢的几个应用",
       extra: "多花 {sec} 秒",
+      openStartup: "在启动项里看",
     },
     unmeasured: {
       recycle_bin: "回收站体积还没量过，这一项本轮没有结论。",
@@ -1861,12 +1862,17 @@ export const zhCN = {
     startupHint: "禁用仅关闭自启、保留原注册项与程序，可随时重新启用；移除则删除自启注册项；本机条目需以管理员身份运行才能操作。",
     startupCount: "共 {count} 项",
     startupCostTotal: "，上次开机合计 {secs} 秒",
+    startupCostOff: "（其中已禁用 {count} 项，约 {secs} 秒下次不再耗时）",
     startupCostCell: "开机 {secs} s",
     startupCostBlocked:
       "每一项在开机时花了多久，只有管理员读得到：Windows 把这批事件只开放给管理员。清单本身不受影响。",
     startupCostElevate: "以管理员重跑",
     startupOrderSource: "按来源",
     startupOrderCost: "按开机耗时",
+    startupUndo: "撤销",
+    startupFocusMissing:
+      "启动项里没有 {name}：它可能由计划任务或服务拉起，那一类要到「计划任务」「服务」里关。",
+    startupFocusFrom: "从体检页跳过来的：高亮那一行就是 {name}。",
     startupPicked: "已选中 {name}（{source}）",
     startupDeselect: "取消选择",
     startupCancel: "取消",

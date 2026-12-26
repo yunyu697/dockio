@@ -241,6 +241,8 @@ export interface StartupCosts {
   /** 那次开机的起始时刻（UTC ISO），读不到时为空串。 */
   at: string;
   costs: (StartupCost | null)[];
+  /** 每条命令行解析出的镜像名，与 `costs` 同样逐位对应；解析不出来是 null。 */
+  images: (string | null)[];
 }
 
 /**
@@ -311,6 +313,8 @@ export interface SlowApp {
   /** 其中比预期多花的时间。 */
   extra_ms: number;
   at: string;
+  /** 它在启动项清单里的 id；不是自启项（计划任务/服务拉起的）就是 null。 */
+  startup_id?: string | null;
 }
 
 /** 开机账。`null` 表示这一轮读不到（要管理员权限）。 */

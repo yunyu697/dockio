@@ -52,6 +52,7 @@ export const enUS: Messages = {
       history: "Recent boots: {list} (seconds)",
       slowTitle: "Slowest apps during that boot",
       extra: "{sec} s over expectation",
+      openStartup: "Show in startup",
     },
     unmeasured: {
       recycle_bin: "Recycle bin size has not been measured, so this round has no verdict on it.",
@@ -1920,12 +1921,17 @@ export const enUS: Messages = {
     startupHint: "Disable turns off autostart while keeping the original registration and program; it can be re-enabled anytime. Remove deletes the autostart registration. Machine-wide entries require an elevated session.",
     startupCount: "{count} entries",
     startupCostTotal: ", {secs}s in total at last boot",
+    startupCostOff: " ({count} disabled, about {secs}s saved next boot)",
     startupCostCell: "{secs}s at boot",
     startupCostBlocked:
       "How long each entry took at boot is only readable by an administrator: Windows opens those events to administrators only. The list itself is unaffected.",
     startupCostElevate: "Rerun as administrator",
     startupOrderSource: "By source",
     startupOrderCost: "By boot time",
+    startupUndo: "Undo",
+    startupFocusMissing:
+      "{name} is not in the startup list: it is probably launched by a scheduled task or a service, which is turned off on the Scheduled tasks / Services pages.",
+    startupFocusFrom: "Jumped in from the health check: the highlighted row is {name}.",
     startupPicked: "Selected {name} ({source})",
     startupDeselect: "Clear selection",
     startupCancel: "Cancel",

@@ -64,6 +64,12 @@ pub struct SlowApp {
     pub extra_ms: u64,
     /// 属于哪一次开机。
     pub at: String,
+    /// 这一行在启动项清单里的 id（`<source>:<name>`）；不是自启项就是 `None`。
+    ///
+    /// 由体检装配时填：同一个镜像名可能是自启项，也可能是计划任务或服务拉起的。
+    /// 前者能一键跳到启动项页那一行去关，后者跳过去只会扑空——所以要分清楚，
+    /// 不能对每个慢应用都摆一个「在启动项里看」的按钮。
+    pub startup_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +110,13 @@ pub struct AppCosts {
 pub struct StartupCosts {
     pub at: String,
     pub costs: Vec<Option<AppCost>>,
+    /// 每条命令行解析出的镜像名，与 `costs` 一样逐位对应。
+    ///
+    /// 单列出来是为了让前端能「按镜像名认行」——体检页说「msedge.exe 拖了
+    /// 63 秒」，要跳到启动项页的那一行，靠的就是这份名字。名字只在 Rust 侧
+    /// 解析一次，前端只做比较，不重写一遍命令行解析：同一条规则有两份实现，
+    /// 迟早对不上，那时光耗会挂到另一个程序头上。
+    pub images: Vec<Option<String>>,
 }
 
 // ---- 取数 ----
@@ -152,6 +165,28 @@ pub fn read() -> Result<BootPerf, String> {
 pub fn app_costs() -> Result<AppCosts, String> {
     let xml = query_xml()?;
     Ok(parse_app_costs(&xml))
+}
+
+/// 把「启动项命令行清单」与「那次开机的应用耗时表」按位对上。
+///
+/// 两条硬口径：`costs[i]` 只对 `commands[i]` 负责，绝不按名字重新匹配一遍；
+/// `images[i]` 无论这次开机有没有记到耗时都要给——前端要靠它认行（体检页点
+/// 过来定位就是这么做的）。解析不出可执行文件名的位置，两个都是 `None`。
+pub fn startup_costs_for(commands: &[String], apps: &[AppCost], at: &str) -> StartupCosts {
+    let images: Vec<Option<String>> = commands.iter().map(|command| image_of(command)).collect();
+    let costs = images
+        .iter()
+        .map(|image| {
+            image
+                .as_ref()
+                .and_then(|image| apps.iter().find(|app| &app.image == image).cloned())
+        })
+        .collect();
+    StartupCosts {
+        at: at.to_string(),
+        costs,
+        images,
+    }
 }
 
 /// 从一条自启动命令行里取「真正干活的那个可执行文件名」，小写。
@@ -314,6 +349,8 @@ fn slow_app(block: &str) -> Option<SlowApp> {
         total_ms,
         extra_ms: num(block, "DegradationTime").unwrap_or(0),
         at,
+        // 归到哪个启动项由 health 装配时判定（那里才有清单）。
+        startup_id: None,
     })
 }
 
@@ -540,5 +577,47 @@ mod tests {
             Some("rundll32.exe")
         );
         assert_eq!(image_of("   "), None);
+    }
+
+    /// 逐位对账：第三个命令行套着 cmd 壳，也必须是第三位拿到 Thunder 的耗时；
+    /// 解析不出来的位置两个值都是 None，不往前后挪。
+    #[test]
+    fn startup_costs_line_up_position_by_position() {
+        let apps = vec![
+            AppCost {
+                image: "msedge.exe".to_string(),
+                total_ms: 63_170,
+                extra_ms: 58_170,
+            },
+            AppCost {
+                image: "thunder.exe".to_string(),
+                total_ms: 5_230,
+                extra_ms: 4_230,
+            },
+        ];
+        let commands = vec![
+            "\"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe\" --no-startup-window"
+                .to_string(),
+            "not-a-path".to_string(),
+            "cmd.exe /c \"D:\\Thunder\\Thunder.exe\" --boot".to_string(),
+        ];
+        let out = startup_costs_for(&commands, &apps, "at");
+        assert_eq!(out.images.len(), 3);
+        assert_eq!(out.costs.len(), 3);
+        assert_eq!(out.images[0].as_deref(), Some("msedge.exe"));
+        assert_eq!(out.costs[0].as_ref().map(|c| c.total_ms), Some(63_170));
+        assert_eq!(out.images[1], None);
+        assert!(out.costs[1].is_none());
+        assert_eq!(out.images[2].as_deref(), Some("thunder.exe"));
+        assert_eq!(out.costs[2].as_ref().map(|c| c.extra_ms), Some(4_230));
+    }
+
+    /// 这次开机没记到它，镜像名仍然要给——前端要靠它把体检页那一行认出来。
+    #[test]
+    fn startup_costs_keep_the_image_when_boot_did_not_record_it() {
+        let commands = vec!["D:\\Green\\oldtool\\run.bat".to_string()];
+        let out = startup_costs_for(&commands, &[], "at");
+        assert_eq!(out.images[0].as_deref(), Some("run.bat"));
+        assert!(out.costs[0].is_none());
     }
 }

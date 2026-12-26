@@ -596,6 +596,7 @@ var wantTab = (params.get("tab") || "").trim();
             total_ms: 63170,
             extra_ms: 58170,
             at: "2026-12-19T11:04:01.901Z",
+            startup_id: "hklm_run:MicrosoftEdgeAutoLaunch",
           },
           {
             name: "Doubao.exe",
@@ -603,6 +604,7 @@ var wantTab = (params.get("tab") || "").trim();
             total_ms: 44689,
             extra_ms: 39689,
             at: "2026-12-19T11:04:01.901Z",
+            startup_id: "hkcu_run:Doubao",
           },
           {
             name: "wetype_update.exe",
@@ -610,6 +612,7 @@ var wantTab = (params.get("tab") || "").trim();
             total_ms: 12584,
             extra_ms: 7584,
             at: "2026-12-19T11:04:01.901Z",
+            startup_id: "hkcu_run:WeTypeUpdate",
           },
           {
             name: "dwm.exe",
@@ -617,6 +620,8 @@ var wantTab = (params.get("tab") || "").trim();
             total_ms: 10639,
             extra_ms: 5639,
             at: "2026-12-19T11:04:01.901Z",
+            // 桌面窗口管理器不是自启项：真机上也找不到对应的启动项，所以这里就是 null。
+            startup_id: null,
           },
           {
             name: "WmiPrvSE.exe",
@@ -624,6 +629,8 @@ var wantTab = (params.get("tab") || "").trim();
             total_ms: 8971,
             extra_ms: 3971,
             at: "2026-12-19T11:04:01.901Z",
+            // WMI 提供程序主机由服务拉起，「在启动项里看」跳过去只会扑空，不给出口。
+            startup_id: null,
           },
         ],
       },
@@ -649,6 +656,11 @@ var wantTab = (params.get("tab") || "").trim();
   // 回调号，回调形如 window['_<id>']({event, id, payload})。清理进度要靠它，不能只 reject。
   var eventHandlers = {};
   var cleanupTimers = [];
+
+  // 启动项清单在会话里是可变的：行内开关改 disabled、移除会少一条。
+  // 复制一份给 invoke 读写，data 里那份指向同一个数组。
+  var startupItems = data.query_startup_items.slice();
+  data.query_startup_items = startupItems;
 
   // 开机账里逐应用的读数（真机 101 事件）：镜像名小写 → [总耗时, 多花]。
   // 不在这里的镜像就是「那次开机没记到它」，前端留空，不写 0 秒。
@@ -776,14 +788,55 @@ var wantTab = (params.get("tab") || "").trim();
           return Promise.reject(new Error("elevation_required"));
         }
         var lines = (payload && payload.commands) || [];
+        // images 与命令行同序：前端靠它认行（体检页跳过来时定位用），
+        // 但解析只在这里做一次，别在页面里再写一遍。
+        var images = lines.map(function (line) {
+          return imageOfCommand(line);
+        });
         return Promise.resolve({
           at: "2026-12-19T11:04:01.901Z",
-          costs: lines.map(function (line) {
-            var image = imageOfCommand(line);
+          costs: images.map(function (image) {
             var pair = image && BOOT_COSTS[image];
             if (!pair) return null;
             return { image: image, total_ms: pair[0], extra_ms: pair[1] };
           }),
+          images: images,
+        });
+      }
+
+      // 启动项写操作：行内开关（可逆）与移除（类型确认）共用这份可变清单，
+      // 写完按真机口径回读——不 applied 的时候页面要能说出「没落地」。
+      if (cmd === "set_startup_enabled" || cmd === "remove_startup_item") {
+        var targetId = payload && payload.id;
+        var hit = null;
+        for (var si = 0; si < startupItems.length; si += 1) {
+          if (startupItems[si].id === targetId) {
+            hit = startupItems[si];
+            break;
+          }
+        }
+        if (!hit) return Promise.reject({ code: "not_found", detail: "" });
+        if (!hit.deletable) return Promise.reject({ code: "denied", detail: "" });
+        if (cmd === "set_startup_enabled") {
+          hit.disabled = !(payload && payload.enabled);
+          return Promise.resolve({
+            id: hit.id,
+            name: hit.name,
+            removed: false,
+            disabled: hit.disabled,
+            applied: true,
+          });
+        }
+        startupItems = startupItems.filter(function (x) {
+          return x.id !== targetId;
+        });
+        data.query_startup_items = startupItems;
+        return Promise.resolve({
+          id: hit.id,
+          name: hit.name,
+          removed: true,
+          disabled: false,
+          applied: true,
         });
       }
 
@@ -873,8 +926,40 @@ var wantTab = (params.get("tab") || "").trim();
     }, 100);
   }
 
-  // 「清理进行中」整块没有深链，只能按真实用户路径点出来：
-  // 先点「临时文件」卡（进度大头在它身上），再点主按钮，再点两段式确认的第二段。
+  // 行内开关也没有深链：?toggle=1 替用户点第一行那个开关，拍回执与「撤销」。
+  if (params.get("toggle") === "1") {
+    var togTries = 0;
+    var togTick = setInterval(function () {
+      togTries += 1;
+      var el = document.querySelector("[data-start-toggle]:not([disabled])");
+      if (el) {
+        el.click();
+        window.__startToggled = true;
+        clearInterval(togTick);
+      } else if (togTries > 100) {
+        clearInterval(togTick);
+      }
+    }, 100);
+  }
+
+  // 体检页 → 启动项页的直达：?fromhealth=1 时点第一条「在启动项里看」。
+  // 走的是真实跳转（navigate + state），跳完 URL 变成 /tools，截图就是启动项页。
+  if (params.get("fromhealth") === "1") {
+    var fhTries = 0;
+    var fhTick = setInterval(function () {
+      fhTries += 1;
+      var el = document.querySelector("[data-health-startup]");
+      if (el) {
+        el.click();
+        window.__healthJumped = true;
+        clearInterval(fhTick);
+      } else if (fhTries > 120) {
+        clearInterval(fhTick);
+      }
+    }, 100);
+  }
+
+  // 「清理进行中」整块没有深链，只能按真实用户路径点出来：  // 先点「临时文件」卡（进度大头在它身上），再点主按钮，再点两段式确认的第二段。
   function findByText(selector, text) {
     var list = Array.prototype.slice.call(document.querySelectorAll(selector));
     return (

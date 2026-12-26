@@ -148,6 +148,7 @@ function BootStat({ label, value, tone }: { label: string; value: string; tone?:
  */
 function BootCard({ boot }: { boot: BootPerf }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const latest = boot.samples[0];
   if (!latest) return null;
 
@@ -219,6 +220,19 @@ function BootCard({ boot }: { boot: BootPerf }) {
               <span className="w-[132px] shrink-0 text-right text-caption text-tertiary">
                 {t("health.boot.extra", { sec: secOf(app.extra_ms) })}
               </span>
+              {/* 只有这条真是自启项才给出口；计划任务/服务拉起来的，跳过去只会扑空。 */}
+              {app.startup_id ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm shrink-0"
+                  onClick={() =>
+                    navigate("/tools", { state: { view: "startup", focus: app.name } })
+                  }
+                  data-health-startup={app.name}
+                >
+                  {t("health.boot.openStartup")}
+                </button>
+              ) : null}
             </div>
           ))}
         </>
