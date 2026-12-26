@@ -267,6 +267,8 @@ const PORT_COL_SAMPLE = "min-w-0 [flex:1.6_1_0%]";
    各写一份 py/gap/px 的话，改行高就会漏改一处，表头和数据行错开 2px。 */
 const PORT_ROW_BOX = "px-4 py-2 gap-3";
 
+/** 计划任务列表的行高：虚拟滚动的步长，跳转定位也按它算偏移。 */
+const TASK_ROW_H = 44;
 /* IPv6 端点不套方括号，`2606:4700:4700::1111:443` 里分不清哪一段是端口——
    地址本身就用冒号分组，只靠最后一个冒号界分是人肉猜。IPv4 不加，加了反而不像地址。 */
 function fmtAddr(addr: string, family: string) {
@@ -398,6 +400,18 @@ export function Tools() {
     const focus = (location.state as { focus?: string } | null)?.focus;
     if (focus) setStartupFocus(focus);
   }, [location.state]);
+
+  // 同一个入口也会从体检页的慢应用行过来：计划任务带 path，服务带镜像名，
+  // 目标页分别是「计划任务」和「进程与服务 · 服务」。这三个 state 只在跳转时
+  // 出现，页面自己切页签时不该被它们拽回去。
+  useEffect(() => {
+    const state = location.state as
+      | { procTab?: "process" | "service"; focusPath?: string; focus?: string }
+      | null;
+    if (state?.procTab) setProcTab(state.procTab);
+    if (state?.focusPath) setTaskFocusPath(state.focusPath);
+    if (state?.procTab === "service" && state.focus) setSvcFocus(state.focus.toLowerCase());
+  }, [location.state]);
   const [icons, setIcons] = useState<NamespaceIcon[]>([]);
   const [tweaks, setTweaks] = useState<PolicyTweak[]>([]);
   const [startupItems, setStartupItems] = useState<StartupItem[]>([]);
@@ -429,6 +443,10 @@ export function Tools() {
   const [envVars, setEnvVars] = useState<EnvVar[]>([]);
   const [fonts, setFonts] = useState<FontEntry[]>([]);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  /** 体检页跳「计划任务」时带来的任务全路径：要在长列表里定位到那一行。 */
+  const [taskFocusPath, setTaskFocusPath] = useState<string | null>(null);
+  /** 体检页跳「服务」时带来的镜像名：服务行按后端算好的 image 比对。 */
+  const [svcFocus, setSvcFocus] = useState<string | null>(null);
   const [powerSchemes, setPowerSchemes] = useState<PowerScheme[]>([]);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [updates, setUpdates] = useState<InstalledUpdate[]>([]);
@@ -508,6 +526,17 @@ export function Tools() {
   // the top level because the tools views branch with early returns.
   const taskListRef = useRef<HTMLDivElement | null>(null);
   const svcListRef = useRef<HTMLDivElement | null>(null);
+
+  // 跳到计划任务页时要滚到那一行：列表是虚拟滚动，不滚就没有那一行可看，
+  // 高亮写在屏幕外等于没高亮。
+  useEffect(() => {
+    if (view !== "tasks" || !taskFocusPath || tasks.length === 0) return;
+    const idx = tasks.findIndex((task) => task.path === taskFocusPath);
+    if (idx < 0) return;
+    const list = taskListRef.current;
+    if (!list) return;
+    list.scrollTop = Math.max(0, idx * TASK_ROW_H - TASK_ROW_H * 2);
+  }, [view, taskFocusPath, tasks]);
   const [menuEntries, setMenuEntries] = useState<ContextMenuEntry[]>([]);
   const [hashPath, setHashPath] = useState("");
   const [hashAlg, setHashAlg] = useState("sha256");
@@ -1441,7 +1470,10 @@ export function Tools() {
     } else if (view === "startup") {
       void loadStartup();
     } else if (view === "processes") {
-      void loadProcesses();
+      // 页签决定加载哪一份：体检页能把 procTab 直接设成 service 再进来，
+      // 只认 view 的话会停在一份没加载过的「共 0 个服务」上。
+      if (procTab === "service") void loadServices();
+      else void loadProcesses();
     } else if (view === "systemInfo") {
       void loadSystemInfo();
     } else if (view === "contextMenu") {
@@ -1480,7 +1512,7 @@ export function Tools() {
       void loadNetDiag();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
+  }, [view, procTab]);
 
   // 报告页脚要写版本号；取不到就让它空着，宁可不写也不写错。
   useEffect(() => {
@@ -2255,10 +2287,7 @@ export function Tools() {
                 </button>
                 <button
                   className={`chip ${procTab === "service" ? "chip-on" : ""}`}
-                  onClick={() => {
-                    setProcTab("service");
-                    if (services.length === 0) void loadServices();
-                  }}
+                  onClick={() => setProcTab("service")}
                 >
                   {t("tools.procTabService")}
                 </button>
@@ -2344,7 +2373,7 @@ export function Tools() {
                     <button
                       type="button"
                       key={proc.pid}
-                      className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
+                      className={`flex w-full items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
                         procPicked?.pid === proc.pid ? "bg-surface-raised" : "row-hover"
                       }`}
                       onClick={() => {
@@ -2379,6 +2408,20 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.svcEmpty")}</div>
           ) : (
             <div className="write-pane-body">
+              {svcFocus && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-footnote ${
+                    services.some((svc) => (svc.image ?? "") === svcFocus)
+                      ? "border-accent-line bg-accent-soft text-secondary"
+                      : "border-border bg-surface-raised text-secondary"
+                  }`}
+                  data-svc-focus-note=""
+                >
+                  {services.some((svc) => (svc.image ?? "") === svcFocus)
+                    ? t("tools.svcFocusFrom", { name: svcFocus })
+                    : t("tools.svcFocusMissing", { name: svcFocus })}
+                </div>
+              )}
               {svcMsg && (
                 <div
                   className={`text-footnote ${svcMsg.ok ? "text-success" : "text-danger"}`}
@@ -2451,14 +2494,21 @@ export function Tools() {
                     <button
                       type="button"
                       style={{ height: SVC_CARD_H }}
-                      className={`flex items-center gap-3 rounded-lg border border-border px-4 text-left ${
-                        svcPicked?.name === svc.name ? "bg-surface-raised" : "row-hover"
+                      className={`flex w-full items-center gap-3 rounded-lg border px-4 text-left ${
+                        svcFocus && (svc.image ?? "") === svcFocus
+                          ? "border-accent-line bg-accent-soft"
+                          : svcPicked?.name === svc.name
+                            ? "border-border bg-surface-raised"
+                            : "border-border row-hover"
                       }`}
                       onClick={() => {
                         setSvcPicked(svc);
                         setSvcMsg(null);
                       }}
                       data-svc-row=""
+                      data-svc-focus={
+                        svcFocus && (svc.image ?? "") === svcFocus ? "1" : undefined
+                      }
                       data-picked={svcPicked?.name === svc.name ? "1" : undefined}
                     >
                       <div className="min-w-0 flex-1">
@@ -3107,7 +3157,6 @@ export function Tools() {
     // 220 rows at ~59px each put a 13k-tall spacer in the page; the list scrolls
     // inside its own viewport, so only the visible window is rendered. Row height
     // must stay uniform for the spacer math: one line per cell, long paths ellipsized.
-    const TASK_ROW_H = 44;
     return (
       <div className="write-shell">
         <DetailHeader title={t("tools.tasks")} subtitle={t("tools.tasksSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />        <div className="card write-pane">
@@ -3135,6 +3184,20 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.tasksEmpty")}</div>
           ) : (
             <div className="write-pane-body">
+              {taskFocusPath && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-footnote ${
+                    tasks.some((task) => task.path === taskFocusPath)
+                      ? "border-accent-line bg-accent-soft text-secondary"
+                      : "border-border bg-surface-raised text-secondary"
+                  }`}
+                  data-task-focus-note=""
+                >
+                  {tasks.some((task) => task.path === taskFocusPath)
+                    ? t("tools.taskFocusFrom", { path: taskFocusPath })
+                    : t("tools.taskFocusMissing", { path: taskFocusPath })}
+                </div>
+              )}
               {taskMsg && (
                 <div
                   className={`text-footnote ${taskMsg.ok ? "text-success" : "text-danger"}`}
@@ -3227,13 +3290,20 @@ export function Tools() {
                     <button
                       type="button"
                       className={`grid h-full w-full grid-cols-[1fr_280px_110px_130px] items-center gap-3 px-4 text-left ${
-                        taskPicked?.path === task.path ? "bg-surface-raised" : "row-hover"
+                        taskFocusPath && task.path === taskFocusPath
+                          ? "bg-accent-soft"
+                          : taskPicked?.path === task.path
+                            ? "bg-surface-raised"
+                            : "row-hover"
                       } ${i > 0 ? "border-t border-border" : ""}`}
                       onClick={() => {
                         setTaskPicked(task);
                         setTaskMsg(null);
                       }}
                       data-task-row=""
+                      data-task-focus={
+                        taskFocusPath && task.path === taskFocusPath ? "1" : undefined
+                      }
                       data-picked={taskPicked?.path === task.path ? "1" : undefined}
                     >
                       <span className="truncate text-footnote text-primary">{task.name}</span>

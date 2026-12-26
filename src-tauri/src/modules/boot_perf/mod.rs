@@ -70,6 +70,16 @@ pub struct SlowApp {
     /// 前者能一键跳到启动项页那一行去关，后者跳过去只会扑空——所以要分清楚，
     /// 不能对每个慢应用都摆一个「在启动项里看」的按钮。
     pub startup_id: Option<String>,
+    /// 这一行对应的计划任务全路径（`\Microsoft\Windows\...`），不是计划任务就是 `None`。
+    ///
+    /// 同样由体检装配时填：按任务 ExecAction 的镜像名匹配，**只有唯一命中才给**。
+    /// 同一个 exe 被一串任务共用的情形（更新器、遥测）指错一条比不给更糟。
+    pub task_path: Option<String>,
+    /// 这一行对应的服务名（SCM 的短名，如 `Winmgmt`），不是服务拉起的就是 `None`。
+    ///
+    /// 只有唯一命中才给：`svchost.exe` 这类共享宿主会挂一串服务，按镜像名匹配
+    /// 必然同时命中十几条，指哪一条都是猜。
+    pub service_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -349,8 +359,10 @@ fn slow_app(block: &str) -> Option<SlowApp> {
         total_ms,
         extra_ms: num(block, "DegradationTime").unwrap_or(0),
         at,
-        // 归到哪个启动项由 health 装配时判定（那里才有清单）。
+        // 归到哪个启动项 / 计划任务 / 服务，由 health 装配时判定（那里才有清单）。
         startup_id: None,
+        task_path: None,
+        service_name: None,
     })
 }
 

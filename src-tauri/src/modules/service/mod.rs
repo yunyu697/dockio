@@ -64,6 +64,10 @@ pub struct ServiceInfo {
     /// Whether this row refuses stop outright (`CRITICAL`). The list lives in
     /// this module so the UI badge and the backend guard read the same source.
     pub critical: bool,
+    /// 这条服务的可执行文件名（小写，如 `winmgmt.exe`），由 `binary_path` 按
+    /// 开机账同一套规则归一。体检页要按镜像名把慢应用指到服务行上，前端不重写
+    /// 解析——两侧各写一遍必漂移。
+    pub image: Option<String>,
 }
 
 unsafe fn pwstr_to_string(p: PWSTR) -> String {
@@ -189,6 +193,9 @@ pub fn query() -> Result<Vec<ServiceInfo>, String> {
                     let _ = CloseServiceHandle(svc);
                 }
 
+                // 镜像名先算好再 move：体检页靠它把慢应用指到这一行。
+                let image = crate::modules::boot_perf::image_of(&binary_path);
+
                 out.push(ServiceInfo {
                     name: name.clone(),
                     display_name,
@@ -196,6 +203,7 @@ pub fn query() -> Result<Vec<ServiceInfo>, String> {
                     start_type,
                     binary_path,
                     critical: is_critical(&name),
+                    image,
                 });
             }
 

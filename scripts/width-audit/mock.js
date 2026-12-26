@@ -364,6 +364,151 @@ var wantTab = (params.get("tab") || "").trim();
       ],
     },
 
+    // ---- 计划任务 / 服务（工具页两个只读列表）----
+    // 这两份数据以前 mock 里没有，页面在 mock 下只会停在 error 上；3.6.0 起体检页
+    // 把慢应用指到这两个列表的具体行，没有数据就取不了「定位态」的证据。
+    // 任务路径与 dwm 的 task_path、Winmgmt 与 WmiPrvSE 的 image 是配对的，别单独改。
+    // 进程列表同理：以前没有这份数据，进程页在 mock 下停在 error 上，
+    // 「加载中 / 有数据 / 空」三态就少了一态可取证。
+    query_processes: [
+      {
+        pid: 4412,
+        name: "chrome.exe",
+        parent_pid: 1012,
+        threads: 48,
+        memory_bytes: Math.round(1.8 * GB),
+        terminable: true,
+        risky: true,
+        risky_kind: "browser",
+      },
+      {
+        pid: 8724,
+        name: "Doubao.exe",
+        parent_pid: 1012,
+        threads: 32,
+        memory_bytes: Math.round(1.1 * GB),
+        terminable: true,
+        risky: false,
+        risky_kind: "",
+      },
+      {
+        pid: 4,
+        name: "System",
+        parent_pid: 0,
+        threads: 214,
+        memory_bytes: Math.round(0.02 * GB),
+        terminable: false,
+        risky: false,
+        risky_kind: "",
+      },
+      {
+        pid: 1208,
+        name: "explorer.exe",
+        parent_pid: 812,
+        threads: 96,
+        memory_bytes: Math.round(0.24 * GB),
+        terminable: true,
+        risky: false,
+        risky_kind: "",
+      },
+    ],
+    query_scheduled_tasks: [
+      {
+        name: "DwmPerf",
+        path: "\\Microsoft\\Windows\\Desktop Window Manager\\DwmPerf",
+        state: "Ready",
+        enabled: true,
+        owner: "SYSTEM",
+        needs_admin: true,
+        exec_image: "dwm.exe",
+      },
+      {
+        name: "MicrosoftEdgeUpdateTaskMachineCore",
+        path: "\\Microsoft\\EdgeUpdate\\MicrosoftEdgeUpdateTaskMachineCore",
+        state: "Ready",
+        enabled: true,
+        owner: "SYSTEM",
+        needs_admin: true,
+        exec_image: "microsoftedgeupdate.exe",
+      },
+      {
+        name: "WeTypeUpdateTask",
+        path: "\\WeType\\WeTypeUpdateTask",
+        state: "Disabled",
+        enabled: false,
+        owner: "Tyler Zhang",
+        needs_admin: false,
+        exec_image: "wetype_update.exe",
+      },
+      {
+        name: "OneDriveStandaloneUpdater",
+        path: "\\OneDrive\\OneDriveStandaloneUpdater",
+        state: "Ready",
+        enabled: true,
+        owner: "Tyler Zhang",
+        needs_admin: false,
+        exec_image: "onedrive.exe",
+      },
+      {
+        name: "CreateExplorerShellUnelevatedTask",
+        path: "\\CreateExplorerShellUnelevatedTask",
+        state: "Running",
+        enabled: true,
+        owner: "Administrators",
+        needs_admin: true,
+        exec_image: "explorer.exe",
+      },
+    ],
+    query_services: [
+      {
+        name: "Winmgmt",
+        display_name: "Windows Management Instrumentation",
+        state: "running",
+        start_type: "auto",
+        binary_path: "C:\\Windows\\system32\\svchost.exe -k netsvcs -p",
+        critical: true,
+        // 体检页 WmiPrvSE.exe 那行指向的就是它（宿主是 svchost，镜像是 WmiPrvSE）。
+        image: "wmiprvse.exe",
+      },
+      {
+        name: "Spooler",
+        display_name: "Print Spooler",
+        state: "running",
+        start_type: "auto",
+        binary_path: "C:\\Windows\\System32\\spoolsv.exe",
+        critical: false,
+        image: "spoolsv.exe",
+      },
+      {
+        name: "DiagTrack",
+        display_name: "Connected User Experiences and Telemetry",
+        state: "stopped",
+        start_type: "disabled",
+        binary_path: "C:\\Windows\\System32\\svchost.exe -k utcsvc -p",
+        critical: false,
+        image: null,
+      },
+      {
+        name: "LenovoVantageService",
+        display_name: "Lenovo Vantage Service",
+        state: "running",
+        start_type: "demand",
+        binary_path:
+          "\"C:\\Program Files (x86)\\Lenovo\\Vantage\\Service\\Launch\\LenovoVantageLauncher.exe\" /service",
+        critical: false,
+        image: "lenovovantagelauncher.exe",
+      },
+      {
+        name: "WSearch",
+        display_name: "Windows Search",
+        state: "pending",
+        start_type: "auto",
+        binary_path: "C:\\Windows\\system32\\SearchIndexer.exe /Embedding",
+        critical: false,
+        image: "searchindexer.exe",
+      },
+    ],
+
     // ---- 一键体检（#/health）----
     // 三档严重度各给两条，启动项给两条失效行：截图要能同时量到红/橙/蓝三种行、
     // 清单分隔线与死项两栏截断，否则「版式正常」只是「只有一种行看起来正常」。
@@ -622,6 +767,9 @@ var wantTab = (params.get("tab") || "").trim();
             at: "2026-12-19T11:04:01.901Z",
             // 桌面窗口管理器不是自启项：真机上也找不到对应的启动项，所以这里就是 null。
             startup_id: null,
+            // 只给任务侧出口（任务路径是取证用的样例值，真机不一定存在同名任务）。
+            task_path: "\\Microsoft\\Windows\\Desktop Window Manager\\DwmPerf",
+            service_name: null,
           },
           {
             name: "WmiPrvSE.exe",
@@ -631,6 +779,9 @@ var wantTab = (params.get("tab") || "").trim();
             at: "2026-12-19T11:04:01.901Z",
             // WMI 提供程序主机由服务拉起，「在启动项里看」跳过去只会扑空，不给出口。
             startup_id: null,
+            task_path: null,
+            // 服务侧唯一命中 Winmgmt（WMI 自己的宿主服务）。
+            service_name: "Winmgmt",
           },
         ],
       },
@@ -958,6 +1109,24 @@ var wantTab = (params.get("tab") || "").trim();
       }
     }, 100);
   }
+
+  // 体检页 → 计划任务 / 服务页的直达：?fromhealth-task=1 / ?fromhealth-service=1
+  // 点对应的出口，跳的是真实 navigate，跳完截图就是目标页的定位态。
+  ["task", "service"].forEach(function (kind) {
+    if (params.get("fromhealth-" + kind) !== "1") return;
+    var tries = 0;
+    var tick = setInterval(function () {
+      tries += 1;
+      var el = document.querySelector("[data-health-" + kind + "]");
+      if (el) {
+        el.click();
+        window.__healthJumped = kind;
+        clearInterval(tick);
+      } else if (tries > 120) {
+        clearInterval(tick);
+      }
+    }, 100);
+  });
 
   // 「清理进行中」整块没有深链，只能按真实用户路径点出来：  // 先点「临时文件」卡（进度大头在它身上），再点主按钮，再点两段式确认的第二段。
   function findByText(selector, text) {

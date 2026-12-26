@@ -11,13 +11,13 @@
 
 use serde::Serialize;
 use thiserror::Error;
-use windows::core::{BSTR, GUID};
+use windows::core::{BSTR, GUID, Interface};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::TaskScheduler::{
-    IRegisteredTask, ITaskFolder, ITaskService, TASK_STATE_DISABLED, TASK_STATE_QUEUED,
+    IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TASK_STATE_DISABLED, TASK_STATE_QUEUED,
     TASK_STATE_READY, TASK_STATE_RUNNING,
 };
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
@@ -47,6 +47,11 @@ pub struct ScheduledTask {
     /// one of the machine accounts and Dockio is not elevated. Derived from the
     /// owner plus elevation, not from the folder name.
     pub needs_admin: bool,
+    /// 这条任务实际拉起的可执行文件名（小写，如 `msedge.exe`），取自第一个
+    /// ExecAction 的 Path。动作可能是 COM 处理器、发邮件、弹消息，只有
+    /// ExecAction 才有可执行文件；一条任务挂多个动作时取第一个能归一出名字的。
+    /// 归一口径与开机账共用 `boot_perf::image_of`，两侧各写一遍必漂移。
+    pub exec_image: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -151,6 +156,36 @@ fn index_variant(index: i32) -> VARIANT {
     v
 }
 
+/// 任务实际拉起哪个程序。取第一个能解析出镜像名的 ExecAction：
+/// 动作可以是 COM 处理器 / 发邮件 / 弹消息，只有 ExecAction 才有 Path；
+/// 一条任务也可能挂多个动作。命令行归一交给 `boot_perf::image_of`，
+/// 与开机账的口径同源。
+fn exec_image_of(task: &IRegisteredTask) -> Option<String> {
+    let definition = unsafe { task.Definition() }.ok()?;
+    let actions = unsafe { definition.Actions() }.ok()?;
+    let mut count: i32 = 0;
+    unsafe { actions.Count(&mut count) }.ok()?;
+    for i in 1..=count {
+        let action = match unsafe { actions.get_Item(i) } {
+            Ok(a) => a,
+            Err(_) => continue,
+        };
+        // 动作可能是 COM 处理器 / 发邮件 / 弹消息，只有 ExecAction 才有 Path。
+        let exec: IExecAction = match action.cast() {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let mut path = BSTR::new();
+        if unsafe { exec.Path(&mut path) }.is_err() {
+            continue;
+        }
+        if let Some(image) = crate::modules::boot_perf::image_of(&bstr_to_string(&path)) {
+            return Some(image);
+        }
+    }
+    None
+}
+
 fn collect_tasks(folder: &ITaskFolder, out: &mut Vec<ScheduledTask>, elevated: bool) {
     // TASK_ENUM_HIDDEN (1): the default flag hides every task marked hidden,
     // which is most of the ones Windows ships. What the caller may *read* is
@@ -178,6 +213,7 @@ fn collect_tasks(folder: &ITaskFolder, out: &mut Vec<ScheduledTask>, elevated: b
                 .unwrap_or_else(|_| "Unknown".to_string());
             let enabled = unsafe { task.Enabled() }.map(|b| b.0 != 0).unwrap_or(false);
             let owner = owner_of(&task);
+            let exec_image = exec_image_of(&task);
 
             out.push(ScheduledTask {
                 name,
@@ -186,6 +222,7 @@ fn collect_tasks(folder: &ITaskFolder, out: &mut Vec<ScheduledTask>, elevated: b
                 enabled,
                 needs_admin: owner_needs_admin(&owner) && !elevated,
                 owner,
+                exec_image,
             });
         }
     }

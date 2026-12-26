@@ -315,6 +315,10 @@ export interface SlowApp {
   at: string;
   /** 它在启动项清单里的 id；不是自启项（计划任务/服务拉起的）就是 null。 */
   startup_id?: string | null;
+  /** 它的计划任务全路径；不是计划任务拉起、或有多个任务共用这个 exe 时是 null。 */
+  task_path?: string | null;
+  /** 拉起它的服务短名；不是服务拉起、或共享宿主（svchost）命中多条时是 null。 */
+  service_name?: string | null;
 }
 
 /** 开机账。`null` 表示这一轮读不到（要管理员权限）。 */
@@ -412,6 +416,8 @@ export interface ServiceInfo {
   binary_path: string;
   /** Stop is refused for these rows; the badge and the guard share one list. */
   critical: boolean;
+  /** 可执行文件名（小写，如 `winmgmt.exe`）；体检页按它把慢应用指到这一行。 */
+  image?: string | null;
 }
 
 /** List registered Win32 services with state and config. Read-only. */
@@ -1151,6 +1157,8 @@ export interface ScheduledTask {
   owner: string;
   /** Owner is a machine account and this session is not elevated. */
   needs_admin: boolean;
+  /** 这条任务实际拉起的可执行文件名（小写），如 `msedge.exe`；只有 COM/邮件动作时为 null。 */
+  exec_image?: string | null;
 }
 
 /** List scheduled tasks across the Task Scheduler folder tree. Read-only. */

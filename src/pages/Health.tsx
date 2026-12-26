@@ -220,7 +220,8 @@ function BootCard({ boot }: { boot: BootPerf }) {
               <span className="w-[132px] shrink-0 text-right text-caption text-tertiary">
                 {t("health.boot.extra", { sec: secOf(app.extra_ms) })}
               </span>
-              {/* 只有这条真是自启项才给出口；计划任务/服务拉起来的，跳过去只会扑空。 */}
+              {/* 按来源给出口：自启项、计划任务、服务各去各的页；三处都认不出来
+                  就不给按钮——点了扑空的出口比没有出口更让人怀疑这份体检。 */}
               {app.startup_id ? (
                 <button
                   type="button"
@@ -231,6 +232,32 @@ function BootCard({ boot }: { boot: BootPerf }) {
                   data-health-startup={app.name}
                 >
                   {t("health.boot.openStartup")}
+                </button>
+              ) : app.task_path ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm shrink-0"
+                  onClick={() =>
+                    navigate("/tools", {
+                      state: { view: "tasks", focus: app.name, focusPath: app.task_path },
+                    })
+                  }
+                  data-health-task={app.name}
+                >
+                  {t("health.boot.openTask")}
+                </button>
+              ) : app.service_name ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm shrink-0"
+                  onClick={() =>
+                    navigate("/tools", {
+                      state: { view: "processes", procTab: "service", focus: app.name },
+                    })
+                  }
+                  data-health-service={app.name}
+                >
+                  {t("health.boot.openService")}
                 </button>
               ) : null}
             </div>

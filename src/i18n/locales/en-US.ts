@@ -53,6 +53,8 @@ export const enUS: Messages = {
       slowTitle: "Slowest apps during that boot",
       extra: "{sec} s over expectation",
       openStartup: "Show in startup",
+      openTask: "Show in scheduled tasks",
+      openService: "Show in services",
     },
     unmeasured: {
       recycle_bin: "Recycle bin size has not been measured, so this round has no verdict on it.",
@@ -1526,6 +1528,8 @@ export const enUS: Messages = {
     taskConsequenceDisable: "Disabling keeps every trigger but stops the runs; you can enable it again here any time.",
     taskConsequenceEnable: "Enabling lets it run on its own triggers — it may start a program while you are away.",
     taskConsequenceRun: "Run now executes it once; triggers and the next scheduled time are untouched.",
+    taskFocusFrom: "Came from the health check: this slow app points at this task; the row is located and highlighted.",
+    taskFocusMissing: "Came from the health check, but that task ({path}) is no longer in the list — it may have been deleted or renamed.",
     taskOwnerWarn: "This task belongs to {owner} and this session has no administrator rights: the write is refused. Restart Dockio as administrator to change it.",
     taskEnable: "Enable task",
     taskDisable: "Disable task",
@@ -1977,6 +1981,8 @@ export const enUS: Messages = {
     procTabService: "Services",
     svcCount: "{count} services",
     svcEmpty: "No registered services detected.",
+    svcFocusFrom: "Came from the health check: this slow app points at the service running image {name}; the row is highlighted.",
+    svcFocusMissing: "Came from the health check, but no service runs image {name} — it may have been uninstalled or renamed.",
     svcState: {
       running: "Running",
       stopped: "Stopped",

@@ -51,6 +51,8 @@ export const zhCN = {
       slowTitle: "启动阶段最慢的几个应用",
       extra: "多花 {sec} 秒",
       openStartup: "在启动项里看",
+      openTask: "在计划任务里看",
+      openService: "在服务里看",
     },
     unmeasured: {
       recycle_bin: "回收站体积还没量过，这一项本轮没有结论。",
@@ -1474,6 +1476,8 @@ export const zhCN = {
     taskConsequenceDisable: "禁用后计划的触发条件全部保留，只是到点不再执行；随时可以在这里重新启用。",
     taskConsequenceEnable: "启用后它按自己的触发条件自动运行，可能在你不在场时启动程序。",
     taskConsequenceRun: "立即运行只现在跑一次，不改触发条件，也不改下次计划时间。",
+    taskFocusFrom: "从体检页跳过来的：慢应用指向这条计划任务，行已定位并高亮。",
+    taskFocusMissing: "从体检页跳过来的，但这条计划任务（{path}）已经不在列表里——可能被删掉或改名了。",
     taskOwnerWarn: "这个任务属于 {owner}，当前会话没有管理员权限：写入会被系统拒绝，需要以管理员身份重启 Dockio。",
     taskEnable: "启用任务",
     taskDisable: "禁用任务",
@@ -1918,6 +1922,8 @@ export const zhCN = {
     procTabService: "服务",
     svcCount: "共 {count} 个服务",
     svcEmpty: "当前没有检测到已注册的服务",
+    svcFocusFrom: "从体检页跳过来的：慢应用指向镜像 {name} 的那个服务，行已高亮。",
+    svcFocusMissing: "从体检页跳过来的，但列表里没有镜像为 {name} 的服务——它可能已被卸载或改名。",
     svcState: {
       running: "正在运行",
       stopped: "已停止",

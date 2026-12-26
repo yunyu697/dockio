@@ -17,7 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::modules::{
-    boot_perf, disk_volumes, port_usage, recycle_bin, startup, temp_files, thumbnail_cache,
+    boot_perf, disk_volumes, port_usage, recycle_bin, scheduled_tasks, service, startup, temp_files,
+    thumbnail_cache,
 };
 
 pub const SEV_HIGH: &str = "high";
@@ -435,6 +436,40 @@ pub fn checkup() -> HealthReport {
                             boot_perf::image_of(&item.command).as_deref() == Some(want.as_str())
                         })
                         .map(|item| item.id.clone());
+                }
+            }
+            // 剩下的多半是计划任务或服务拉起的：那是「体检看得见、动手点不到」
+            // 的另一半。按镜像名对一遍，**只有唯一命中才给出口**——
+            // 同一个 exe 被一串任务共用（更新器、遥测），或者 svchost.exe 这种
+            // 共享宿主挂了十几个服务时，指哪一条都是猜，猜错比不给更糟。
+            // 顺序是任务优先：同一条目两边都命中极罕见，界面只留一个出口。
+            let tasks = scheduled_tasks::query().ok();
+            let services = service::query().ok();
+            for app in perf.slow_apps.iter_mut() {
+                if app.startup_id.is_some() {
+                    continue;
+                }
+                let want = app.name.to_ascii_lowercase();
+                if let Some(list) = tasks.as_ref() {
+                    let hit = list
+                        .iter()
+                        .filter(|task| task.exec_image.as_deref() == Some(want.as_str()))
+                        .collect::<Vec<_>>();
+                    if hit.len() == 1 {
+                        app.task_path = Some(hit[0].path.clone());
+                        continue;
+                    }
+                }
+                if let Some(list) = services.as_ref() {
+                    let hit = list
+                        .iter()
+                        .filter(|svc| {
+                            boot_perf::image_of(&svc.binary_path).as_deref() == Some(want.as_str())
+                        })
+                        .collect::<Vec<_>>();
+                    if hit.len() == 1 {
+                        app.service_name = Some(hit[0].name.clone());
+                    }
                 }
             }
             if let Some(sample) = perf.samples.first() {
