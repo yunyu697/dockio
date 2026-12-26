@@ -51,21 +51,34 @@ interface CleanupRow {
  * 账卡要列的项，顺序与后端 `CLEAR_KEYS` 一致。
  *
  * 清理页三项能在本页重来（`here`），系统占用 / WSL 压缩是工具页的活（`view`）：
- * 后者只给去处，不给假按钮——在清理页调不动它们的提权与确认流程。
+ * 后者的去处常驻在行里（`scopeKey` 那一行的右端），不给假按钮——清理页调不动它们的
+ * 提权与确认流程，但「去哪能真做这件事」不必等失败才给。
  */
 interface LedgerItem {
   key: string;
   labelKey: string;
   here?: CleanupKey;
   view?: "systemJunk" | "wsl";
+  /** 这一项管什么范围：只有工具页两项有（本页三项的名字自己就说完了）。 */
+  scopeKey?: string;
 }
 
 const LEDGER_ITEMS: LedgerItem[] = [
   { key: "recycle_bin", labelKey: "cleanup.recycleBin", here: "recycleBin" },
   { key: "thumbnail_cache", labelKey: "cleanup.thumbnail", here: "thumbnail" },
   { key: "temp_files", labelKey: "cleanup.temp", here: "temp" },
-  { key: "system_junk", labelKey: "cleanup.ledgerSystemJunk", view: "systemJunk" },
-  { key: "wsl_compact", labelKey: "cleanup.ledgerWsl", view: "wsl" },
+  {
+    key: "system_junk",
+    labelKey: "cleanup.ledgerSystemJunk",
+    view: "systemJunk",
+    scopeKey: "cleanup.scopeSystemJunk",
+  },
+  {
+    key: "wsl_compact",
+    labelKey: "cleanup.ledgerWsl",
+    view: "wsl",
+    scopeKey: "cleanup.scopeWsl",
+  },
 ];
 
 function fmtSpan(ms: number): string {
@@ -499,72 +512,6 @@ export function Cleanup() {
                 </div>
               )}
             </div>
-          ) : hasLedger ? (
-            <div className="card" data-cleanup-ledger="1">
-              <div className="flex items-center gap-2.5">
-                <div className="tile tile-teal tile-sm">
-                  <History className="h-4 w-4" />
-                </div>
-                <span className="text-callout font-medium text-primary">
-                  {t("cleanup.receiptTitle")}
-                </span>
-                <span className="rounded-sm border border-border px-1.5 py-0.5 text-[10px] leading-none text-tertiary">
-                  {t("cleanup.ledgerTag")}
-                </span>
-              </div>
-              <div className="mt-3 space-y-2 border-t border-border pt-3">
-                {ledgerRows.map(({ item, found }) => (
-                  <div key={item.key} data-ledger-item={found ? (found.ok ? "ok" : "failed") : "never"}>
-                    <div className="flex items-center justify-between gap-3 text-footnote">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            !found ? "bg-border-strong" : found.ok ? "bg-success" : "bg-danger"
-                          }`}
-                        />
-                        <span className="min-w-0 truncate text-secondary" title={t(item.labelKey)}>
-                          {t(item.labelKey)}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-caption text-tertiary">
-                        {found
-                          ? `${agoText(found.at)} · ${sourceWord(found.source)} · ${
-                              found.ok ? formatBytes(found.bytes) : t("cleanup.notDone")
-                            }`
-                          : t("cleanup.neverCleared")}
-                      </span>
-                    </div>
-                    {/* 没做成的项给一条当场能走的路：本页做得了的（清理页三项）就地重来，
-                        做不了的（工具页两项）给去处。做成过 / 从没清过都没有这条——
-                        这里不是「再清一遍」的常驻入口，一键清理才是。 */}
-                    {found && !found.ok && (
-                      <div className="mt-1.5 flex items-center gap-2 pl-3">
-                        {item.here ? (
-                          <ConfirmButton
-                            label={running ? t("cleanup.retryRunning") : t("cleanup.retry")}
-                            confirmLabel={t("cleanup.retryConfirm")}
-                            cancelLabel={t("common.cancel")}
-                            onConfirm={() => void startRun([item.here as CleanupKey])}
-                            disabled={running}
-                            className="btn-sm btn-secondary"
-                          />
-                        ) : (
-                          <button
-                            className="btn-sm btn-secondary"
-                            onClick={() => navigate("/tools", { state: { view: item.view } })}
-                          >
-                            {t("cleanup.goTools")}
-                          </button>
-                        )}
-                        <span className="min-w-0 truncate text-caption text-tertiary">
-                          {item.here ? t("cleanup.retryHint") : t("cleanup.goToolsHint")}
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
           ) : null}
 
           <div className="card flex items-start gap-3">
@@ -578,7 +525,11 @@ export function Cleanup() {
           </div>
         </div>
 
-        <div className="card cleanup-summary flex h-fit flex-col self-start">
+        {/* 右栏：上面是「现在能腾多少」，下面是「上次清了什么」——都是关于结果的卡，
+            放同一列；左栏只放动手的三张卡与那条安全说明。
+            4.1.0 时账卡长在左栏末尾，1024×700 里第五行要滚出来，右栏却空着半屏。 */}
+        <div className="flex flex-col gap-4">
+        <div className="card cleanup-summary flex flex-col">
           <div className="flex items-center gap-2.5">
             <div className="tile tile-blue tile-sm">
               {running ? (
@@ -696,37 +647,115 @@ export function Cleanup() {
             </div>
           ) : (
             <>
-              <div className="mt-6 text-caption text-tertiary">{t("cleanup.reclaimable")}</div>
+              <div className="mt-4 text-caption text-tertiary">{t("cleanup.reclaimable")}</div>
               <div className="kpi-value mt-1">{formatBytes(reclaimable)}</div>
-              <div className="mt-2 text-footnote text-secondary">
+              <div className="mt-1.5 text-footnote text-secondary">
                 {t("cleanup.selectedCount", { count: selectedCleanable.length })}
               </div>
-              {/* 这里原本把左卡已报过的三项尺寸又列一遍：同一屏同一个数出现两次，
-                  既占地方又让人对不上账。换成页面上没有第二处说的一件事——
-                  近 30 天手动清了几次、一共腾了多少。没账时整行不出现。 */}
-              {manualTally && manualTally.manual_entries > 0 && (
-                <div className="mt-5 border-t border-border pt-4" data-cleanup-manual="1">
-                  <div className="text-caption text-tertiary">{t("cleanup.recentManual")}</div>
-                  <div className="mt-1 text-footnote text-primary">
-                    {t("cleanup.recentManualValue", {
-                      count: manualTally.manual_entries,
-                      size: formatBytes(manualTally.manual_bytes),
-                    })}
-                  </div>
-                </div>
-              )}
+              {/* 「近 30 天清了几次」是账卡那边的事，挂在账卡标题行右端（同一屏只说一处）：
+                  留在这里会把它撑高 60 px，1024×700 里账卡就被挤到首屏外。 */}
               <ConfirmButton
                 label={t("cleanup.cleanAll")}
                 confirmLabel={t("cleanup.cleanConfirm")}
                 cancelLabel={t("common.cancel")}
                 onConfirm={() => void startRun(selectedCleanable.map((r) => r.key))}
                 disabled={selectedCleanable.length === 0}
-                className="btn-accent mt-6 w-full"
+                className="btn-accent mt-5 w-full"
               />
               <div className="mt-3 text-center text-caption text-tertiary">
                 {t("cleanup.irreversible")}
               </div>
             </>
+          )}
+        </div>
+          {!receipt && hasLedger && (
+            <div className="card" data-cleanup-ledger="1">
+              <div className="flex items-center gap-2.5">
+                <div className="tile tile-teal tile-sm">
+                  <History className="h-4 w-4" />
+                </div>
+                <span className="text-callout font-medium text-primary">
+                  {t("cleanup.receiptTitle")}
+                </span>
+                <span className="rounded-sm border border-border px-1.5 py-0.5 text-[10px] leading-none text-tertiary">
+                  {t("cleanup.ledgerTag")}
+                </span>
+                {/* 近 30 天的合计挂在这张卡的标题行：它说的是同一批账，跟逐项行共用一屏。 */}
+                {manualTally && manualTally.manual_entries > 0 && (
+                  <span
+                    className="ml-auto min-w-0 shrink-0 truncate text-caption text-tertiary"
+                    data-cleanup-manual="1"
+                    title={t("cleanup.recentManual")}
+                  >
+                    {t("cleanup.recentManualValue", {
+                      count: manualTally.manual_entries,
+                      size: formatBytes(manualTally.manual_bytes),
+                    })}
+                  </span>
+                )}
+              </div>
+              <div className="mt-2.5 space-y-2 border-t border-border pt-2.5">
+                {ledgerRows.map(({ item, found }) => (
+                  <div key={item.key} data-ledger-item={found ? (found.ok ? "ok" : "failed") : "never"}>
+                    <div className="flex items-center justify-between gap-3 text-footnote">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            !found ? "bg-border-strong" : found.ok ? "bg-success" : "bg-danger"
+                          }`}
+                        />
+                        <span className="min-w-0 truncate text-secondary" title={t(item.labelKey)}>
+                          {t(item.labelKey)}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-caption text-tertiary">
+                        {found
+                          ? `${agoText(found.at)} · ${sourceWord(found.source)} · ${
+                              found.ok ? formatBytes(found.bytes) : t("cleanup.notDone")
+                            }`
+                          : t("cleanup.neverCleared")}
+                      </span>
+                    </div>
+                    {/* 工具页两项在这里只有「时间 · 读数」，说不出它管什么、也不说有路可走：
+                        范围摘要给第一次看的人一句交代，去处常驻在行尾——共用一个条件，
+                        免得摘要说了一套、入口又只在失败时才长出来。 */}
+                    {item.scopeKey && (
+                      <div
+                        className="mt-1 flex items-center justify-between gap-3 pl-3"
+                        data-ledger-scope={item.key}
+                      >
+                        <span className="min-w-0 truncate text-caption text-tertiary" title={t(item.scopeKey)}>
+                          {t(item.scopeKey)}
+                        </span>
+                        <button
+                          className="shrink-0 text-caption text-tertiary underline-offset-2 hover:text-secondary hover:underline"
+                          onClick={() => navigate("/tools", { state: { view: item.view } })}
+                        >
+                          {t("cleanup.goTools")} ›
+                        </button>
+                      </div>
+                    )}
+                    {/* 没做成的项给一条当场能走的路：本页做得了的（清理页三项）就地重来。
+                        工具页两项不必在这里再挂按钮——去处已经常驻在上一行，这里只补一句。 */}
+                    {found && !found.ok && item.here && (
+                      <div className="mt-1.5 flex items-center gap-2 pl-3">
+                        <ConfirmButton
+                          label={running ? t("cleanup.retryRunning") : t("cleanup.retry")}
+                          confirmLabel={t("cleanup.retryConfirm")}
+                          cancelLabel={t("common.cancel")}
+                          onConfirm={() => void startRun([item.here as CleanupKey])}
+                          disabled={running}
+                          className="btn-sm btn-secondary"
+                        />
+                        <span className="min-w-0 truncate text-caption text-tertiary">
+                          {t("cleanup.retryHint")}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </div>

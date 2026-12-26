@@ -163,6 +163,23 @@ try {
             if ($bits.ContainsKey("W") -and $bits.ContainsKey("scrollW") -and [int]$bits["scrollW"] -gt [int]$bits["W"]) {
               $bad += "scrollW=$($bits['scrollW'])>W=$($bits['W'])"
             }
+            # 账卡下沿超过可视高＝最小窗口里得滚动才看全五项：账卡要么瘦下来、要么换个列。
+            # 只在「审计 chrome 真给了请求的可视高」时判定：--dump-dom 那条路拿到的窗口
+            # 比请求小一圈（1024×700 实测 clientHeight 只有 544、宽 998），拿它算切边
+            # 会把每一档都判红，量到的是 chrome 的窗口边框不是界面。视口对不上就只记读数。
+            if ($bits.ContainsKey("LEDGERFIT")) {
+              $lf = $bits["LEDGERFIT"].Split("/")
+              $wantH = [int](($size -split "x")[1])
+              if ($lf.Count -eq 2) {
+                if ([int]$lf[1] -eq $wantH) {
+                  if ([int]$lf[0] -gt [int]$lf[1]) {
+                    $bad += "LEDGERFIT=$($bits['LEDGERFIT'])（账卡下沿超出可视高 $([int]$lf[0] - [int]$lf[1]) px）"
+                  }
+                } else {
+                  # 读数留在几何列（LEDGERFIT=…），不计 FAIL。
+                }
+              }
+            }
             $finalBad = $bad
           }
         }

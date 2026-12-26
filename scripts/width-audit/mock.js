@@ -1725,6 +1725,13 @@ var wantTab = (params.get("tab") || "").trim();
         if (bodyText.indexOf("（长名称）") >= 0) marks.push("dom");
         parts.push("LONG=" + (marks.join("+") || "miss"));
       }
+      // 「首屏容下整张账卡」得用读数证明，不靠肉眼：卡片下沿 vs 可视高。
+      // 只看账卡自己，不拿整页 scrollHeight 兜——页面别处超长不该替账卡背锅。
+      var ledgerCard = document.querySelector("[data-cleanup-ledger]");
+      if (ledgerCard) {
+        var lr = ledgerCard.getBoundingClientRect();
+        parts.push("LEDGERFIT=" + Math.round(lr.bottom) + "/" + document.documentElement.clientHeight);
+      }
       document.body.setAttribute("data-geom", parts.join("|"));
     }, 2600);
   }

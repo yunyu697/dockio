@@ -279,6 +279,8 @@ export const zhCN = {
     retryHint: "上次没做成，可以就地重来",
     goTools: "去工具页",
     goToolsHint: "这一项在工具页清理",
+    scopeSystemJunk: "Windows.old · 更新缓存 · 临时文件 · 日志 · 转储 · 休眠文件",
+    scopeWsl: "ext4.vhdx 压回真实占用（先停 WSL）",
   },
   rules: {
     title: "自动化规则",

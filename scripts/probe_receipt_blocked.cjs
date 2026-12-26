@@ -1769,12 +1769,53 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
     );
   }
   // 失败行才长出口：做成过、从没清过的行不该出现「再清一次」。
-  if (!/\{found && !found\.ok && \(/.test(cleanup)) {
-    problems.push("账卡出口没有挂在「失败」条件上：做成过的项也会长出重试按钮");
+  // 4.2.0 起工具页两项的去处常驻在范围摘要那行，失败行只剩本页三项的重试。
+  if (!/found && !found\.ok && item\.here/.test(cleanup)) {
+    problems.push("账卡出口没有挂在「失败 + 本页可做」上：做成过的项也会长出重试按钮");
   }
   // 本页能做的走二段确认（回收站清空不可撤销），做不了的给去处、不给假按钮。
   need("Cleanup.tsx", cleanup, "confirmLabel={t(\"cleanup.retryConfirm\")}");
   need("Cleanup.tsx", cleanup, 'navigate("/tools", { state: { view: item.view } })');
+
+  // ⑤ 4.2.0 账卡归位右栏 + 每项说清范围与去处。
+  // (1) 位置：账卡必须落在「清理概览」那一列，也就是 col-span-2 内容列之外。
+  //     4.1.0 它长在左列末尾，1024×700 里第五行要滚出来，而右栏空着半屏。
+  {
+    const left = cleanup.indexOf('className="col-span-2');
+    const summary = cleanup.indexOf("cleanup-summary");
+    const ledgerAt = cleanup.indexOf('data-cleanup-ledger="1"');
+    if (left < 0 || summary < 0 || ledgerAt < 0) {
+      problems.push("清理页版面锚点取不到：col-span-2 / cleanup-summary / data-cleanup-ledger 有一个不见了");
+    } else if (!(left < ledgerAt && ledgerAt > summary)) {
+      problems.push("账卡又回到左侧内容列了：它要跟「清理概览」同列，否则最小窗口里得滚动才看全五项");
+    }
+  }
+  // (2) 回执优先：同一屏不许回执与账卡各说一遍同一次清理。
+  if (!/\{!receipt && hasLedger && \(/.test(cleanup)) {
+    problems.push("账卡没有让位给本进程回执：跑完一次清理后回执与账卡会同时列同一批项");
+  }
+  // (3) 每项都得有出口：here（本页重来）或 view（工具页去处），两者都没有就是死行。
+  {
+    const m = cleanup.match(/const LEDGER_ITEMS: LedgerItem\[\] = \[([\s\S]*?)\n\];/);
+    const items = m ? m[1].match(/\{[^}]*key: "[a-z_]+"[\s\S]*?\},?/g) : null;
+    if (!items) {
+      problems.push("LEDGER_ITEMS 取不到：项清单结构变了，出口判据无从逐项核对");
+    } else {
+      const dead = items.filter((it) => !/here:/.test(it) && !/view:/.test(it));
+      if (dead.length > 0) problems.push(`账卡有 ${dead.length} 项没有任何出口（here / view 都没写）`);
+      const scoped = items.filter((it) => /scopeKey:/.test(it));
+      if (scoped.length !== 2 || !scoped.every((it) => /view:/.test(it))) {
+        problems.push("范围摘要应当只挂在工具页两项上：本页三项的名字自己就说完了，多挂就是重复");
+      }
+    }
+  }
+  // (4) 摘要与去处共用一个条件，且都要能装下长文案。
+  need("Cleanup.tsx", cleanup, "{item.scopeKey && (");
+  if (!/min-w-0 truncate text-caption text-tertiary"\s+title=\{t\(item\.scopeKey\)\}/.test(cleanup)) {
+    problems.push("范围摘要没有 truncate + title：窄栏里长摘要会越出卡片且看不到全文");
+  }
+  need("width-audit\\mock.js", mockJs, "LEDGERFIT=");
+  need("width-audit.ps1", widthAudit, "LEDGERFIT");
 
   // ---- 2.8.0 长字段承载页 ----
   // 「量不到」有两种假 PASS：页面根本没打开（工具详情没有 URL 深链）、

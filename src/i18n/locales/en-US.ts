@@ -283,6 +283,8 @@ export const enUS: Messages = {
     retryHint: "Failed last time — you can redo it here",
     goTools: "Open in Tools",
     goToolsHint: "This one is cleaned from Tools",
+    scopeSystemJunk: "Windows.old · update cache · temp · logs · dumps · hibernation file",
+    scopeWsl: "Compacts ext4.vhdx to real usage (stop WSL first)",
   },
   rules: {
     title: "Automation Rules",
