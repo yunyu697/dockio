@@ -37,7 +37,7 @@
 | W1a | 传感器 sidecar 源码 + 构建脚本（`sidecar/sensors/`、`scripts/build-sidecar.ps1`），不裁剪自包含单文件 | 提权跑一次能吐 278 条读数（温度 43 / 风扇 8）；二进制不进 git；构建可重复 | 已完成：体积 76,977,466 B、sha256 `92CF5F00…76930`，本机读数 278 条（2026-12-26 用户确认接受该体积，不裁剪） |
 | W1 | 后端 `sensors`：ACPI 热区温度走免提权通道作为「没提权也有数」的兜底；提权后经传感器 sidecar（方案 A，LHM 库，MPL-2.0）拿 CPU/主板/风扇/GPU/硬盘全套，读数带来源与时刻，拿不到就给原因码——不造 0、不猜 | 同一屏能同时说清「现在读到什么」与「为什么这条读不到」；`cargo test` 覆盖空即有因；不出现 0 °C / 0 RPM 假读数 | 已完成 4.3.0（`bridge::query_thermal(full)` 两条路：`full=false` 只走 ACPI 不弹 UAC，`full=true` 提权拉起 sidecar；失败一律走 `sensors::degraded()` 保留 ACPI 那条并给稳定原因码 `elevation_declined` / `sidecar_missing` / `sidecar_timeout` / `sidecar_bad_output` / `no_sensor_visible`；`cargo test` 545 passed，含新增 6 条） |
 | W2 | 前端：仪表盘「温度与风扇」卡——CPU 包温与每核、机箱风扇 RPM、GPU 温度与转速、硬盘温度；未提权时整卡降级成一句原因 + 一个提权出口 | 有数时数字与采集时刻同屏；无驱动时不留空图表、不留假 0；1024 档不切边；双语 | 已完成 4.3.0（`ThermalCard` 落在监控页两图之后；五组读数 CPU/主板/显卡/硬盘/机箱风扇 + ACPI 热区；停转通道单列「n 路停转」不显示 0 RPM；未提权给原因句 + 「以管理员读取完整读数」按钮；双语 26 键） |
-| W3 | 通道：mock 有数 / 无驱动两态、探针判据（禁假 0 读数）、门禁、1920+1024 截图、4.3.0 出包发布、交付、清理 | gate 七项绿、`cargo test` 绿、截图原图、tag 与通道发布、交付前上传并 GET 核验 | 进行中（mock `?thermal=ok\|acpi\|none` 三态已加；gate 七项绿；`cargo test` 545 passed；1920×1080 三态 + 1024×700 三态已出图；出包进行中） |
+| W3 | 通道：mock 有数 / 无驱动两态、探针判据（禁假 0 读数）、门禁、1920+1024 截图、4.3.0 出包发布、交付、清理 | gate 七项绿、`cargo test` 绿、截图原图、tag 与通道发布、交付前上传并 GET 核验 | 已发版 4.3.0（commit `89d9189`、tag `v4.3.0`；stable/test 双通道已发；`Dockio_4.3.0_x64-setup.exe` 28,327,354 B、sha `A0EF71C9…27EC`；交付 zip 28,316,840 B、sha `6CD98E24…FAA4`、GET 核验 200/application/zip；机侧 ACPI 实数 `\_TZ.TZ00`=301 K→27.9 °C 复核一致；台账 DT-2461/DT-2462 已入库，未推送 0） |
 
 **挂账（等口径确认再做）**
 
