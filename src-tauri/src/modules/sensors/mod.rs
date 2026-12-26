@@ -714,11 +714,28 @@ pub const SERVICE_PIPE: &str = r"\\.\pipe\dockio-sensors";
 pub fn pipe_request(line: &str) -> Result<String, SensorError> {
     use std::io::{BufRead, BufReader, Write};
 
-    let mut pipe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(SERVICE_PIPE)
-        .map_err(|e| SensorError::SidecarMissing(format!("pipe {SERVICE_PIPE}: {e}")))?;
+    // 界面上两张卡会各问一次（风扇通道 / 曲线），服务端「接一个、交线程、再等下一个」
+    // 之间仍有一瞬没有监听实例，此时 connect 拿到 ERROR_PIPE_BUSY(231)。
+    // 这与「服务没跑」是两件事：不能直接把它当缺服务报出去，等一下再连即可。
+    let mut attempt = 0;
+    let mut pipe = loop {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(SERVICE_PIPE)
+        {
+            Ok(handle) => break handle,
+            Err(e) if e.raw_os_error() == Some(231) && attempt < 40 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => {
+                return Err(SensorError::SidecarMissing(format!(
+                    "pipe {SERVICE_PIPE}: {e}"
+                )))
+            }
+        }
+    };
 
     writeln!(pipe, "{line}").map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
     pipe.flush()
@@ -785,6 +802,92 @@ pub fn service_release(id: &str) -> Result<serde_json::Value, SensorError> {
     serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
 }
 
+/// 曲线定义（服务侧落盘的那份）。前端只认这几个字段，多的字段原样带回服务。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct FanCurve {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    /// `[[温度, 百分比], ...]`，服务侧会按温度升序重排。
+    #[serde(default)]
+    pub points: Vec<(f64, f64)>,
+    #[serde(default, rename = "hysteresisPercent")]
+    pub hysteresis_percent: f64,
+    #[serde(default, rename = "startDelaySec")]
+    pub start_delay_sec: f64,
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// 能当曲线输入的温度源（只列真读得到数的那几路）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct CurveSource {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: f64,
+}
+
+/// `curve_get` 的整份状态：曲线 + 可选温度源 + 存储位置与读档结论。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct CurveState {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default, rename = "loadReason")]
+    pub load_reason: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<CurveSource>,
+    #[serde(default)]
+    pub curves: Vec<FanCurve>,
+}
+
+fn curve_json(reply: String) -> Result<serde_json::Value, SensorError> {
+    serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
+}
+
+/// 读全部曲线与可选温度源。
+pub fn curve_state() -> Result<CurveState, SensorError> {
+    let reply = pipe_request(r#"{"cmd":"curve_get"}"#)?;
+    serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
+}
+
+/// 新增或覆盖一条曲线；校验由服务做，失败原因原样回来（`curve_unknown_target` 等）。
+pub fn curve_save(curve: &FanCurve) -> Result<serde_json::Value, SensorError> {
+    let payload = serde_json::to_string(curve).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+    curve_json(pipe_request(&format!(r#"{{"cmd":"curve_set","curve":{payload}}}"#))?)
+}
+
+pub fn curve_delete(id: &str) -> Result<serde_json::Value, SensorError> {
+    let id = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
+    curve_json(pipe_request(&format!(r#"{{"cmd":"curve_delete","id":{id}}}"#))?)
+}
+
+pub fn curve_toggle(id: &str, enabled: bool) -> Result<serde_json::Value, SensorError> {
+    let id = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
+    curve_json(pipe_request(&format!(
+        r#"{{"cmd":"curve_toggle","id":{id},"enabled":{enabled}}}"#
+    ))?)
+}
+
+/// 最近一轮控制回路读数：哪条曲线、源温度多少、算出多少、为什么没动作。
+pub fn curve_live() -> Result<serde_json::Value, SensorError> {
+    curve_json(pipe_request(r#"{"cmd":"curve_status"}"#)?)
+}
+
+/// 关掉全部曲线并把通道交回 BIOS。
+pub fn curve_clear() -> Result<serde_json::Value, SensorError> {
+    curve_json(pipe_request(r#"{"cmd":"curve_clear"}"#)?)
+}
+
 #[cfg(test)]
 mod service_tests {
     use super::*;
@@ -823,5 +926,54 @@ mod service_tests {
     #[test]
     fn service_pipe_path_matches_sidecar_name() {
         assert!(SERVICE_PIPE.ends_with("dockio-sensors"));
+    }
+
+    #[test]
+    fn curve_state_reads_service_payload() {
+        // 服务侧真实回执的裁剪版：字段名是 camelCase，点半点结构是两元组。
+        let text = r#"{"ok":true,"version":1,"path":"C:\\ProgramData\\Dockio\\fan-curves.json",
+            "loadReason":"curve_store_absent",
+            "sources":[{"id":"Intel Core i9-9900K::CPU Package","name":"CPU Package","value":66}],
+            "curves":[{"id":"cpu-main","name":"CPU 主曲线","source":"Intel Core i9-9900K::CPU Package",
+                       "targets":["Fan #1"],"points":[[40,30],[70,80]],
+                       "hysteresisPercent":3,"startDelaySec":5,"enabled":true}]}"#;
+        let state: CurveState = serde_json::from_str(text).unwrap();
+        assert!(state.ok);
+        assert_eq!(state.version, 1);
+        assert_eq!(state.load_reason.as_deref(), Some("curve_store_absent"));
+        assert_eq!(state.sources.len(), 1);
+        assert_eq!(state.sources[0].value, 66.0);
+        assert_eq!(state.curves.len(), 1);
+        assert_eq!(state.curves[0].points, vec![(40.0, 30.0), (70.0, 80.0)]);
+        assert_eq!(state.curves[0].hysteresis_percent, 3.0);
+        assert!(state.curves[0].enabled);
+    }
+
+    #[test]
+    fn curve_state_tolerates_missing_optional_fields() {
+        // 坏档只报原因、不给曲线：界面要靠这份「空 + 原因」说话，不能因为缺字段就整条 Err。
+        let text = r#"{"ok":true,"version":1,"loadReason":"curve_store_corrupt:JsonReaderException"}"#;
+        let state: CurveState = serde_json::from_str(text).unwrap();
+        assert!(state.curves.is_empty());
+        assert!(state.sources.is_empty());
+        assert_eq!(state.load_reason.as_deref(), Some("curve_store_corrupt:JsonReaderException"));
+    }
+
+    #[test]
+    fn curve_save_uses_camel_case_on_the_wire() {
+        let curve = FanCurve {
+            id: "cpu-main".into(),
+            name: "CPU".into(),
+            source: "s".into(),
+            targets: vec!["c".into()],
+            points: vec![(40.0, 30.0), (70.0, 80.0)],
+            hysteresis_percent: 3.0,
+            start_delay_sec: 5.0,
+            enabled: true,
+        };
+        let text = serde_json::to_string(&curve).unwrap();
+        assert!(text.contains("\"hysteresisPercent\":3"));
+        assert!(text.contains("\"startDelaySec\":5"));
+        assert!(text.contains("\"points\":[[40,30],[70,80]]") || text.contains("\"points\":[[40.0,30.0],[70.0,80.0]]"));
     }
 }

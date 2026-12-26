@@ -256,6 +256,19 @@ internal static class Program
                 return SetChannel((string)req["id"], req["percent"]).ToJsonString(JsonOptions);
             case "release":
                 return Release((string)req["id"]).ToJsonString(JsonOptions);
+            case "curve_get":
+                return FanCurves.List().ToJsonString(JsonOptions);
+            case "curve_set":
+                return FanCurves.Upsert(req["curve"] as JsonObject ?? new JsonObject()).ToJsonString(JsonOptions);
+            case "curve_delete":
+                return FanCurves.Delete((string)req["id"]).ToJsonString(JsonOptions);
+            case "curve_toggle":
+                var on = req["enabled"] is JsonValue ev && ev.TryGetValue<bool>(out var flagOn) && flagOn;
+                return FanCurves.Toggle((string)req["id"], on).ToJsonString(JsonOptions);
+            case "curve_status":
+                return FanCurves.Status().ToJsonString(JsonOptions);
+            case "curve_clear":
+                return FanCurves.Clear().ToJsonString(JsonOptions);
             case "quit":
                 quit = true;
                 return new JsonObject { ["ok"] = true, ["bye"] = true }.ToJsonString(JsonOptions);
@@ -804,11 +817,7 @@ internal static class Program
                 }
 
                 var name = s.Name ?? "";
-                if (name.Contains("Critical", StringComparison.OrdinalIgnoreCase)
-                    || name.Contains("Warning", StringComparison.OrdinalIgnoreCase)
-                    || name.Contains("Limit", StringComparison.OrdinalIgnoreCase)
-                    || name.Contains("Threshold", StringComparison.OrdinalIgnoreCase)
-                    || name.StartsWith("Max", StringComparison.OrdinalIgnoreCase))
+                if (!IsMeasuredTemperature(name))
                 {
                     continue;
                 }
@@ -901,6 +910,165 @@ internal static class Program
             Thread.Sleep(1000);
         }
     }
+
+    // —— 曲线引擎要用到的四个口子：拿通道、按通道写、按 id 读温度、列温度源 ——
+
+    internal static bool HasChannel(string id)
+    {
+        EnsureChannels();
+        return id is not null && Channels.ContainsKey(id);
+    }
+
+    internal static bool ApplyPercent(string id, double percent)
+    {
+        EnsureChannels();
+        if (id is null || !Channels.TryGetValue(id, out var control) || !IsElevated())
+        {
+            return false;
+        }
+
+        try
+        {
+            control.SetSoftware((float)percent);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>把单个通道交回 BIOS：曲线被关掉/删掉时，不能把风扇留在软件占位上。</summary>
+    internal static bool ReleaseChannel(string id)
+    {
+        EnsureChannels();
+        if (id is null || !Channels.TryGetValue(id, out var control) || !IsElevated())
+        {
+            return false;
+        }
+
+        try
+        {
+            control.SetDefault();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static double? ReadTemperature(string id)
+    {
+        if (id is null || _computer is null)
+        {
+            return null;
+        }
+
+        foreach (var hw in _computer.Hardware)
+        {
+            if (TryFindTemperature(hw, hw.Name, id, out var sensor)
+                && IsMeasuredTemperature(sensor.Name)
+                && sensor.Value is float v
+                && !float.IsNaN(v)
+                && !float.IsInfinity(v))
+            {
+                return Math.Round((double)v, 1);
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryFindTemperature(IHardware hw, string path, string id, out ISensor found)
+    {
+        found = null;
+        var here = path + "::";
+        if (id.StartsWith(here, StringComparison.Ordinal))
+        {
+            var target = id[here.Length..];
+            foreach (var s in hw.Sensors)
+            {
+                if (s.SensorType == SensorType.Temperature && s.Name == target)
+                {
+                    found = s;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        foreach (var sub in hw.SubHardware)
+        {
+            if (TryFindTemperature(sub, path + " / " + sub.Name, id, out found))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// 名字长得像「温度」但其实是阈值线或距上限的传感器：
+    /// 固态的 Critical/Warning Temperature 是它自己的报警线（87 °C 恒定值），
+    /// CPU 的 "Distance to TjMax" 是距上限还剩多少度（越小越热）。
+    /// 这些既不能当越温判据，也不能当曲线输入——曲线拿它当温度会把风扇顶到满转。
+    /// </summary>
+    internal static bool IsMeasuredTemperature(string name)
+    {
+        var n = name ?? "";
+        return !(n.Contains("Critical", StringComparison.OrdinalIgnoreCase)
+                 || n.Contains("Warning", StringComparison.OrdinalIgnoreCase)
+                 || n.Contains("Limit", StringComparison.OrdinalIgnoreCase)
+                 || n.Contains("Threshold", StringComparison.OrdinalIgnoreCase)
+                 || n.Contains("TjMax", StringComparison.OrdinalIgnoreCase)
+                 || n.StartsWith("Max", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>当前读得到数的温度传感器清单：曲线只能从「真读得到」的源里选。</summary>
+    internal static List<(string id, string name, double value)> TemperatureSources()
+    {
+        var sink = new List<(string, string, double)>();
+        if (_computer is null)
+        {
+            return sink;
+        }
+
+        void Visit(IHardware hw, string path)
+        {
+            try { hw.Update(); } catch { }
+
+            foreach (var s in hw.Sensors)
+            {
+                if (s.SensorType == SensorType.Temperature
+                    && IsMeasuredTemperature(s.Name)
+                    && s.Value is float v
+                    && !float.IsNaN(v)
+                    && !float.IsInfinity(v)
+                    && v > -20
+                    && v < 150)
+                {
+                    sink.Add((path + "::" + s.Name, s.Name, Math.Round((double)v, 1)));
+                }
+            }
+
+            foreach (var sub in hw.SubHardware)
+            {
+                Visit(sub, path + " / " + sub.Name);
+            }
+        }
+
+        foreach (var hw in _computer.Hardware)
+        {
+            Visit(hw, hw.Name);
+        }
+
+        return sink;
+    }
+
+    internal static int ReleaseAllForCurves() => ReleaseAll();
 
     // "Fan Control #3" -> 3；没有尾号（例如 GPU 上的 "Control"）返回 null。
     private static int? TrailingIndex(string name)

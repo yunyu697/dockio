@@ -249,10 +249,10 @@ export function FanControlCard() {
                 data-fan-mode={/software/i.test(ch.mode) ? "software" : "default"}
               >
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="min-w-0 flex-1 truncate text-footnote text-primary" title={ch.id}>
+                  <span className="shrink-0 whitespace-nowrap text-footnote text-primary" title={ch.id}>
                     {ch.name}
                   </span>
-                  <span className="min-w-0 max-w-[18rem] truncate text-caption text-tertiary" title={ch.hardware}>
+                  <span className="min-w-0 max-w-[18rem] flex-1 truncate text-caption text-tertiary" title={ch.hardware}>
                     {ch.hardware}
                   </span>
                   <span className={`badge shrink-0 ${ch.writable === "yes" ? "text-success" : "text-tertiary"}`}>

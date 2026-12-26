@@ -4258,3 +4258,85 @@ export function fanRelease(id: string): Promise<FanReceipt> {
 export function fanTouch(): Promise<void> {
   return invoke<void>("fan_touch");
 }
+// —— 风扇曲线（批 Y）：曲线定义落在服务侧，界面只下发定义与看读数 ——
+
+export interface FanCurvePoint {
+  0: number;
+  1: number;
+}
+
+export interface FanCurve {
+  id: string;
+  name?: string;
+  source: string;
+  targets: string[];
+  points: [number, number][];
+  hysteresisPercent?: number;
+  startDelaySec?: number;
+  enabled?: boolean;
+}
+
+export interface FanCurveSource {
+  id: string;
+  name: string;
+  value: number;
+}
+
+export interface FanCurveState {
+  ok: boolean;
+  version?: number;
+  path?: string;
+  loadReason?: string | null;
+  sources: FanCurveSource[];
+  curves: FanCurve[];
+}
+
+export interface FanCurveTick {
+  id: string;
+  sourceTemp?: number | null;
+  percent?: number | null;
+  reason?: string | null;
+}
+
+export interface FanCurveLive {
+  ok: boolean;
+  tick?: FanCurveTick[];
+  applied?: { id: string; percent: number }[];
+}
+
+export interface FanCurveAction {
+  ok: boolean;
+  saved?: boolean;
+  deleted?: number;
+  enabled?: boolean;
+  released?: number;
+  reason?: string;
+}
+
+export function fanCurves(): Promise<FanCurveState> {
+  return invoke<FanCurveState>("fan_curves");
+}
+
+export function fanCurveSave(curve: FanCurve): Promise<FanCurveAction> {
+  return invoke<FanCurveAction>("fan_curve_save", { curve });
+}
+
+export function fanCurveDelete(id: string): Promise<FanCurveAction> {
+  return invoke<FanCurveAction>("fan_curve_delete", { id });
+}
+
+export function fanCurveToggle(id: string, enabled: boolean): Promise<FanCurveAction> {
+  return invoke<FanCurveAction>("fan_curve_toggle", { id, enabled });
+}
+
+export function fanCurveLive(): Promise<FanCurveLive> {
+  return invoke<FanCurveLive>("fan_curve_live");
+}
+
+export function fanCurveRefreshTray(): Promise<void> {
+  return invoke<void>("fan_curve_refresh_tray");
+}
+
+export function fanCurveClear(): Promise<FanCurveAction> {
+  return invoke<FanCurveAction>("fan_curve_clear");
+}

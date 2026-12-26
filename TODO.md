@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 34 · 进行中 1 · 待验收 0 · 已完成 31 · 挂账 1
+> 当前：待办 35 · 进行中 0 · 待验收 0 · 已完成 34 · 挂账 1
 
 ## 4.3.0 批 W · 温度与风扇：先量清「拿得到什么」，再决定要不要驱动
 
@@ -58,10 +58,11 @@
 | X4 | 前端：通道表（板型/芯片/通道/当前 PWM/当前 RPM/可写性）+ 单通道手动设定 + 回执 | 不可写通道有原因；写入成功给前后读数；1024 档不切边；双语 | 已完成（通道表 8 路实测渲染、预演→写入→读回三段回执、双语 33 词、`npm run gate` 绿；4.4.0 已出包并发布：安装包 28,434,461 B、交付 zip 28,423,979 B（GET 200 / application/zip / sha 一致）） |
 | X5 | 安装器接服务：NSIS 钩子 `POSTINSTALL` 装服务、`PREUNINSTALL` 删服务，用户装完即可写、卸载不留常驻提权进程 | 装完 `fan_service_status` 直接回 `Running`；卸载后 `sc query Dockio.Sensors` 回 1060（服务不存在） | 已完成（端到端实测：先 `--uninstall-service` 后 `sc query` 回 1060；静默装 4.4.1 后 `sc query Dockio.Sensors` 直接 RUNNING、`C:\Program Files\Dockio\dockio.exe` 版本 4.4.1、sidecar 落在 `sidecars\Dockio.Sensors.exe` 78,075,086 B，管道 ping 回 `elevated:true`） |
 
-| ID | 内容 | 状态 |
-| --- | --- | --- |
-| Y1 | 曲线编辑器（温度源选择、多点曲线、分组、滞回、启动延迟） | 待开工（4.5.0） |
-| Y2 | 配置持久化 + 开机自启 + 托盘切换档位 | 待开工（4.5.0） |
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| Y1 | 曲线引擎与持久化（服务侧执行）：温度源动态枚举、多点折线、滞回、起停延迟；定义落 `%ProgramData%\Dockio\fan-curves.json`，坏档只报原因不覆盖 | 服务启动自己读盘并跑回路，界面关掉也生效；关/删曲线立刻把通道交回 BIOS；坏档保留原文件 | 已完成（`FanCurves.cs` + `curve_get/set/delete/toggle/status/clear` 六命令，`WatchdogLoop` 每 2s 跑 `Tick`。实测：源 `CPU Package` 60 °C → 折线 49% → Fan#1/#2 `mode=Software` 读回 48.6%、1056 RPM；重启服务 `curves_loaded 1` 续跑；`curve_toggle off` 回 `released:2` 且通道回 `Default` 25.9%；`curve_delete` 同样 `released:2`；五类非法入参分别回 `curve_unknown_target` / `curve_points_invalid` / `curve_points_out_of_range` / `curve_missing_source`，假源运行期回 `curve_source_unreadable` 不写入；坏档 `loadReason=curve_store_corrupt:JsonReaderException`、原文件逐字节未动。`cargo test` 555 passed（+3 曲线解析断言）） |
+| Y2 | 曲线编辑器界面 + 托盘切档 + 开机自启 | 界面能建/改/删/启停曲线并看到「源温度 → 算出的占空比」；托盘可一键切；关掉曲线交代回了几路 | 已完成（`FanCurveCard.tsx` 挂 `Monitor` 页、`fanCurve.*` 双语 46 词、`data-fan-curve-*` 探针；托盘新增「风扇曲线」子菜单，逐条勾选 + 「全部交回 BIOS」，保存/删除后由 `fan_curve_refresh_tray` 重建。开机自启此前版本已由 `tauri-plugin-autostart` 落在设置页，本批未改。修一个真缺陷：服务管道单线程导致两张卡并发问时回 `ERROR_PIPE_BUSY 231`，改为「接一条就交线程、主循环立刻等下一个」+ 客户端 231 重试 40×25ms） |
+| Y3 | 窄窗身份字段不许被省略：通道名/曲线名不再被描述串挤成 `Fan ...` | 512 CSS 宽下 `Fan #6`、`cpu-main` 完整可见，长串让位给板型/温度源并保留悬停全串 | 已完成（`FanControlCard` / `FanCurveCard` 行头改为身份字段 `shrink-0 whitespace-nowrap`、描述字段 `min-w-0 flex-1 truncate`；机侧 512 CSS 实测 `Fan #7`+`MSI MAG Z390 … / N…` 并存、曲线行 `cpu-main`+`CPU Package · 63°C` 并存） |
 
 ## 4.2.0 批 V · 账卡归位右栏，账行说清范围
 

@@ -540,6 +540,66 @@ pub async fn fan_release(id: String) -> Result<serde_json::Value, String> {
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
+/// 读全部曲线、可选温度源与读档结论。
+#[tauri::command]
+pub async fn fan_curves() -> Result<sensors::CurveState, String> {
+    tauri::async_runtime::spawn_blocking(sensors::curve_state)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 新增或覆盖一条曲线。校验在服务侧做，失败原因原样回给界面。
+#[tauri::command]
+pub async fn fan_curve_save(curve: sensors::FanCurve) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::curve_save(&curve))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 删一条曲线；它占的通道会立刻交回 BIOS。
+#[tauri::command]
+pub async fn fan_curve_delete(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::curve_delete(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 启停一条曲线。关掉它就必须把通道交回，否则风扇会卡在最后一个百分比上。
+#[tauri::command]
+pub async fn fan_curve_toggle(id: String, enabled: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::curve_toggle(&id, enabled))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 最近一轮曲线回路的读数（源温度 / 算出的百分比 / 没动作的原因）。
+#[tauri::command]
+pub async fn fan_curve_live() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(sensors::curve_live)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 全部关掉并交回 BIOS。
+#[tauri::command]
+pub async fn fan_curve_clear() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(sensors::curve_clear)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 托盘里那一栏「风扇曲线」重建一次（界面保存/删除/启停后叫）。
+#[tauri::command]
+pub async fn fan_curve_refresh_tray(app: tauri::AppHandle) {
+    crate::platform::tray::refresh_curves(&app);
+}
+
 /// sidecar 落在哪：优先安装目录的 resources，其次可执行文件旁的 `sidecars/`，
 /// 最后认 `DOCKIO_SENSORS_EXE` 环境变量（开发期与取证时指过去，免去装一遍）。
 fn resolve_sidecar_exe(app: &AppHandle) -> std::path::PathBuf {

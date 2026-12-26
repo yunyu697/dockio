@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { PageHeader } from "@/components/PageHeader";
 import { ThermalCard } from "@/components/ThermalCard";
+import { FanCurveCard } from "@/components/FanCurveCard";
 import { FanControlCard } from "@/components/FanControlCard";
 import {
   formatBytes,
@@ -302,6 +303,9 @@ export function Monitor() {
 
       {/* 风扇控制：紧接着温度卡——先看热到什么程度，再看能不能动手。 */}
       <FanControlCard />
+
+      {/* 风扇曲线：手动控制之后给「按温度自己走」——曲线落在服务侧，关掉窗口也生效。 */}
+      <FanCurveCard />
 
       {/* 没数据时页面下方原本是整片空：把「这一页在盯什么、多久采一次、留多久」
           落成一张卡，空态自己也说得清，不靠留白解释。 */}

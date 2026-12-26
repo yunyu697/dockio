@@ -65,6 +65,11 @@ internal sealed class SensorsService : ServiceBase
 
         _pipeThread = new Thread(PipeLoop) { IsBackground = true, Name = "dockio-sensors-pipe" };
         _pipeThread.Start();
+
+        // 曲线跟着服务走：服务起来就自己读盘，不依赖界面先跑一次。
+        FanCurves.Load();
+        Log("curves_loaded " + (FanCurves.List()["curves"] as System.Text.Json.Nodes.JsonArray)?.Count);
+
         _watchdog = new Thread(WatchdogLoop) { IsBackground = true, Name = "dockio-sensors-watchdog" };
         _watchdog.Start();
     }
@@ -159,20 +164,18 @@ internal sealed class SensorsService : ServiceBase
         while (!_stopping)
         {
             Thread.Sleep(2000);
-            if (_stopping || !_softwareControl)
+            if (_stopping)
+            {
+                break;
+            }
+
+            // 曲线自己就是控制者：它不需要界面在场，也不看 _softwareControl——
+            // 否则「没有界面手动接管」时曲线永远不启动，等于曲线只在上一次手动后才生效。
+            var curvesOn = FanCurves.HasEnabled;
+            if (!_softwareControl && !curvesOn)
             {
                 continue;
             }
-
-            // 心跳文件每 2s 摸一次：守卫据它判断本进程还活着。
-            try
-            {
-                if (_guardHb is not null)
-                {
-                    File.WriteAllText(_guardHb, DateTime.UtcNow.ToString("O"));
-                }
-            }
-            catch { }
 
             // 越温保护优先于一切：还归我们管的风扇直接推满，且不让它被心跳超时收走。
             if (Program.OverTemp(out var source, out var peak))
@@ -189,11 +192,43 @@ internal sealed class SensorsService : ServiceBase
 
             if (_protection)
             {
+                // 温度回落就解除保护，并把控制权交回：接下来该由曲线（或用户）接手。
+                Log("watchdog_overtemp_cleared");
+                _protection = false;
+                Program.ReleaseAllForService();
+                OnReleased();
+            }
+
+            if (curvesOn)
+            {
+                try
+                {
+                    FanCurves.Tick();
+                }
+                catch (Exception ex)
+                {
+                    Log("curve_tick_failed " + ex.GetType().Name + ": " + ex.Message);
+                }
+            }
+
+            if (!_softwareControl)
+            {
                 continue;
             }
 
+            // 心跳文件每 2s 摸一次：守卫据它判断本进程还活着。
+            try
+            {
+                if (_guardHb is not null)
+                {
+                    File.WriteAllText(_guardHb, DateTime.UtcNow.ToString("O"));
+                }
+            }
+            catch { }
+
+            // 心跳超时只收「界面手动开的那份控制」：曲线在跑时主人是曲线，不是界面。
             var idle = (DateTime.UtcNow - _lastTouchUtc).TotalSeconds;
-            if (idle > HeartbeatTimeoutSec)
+            if (idle > HeartbeatTimeoutSec && !FanCurves.HasEnabled)
             {
                 Log("watchdog_heartbeat_timeout idle=" + Math.Round(idle, 1));
                 Program.ReleaseAllForService();
@@ -228,28 +263,18 @@ internal sealed class SensorsService : ServiceBase
     {
         while (!_stopping)
         {
+            NamedPipeServerStream server = null;
             try
             {
-                using var server = CreatePipe();
+                server = CreatePipe();
                 server.WaitForConnection();
 
-                using var reader = new StreamReader(server, Utf8NoBom);
-                using var writer = new StreamWriter(server, Utf8NoBom) { AutoFlush = true };
-
-                string line;
-                while (!_stopping && (line = reader.ReadLine()) is not null)
-                {
-                    var reply = Reply(line, out var quit);
-                    if (reply is not null)
-                    {
-                        writer.WriteLine(reply);
-                    }
-
-                    if (quit)
-                    {
-                        break;
-                    }
-                }
+                // 接上一条就交给它自己的线程，主循环马上去等下一个连接。
+                // 否则界面里两张卡同时问一次（风扇 + 曲线）就会撞上 ERROR_PIPE_BUSY 231，
+                // 表现成「服务在跑，但卡片说连不上」。
+                var conn = server;
+                server = null;
+                new Thread(() => ServeConnection(conn)) { IsBackground = true, Name = "dockio-sensors-conn" }.Start();
             }
             catch (IOException)
             {
@@ -264,6 +289,43 @@ internal sealed class SensorsService : ServiceBase
                 Log("pipe_error " + ex.GetType().Name + ": " + ex.Message);
                 Thread.Sleep(500);
             }
+            finally
+            {
+                server?.Dispose();
+            }
+        }
+    }
+
+    private void ServeConnection(NamedPipeServerStream server)
+    {
+        try
+        {
+            using var pipe = server;
+            using var reader = new StreamReader(pipe, Utf8NoBom);
+            using var writer = new StreamWriter(pipe, Utf8NoBom) { AutoFlush = true };
+
+            string line;
+            while (!_stopping && (line = reader.ReadLine()) is not null)
+            {
+                var reply = Reply(line, out var quit);
+                if (reply is not null)
+                {
+                    writer.WriteLine(reply);
+                }
+
+                if (quit)
+                {
+                    break;
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // 客户端先走一步：同 PipeLoop，不算错误。
+        }
+        catch (Exception ex)
+        {
+            Log("pipe_conn_error " + ex.GetType().Name + ": " + ex.Message);
         }
     }
 
