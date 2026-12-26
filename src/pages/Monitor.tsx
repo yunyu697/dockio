@@ -13,6 +13,7 @@ import {
 } from "recharts";
 import { PageHeader } from "@/components/PageHeader";
 import { ThermalCard } from "@/components/ThermalCard";
+import { FanControlCard } from "@/components/FanControlCard";
 import {
   formatBytes,
   getMetricHistory,
@@ -298,6 +299,9 @@ export function Monitor() {
 
       {/* 温度与风扇：图之后、口径卡之前——先看曲线，再看这台机器热到什么程度。 */}
       <ThermalCard />
+
+      {/* 风扇控制：紧接着温度卡——先看热到什么程度，再看能不能动手。 */}
+      <FanControlCard />
 
       {/* 没数据时页面下方原本是整片空：把「这一页在盯什么、多久采一次、留多久」
           落成一张卡，空态自己也说得清，不靠留白解释。 */}

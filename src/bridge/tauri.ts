@@ -4159,3 +4159,102 @@ export function cleanupPlanTune(
     minBytes: minBytes ?? null,
   });
 }
+
+// —— 风扇控制（批 X）：全部走已安装的 Dockio.Sensors 服务，界面不提权 ——
+export interface FanChannel {
+  id: string;
+  kind: string;
+  hardware: string;
+  name: string;
+  index: number | null;
+  mode: string;
+  percent: number | null;
+  fanName: string | null;
+  fanRpm: number | null;
+  /** yes / no / unknown；unknown 表示还没做写探。 */
+  writable: string;
+  note: string | null;
+}
+
+export interface FanChannelSnapshot {
+  ok: boolean;
+  elevated?: boolean;
+  probed?: boolean;
+  collectedAt?: string;
+  channels?: FanChannel[];
+  reason?: string;
+}
+
+export interface FanServiceStatus {
+  installed: boolean;
+  state: string;
+  reason?: string;
+}
+
+export interface FanServiceAction {
+  ok: boolean;
+  installed?: string;
+  pipe?: string;
+  reason?: string;
+  step?: string;
+  exit?: number;
+}
+
+export interface FanReceipt {
+  ok: boolean;
+  id?: string;
+  requested?: number;
+  readback?: number | null;
+  fanRpm?: number | null;
+  applied?: boolean;
+  mode?: string;
+  released?: number;
+  reason?: string;
+}
+
+export interface FanPreview {
+  ok: boolean;
+  id?: string;
+  wrote?: boolean;
+  willWrite?: boolean;
+  needsElevation?: boolean;
+  current?: number | null;
+  requested?: number;
+  delta?: number | null;
+  fanRpm?: number | null;
+  mode?: string;
+  guards?: { heartbeatSec: number; guardSec: number; cpuC: number; gpuC: number; boardC: number };
+  reason?: string;
+}
+
+export function fanServiceStatus(): Promise<FanServiceStatus> {
+  return invoke<FanServiceStatus>("fan_service_status");
+}
+
+export function fanServiceInstall(): Promise<FanServiceAction> {
+  return invoke<FanServiceAction>("fan_service_install");
+}
+
+export function fanServiceUninstall(): Promise<FanServiceAction> {
+  return invoke<FanServiceAction>("fan_service_uninstall");
+}
+
+export function fanChannels(probe = false): Promise<FanChannelSnapshot> {
+  return invoke<FanChannelSnapshot>("fan_channels", { probe });
+}
+
+export function fanPreview(id: string, percent: number): Promise<FanPreview> {
+  return invoke<FanPreview>("fan_preview", { id, percent });
+}
+
+export function fanSet(id: string, percent: number): Promise<FanReceipt> {
+  return invoke<FanReceipt>("fan_set", { id, percent });
+}
+
+export function fanRelease(id: string): Promise<FanReceipt> {
+  return invoke<FanReceipt>("fan_release", { id });
+}
+
+export function fanTouch(): Promise<void> {
+  return invoke<void>("fan_touch");
+}
