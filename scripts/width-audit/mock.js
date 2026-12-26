@@ -813,8 +813,110 @@ var wantTab = (params.get("tab") || "").trim();
   var startupItems = data.query_startup_items.slice();
   data.query_startup_items = startupItems;
 
-  // 处置账也是活的：这里点一下开关，回执里就多一笔「等下次开机」。
-  var deedReceipts = null;
+  // 计划任务与服务清单同样可变：行内开关改的就是这两份。
+  var mockTasks = data.query_scheduled_tasks.slice();
+  data.query_scheduled_tasks = mockTasks;
+  var mockServices = data.query_services.slice();
+  data.query_services = mockServices;
+
+  // 处置账只存「账上记了什么」（处置动作、想要的值、原值），结论一律现算：
+  // 手填 verdict 迟早和真跑判据相反（台账 DT-2374），截图会包庇满屏假结论。
+  var deedBook = null;
+
+  var BOOT_AT = "2026-12-19T11:04:01.901Z";
+  var EARLIER_BOOT = "2026-12-18T09:12:44.000Z";
+
+  /** 三类账的种子：每类都要凑出 kept / undone / unknown，且世界状态与之自洽。 */
+  function seedDeeds() {
+    return [
+      { kind: "startup", id: "hklm_wow_run:LegacyHelper", name: "LegacyHelper", image: "helper32.exe", action: "disable", boot_at: EARLIER_BOOT, total_ms: 2600, at: 1798000000 },
+      { kind: "startup", id: "hklm_run:LenovoVantage", name: "Lenovo Vantage Service Launcher", image: "lenovovantagelauncher.exe", action: "disable", boot_at: EARLIER_BOOT, total_ms: 7700, at: 1798000010 },
+      { kind: "startup", id: "hkcu_run:Thunder", name: "Thunder", image: "thunder.exe", action: "disable", boot_at: EARLIER_BOOT, total_ms: 4100, at: 1798000020 },
+      { kind: "startup", id: "hkcu_run:OneDrive", name: "OneDrive", image: "onedrive.exe", action: "disable", boot_at: BOOT_AT, total_ms: 2900, at: 1798000030 },
+      { kind: "startup", id: "hkcu_startup:Steam", name: "Steam", image: "steam.exe", action: "disable", boot_at: EARLIER_BOOT, total_ms: null, at: 1798000040 },
+      { kind: "startup", id: "hklm_startup:SecurityHealth", name: "SecurityHealth", image: null, action: "disable", boot_at: EARLIER_BOOT, total_ms: null, at: 1798000050 },
+      { kind: "task", id: "\\wetype\\wetypeupdatetask", name: "WeTypeUpdateTask", image: "wetype_update.exe", action: "disable", want: "disabled", from: "enabled", boot_at: "", total_ms: null, at: 1798000060 },
+      { kind: "task", id: "\\onedrive\\onedrivestandaloneupdater", name: "OneDriveStandaloneUpdater", image: "onedrive.exe", action: "disable", want: "disabled", from: "enabled", boot_at: "", total_ms: null, at: 1798000070 },
+      { kind: "task", id: "\\microsoft\\windows\\desktop window manager\\dwmperf", name: "DwmPerf", image: "dwm.exe", action: "disable", want: "", from: "", boot_at: "", total_ms: null, at: 1798000080 },
+      { kind: "service", id: "diagtrack", name: "Connected User Experiences and Telemetry", image: null, action: "disable_start", want: "disabled", from: "auto", boot_at: "", total_ms: null, at: 1798000090 },
+      { kind: "service", id: "spooler", name: "Print Spooler", image: "spoolsv.exe", action: "disable_start", want: "disabled", from: "auto", boot_at: "", total_ms: null, at: 1798000100 },
+      { kind: "service", id: "wsearch", name: "Windows Search", image: "searchindexer.exe", action: "disable_start", want: "", from: "", boot_at: "", total_ms: null, at: 1798000110 },
+    ];
+  }
+
+  /** 与 Rust `startup_deed::verdict_of` 同一套判据：改了这边必须同步那边。 */
+  function verdictOf(deed) {
+    if (deed.kind === "task") {
+      var t = mockTasks.filter(function (x) {
+        return x.path.toLowerCase() === deed.id;
+      })[0];
+      if (!t || !deed.want) return t ? "unknown" : "undone";
+      if (deed.want === "enabled") return "undone";
+      return t.enabled ? "undone" : "kept";
+    }
+    if (deed.kind === "service") {
+      var s = mockServices.filter(function (x) {
+        return x.name.toLowerCase() === deed.id;
+      })[0];
+      if (!s || !deed.want) return s ? "unknown" : "undone";
+      if (deed.want === "auto") return "undone";
+      if (deed.want === "disabled") return s.start_type === "disabled" ? "kept" : "undone";
+      if (deed.want === "demand")
+        return s.start_type === "demand" || s.start_type === "disabled" ? "kept" : "undone";
+      return "unknown";
+    }
+    var item = startupItems.filter(function (x) {
+      return x.id === deed.id;
+    })[0];
+    // 启动项：账上写了关，清单里却还是启用的 → 被人改回来了。
+    var reverted = deed.action === "disable" ? !!(item && !item.disabled) : !!item;
+    if (reverted) return "undone";
+    if (!deed.image) return "unknown";
+    if (BOOT_AT === deed.boot_at) return "pending";
+    return Object.prototype.hasOwnProperty.call(BOOT_COSTS, deed.image) ? "still" : "kept";
+  }
+
+  /** 按类出账：只算这一类，别类的账不参与，也不互相污染。 */
+  function ledgerOfKind(kind) {
+    if (!deedBook) deedBook = seedDeeds();
+    var rows = deedBook
+      .filter(function (d) {
+        return d.kind === kind;
+      })
+      .map(function (d) {
+        var verdict = verdictOf(d);
+        var cost = d.image && BOOT_COSTS[d.image];
+        return {
+          id: d.id,
+          name: d.name,
+          image: d.image || null,
+          kind: d.kind,
+          action: d.action,
+          from: d.from || "",
+          want: d.want || "",
+          at: d.at,
+          verdict: verdict,
+          seen_ms: verdict === "still" && cost ? cost[0] : null,
+          saved_ms: verdict === "kept" && d.kind === "startup" ? d.total_ms : null,
+          boot_at: BOOT_AT,
+        };
+      });
+    return deedLedgerOf(rows);
+  }
+
+  /** 写一笔账：同一个对象只留最新一笔，结论留给 verdictOf 现算。 */
+  function recordDeed(entry) {
+    if (!deedBook) deedBook = seedDeeds();
+    deedBook = deedBook.filter(function (d) {
+      return !(d.kind === entry.kind && d.id === entry.id);
+    });
+    deedBook.unshift(
+      Object.assign(
+        { image: null, from: "", want: "", boot_at: "", total_ms: null, at: 1798001200 },
+        entry
+      )
+    );
+  }
 
   /** 按账本现算回执的汇总，省得每加一笔手改计数。 */
   function deedLedgerOf(receipts) {
@@ -982,9 +1084,10 @@ var wantTab = (params.get("tab") || "").trim();
         });
       }
 
-      // 处置回执：五态各一条，逼出「哪句是对哪一态说的」。
-      // ?deeds=none 模拟从没处置过——空账不许占位。
-      if (cmd === "startup_deeds") {
+      // 处置回执：三类的账各算各的，传哪一类只回哪一类。
+      // ?deeds=none 模拟从没处置过——空账不许整块渲染。
+      if (cmd === "disposal_deeds") {
+        var wantKind = (payload && payload.kind) || "startup";
         if (params.get("deeds") === "none") {
           return Promise.resolve({
             receipts: [],
@@ -997,75 +1100,76 @@ var wantTab = (params.get("tab") || "").trim();
             waiting_ms: 0,
           });
         }
-        deedReceipts = deedReceipts || [
-          {
-            id: "hkcu_run:Doubao",
-            name: "Doubao",
-            image: "doubao.exe",
-            action: "disable",
-            at: 1798000000,
-            verdict: "kept",
-            seen_ms: null,
-            saved_ms: 6200,
-            boot_at: "2026-12-19T11:04:01.901Z",
-          },
-          {
-            id: "hkcu_run:Thunder",
-            name: "Thunder",
-            image: "thunder.exe",
-            action: "disable",
-            at: 1798000100,
-            verdict: "kept",
-            seen_ms: null,
-            saved_ms: 4100,
-            boot_at: "2026-12-19T11:04:01.901Z",
-          },
-          {
-            id: "hkcu_run:OneDrive",
-            name: "OneDrive",
-            image: "onedrive.exe",
-            action: "disable",
-            at: 1798000200,
-            verdict: "still",
-            seen_ms: 2900,
-            saved_ms: null,
-            boot_at: "2026-12-19T11:04:01.901Z",
-          },
-          {
-            id: "hklm_run:LenovoVantage",
-            name: "Lenovo Vantage Service Launcher",
-            image: "lenovovantagelauncher.exe",
-            action: "disable",
-            at: 1798000300,
-            verdict: "pending",
-            seen_ms: null,
-            saved_ms: null,
-            boot_at: "2026-12-19T11:04:01.901Z",
-          },
-          {
-            id: "hkcu_startup:Steam",
-            name: "Steam",
-            image: "steam.exe",
-            action: "disable",
-            at: 1798000350,
-            verdict: "undone",
-            seen_ms: null,
-            saved_ms: null,
-            boot_at: "2026-12-19T11:04:01.901Z",
-          },
-          {
-            id: "hklm_startup:SecurityHealth",
-            name: "SecurityHealth",
-            image: null,
-            action: "disable",
-            at: 1798000400,
-            verdict: "unknown",
-            seen_ms: null,
-            saved_ms: null,
-            boot_at: "2026-12-19T11:04:01.901Z",
-          },
-        ];
-        return Promise.resolve(deedLedgerOf(deedReceipts));
+        return Promise.resolve(ledgerOfKind(wantKind));
+      }
+
+      // 计划任务行内开关：改的是「下次到点还跑不跑」，改完落一笔账。
+      if (cmd === "set_scheduled_task_enabled") {
+        var wantTask = payload && payload.path;
+        var wantEnabled = !!(payload && payload.enabled);
+        var tHit = mockTasks.filter(function (x) {
+          return x.path.toLowerCase() === String(wantTask).toLowerCase();
+        })[0];
+        if (!tHit) return Promise.reject({ code: "not_found", detail: "" });
+        if (tHit.needs_admin) return Promise.reject({ code: "denied", detail: "" });
+        var tBefore = tHit.enabled;
+        tHit.enabled = wantEnabled;
+        tHit.state = wantEnabled ? "Ready" : "Disabled";
+        recordDeed({
+          kind: "task",
+          id: tHit.path.toLowerCase(),
+          name: tHit.name,
+          image: tHit.exec_image || null,
+          action: wantEnabled ? "enable" : "disable",
+          from: tBefore ? "enabled" : "disabled",
+          want: wantEnabled ? "enabled" : "disabled",
+        });
+        return Promise.resolve({
+          path: tHit.path,
+          enabled_before: tBefore,
+          enabled_after: wantEnabled,
+          state_after: tHit.state,
+          applied: true,
+        });
+      }
+
+      // 服务启动类型改写：只动「下次开机起不起」，正在跑的进程不受影响。
+      if (cmd === "set_service_start_type") {
+        var wantName = String((payload && payload.name) || "");
+        var wantType = String((payload && payload.kind) || "");
+        var sHit = mockServices.filter(function (x) {
+          return x.name.toLowerCase() === wantName.toLowerCase();
+        })[0];
+        if (!sHit) return Promise.reject({ code: "not_found", detail: "" });
+        if (wantType !== "auto" && wantType !== "demand" && wantType !== "disabled") {
+          return Promise.reject({ code: "bad_kind", detail: "" });
+        }
+        if (sHit.start_type === "boot" || sHit.start_type === "system") {
+          return Promise.reject({ code: "driver", detail: "" });
+        }
+        if (sHit.critical && wantType !== "auto") {
+          return Promise.reject({ code: "critical", detail: "" });
+        }
+        if (sHit.start_type === wantType) return Promise.reject({ code: "same_state", detail: "" });
+        var sBefore = sHit.start_type;
+        sHit.start_type = wantType;
+        recordDeed({
+          kind: "service",
+          id: sHit.name.toLowerCase(),
+          name: sHit.display_name,
+          image: sHit.image || null,
+          action: wantType === "auto" ? "enable" : "disable_start",
+          from: sBefore,
+          want: wantType,
+        });
+        return Promise.resolve({
+          name: sHit.name,
+          display_name: sHit.display_name,
+          before: sBefore,
+          after: wantType,
+          applied: true,
+          detail: "from=" + sBefore + ";to=" + wantType,
+        });
       }
 
       // 启动项写操作：行内开关（可逆）与移除（类型确认）共用这份可变清单，
@@ -1081,24 +1185,15 @@ var wantTab = (params.get("tab") || "").trim();
         }
         if (!hit) return Promise.reject({ code: "not_found", detail: "" });
         if (!hit.deletable) return Promise.reject({ code: "denied", detail: "" });
-        // 处置落账：同一个 id 只留最新一笔，刚关掉的那条回到「等下次开机」。
-        if (deedReceipts) {
-          deedReceipts = deedReceipts.filter(function (r) {
-            return r.id !== hit.id;
-          });
-          deedReceipts.unshift({
-            id: hit.id,
-            name: hit.name,
-            image: imageOfCommand(hit.command),
-            action: cmd === "set_startup_enabled" && payload && payload.enabled ? "enable" : "disable",
-            at: 1798000500,
-            verdict:
-              cmd === "set_startup_enabled" && payload && payload.enabled ? "undone" : "pending",
-            seen_ms: null,
-            saved_ms: null,
-            boot_at: "2026-12-19T11:04:01.901Z",
-          });
-        }
+        // 处置落账：同一个 id 只留最新一笔，结论交给 verdictOf 现算。
+        recordDeed({
+          kind: "startup",
+          id: hit.id,
+          name: hit.name,
+          image: imageOfCommand(hit.command),
+          action: cmd === "set_startup_enabled" && payload && payload.enabled ? "enable" : "disable",
+          boot_at: BOOT_AT,
+        });
         if (cmd === "set_startup_enabled") {
           hit.disabled = !(payload && payload.enabled);
           return Promise.resolve({
@@ -1208,15 +1303,41 @@ var wantTab = (params.get("tab") || "").trim();
     }, 100);
   }
 
-  // 行内开关也没有深链：?toggle=1 替用户点第一行那个开关，拍回执与「撤销」。
-  if (params.get("toggle") === "1") {
+  // 进程页的二级页签（进程 / 服务）也是组件 state：?ptab=service 替用户点一下，
+  // 服务的行内开关与回执只有切到这一页才存在。
+  if (params.get("ptab")) {
+    var ptabWant = params.get("ptab");
+    var ptabTries = 0;
+    var ptabTick = setInterval(function () {
+      ptabTries += 1;
+      var el = document.querySelector('[data-proc-tab="' + ptabWant + '"]');
+      if (el) {
+        el.click();
+        window.__procTabOpened = ptabWant;
+        clearInterval(ptabTick);
+      } else if (ptabTries > 120) {
+        clearInterval(ptabTick);
+      }
+    }, 100);
+  }
+
+  // 行内开关也没有深链：?toggle=1|task|service 替用户点第一行那个开关，
+  // 拍回执与「撤销」——三类来源用同一套取证手脚。
+  if (params.get("toggle")) {
+    var toggleKind = params.get("toggle");
+    var toggleSel =
+      toggleKind === "task"
+        ? "[data-task-toggle]:not([disabled])"
+        : toggleKind === "service"
+          ? "[data-svc-start-toggle]:not([disabled])"
+          : "[data-start-toggle]:not([disabled])";
     var togTries = 0;
     var togTick = setInterval(function () {
       togTries += 1;
-      var el = document.querySelector("[data-start-toggle]:not([disabled])");
+      var el = document.querySelector(toggleSel);
       if (el) {
         el.click();
-        window.__startToggled = true;
+        window.__startToggled = toggleKind;
         clearInterval(togTick);
       } else if (togTries > 100) {
         clearInterval(togTick);
@@ -1224,15 +1345,17 @@ var wantTab = (params.get("tab") || "").trim();
     }, 100);
   }
 
-  // 处置回执的摊开态也没有深链：?deeds=open 替用户点一下「逐条看」。
+  // 处置回执的摊开态也没有深链：?deeds=open[&deedkind=task|service] 替用户
+  // 点一下那一类回执卡上的「逐条看」。
   if (params.get("deeds") === "open") {
+    var deedKind = params.get("deedkind") || "startup";
     var deedTries = 0;
     var deedTick = setInterval(function () {
       deedTries += 1;
-      var el = document.querySelector("[data-start-deeds-toggle]");
+      var el = document.querySelector('[data-deed-card="' + deedKind + '"] [data-deed-toggle]');
       if (el) {
         el.click();
-        window.__deedsOpened = true;
+        window.__deedsOpened = deedKind;
         clearInterval(deedTick);
       } else if (deedTries > 120) {
         clearInterval(deedTick);

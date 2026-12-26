@@ -222,15 +222,21 @@ export interface StartupFailure {
   detail: string;
 }
 
-/** 一笔启动项处置的回执。 */
+/** 一笔处置的回执。 */
 export interface DeedReceipt {
   /** `<source>:<name>`。 */
   id: string;
   name: string;
   /** 处置时解析出的镜像名；解析不出是 null。 */
   image: string | null;
-  /** disable | enable | remove */
+  /** startup | task | service */
+  kind: string;
+  /** disable | enable | remove | disable_start */
   action: string;
+  /** 处置前的值（服务是启动类型档位，任务是启用位），恢复时按它回退。 */
+  from: string;
+  /** 处置后想要的值，同上。 */
+  want: string;
   /** 处置时刻（epoch 秒）。 */
   at: number;
   /** pending | kept | still | undone | unknown */
@@ -243,7 +249,7 @@ export interface DeedReceipt {
   boot_at: string;
 }
 
-/** 处置账的对账结果：每个启动项只算最新一笔。 */
+/** 处置账的对账结果：同一 id 只算最新一笔。 */
 export interface DeedLedger {
   receipts: DeedReceipt[];
   pending: number;
@@ -257,13 +263,17 @@ export interface DeedLedger {
   waiting_ms: number;
 }
 
+/** 三类来源，账按类取：三个页面各看自己那份。 */
+export type DeedKind = "startup" | "task" | "service";
+
 /**
- * 处置回执：把处置账与上次开机耗时、当前启动项清单对账。
+ * 处置回执：把处置账与「当前世界」对账。
  *
- * 每当处置过启动项、又经历过一次开机，结论就会变，所以调用方按需重取。
+ * 启动项对着上次开机耗时表 + 启动项清单；计划任务对着任务启用位；服务对着
+ * 启动类型。现场全是现读的，所以结论会变，调用方按需重取。
  */
-export function queryStartupDeeds(): Promise<DeedLedger> {
-  return invoke<DeedLedger>("startup_deeds");
+export function queryDeeds(kind: DeedKind): Promise<DeedLedger> {
+  return invoke<DeedLedger>("disposal_deeds", { kind });
 }
 
 /** List all autostart entries (Run keys and Startup folders). */
@@ -499,6 +509,35 @@ export function setServiceState(
   running: boolean,
 ): Promise<ServiceStateOutcome> {
   return invoke<ServiceStateOutcome>("set_service_state", { name, running });
+}
+
+/**
+ * 一次启动类型改写的结果。
+ *
+ * `applied` 只认读回来的档位：组策略或 ACL 能让调用「返回成功」却把档位留在原处。
+ */
+export interface ServiceStartTypeOutcome {
+  name: string;
+  display_name: string;
+  /** 改写前的档位：auto | demand | disabled（boot / system 只读）。 */
+  before: string;
+  after: string;
+  applied: boolean;
+  /** 账本口径的一行原委：`from=auto;to=disabled`。 */
+  detail: string;
+}
+
+/**
+ * 改一条服务的启动类型：`auto` 自动 / `demand` 手动 / `disabled` 禁用。
+ *
+ * 这一路管的是「下次开机还起不起」，管不了现在这一次——改成 disabled 不会把
+ * 正在跑的停掉。想现在停是 `setServiceState`。
+ */
+export function setServiceStartType(
+  name: string,
+  kind: "auto" | "demand" | "disabled",
+): Promise<ServiceStartTypeOutcome> {
+  return invoke<ServiceStartTypeOutcome>("set_service_start_type", { name, kind });
 }
 
 export interface RuleConfig {

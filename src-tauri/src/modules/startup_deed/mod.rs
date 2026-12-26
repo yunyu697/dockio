@@ -1,26 +1,33 @@
-//! 启动项处置账：关掉之后谁认账。
+//! 处置账：关掉之后谁认账。
 //!
-//! 3.5.0 起能关、3.6.0 起能顺着慢应用追到来源，但「关掉省了多少」一直没人认账：
-//! 用户关完一条只能等着，下次开机也没人告诉他那次到底跑没跑。这本账就是认账的
-//! 依据——每次处置（禁用 / 移除 / 重新启用）落一条，记下**处置当时**的耗时与当时
-//! 的「上一次开机时刻」；下次开机后拿新的开机时刻和全量应用耗时表回来对账。
+//! 3.7.0 只给启动项记账：处置时记下当时的耗时，下次开机后拿新的开机事件与全量
+//! 应用耗时表回来对账，说「它这次真没跑，省了 X 秒」。3.8.0 把账扩到三类来源，
+//! 但**判据按类分**，不是一套判据套三类：
 //!
-//! 四条硬口径：
-//! 1. 只对同一个 id 的**最新一笔**出回执。用户先关再开，旧账不能再拿去吹省下多少。
-//! 2. 「没跑到」必须有新开机事件作证：开机时刻和处置时记的一样，就是 `pending`，
-//!    不许把「还没开机过」说成「已省下」。
-//! 3. 判定「它这次跑没跑」只看那次启动事件里**有没有这个镜像名**，不设耗时下限——
-//!    跑了 300 ms 也是跑了；所以这里也不用 `boot_perf::SLOW_APP_FLOOR_MS`。
-//! 4. 认不出来的（命令行解析不出镜像名）进 `unknown`，不给结论；宁可不说，不许乱说。
+//! - 启动项（[`KIND_STARTUP`]）：有没有经历新开机，那个镜像还在不在开机应用表里；
+//! - 计划任务（[`KIND_TASK`]）：处置后想要的启用状态，今天还是不是；
+//! - 服务（[`KIND_SERVICE`]）：处置后想要的启动类型，今天还是不是。
 //!
-//! 落盘 `startup-deeds.json`，只保留最近 [`CAP`] 条：这是回执，不是档案库。
+//! 后两类不扯开机表。计划任务和服务本来就不进「开机应用耗时」那份账，硬套只会
+//! 得出「它没跑」这种假结论。它们要认的是「有没有被改回去」——Windows 更新、
+//! 别的管家软件、系统还原都会把这两类悄悄改回原样，而用户看不见。
+//!
+//! 三类共用的硬口径：
+//! 1. 只对同一个 id 的**最新一笔**出回执：先关再开，旧账不能再拿去吹省下多少；
+//! 2. 条目已不在清单里（被删 / 被改名）= `undone`，不猜；
+//! 3. 目标值记不清（旧账没有 `want`）= `unknown`，宁可不说；
+//! 4. 启动项「没跑到」必须有新开机作证，且只看镜像在不在、不设耗时下限——
+//!    跑了 300 ms 也是跑了。
+//!
+//! 落盘 `startup-deeds.json`（文件名沿用 3.7.0，改名字会把用户已有的账丢掉），
+//! 只保留最近 [`CAP`] 条：这是回执，不是档案库。
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::AppHandle;
 use tauri_plugin_store::StoreExt;
 
-use super::boot_perf::{self, AppCosts};
+use super::boot_perf::{self, AppCost, AppCosts};
 use super::startup::{StartupItem, StartupOutcome};
 
 const STORE_PATH: &str = "startup-deeds.json";
@@ -28,38 +35,65 @@ const STORE_KEY: &str = "deeds";
 /// 留多少条处置：够覆盖最近几轮折腾就行，太老的账开机日志也早已滚掉。
 const CAP: usize = 60;
 
-/// 动作码，前端据此说话；`disable` / `enable` / `remove`。
+/// 三类来源。
+pub const KIND_STARTUP: &str = "startup";
+pub const KIND_TASK: &str = "task";
+pub const KIND_SERVICE: &str = "service";
+
+/// 动作码，前端据此说话。
+/// 启动项：`disable` / `enable` / `remove`；计划任务：`disable` / `enable`；
+/// 服务：`disable_start`（降档，`want` 是目标档位）。
 pub const ACT_DISABLE: &str = "disable";
 pub const ACT_ENABLE: &str = "enable";
 pub const ACT_REMOVE: &str = "remove";
+pub const ACT_DISABLE_START: &str = "disable_start";
 
 /// 结局码。
-/// `pending` 还没经历过新开机；`kept` 新开机里它没跑（省下了）；
-/// `still` 新开机里它照样跑了；`undone` 处置已被撤（又开回来 / 又长回来）；
-/// `unknown` 认不出镜像名，判不了。
+/// `pending` 还没经历过新开机（只有启动项用得上）；`kept` 处置还在位、账认了；
+/// `still` 新开机里它照样跑了；`undone` 处置已被撤（又开回来 / 又长回来 / 被改回）；
+/// `unknown` 判据不齐，判不了。
 pub const V_PENDING: &str = "pending";
 pub const V_KEPT: &str = "kept";
 pub const V_STILL: &str = "still";
 pub const V_UNDONE: &str = "undone";
 pub const V_UNKNOWN: &str = "unknown";
 
+fn default_kind() -> String {
+    KIND_STARTUP.to_string()
+}
+
 /// 一笔处置。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Deed {
-    /// `<source>:<name>`，与 `StartupItem::id` 同一套。
+    /// 启动项 `<source>:<name>`；计划任务是全路径（小写）；服务是内部名（小写）。
     pub id: String,
     pub name: String,
     /// 启动项命令行解析出的镜像名（小写）；解析不出就是 `None`。
     pub image: Option<String>,
-    /// [`ACT_DISABLE`] / [`ACT_ENABLE`] / [`ACT_REMOVE`]。
+    /// [`KIND_STARTUP`] / [`KIND_TASK`] / [`KIND_SERVICE`]。
+    /// 3.7.0 的旧账没有这一列，读进来按启动项算。
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    /// 处置后**想要**的状态：任务是 `enabled` / `disabled`，服务是启动类型档位
+    /// （`auto` / `demand` / `disabled`），启动项留空。旧账没有这一列。
+    #[serde(default)]
+    pub want: String,
+    /// 处置**之前**的状态，恢复时按它回退：服务被禁用前是自动还是手动，
+    /// 决定了「恢复自启」该回到哪一档。旧账没有这一列。
+    #[serde(default)]
+    pub from: String,
+    /// [`ACT_DISABLE`] / [`ACT_ENABLE`] / [`ACT_REMOVE`] / [`ACT_DISABLE_START`]。
     pub action: String,
     /// 处置时刻（epoch 秒）。
     pub at: i64,
     /// 处置当时读到的「上一次开机时刻」（UTC ISO）。读不到是空串，不准。
+    #[serde(default)]
     pub boot_at: String,
     /// 处置当时这条记录在那次开机里花的总时间。读不到就是 `None`。
+    #[serde(default)]
     pub total_ms: Option<u64>,
     /// 其中比预期多花的部分。
+    #[serde(default)]
     pub extra_ms: Option<u64>,
 }
 
@@ -69,9 +103,12 @@ pub struct DeedReceipt {
     pub id: String,
     pub name: String,
     pub image: Option<String>,
+    pub kind: String,
     pub action: String,
-    pub at: i64,
-    /// [`V_PENDING`] / [`V_KEPT`] / [`V_STILL`] / [`V_UNDONE`] / [`V_UNKNOWN`]。
+    /// 处置前/后想要的状态：前端「恢复自启」靠 `from` 回到原档位。
+    pub from: String,
+    pub want: String,
+    pub at: i64,    /// [`V_PENDING`] / [`V_KEPT`] / [`V_STILL`] / [`V_UNDONE`] / [`V_UNKNOWN`]。
     pub verdict: String,
     /// 这次开机里它实际花了多久（`still` 时有值）。
     pub seen_ms: Option<u64>,
@@ -95,6 +132,21 @@ pub struct DeedLedger {
     pub saved_ms: u64,
     /// 还没认账那几笔当初合计的毫秒（说「等着看」时给个量级）。
     pub waiting_ms: u64,
+}
+
+/// 对账要用的当前世界：只带判据用得上的那几列，不把三个模块的类型拖进来。
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    /// 上一次开机的 UTC ISO，空串表示读不到（没权限 / 日志已滚）。
+    pub boot_at: String,
+    /// 那次开机里每个镜像花了多久。
+    pub apps: Vec<AppCost>,
+    /// 启动项：id → 是否已被禁用。
+    pub startup: Vec<(String, bool)>,
+    /// 计划任务：全路径（小写）→ 是否启用。
+    pub tasks: Vec<(String, bool)>,
+    /// 服务：内部名（小写）→ 启动类型档位。
+    pub services: Vec<(String, String)>,
 }
 
 fn now_epoch() -> i64 {
@@ -136,47 +188,36 @@ fn save(app: &AppHandle, deeds: &[Deed]) -> Result<(), String> {
 /// 两次处置同时收尾时后进的那次会把前一次盖掉。
 static DEED_WRITE: Mutex<()> = Mutex::new(());
 
-/// 落一笔处置。
-///
-/// `item` 是**写之前**枚举到的那一行（移除之后它就查不到了，所以必须由调用方先取），
-/// `costs` 是写之前读到的上次开机耗时表（提权受限时是 `Err`，调用方给 `None`）。
-/// 记账是副产物：失败不改变处置本身的结论，所以调用方忽略返回值。
-pub fn record(
-    app: &AppHandle,
-    outcome: &StartupOutcome,
-    action: &str,
-    item: Option<&StartupItem>,
-    costs: Option<&AppCosts>,
-) -> Result<(), String> {
+/// 待落的一笔，三类来源共用。
+pub struct Entry<'a> {
+    pub kind: &'a str,
+    pub id: &'a str,
+    pub name: &'a str,
+    pub image: Option<String>,
+    pub action: &'a str,
+    pub want: &'a str,
+    pub from: &'a str,
+    pub boot_at: String,
+    pub total_ms: Option<u64>,
+    pub extra_ms: Option<u64>,
+}
+
+/// 追加一笔。记账是副产物：失败不改变处置本身的结论，所以调用方忽略返回值。
+pub fn append(app: &AppHandle, entry: Entry<'_>) -> Result<(), String> {
     let _guard = DEED_WRITE.lock().map_err(|e| e.to_string())?;
     let mut deeds = load(app);
-
-    // 镜像名：优先按这次写之前的命令行解析；解析不出就沿用同一个 id 上一笔记过的
-    // （禁用过的条目还在清单里，命令行不会变；移除后的命令行已不可得）。
-    let image = item
-        .and_then(|i| boot_perf::image_of(&i.command))
-        .or_else(|| {
-            deeds
-                .iter()
-                .rev()
-                .find(|d| d.id == outcome.id)
-                .and_then(|d| d.image.clone())
-        });
-    let at = costs.map(|c| c.at.clone()).unwrap_or_default();
-    let cost = image
-        .as_ref()
-        .zip(costs)
-        .and_then(|(img, c)| c.apps.iter().find(|a| &a.image == img));
-
     deeds.push(Deed {
-        id: outcome.id.clone(),
-        name: outcome.name.clone(),
-        image,
-        action: action.to_string(),
+        id: entry.id.to_string(),
+        name: entry.name.to_string(),
+        image: entry.image,
+        kind: entry.kind.to_string(),
+        want: entry.want.to_string(),
+        from: entry.from.to_string(),
+        action: entry.action.to_string(),
         at: now_epoch(),
-        boot_at: at,
-        total_ms: cost.map(|c| c.total_ms),
-        extra_ms: cost.map(|c| c.extra_ms),
+        boot_at: entry.boot_at,
+        total_ms: entry.total_ms,
+        extra_ms: entry.extra_ms,
     });
     if deeds.len() > CAP {
         let drop = deeds.len() - CAP;
@@ -185,52 +226,75 @@ pub fn record(
     save(app, &deeds)
 }
 
-/// 读整本账并现算回执。
-pub fn ledger(app: &AppHandle, items: &[StartupItem], costs: &AppCosts) -> DeedLedger {
-    reconcile(&load(app), items, costs)
+/// 启动项处置落账。
+///
+/// `item` 是**写之前**枚举到的那一行（移除之后它就查不到了，所以必须由调用方先取），
+/// `costs` 是写之前读到的上次开机耗时表（提权受限时是 `Err`，调用方给 `None`）。
+pub fn record(
+    app: &AppHandle,
+    outcome: &StartupOutcome,
+    action: &str,
+    item: Option<&StartupItem>,
+    costs: Option<&AppCosts>,
+) -> Result<(), String> {
+    let image = resolve_image(app, outcome, item);
+    let boot_at = costs.map(|c| c.at.clone()).unwrap_or_default();
+    let cost = image
+        .as_ref()
+        .zip(costs)
+        .and_then(|(img, c)| c.apps.iter().find(|a| &a.image == img));
+    append(
+        app,
+        Entry {
+            kind: KIND_STARTUP,
+            id: &outcome.id,
+            name: &outcome.name,
+            image,
+            action,
+            want: "",
+            from: "",
+            boot_at,
+            total_ms: cost.map(|c| c.total_ms),
+            extra_ms: cost.map(|c| c.extra_ms),
+        },
+    )
 }
 
-/// 对账。纯计算，便于单测：只吃账、当前清单、上次开机耗时表。
-pub fn reconcile(deeds: &[Deed], items: &[StartupItem], costs: &AppCosts) -> DeedLedger {
+/// 镜像名：优先按这次写之前的命令行解析；解析不出就沿用同一个 id 上一笔记过的
+/// （禁用过的条目还在清单里，命令行不会变；移除后的命令行已不可得）。
+fn resolve_image(app: &AppHandle, outcome: &StartupOutcome, item: Option<&StartupItem>) -> Option<String> {
+    if let Some(image) = item.and_then(|i| boot_perf::image_of(&i.command)) {
+        return Some(image);
+    }
+    load(app)
+        .into_iter()
+        .rev()
+        .find(|d| d.id == outcome.id)
+        .and_then(|d| d.image)
+}
+
+/// 读整本账并现算回执。`kind` 只取该类的账：三个页面各看自己那份。
+pub fn ledger(app: &AppHandle, kind: &str, facts: &Facts) -> DeedLedger {
+    reconcile(&load(app), kind, facts)
+}
+
+/// 对账。纯计算，便于单测。
+pub fn reconcile(deeds: &[Deed], kind: &str, facts: &Facts) -> DeedLedger {
     // 每个 id 只认最新一笔：按 at 倒序扫，先见到的就是最新。
-    let mut order: Vec<&Deed> = deeds.iter().collect();
+    let mut order: Vec<&Deed> = deeds.iter().filter(|d| d.kind == kind).collect();
     order.sort_by_key(|d| d.at);
     order.reverse();
     let mut seen: Vec<&str> = Vec::new();
     let mut ledger = DeedLedger::default();
 
     for deed in order {
-        if seen.contains(&deed.id.as_str()) {
+        let id = deed.id.as_str();
+        if seen.contains(&id) {
             continue;
         }
-        seen.push(deed.id.as_str());
+        seen.push(id);
 
-        let present = items.iter().find(|i| i.id == deed.id);
-        // 处置是否还在位：禁用又开了、移除了又长回来，都算被撤。
-        let reverted = match deed.action.as_str() {
-            ACT_ENABLE => true,
-            ACT_DISABLE => present.map(|i| !i.disabled).unwrap_or(false),
-            ACT_REMOVE => present.is_some(),
-            _ => true,
-        };
-        // 有没有经历过新的开机：时刻变了才算。旧格式（空串）按「有新开机」处理，
-        // 因为那时还没这条基线，只能靠当前这次开机去判。
-        let fresh_boot = !costs.at.is_empty() && costs.at != deed.boot_at;
-
-        let (verdict, seen_ms) = if reverted {
-            (V_UNDONE, None)
-        } else if deed.image.is_none() {
-            (V_UNKNOWN, None)
-        } else if !fresh_boot {
-            (V_PENDING, None)
-        } else {
-            let img = deed.image.as_deref().unwrap_or_default();
-            match costs.apps.iter().find(|a| a.image == img) {
-                Some(app_cost) => (V_STILL, Some(app_cost.total_ms)),
-                None => (V_KEPT, None),
-            }
-        };
-
+        let (verdict, seen_ms) = verdict_of(deed, facts);
         let saved = deed.total_ms.unwrap_or(deed.extra_ms.unwrap_or(0));
         match verdict {
             V_KEPT => {
@@ -250,21 +314,112 @@ pub fn reconcile(deeds: &[Deed], items: &[StartupItem], costs: &AppCosts) -> Dee
             id: deed.id.clone(),
             name: deed.name.clone(),
             image: deed.image.clone(),
+            kind: deed.kind.clone(),
             action: deed.action.clone(),
+            from: deed.from.clone(),
+            want: deed.want.clone(),
             at: deed.at,
             verdict: verdict.to_string(),
             seen_ms,
-            saved_ms: if verdict == V_KEPT { deed.total_ms } else { None },
-            boot_at: costs.at.clone(),
+            // 只有启动项能换算成秒数：另两类的耗时根本不在开机应用表里，
+            // 报个「省 0 秒」比不报更误导。
+            saved_ms: if verdict == V_KEPT && deed.kind == KIND_STARTUP {
+                deed.total_ms
+            } else {
+                None
+            },
+            boot_at: facts.boot_at.clone(),
         });
     }
     ledger
 }
 
+fn verdict_of(deed: &Deed, facts: &Facts) -> (&'static str, Option<u64>) {
+    match deed.kind.as_str() {
+        KIND_TASK => {
+            let Some((_, enabled)) = facts
+                .tasks
+                .iter()
+                .find(|(path, _)| path.eq_ignore_ascii_case(&deed.id))
+            else {
+                // 任务已经不在了：被删、被改名，处置无从谈起。
+                return (V_UNDONE, None);
+            };
+            if deed.want.is_empty() {
+                return (V_UNKNOWN, None);
+            }
+            // 「恢复启用」这笔本身就是撤销：处置不在了，不能说还保持着。
+            if deed.want == "enabled" {
+                return (V_UNDONE, None);
+            }
+            if *enabled {
+                (V_UNDONE, None)
+            } else {
+                (V_KEPT, None)
+            }
+        }
+        KIND_SERVICE => {
+            let Some((_, start_type)) = facts
+                .services
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&deed.id))
+            else {
+                return (V_UNDONE, None);
+            };
+            if deed.want.is_empty() {
+                return (V_UNKNOWN, None);
+            }
+            // 改回「自动」= 撤销处置；降到「手动」仍算处置在位，但今天被降得
+            // 更狠（已禁用）也算在位——用户只要「不自动起」这一个结果。
+            if deed.want == "auto" {
+                return (V_UNDONE, None);
+            }
+            let held = match deed.want.as_str() {
+                "disabled" => start_type == "disabled",
+                "demand" => start_type == "demand" || start_type == "disabled",
+                _ => false,
+            };
+            if held {
+                (V_KEPT, None)
+            } else {
+                (V_UNDONE, None)
+            }
+        }
+        _ => {
+            // 启动项：处置还在不在位 → 有没有新开机 → 那个镜像跑没跑。
+            let present = facts
+                .startup
+                .iter()
+                .find(|(id, _)| id == &deed.id)
+                .map(|(_, disabled)| *disabled);
+            let reverted = match deed.action.as_str() {
+                ACT_ENABLE => true,
+                ACT_DISABLE => present.map(|disabled| !disabled).unwrap_or(false),
+                ACT_REMOVE => present.is_some(),
+                _ => true,
+            };
+            if reverted {
+                return (V_UNDONE, None);
+            }
+            let Some(image) = deed.image.as_deref() else {
+                return (V_UNKNOWN, None);
+            };
+            // 旧格式（空串）按「有新开机」处理，因为那时还没这条基线。
+            let fresh_boot = !facts.boot_at.is_empty() && facts.boot_at != deed.boot_at;
+            if !fresh_boot {
+                return (V_PENDING, None);
+            }
+            match facts.apps.iter().find(|a| a.image == image) {
+                Some(app_cost) => (V_STILL, Some(app_cost.total_ms)),
+                None => (V_KEPT, None),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::boot_perf::AppCost;
 
     fn item(id: &str, disabled: bool) -> StartupItem {
         StartupItem {
@@ -283,6 +438,9 @@ mod tests {
             id: id.to_string(),
             name: "X".to_string(),
             image: image.map(|s| s.to_string()),
+            kind: KIND_STARTUP.to_string(),
+            want: String::new(),
+            from: String::new(),
             action: action.to_string(),
             at: 100,
             boot_at: boot_at.to_string(),
@@ -291,9 +449,9 @@ mod tests {
         }
     }
 
-    fn costs(at: &str, apps: &[(&str, u64)]) -> AppCosts {
-        AppCosts {
-            at: at.to_string(),
+    fn facts(at: &str, apps: &[(&str, u64)], items: &[StartupItem]) -> Facts {
+        Facts {
+            boot_at: at.to_string(),
             apps: apps
                 .iter()
                 .map(|(image, total)| AppCost {
@@ -302,6 +460,8 @@ mod tests {
                     extra_ms: 0,
                 })
                 .collect(),
+            startup: items.iter().map(|i| (i.id.clone(), i.disabled)).collect(),
+            ..Facts::default()
         }
     }
 
@@ -310,8 +470,8 @@ mod tests {
     fn unchanged_boot_stays_pending() {
         let d = [deed("a:x", Some("x.exe"), ACT_DISABLE, "2026-12-26T01:00:00Z")];
         let i = [item("a:x", true)];
-        let c = costs("2026-12-26T01:00:00Z", &[]);
-        let l = reconcile(&d, &i, &c);
+        let c = facts("2026-12-26T01:00:00Z", &[], &i);
+        let l = reconcile(&d, KIND_STARTUP, &c);
         assert_eq!(l.pending, 1);
         assert_eq!(l.kept, 0);
         assert_eq!(l.saved_ms, 0);
@@ -322,8 +482,8 @@ mod tests {
     fn new_boot_without_image_is_kept() {
         let d = [deed("a:x", Some("x.exe"), ACT_DISABLE, "2026-12-26T01:00:00Z")];
         let i = [item("a:x", true)];
-        let c = costs("2026-12-26T09:00:00Z", &[("y.exe", 500)]);
-        let l = reconcile(&d, &i, &c);
+        let c = facts("2026-12-26T09:00:00Z", &[("y.exe", 500)], &i);
+        let l = reconcile(&d, KIND_STARTUP, &c);
         assert_eq!(l.kept, 1);
         assert_eq!(l.saved_ms, 4000);
         assert_eq!(l.receipts[0].boot_at, "2026-12-26T09:00:00Z");
@@ -333,8 +493,8 @@ mod tests {
     #[test]
     fn new_boot_with_image_is_still() {
         let d = [deed("a:x", Some("x.exe"), ACT_REMOVE, "2026-12-26T01:00:00Z")];
-        let c = costs("2026-12-26T09:00:00Z", &[("x.exe", 1200)]);
-        let l = reconcile(&d, &[], &c);
+        let c = facts("2026-12-26T09:00:00Z", &[("x.exe", 1200)], &[]);
+        let l = reconcile(&d, KIND_STARTUP, &c);
         assert_eq!(l.still, 1);
         assert_eq!(l.receipts[0].seen_ms, Some(1200));
         assert_eq!(l.saved_ms, 0);
@@ -348,8 +508,8 @@ mod tests {
         let mut new = deed("a:x", Some("x.exe"), ACT_ENABLE, "2026-12-26T01:00:00Z");
         new.at = 200;
         let i = [item("a:x", false)];
-        let c = costs("2026-12-26T09:00:00Z", &[("x.exe", 3800)]);
-        let l = reconcile(&[old, new], &i, &c);
+        let c = facts("2026-12-26T09:00:00Z", &[("x.exe", 3800)], &i);
+        let l = reconcile(&[old, new], KIND_STARTUP, &c);
         assert_eq!(l.receipts.len(), 1);
         assert_eq!(l.undone, 1);
         assert_eq!(l.kept, 0);
@@ -361,8 +521,8 @@ mod tests {
     fn re_enabled_entry_is_undone() {
         let d = [deed("a:x", Some("x.exe"), ACT_DISABLE, "2026-12-26T01:00:00Z")];
         let i = [item("a:x", false)];
-        let c = costs("2026-12-26T09:00:00Z", &[]);
-        let l = reconcile(&d, &i, &c);
+        let c = facts("2026-12-26T09:00:00Z", &[], &i);
+        let l = reconcile(&d, KIND_STARTUP, &c);
         assert_eq!(l.undone, 1);
     }
 
@@ -371,8 +531,8 @@ mod tests {
     fn unknown_image_gives_no_verdict() {
         let d = [deed("a:x", None, ACT_DISABLE, "2026-12-26T01:00:00Z")];
         let i = [item("a:x", true)];
-        let c = costs("2026-12-26T09:00:00Z", &[]);
-        let l = reconcile(&d, &i, &c);
+        let c = facts("2026-12-26T09:00:00Z", &[], &i);
+        let l = reconcile(&d, KIND_STARTUP, &c);
         assert_eq!(l.unknown, 1);
         assert_eq!(l.pending, 0);
     }
@@ -385,5 +545,142 @@ mod tests {
             {"id": "a:y"}
         ]);
         assert_eq!(parse(&value).len(), 1);
+    }
+
+    fn task_deed(path: &str, want: &str) -> Deed {
+        Deed {
+            id: path.to_string(),
+            name: "T".to_string(),
+            image: None,
+            kind: KIND_TASK.to_string(),
+            want: want.to_string(),
+            from: String::new(),
+            action: ACT_DISABLE.to_string(),
+            at: 300,
+            boot_at: String::new(),
+            total_ms: None,
+            extra_ms: None,
+        }
+    }
+
+    fn service_deed(name: &str, want: &str) -> Deed {
+        Deed {
+            id: name.to_string(),
+            name: name.to_string(),
+            image: Some("x.exe".to_string()),
+            kind: KIND_SERVICE.to_string(),
+            want: want.to_string(),
+            from: String::new(),
+            action: ACT_DISABLE_START.to_string(),
+            at: 400,
+            boot_at: String::new(),
+            total_ms: Some(3000),
+            extra_ms: Some(1000),
+        }
+    }
+
+    /// 任务仍保持禁用 = 认账；不扯开机表，也不报省下多少秒。
+    #[test]
+    fn task_still_disabled_is_kept() {
+        let d = [task_deed(r"\microsoft\edge", "disabled")];
+        let f = Facts {
+            tasks: vec![(r"\microsoft\edge".to_string(), false)],
+            ..Facts::default()
+        };
+        let l = reconcile(&d, KIND_TASK, &f);
+        assert_eq!(l.kept, 1);
+        assert_eq!(l.receipts[0].saved_ms, None);
+        assert_eq!(l.saved_ms, 0);
+    }
+
+    /// 任务被别的工具改回启用 = 已撤销。
+    #[test]
+    fn task_re_enabled_is_undone() {
+        let d = [task_deed(r"\microsoft\edge", "disabled")];
+        let f = Facts {
+            tasks: vec![(r"\microsoft\edge".to_string(), true)],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&d, KIND_TASK, &f).undone, 1);
+    }
+
+    /// 任务被删掉 = 已撤销：处置无从谈起，不许说「还禁着」。
+    #[test]
+    fn missing_task_is_undone() {
+        let d = [task_deed(r"\gone\task", "disabled")];
+        assert_eq!(reconcile(&d, KIND_TASK, &Facts::default()).undone, 1);
+    }
+
+    /// 旧账没有目标值 = 判不了，不猜。
+    #[test]
+    fn task_without_want_is_unknown() {
+        let d = [task_deed(r"\microsoft\edge", "")];
+        let f = Facts {
+            tasks: vec![(r"\microsoft\edge".to_string(), false)],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&d, KIND_TASK, &f).unknown, 1);
+    }
+
+    /// 服务仍是处置后的档位 = 认账；被改回自动 = 已撤销。
+    #[test]
+    fn service_start_type_is_reconciled() {
+        let d = [service_deed("w32time", "disabled")];
+        let kept = Facts {
+            services: vec![("w32time".to_string(), "disabled".to_string())],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&d, KIND_SERVICE, &kept).kept, 1);
+
+        let reverted = Facts {
+            services: vec![("w32time".to_string(), "auto".to_string())],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&d, KIND_SERVICE, &reverted).undone, 1);
+    }
+
+    /// 恢复自启这笔账本身就是撤销；降到手动则仍算处置在位。
+    #[test]
+    fn service_restore_is_undone_and_lowering_holds() {
+        let restored = [service_deed("w32time", "auto")];
+        let f = Facts {
+            services: vec![("w32time".to_string(), "auto".to_string())],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&restored, KIND_SERVICE, &f).undone, 1);
+
+        let lowered = [service_deed("w32time", "demand")];
+        let still_demand = Facts {
+            services: vec![("w32time".to_string(), "demand".to_string())],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&lowered, KIND_SERVICE, &still_demand).kept, 1);
+
+        let dropped = Facts {
+            services: vec![("w32time".to_string(), "disabled".to_string())],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&lowered, KIND_SERVICE, &dropped).kept, 1);
+    }
+
+    /// 三类各算各的：取哪一类只回哪一类的账。
+    #[test]
+    fn kinds_do_not_leak_into_each_other() {
+        let d = [
+            deed("a:x", Some("x.exe"), ACT_DISABLE, "2026-12-26T01:00:00Z"),
+            task_deed(r"\microsoft\edge", "disabled"),
+            service_deed("w32time", "disabled"),
+        ];
+        let f = Facts {
+            boot_at: "2026-12-26T09:00:00Z".to_string(),
+            startup: vec![("a:x".to_string(), true)],
+            tasks: vec![(r"\microsoft\edge".to_string(), false)],
+            services: vec![("w32time".to_string(), "disabled".to_string())],
+            ..Facts::default()
+        };
+        assert_eq!(reconcile(&d, KIND_STARTUP, &f).receipts.len(), 1);
+        assert_eq!(reconcile(&d, KIND_TASK, &f).receipts.len(), 1);
+        assert_eq!(reconcile(&d, KIND_SERVICE, &f).receipts.len(), 1);
+        assert_eq!(reconcile(&d, KIND_TASK, &f).receipts[0].kind, KIND_TASK);
     }
 }

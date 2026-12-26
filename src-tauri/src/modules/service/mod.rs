@@ -16,13 +16,15 @@
 use serde::Serialize;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::System::Services::{
-    CloseServiceHandle, ControlService, EnumServicesStatusW, OpenSCManagerW, OpenServiceW,
-    QueryServiceConfigW, QueryServiceStatusEx, StartServiceW, ENUM_SERVICE_STATUSW,
-    QUERY_SERVICE_CONFIGW, SC_MANAGER_CONNECT, SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO,
-    SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_STOP, SERVICE_PAUSED,
-    SERVICE_PAUSE_PENDING, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
-    SERVICE_START, SERVICE_START_PENDING, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS,
-    SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_WIN32,
+    ChangeServiceConfigW, CloseServiceHandle, ControlService, EnumServicesStatusW,
+    OpenSCManagerW, OpenServiceW, QueryServiceConfigW, QueryServiceStatusEx, StartServiceW,
+    ENUM_SERVICE_STATUSW, ENUM_SERVICE_TYPE, QUERY_SERVICE_CONFIGW, SC_MANAGER_CONNECT,
+    SC_MANAGER_ENUMERATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG,
+    SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DISABLED,
+    SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_PAUSED, SERVICE_PAUSE_PENDING, SERVICE_QUERY_CONFIG,
+    SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START, SERVICE_START_PENDING,
+    SERVICE_START_TYPE, SERVICE_STATE_ALL, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
+    SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_WIN32,
 };
 
 /// Services whose stop takes the session or the machine down and cannot be
@@ -410,6 +412,153 @@ pub fn set_state(name: &str, want_running: bool) -> Result<ServiceStateOutcome, 
     })
 }
 
+/// 可写的三档启动类型：自动 / 手动 / 禁用。
+/// `boot` / `system` 是驱动档，只读不写——驱动改档要重启才生效，改错直接进不了系统。
+pub const ST_AUTO: &str = "auto";
+pub const ST_DEMAND: &str = "demand";
+pub const ST_DISABLED: &str = "disabled";
+
+fn start_type_code(kind: &str) -> Option<SERVICE_START_TYPE> {
+    match kind {
+        ST_AUTO => Some(SERVICE_AUTO_START),
+        ST_DEMAND => Some(SERVICE_DEMAND_START),
+        ST_DISABLED => Some(SERVICE_DISABLED),
+        _ => None,
+    }
+}
+
+/// 改写前先判该不该拒。纯函数：单测不碰 SCM，也不碰任何真实服务。
+///
+/// 顺序有意义：先问档位存不存在，再问「是不是本来就这样」，然后才轮到
+/// 「驱动不许改」「关键服务不许禁」——已经禁掉的关键服务再点禁用，说的是
+/// 「没变化」，不是「这是关键服务」。
+fn refuse_start_type(kind: &str, row: &ServiceInfo) -> Option<&'static str> {
+    if start_type_code(kind).is_none() {
+        return Some("bad_kind");
+    }
+    if row.start_type == kind {
+        return Some("same_state");
+    }
+    if row.start_type == "boot" || row.start_type == "system" {
+        return Some("driver");
+    }
+    // 关键服务只许升不许降：降到「手动」同样意味着下次开机它不在了，
+    // rpcss / plugplay 这类少一个，桌面直接起不来。要停它只能临时停。
+    if row.critical && kind != ST_AUTO {
+        return Some("critical");
+    }
+    None
+}
+
+/// 一次启动类型改写留下了什么。
+///
+/// `before` / `after` 是 config 档位标签，`applied` 只认 re-read：组策略或 ACL
+/// 可能让 `ChangeServiceConfigW` 返回成功却把档位留在原处，那不是写成功了。
+#[derive(Debug, Clone, Serialize)]
+pub struct ServiceStartTypeOutcome {
+    pub name: String,
+    pub display_name: String,
+    pub before: String,
+    pub after: String,
+    pub applied: bool,
+    /// 账本/回执用的一行原委：`from=auto;to=disabled`。
+    pub detail: String,
+}
+
+/// 改 `name` 的启动类型，然后读回来定论。
+///
+/// 只动 `dwStartType`，其余字段全传 `SERVICE_NO_CHANGE`：这个调用同样能改
+/// binary path、运行账户、依赖，那些是另一个重量级的写，不该顺手带上。
+///
+/// 注意它**不动当前实例**：改成「禁用」不会把正在跑的停掉，重启后才生效。
+/// 想现在就停是 `<选中条>` 上的启停，两件事在界面上分开放。
+pub fn set_start_type(name: &str, kind: &str) -> Result<ServiceStartTypeOutcome, ServiceFailure> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(see("not_found", ""));
+    }
+    let want = match start_type_code(kind) {
+        Some(code) => code,
+        None => return Err(see("bad_kind", kind)),
+    };
+
+    let row = query()
+        .map_err(|e| see("failed", e))?
+        .into_iter()
+        .find(|s| s.name.eq_ignore_ascii_case(trimmed))
+        .ok_or_else(|| see("not_found", ""))?;
+    if let Some(code) = refuse_start_type(kind, &row) {
+        return Err(see(code, ""));
+    }
+
+    let name_w = wide(trimmed);
+    let scm = unsafe { OpenSCManagerW(None, None, SC_MANAGER_CONNECT) }
+        .map_err(|e| see("denied", e.message()))?;
+    let svc = match unsafe {
+        OpenServiceW(
+            scm,
+            PCWSTR::from_raw(name_w.as_ptr()),
+            SERVICE_CHANGE_CONFIG | SERVICE_QUERY_CONFIG,
+        )
+    } {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = unsafe { CloseServiceHandle(scm) };
+            return Err(match win32_code(&e) {
+                2 => see("not_found", ""),
+                5 => see("denied", e.message()),
+                _ => see("failed", e.message()),
+            });
+        }
+    };
+
+    let issued = unsafe {
+        ChangeServiceConfigW(
+            svc,
+            ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+            want,
+            SERVICE_ERROR(SERVICE_NO_CHANGE),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+    };
+
+    let _ = unsafe { CloseServiceHandle(svc) };
+    let _ = unsafe { CloseServiceHandle(scm) };
+
+    if let Err(e) = issued {
+        return Err(match win32_code(&e) {
+            5 => see("denied", e.message()),
+            1060 => see("not_found", e.message()),
+            1072 => see("marked_for_delete", e.message()),
+            _ => see("failed", e.message()),
+        });
+    }
+
+    let after = query()
+        .ok()
+        .and_then(|rows| {
+            rows.into_iter()
+                .find(|s| s.name.eq_ignore_ascii_case(trimmed))
+        })
+        .map(|s| s.start_type)
+        .unwrap_or_default();
+
+    Ok(ServiceStartTypeOutcome {
+        detail: format!("from={};to={}", row.start_type, kind),
+        name: row.name,
+        display_name: row.display_name,
+        before: row.start_type,
+        applied: after == kind,
+        after,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,6 +581,68 @@ mod tests {
     fn empty_name_is_refused_before_any_handle() {
         let err = set_state("  ", false).unwrap_err();
         assert_eq!(err.code, "not_found");
+    }
+
+    fn svc_row(start_type: &str, critical: bool) -> ServiceInfo {
+        ServiceInfo {
+            name: "Demo".to_string(),
+            display_name: "Demo".to_string(),
+            state: "running".to_string(),
+            start_type: start_type.to_string(),
+            binary_path: String::new(),
+            critical,
+            image: None,
+        }
+    }
+
+    /// 三档之外一律不认，而且不许为此打开任何句柄。
+    #[test]
+    fn bad_kind_is_refused_before_any_handle() {
+        let err = set_start_type("Spooler", "always").unwrap_err();
+        assert_eq!(err.code, "bad_kind");
+        let empty = set_start_type("  ", ST_DISABLED).unwrap_err();
+        assert_eq!(empty.code, "not_found");
+    }
+
+    /// 驱动档只读：boot / system 改了要重启生效，改错机器进不去。
+    #[test]
+    fn driver_rows_are_refused() {
+        for st in ["boot", "system"] {
+            assert_eq!(
+                refuse_start_type(ST_DISABLED, &svc_row(st, false)),
+                Some("driver")
+            );
+        }
+    }
+
+    /// 关键服务只许升不许降——降到「手动」也等于下次开机它不在了。
+    #[test]
+    fn critical_rows_cannot_be_lowered() {
+        for kind in [ST_DISABLED, ST_DEMAND] {
+            assert_eq!(
+                refuse_start_type(kind, &svc_row(ST_AUTO, true)),
+                Some("critical"),
+                "{kind} must be refused on a critical service"
+            );
+        }
+        assert_eq!(refuse_start_type(ST_AUTO, &svc_row(ST_DEMAND, true)), None);
+    }
+
+    /// 已经就是这个档位：说「没变化」，不要发出一笔假的处置。
+    #[test]
+    fn same_start_type_is_not_a_write() {
+        assert_eq!(
+            refuse_start_type(ST_DEMAND, &svc_row(ST_DEMAND, false)),
+            Some("same_state")
+        );
+    }
+
+    /// 普通服务：自动 → 手动 / 禁用都放行，手动 → 自动也放行。
+    #[test]
+    fn ordinary_rows_pass_the_guard() {
+        assert_eq!(refuse_start_type(ST_DISABLED, &svc_row(ST_AUTO, false)), None);
+        assert_eq!(refuse_start_type(ST_DEMAND, &svc_row(ST_AUTO, false)), None);
+        assert_eq!(refuse_start_type(ST_AUTO, &svc_row(ST_DISABLED, false)), None);
     }
 
     /// Real SCM smoke, run by hand: `cargo test real_scm_smoke -- --ignored --nocapture`.

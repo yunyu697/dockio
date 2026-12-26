@@ -786,21 +786,53 @@ pub async fn set_startup_enabled(
     .await
 }
 
-/// 处置回执：把处置账与「上次开机全量应用耗时」和「当前启动项清单」对账。
+/// 处置回执：按类把处置账与「当前世界」对账。
 ///
-/// 三样都是现读的：清单变了（有人又开回来）、开机事件换了（经历新开机），
+/// `kind` 决定读哪份现场：启动项要开机耗时表 + 启动项清单；计划任务要任务清单的
+/// 启用位；服务要服务清单的启动类型。三类各读各的，一次调用只付自己那份枚举代价
+/// ——服务一台上三百条，别人点的回执不该等它。
+///
+/// 现场全是现读的：清单变了（有人又开回来，或系统把档位改回去）、开机事件换了，
 /// 结论就跟着变，所以不留缓存，也不把结论写进账里。
 #[tauri::command]
-pub async fn startup_deeds(app: AppHandle) -> Result<startup_deed::DeedLedger, String> {
+pub async fn disposal_deeds(
+    app: AppHandle,
+    kind: String,
+) -> Result<startup_deed::DeedLedger, String> {
     run_blocking(move || {
-        // 提权受限时读不到开机事件：这时给空表，回执只能停在「等着看」，
-        // 不许把「没读到」说成「省下了」。
-        let costs = boot_perf::app_costs().unwrap_or(boot_perf::AppCosts {
-            at: String::new(),
-            apps: Vec::new(),
-        });
-        let items = startup::query().unwrap_or_default();
-        Ok(startup_deed::ledger(&app, &items, &costs))
+        let mut facts = startup_deed::Facts::default();
+        match kind.as_str() {
+            startup_deed::KIND_TASK => {
+                facts.tasks = scheduled_tasks::query()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t| (t.path.to_lowercase(), t.enabled))
+                    .collect();
+            }
+            startup_deed::KIND_SERVICE => {
+                facts.services = service::query()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|s| (s.name.to_lowercase(), s.start_type))
+                    .collect();
+            }
+            _ => {
+                // 提权受限时读不到开机事件：这时给空表，回执只能停在「等着看」，
+                // 不许把「没读到」说成「省下了」。
+                let costs = boot_perf::app_costs().unwrap_or(boot_perf::AppCosts {
+                    at: String::new(),
+                    apps: Vec::new(),
+                });
+                facts.boot_at = costs.at;
+                facts.apps = costs.apps;
+                facts.startup = startup::query()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|i| (i.id, i.disabled))
+                    .collect();
+            }
+        }
+        Ok(startup_deed::ledger(&app, &kind, &facts))
     })
     .await
 }
@@ -977,6 +1009,46 @@ pub async fn set_service_state(
     run_blocking(move || service::set_state(&name, running)).await
 }
 
+/// 改一条服务的启动类型（自动 / 手动 / 禁用），然后读回来定论。
+///
+/// 这一路是「下次开机还起不起」，与 `set_service_state` 的「现在这一次」分开：
+/// 临时停机不记账（它是运维动作，重启就回去了），改启动类型才记账。
+#[tauri::command]
+pub async fn set_service_start_type(
+    app: AppHandle,
+    name: String,
+    kind: String,
+) -> Result<service::ServiceStartTypeOutcome, service::ServiceFailure> {
+    run_blocking(move || {
+        let out = service::set_start_type(&name, &kind)?;
+        if out.applied {
+            let action = if kind == service::ST_AUTO {
+                startup_deed::ACT_ENABLE
+            } else {
+                startup_deed::ACT_DISABLE_START
+            };
+            let _ = startup_deed::append(
+                &app,
+                startup_deed::Entry {
+                    kind: startup_deed::KIND_SERVICE,
+                    id: &out.name.to_lowercase(),
+                    name: &out.display_name,
+                    image: None,
+                    action,
+                    want: &kind,
+                    // 恢复自启要回到原档位：禁用前是自动还是手动，只有这里记得住。
+                    from: &out.before,
+                    boot_at: String::new(),
+                    total_ms: None,
+                    extra_ms: None,
+                },
+            );
+        }
+        Ok(out)
+    })
+    .await
+}
+
 /// Read every firewall rule, folded into the scopes the page manages. Read-only.
 #[tauri::command]
 pub async fn query_firewall() -> Result<firewall::FirewallSnapshot, String> {
@@ -994,13 +1066,50 @@ pub async fn set_firewall_scope_enabled(
     run_blocking(move || firewall::set_scope_enabled(&scope, enabled)).await
 }
 
-/// Enable or disable a scheduled task by its full registered path.
+/// Enable or disable a scheduled task by its full registered path, and log the
+/// disposal so the page can say later whether it is still disabled.
 #[tauri::command]
 pub async fn set_scheduled_task_enabled(
+    app: AppHandle,
     path: String,
     enabled: bool,
 ) -> Result<scheduled_tasks::TaskStateOutcome, scheduled_tasks::TaskWriteFailure> {
-    run_blocking(move || scheduled_tasks::set_enabled(&path, enabled)).await
+    run_blocking(move || {
+        // 账上要留的是「这条任务叫什么、拉起哪个镜像」：写完再查也只是同样一份，
+        // 但任务可能被同时删掉，所以先取。
+        let before = scheduled_tasks::query().ok().and_then(|rows| {
+            rows.into_iter()
+                .find(|t| t.path.eq_ignore_ascii_case(&path))
+        });
+        let out = scheduled_tasks::set_enabled(&path, enabled)?;
+        if out.applied {
+            let name = before
+                .as_ref()
+                .map(|t| t.name.clone())
+                .unwrap_or_else(|| path.clone());
+            let _ = startup_deed::append(
+                &app,
+                startup_deed::Entry {
+                    kind: startup_deed::KIND_TASK,
+                    id: &path.to_lowercase(),
+                    name: &name,
+                    image: before.as_ref().and_then(|t| t.exec_image.clone()),
+                    action: if enabled {
+                        startup_deed::ACT_ENABLE
+                    } else {
+                        startup_deed::ACT_DISABLE
+                    },
+                    want: if enabled { "enabled" } else { "disabled" },
+                    from: if out.enabled_before { "enabled" } else { "disabled" },
+                    boot_at: String::new(),
+                    total_ms: None,
+                    extra_ms: None,
+                },
+            );
+        }
+        Ok(out)
+    })
+    .await
 }
 
 /// Ask the Task Scheduler to start a task immediately.

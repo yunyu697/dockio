@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { DeedCard } from "@/components/DeedCard";
 import { EndProcessConfirm } from "@/components/EndProcessConfirm";
 import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
@@ -43,12 +44,13 @@ import {
   applyPolicyTweak,
   queryStartupItems,
   queryStartupBootCosts,
-  queryStartupDeeds,
+  queryDeeds,
   removeStartupItem,
   setStartupEnabled,
   queryProcesses,
   queryServices,
   setServiceState,
+  setServiceStartType,
   querySystemInfo,
   probeNetworkPort,
   queryNetworkAdapters,
@@ -441,6 +443,11 @@ export function Tools() {
   const [startupDeeds, setStartupDeeds] = useState<DeedLedger | null>(null);
   /** 回执默认只给一句总账，摊开才逐条看。 */
   const [startupDeedsOpen, setStartupDeedsOpen] = useState(false);
+  /** 计划任务 / 服务各一份同形态回执，账按类取，不混在一起看。 */
+  const [taskDeeds, setTaskDeeds] = useState<DeedLedger | null>(null);
+  const [taskDeedsOpen, setTaskDeedsOpen] = useState(false);
+  const [svcDeeds, setSvcDeeds] = useState<DeedLedger | null>(null);
+  const [svcDeedsOpen, setSvcDeedsOpen] = useState(false);
   const [processes, setProcesses] = useState<ProcessInfo[]>([]);
   const [services, setServices] = useState<ServiceInfo[]>([]);
   const [procTab, setProcTab] = useState<"process" | "service">("process");
@@ -628,9 +635,27 @@ export function Tools() {
    */
   async function loadStartupDeeds() {
     try {
-      setStartupDeeds(await queryStartupDeeds());
+      setStartupDeeds(await queryDeeds("startup"));
     } catch {
       setStartupDeeds(null);
+    }
+  }
+
+  /** 计划任务回执：处置过的任务今天还是不是禁用。不碰开机表。 */
+  async function loadTaskDeeds() {
+    try {
+      setTaskDeeds(await queryDeeds("task"));
+    } catch {
+      setTaskDeeds(null);
+    }
+  }
+
+  /** 服务回执：处置过的服务启动类型今天还是不是那个档位。 */
+  async function loadSvcDeeds() {
+    try {
+      setSvcDeeds(await queryDeeds("service"));
+    } catch {
+      setSvcDeeds(null);
     }
   }
 
@@ -672,6 +697,8 @@ export function Tools() {
     try {
       const rows = await queryServices();
       setServices(rows);
+      // 回执与清单分开取：清单失败不该连带回执也不出，反之亦然。
+      void loadSvcDeeds();
       return rows;
     } catch (e) {
       setError(String(e));
@@ -734,6 +761,7 @@ export function Tools() {
     setError(null);
     try {
       setTasks(await queryScheduledTasks());
+      void loadTaskDeeds();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -1083,7 +1111,18 @@ export function Tools() {
 
   /** Refusal codes the backend can return, each with a sentence of its own.
    *  Anything else falls back to the generic failure line plus Windows' words. */
-  const SVC_FAIL_CODES = ["critical", "disabled", "denied", "not_found", "same_state", "busy", "failed"] as const;
+  const SVC_FAIL_CODES = [
+    "critical",
+    "disabled",
+    "denied",
+    "not_found",
+    "same_state",
+    "busy",
+    "driver",
+    "bad_kind",
+    "marked_for_delete",
+    "failed",
+  ] as const;
 
   function svcFailureText(e: unknown): string {
     const fail = e as { code?: unknown; detail?: unknown } | null;
@@ -1091,6 +1130,16 @@ export function Tools() {
     const detail = typeof fail?.detail === "string" ? fail.detail.trim() : "";
     const known = (SVC_FAIL_CODES as readonly string[]).includes(code);
     const base = t(known ? `tools.svcFail.${code}` : "tools.svcFail.failed");
+    return detail ? `${base}（${detail}）` : base;
+  }
+
+  /** 改启动类型被拒的说法：同一批错误码，说的是档位不是运行状态。 */
+  function svcStartFailureText(e: unknown): string {
+    const fail = e as { code?: unknown; detail?: unknown } | null;
+    const code = typeof fail?.code === "string" ? fail.code : "";
+    const detail = typeof fail?.detail === "string" ? fail.detail.trim() : "";
+    const known = (SVC_FAIL_CODES as readonly string[]).includes(code);
+    const base = t(known ? `tools.svcStartFail.${code}` : "tools.svcStartFail.failed");
     return detail ? `${base}（${detail}）` : base;
   }
 
@@ -1124,6 +1173,56 @@ export function Tools() {
       setSvcPicked(list.find((x) => x.name === out.name) ?? null);
     } catch (e) {
       setSvcMsg({ ok: false, text: t("tools.svcSetFailed", { reason: svcFailureText(e) }) });
+    } finally {
+      setSvcBusy(false);
+    }
+  }
+
+  /**
+   * 服务行内开关：管的是「下次开机还起不起」，与选中条的启停是两件事。
+   *
+   * 恢复时按账上记的原档位回退；没有账就退回「手动」——不默认恢复成「自动」，
+   * 那等于替用户多开一个自启。
+   */
+  async function applyServiceStartType(svc: ServiceInfo, restore: boolean) {
+    setSvcBusy(true);
+    setSvcMsg(null);
+    const remembered = svcDeeds?.receipts.find((d) => d.id === svc.name.toLowerCase())?.from;
+    const target: "auto" | "demand" | "disabled" = !restore
+      ? "disabled"
+      : remembered === "auto"
+        ? "auto"
+        : "demand";
+    try {
+      const out = await setServiceStartType(svc.name, target);
+      const label = out.display_name || out.name;
+      setSvcMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: t("tools.svcStartDone", {
+                name: label,
+                type: t(`tools.svcStart.${out.after}`),
+              }),
+            }
+          : {
+              ok: false,
+              text: t("tools.svcStartNotSettled", {
+                name: label,
+                type: t(`tools.svcStart.${out.after}`),
+              }),
+            },
+      );
+      // 档位变了，行与原值都要重读：同一条服务下一笔账要记的是新档位。
+      // 同样不因为点了行内开关就把这一行选进「现在这一次」的选中条。
+      const list = await loadServices();
+      setSvcPicked((prev) =>
+        prev && prev.name === out.name ? list.find((x) => x.name === out.name) ?? null : prev,
+      );
+    } catch (e) {
+      // 改写启动类型的拒绝理由和「停服务」不是一套：关键服务在这里的意思是
+      // 「档位只许升」，不是「停下会让设备失效」，所以用自己那份词典。
+      setSvcMsg({ ok: false, text: t("tools.svcStartFailed", { reason: svcStartFailureText(e) }) });
     } finally {
       setSvcBusy(false);
     }
@@ -1285,6 +1384,8 @@ export function Tools() {
     const list = await queryScheduledTasks();
     setTasks(list);
     setTaskPicked(list.find((x) => x.path.toLowerCase() === path.toLowerCase()) ?? null);
+    // 处置刚落账，回执跟着变（多一笔「仍保持禁用」或被标成已撤销）。
+    void loadTaskDeeds();
     return list;
   }
 
@@ -1311,6 +1412,50 @@ export function Tools() {
             },
       );
       await refreshTaskPicked(out.path);
+    } catch (e) {
+      setTaskMsg({ ok: false, text: t("tools.taskWriteFailed", { reason: taskFailureText(e) }) });
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  /**
+   * 行内开关：禁用/启用一条计划任务。
+   *
+   * 与选中条那套的分工同启动项：这里可逆、不弹确认，写完在回执里认账；
+   * 要看清它归谁所有、会不会在你不注意时跑起来，走选中条。
+   */
+  async function applyTaskEnabled(task: ScheduledTask, enabled: boolean) {
+    setTaskBusy(true);
+    setTaskMsg(null);
+    try {
+      const out = await setScheduledTaskEnabled(task.path, enabled);
+      setTaskMsg(
+        out.applied
+          ? {
+              ok: true,
+              text: t(enabled ? "tools.taskEnabledDone" : "tools.taskDisabledDone", {
+                name: task.name,
+              }),
+            }
+          : {
+              ok: false,
+              text: t("tools.taskNotSettled", {
+                name: task.name,
+                state: t(`tools.taskState.${out.state_after}`),
+              }),
+            },
+      );
+      // 行内开关只改「下次还起不起」，不顺手把这一行选进「现在这一次」的选中条：
+      // 用户没说要停它。原本就选中的，跟着刷新读数即可。
+      const list = await queryScheduledTasks();
+      setTasks(list);
+      setTaskPicked((prev) =>
+        prev && prev.path.toLowerCase() === out.path.toLowerCase()
+          ? list.find((x) => x.path.toLowerCase() === out.path.toLowerCase()) ?? null
+          : prev,
+      );
+      void loadTaskDeeds();
     } catch (e) {
       setTaskMsg({ ok: false, text: t("tools.taskWriteFailed", { reason: taskFailureText(e) }) });
     } finally {
@@ -2078,77 +2223,12 @@ export function Tools() {
                 </div>
               )}
 
-              {startupDeeds && startupDeeds.receipts.length > 0 && (
-                <div
-                  className="rounded-lg border border-border bg-surface-raised px-3 py-2"
-                  data-start-deeds=""
-                >
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div
-                      className="min-w-0 flex-1 text-footnote text-secondary"
-                      data-start-deed-summary=""
-                    >
-                      <span className="mr-2 text-primary">{t("tools.startupDeedTitle")}</span>
-                      {[
-                        startupDeeds.kept > 0
-                          ? t("tools.startupDeedSummaryKept", {
-                              kept: startupDeeds.kept,
-                              secs: secs(startupDeeds.saved_ms),
-                            })
-                          : "",
-                        startupDeeds.pending > 0
-                          ? t("tools.startupDeedSummaryPending", { pending: startupDeeds.pending })
-                          : "",
-                        startupDeeds.still > 0
-                          ? t("tools.startupDeedSummaryStill", { still: startupDeeds.still })
-                          : "",
-                        startupDeeds.undone > 0
-                          ? t("tools.startupDeedSummaryUndone", { undone: startupDeeds.undone })
-                          : "",
-                        startupDeeds.unknown > 0
-                          ? t("tools.startupDeedSummaryUnknown", { unknown: startupDeeds.unknown })
-                          : "",
-                      ]
-                        .filter(Boolean)
-                        .join(t("tools.startupDeedJoin"))}
-                    </div>
-                    <button
-                      type="button"
-                      className="chip shrink-0"
-                      onClick={() => setStartupDeedsOpen((open) => !open)}
-                      data-start-deeds-toggle=""
-                    >
-                      {startupDeedsOpen ? t("tools.startupDeedClose") : t("tools.startupDeedOpen")}
-                    </button>
-                  </div>
-                  {startupDeedsOpen && (
-                    <ul className="mt-2 flex flex-col gap-1" data-start-deeds-list="">
-                      {startupDeeds.receipts.map((deed) => (
-                        <li
-                          key={deed.id}
-                          className="flex flex-wrap items-baseline gap-x-2 text-footnote"
-                          data-start-deed={deed.verdict}
-                        >
-                          <span className="min-w-0 truncate text-primary">{deed.name}</span>
-                          <span className="text-tertiary">
-                            {deed.verdict === "kept"
-                              ? t("tools.startupDeedKept", {
-                                  secs: secs(deed.saved_ms ?? 0),
-                                })
-                              : deed.verdict === "still"
-                                ? t("tools.startupDeedStill", { secs: secs(deed.seen_ms ?? 0) })
-                                : deed.verdict === "pending"
-                                  ? t("tools.startupDeedPending")
-                                  : deed.verdict === "undone"
-                                    ? t("tools.startupDeedUndone")
-                                    : t("tools.startupDeedUnknown")}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              )}
+              <DeedCard
+                kind="startup"
+                ledger={startupDeeds}
+                open={startupDeedsOpen}
+                onToggle={() => setStartupDeedsOpen((open) => !open)}
+              />
 
               {startupPicked && (
                 <div
@@ -2377,12 +2457,14 @@ export function Tools() {
                 <button
                   className={`chip ${procTab === "process" ? "chip-on" : ""}`}
                   onClick={() => setProcTab("process")}
+                  data-proc-tab="process"
                 >
                   {t("tools.procTabProcess")}
                 </button>
                 <button
                   className={`chip ${procTab === "service" ? "chip-on" : ""}`}
                   onClick={() => setProcTab("service")}
+                  data-proc-tab="service"
                 >
                   {t("tools.procTabService")}
                 </button>
@@ -2526,6 +2608,13 @@ export function Tools() {
                 </div>
               )}
 
+              <DeedCard
+                kind="service"
+                ledger={svcDeeds}
+                open={svcDeedsOpen}
+                onToggle={() => setSvcDeedsOpen((open) => !open)}
+              />
+
               {svcPicked && (
                 <div
                   className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
@@ -2585,9 +2674,19 @@ export function Tools() {
                   scrollerRef={svcListRef}
                   remeasureKey={`${svcPicked?.name ?? ""}`}
                   rowKey={(svc) => svc.name}
-                  renderRow={(svc) => (
-                    <button
-                      type="button"
+                  renderRow={(svc) => {
+                    // 驱动档与关键服务不许降档，行内就不给开关——点了只会拿到
+                    // 后端一句拒，按钮摆在那里本身就是误导。关键服务只许升不许降，
+                    // 而它已经是「自动」，实际没有可改的方向，所以整类都不给。
+                    const canToggleStart =
+                      svc.start_type !== "boot" &&
+                      svc.start_type !== "system" &&
+                      !svc.critical;
+                    return (
+                      // 行内要嵌开关，行不能再是 <button>（按钮套按钮非法）。
+                    <div
+                      role="button"
+                      tabIndex={0}
                       style={{ height: SVC_CARD_H }}
                       className={`flex w-full items-center gap-3 rounded-lg border px-4 text-left ${
                         svcFocus && (svc.image ?? "") === svcFocus
@@ -2597,6 +2696,12 @@ export function Tools() {
                             : "border-border row-hover"
                       }`}
                       onClick={() => {
+                        setSvcPicked(svc);
+                        setSvcMsg(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" && e.key !== " ") return;
+                        e.preventDefault();
                         setSvcPicked(svc);
                         setSvcMsg(null);
                       }}
@@ -2617,7 +2722,11 @@ export function Tools() {
                       <span className={`badge ${stateClass(svc.state)}`}>
                         {t(`tools.svcState.${svc.state}`)}
                       </span>
-                      <span className="badge text-tertiary">
+                      <span
+                        className={`badge ${
+                          svc.start_type === "disabled" ? "text-danger" : "text-tertiary"
+                        }`}
+                      >
                         {t(`tools.svcStart.${svc.start_type}`)}
                       </span>
                       {svc.critical && (
@@ -2625,8 +2734,26 @@ export function Tools() {
                           {t("tools.svcCriticalBadge")}
                         </span>
                       )}
-                    </button>
-                  )}
+                      {canToggleStart && (
+                        <button
+                          type="button"
+                          className="chip shrink-0"
+                          disabled={svcBusy}
+                          title={t("tools.svcStartToggleHint")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void applyServiceStartType(svc, svc.start_type === "disabled");
+                          }}
+                          data-svc-start-toggle=""
+                        >
+                          {svc.start_type === "disabled"
+                            ? t("tools.svcStartRestore")
+                            : t("tools.svcStartDisable")}
+                        </button>
+                      )}
+                    </div>
+                    );
+                  }}
                 />
               </div>
             </div>
@@ -3302,6 +3429,13 @@ export function Tools() {
                 </div>
               )}
 
+              <DeedCard
+                kind="task"
+                ledger={taskDeeds}
+                open={taskDeedsOpen}
+                onToggle={() => setTaskDeedsOpen((open) => !open)}
+              />
+
               {taskPicked && (
                 <div
                   className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface-raised px-3 py-2"
@@ -3366,13 +3500,14 @@ export function Tools() {
               )}
 
               <div
-                className="write-pane-head grid shrink-0 grid-cols-[1fr_280px_110px_130px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
+                className="write-pane-head grid shrink-0 grid-cols-[1fr_280px_110px_130px_120px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
                 data-task-head=""
               >
                 <span>{t("tools.taskColName")}</span>
                 <span>{t("tools.taskColPath")}</span>
                 <span>{t("tools.taskColState")}</span>
                 <span>{t("tools.taskColOwner")}</span>
+                <span>{t("tools.taskColAction")}</span>
               </div>
               <div className="write-pane-list" data-task-list="" ref={taskListRef}>
                 <VirtualRows
@@ -3382,9 +3517,13 @@ export function Tools() {
                   remeasureKey={`${taskPicked?.path ?? ""}`}
                   rowKey={(task) => task.path}
                   renderRow={(task, i) => (
-                    <button
-                      type="button"
-                      className={`grid h-full w-full grid-cols-[1fr_280px_110px_130px] items-center gap-3 px-4 text-left ${
+                    // 行内要嵌一个开关，行本身就不能是 <button>（按钮套按钮非法，
+                    // 点击也会互相吞）。键盘 Enter/Space 与鼠标点击走同一件事。
+                    <div
+                      key={task.path}
+                      role="button"
+                      tabIndex={0}
+                      className={`grid h-full w-full grid-cols-[1fr_280px_110px_130px_120px] items-center gap-3 px-4 text-left ${
                         taskFocusPath && task.path === taskFocusPath
                           ? "bg-accent-soft"
                           : taskPicked?.path === task.path
@@ -3392,6 +3531,12 @@ export function Tools() {
                             : "row-hover"
                       } ${i > 0 ? "border-t border-border" : ""}`}
                       onClick={() => {
+                        setTaskPicked(task);
+                        setTaskMsg(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" && e.key !== " ") return;
+                        e.preventDefault();
                         setTaskPicked(task);
                         setTaskMsg(null);
                       }}
@@ -3412,7 +3557,29 @@ export function Tools() {
                         <span className="truncate">{task.owner}</span>
                         {task.needs_admin && <Lock className="h-3.5 w-3.5 shrink-0 text-tertiary" />}
                       </span>
-                    </button>
+                      {task.needs_admin ? (
+                        <span
+                          className="badge shrink-0 justify-self-start text-tertiary"
+                          title={t("tools.taskOwnerWarn", { owner: task.owner })}
+                          data-task-locked=""
+                        >
+                          {t("tools.taskNeedsAdmin")}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="chip shrink-0 justify-self-start"
+                          disabled={taskBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void applyTaskEnabled(task, !task.enabled);
+                          }}
+                          data-task-toggle=""
+                        >
+                          {task.enabled ? t("tools.taskDisable") : t("tools.taskEnable")}
+                        </button>
+                      )}
+                    </div>
                   )}
                 />
               </div>
