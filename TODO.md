@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 32 · 进行中 0 · 待验收 0 · 已完成 29 · 挂账 1
+> 当前：待办 33 · 进行中 0 · 待验收 0 · 已完成 29 · 挂账 1
 
 ## 4.3.0 批 W · 温度与风扇：先量清「拿得到什么」，再决定要不要驱动
 
@@ -20,12 +20,20 @@
 | `root\LibreHardwareMonitor` / `root\OpenHardwareMonitor` | 命名空间不存在（本机没装那类软件在跑） |
 
 结论：**无内核级访问时，只能拿到一个 ACPI 热区温度；风扇转速与每核/GPU 温度都读不到。**
+（2026-12-26 二次实测补充：AMD 的 `ADL2_Overdrive*` 在新驱动上已整体不可用，见下表 W0。）
 许可事实：Rem0o 的 FanControl 源码不公开（仓库只有 Releases，License: No license），
 不能「基于」它；它的传感器层与驱动来自 LibreHardwareMonitor（MPL-2.0）与 WinRing0
 （2025 年起 Defender 判 WinRing0 为 `Trojan:Win32/Vigorf.A`，FanControl V238 后已不再捆绑）。
 
 | ID | 内容 | 出口判据 | 状态 |
 | --- | --- | --- | --- |
+> 2026-12-26 追加实测（推翻了「无驱动也能拿到 GPU 风扇转速」的乐观判断）：
+> 本机 `atiadlxx.dll` 在场（7.25.10.1590），`ADL2_Main_Control_Create` 返回 0，
+> 但对全部 7 个适配器 `Overdrive5_Temperature_Get` = -1、`Overdrive6_Temperature_Get` = -8、
+> `OverdriveN_Temperature_Get` = -8（NOT_SUPPORTED），风扇同理。AMD 新驱动已不再提供 Overdrive 接口，
+> GPU 温度/风扇要走 ADLX（C++ 虚表接口，Rust 需自写 shim）。**结论：不装驱动的路线只能给 1 个 ACPI 区温度，风扇 0 条。**
+
+| W0 | 取证实验：用 LibreHardwareMonitor 便携版（MPL-2.0）在本机跑一次，量化「有内核驱动时到底能读到几条：CPU 温度 / 主板温度 / 各风扇转速 / GPU 温度」 | 得到一张「装驱动前 vs 装驱动后」的读数对照表；读数条数决定这个功能值不值得做，不做则明确不做 | 待开工 |
 | W1 | 后端 `sensors` 只读层：ACPI 热区温度（免提权走 Perf counters，提权时补 `MSAcpi_ThermalZoneTemperature`）、读数时刻与来源；风扇与每核温度**留空并带原因码**，不造 0、不猜 | 拿得到就给读数，拿不到给「需要内核级访问」的原因码，不出现 0 °C / 0 RPM 这类假读数；同一份读数的来源可回溯；`cargo test` 覆盖「空就是空」 | 待开工 |
 | W2 | 前端：仪表盘加「温度」卡（区温度 + 采集时刻 + 风扇「读不到」的原因与出口），双语；空态不充高 | 无数据时整卡只剩一句原因 + 一个出口，不留空图表；有数据时数字与来源同屏；1024 档不切边 | 待开工 |
 | W3 | 通道：mock 有数 / 无驱动两态、探针判据（禁假 0 读数）、门禁、1920+1024 截图、4.3.0 出包发布、交付、清理 | gate 七项绿、`cargo test` 绿、截图原图、tag 与通道发布、交付前上传并 GET 核验 | 待开工 |
