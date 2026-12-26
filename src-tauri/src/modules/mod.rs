@@ -35,6 +35,7 @@ pub mod program_residue;
 pub mod rename;
 pub mod recycle_bin;
 pub mod search_index;
+pub mod sensors;
 pub mod single_instance;
 pub mod service;
 pub mod scheduled_tasks;
