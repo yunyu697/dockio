@@ -733,7 +733,42 @@ var wantTab = (params.get("tab") || "").trim();
             explorer_ms: 3925,
             degraded: false,
           },
+          // 下面两条是演示用样本（不是真机读数）：趋势条要有参照才看得出「这次慢了」，
+          // 而真机只留下 12-17 / 12-19 两条。交付时会说明截图里这两根是演示数据。
+          {
+            at: "2026-12-15T09:20:11.000Z",
+            boot_ms: 35800,
+            main_path_ms: 16000,
+            post_boot_ms: 19000,
+            startup_apps: 35,
+            logon_wait_ms: 27900,
+            devices_ms: 3200,
+            explorer_ms: 3900,
+            degraded: false,
+          },
+          {
+            at: "2026-12-12T08:03:47.000Z",
+            boot_ms: 33200,
+            main_path_ms: 15800,
+            post_boot_ms: 17200,
+            startup_apps: 34,
+            logon_wait_ms: 27600,
+            devices_ms: 3180,
+            explorer_ms: 3870,
+            degraded: false,
+          },
         ],
+        // 与后端 trend_of() 同口径：前 4 条（12-17 / 12-15 / 12-12 作历史）中位 34474，
+        // 进桌面后中位 18500；两条差都过线 → slower。
+        trend: {
+          count: 4,
+          history: 3,
+          boot_median_ms: 34474,
+          boot_delta_ms: 51805,
+          post_median_ms: 18500,
+          post_delta_ms: 51400,
+          verdict: "slower",
+        },
         slow_apps: [
           {
             name: "msedge.exe",
@@ -847,6 +882,20 @@ var wantTab = (params.get("tab") || "").trim();
   if (params.get("noboot") === "1") {
     data.run_health_checkup.boot = null;
     data.run_health_checkup.unmeasured = [{ key: "boot", action: "elevate" }];
+  }
+
+  // ?boots=2：只剩两条样本 —— 历史不够，趋势条必须说「才量到 2 次」而不下判词。
+  if (params.get("boots") === "2") {
+    data.run_health_checkup.boot.samples = data.run_health_checkup.boot.samples.slice(0, 2);
+    data.run_health_checkup.boot.trend = {
+      count: 2,
+      history: 1,
+      boot_median_ms: 34474,
+      boot_delta_ms: 51805,
+      post_median_ms: 18500,
+      post_delta_ms: 51400,
+      verdict: "insufficient",
+    };
   }
 
   // ?unmeasured=1：让「本轮没量到的项」出现，量未测量卡与它的出口按钮。

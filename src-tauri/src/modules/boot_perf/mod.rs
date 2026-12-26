@@ -120,10 +120,111 @@ pub struct SlowDeed {
 /// 候选清单上限：再多就不列了，界面只报「还可能有 N 条」。
 pub const CANDIDATE_LIMIT: usize = 5;
 
+/// 判「跟平时差不多」至少要几次历史开机。
+///
+/// 一次开机就能当「平时」的话，第一次量的那次永远既是本次又是基准——
+/// 这种参照等于没有。
+pub const TREND_MIN_HISTORY: usize = 2;
+/// 绝对噪声线：整机差 3 秒以内不下「更快/更慢」的结论。
+pub const TREND_SAME_FLOOR_MS: u64 = 3_000;
+/// 相对噪声线：差不到中位数的 10% 也算「差不多」。
+pub const TREND_SAME_RATIO: f64 = 0.10;
+
+/// 两种判据：整机（用户感知的「开机要等多久」）与进桌面后仍在忙
+/// （这一段才是 Dockio 管得着的，关自启、清临时文件都落在这里）。
+pub const TREND_INSUFFICIENT: &str = "insufficient";
+pub const TREND_FASTER: &str = "faster";
+pub const TREND_SAME: &str = "same";
+pub const TREND_SLOWER: &str = "slower";
+
+/// 开机耗时的参照线。
+///
+/// 「86.3 秒」这个数字本身不含信息——同一台机器上 34 秒和 90 秒都出现过，
+/// 用户要知道的是「这次算不算慢」。所以参照只在历史够的时候给结论：
+/// 历史不足两次时宁可不说，也不拿一次开机冒充「平时」。
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Trend {
+    /// 参与统计的开机次数（含本次）。
+    pub count: usize,
+    /// 历史样本数（不含本次）。小于 [`TREND_MIN_HISTORY`] 时结论恒为 insufficient。
+    pub history: usize,
+    /// 历史整机耗时的中位数。
+    pub boot_median_ms: Option<u64>,
+    /// 本次整机耗时相对中位数的差（正数 = 更慢）。
+    pub boot_delta_ms: Option<i64>,
+    /// 历史「进桌面后仍在忙」的中位数。
+    pub post_median_ms: Option<u64>,
+    /// 本次「进桌面后」相对中位数的差（正数 = 更慢）。
+    pub post_delta_ms: Option<i64>,
+    /// `insufficient` / `faster` / `same` / `slower`。
+    pub verdict: String,
+}
+
+/// 样本中位数（偶数个取中间两个的均值）。空样本给 `None`，不返回 0 冒充。
+pub fn median_of(mut values: Vec<u64>) -> Option<u64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    let mid = values.len() / 2;
+    if values.len() % 2 == 1 {
+        Some(values[mid])
+    } else {
+        Some((values[mid - 1] + values[mid]) / 2)
+    }
+}
+
+/// 现算参照线。`samples` 必须新到旧（[`parse`] 已按这个顺序给）。
+pub fn trend_of(samples: &[BootSample]) -> Trend {
+    let latest = samples.first();
+    let history: Vec<&BootSample> = samples.iter().skip(1).collect();
+    let boot_median = median_of(history.iter().map(|s| s.boot_ms).collect());
+    let post_median = median_of(history.iter().map(|s| s.post_boot_ms).collect());
+
+    let boot_delta = match (latest, boot_median) {
+        (Some(s), Some(m)) => Some(s.boot_ms as i64 - m as i64),
+        _ => None,
+    };
+    let post_delta = match (latest, post_median) {
+        (Some(s), Some(m)) => Some(s.post_boot_ms as i64 - m as i64),
+        _ => None,
+    };
+
+    let verdict = match (boot_delta, boot_median) {
+        (Some(delta), Some(median)) if history.len() >= TREND_MIN_HISTORY => {
+            let abs = delta.unsigned_abs() as f64;
+            // 两条噪声线取「或」：大机器差 10 秒是噪声（相对不到 10%），
+            // 小机器差 4 秒也是噪声（绝对值不到 3 秒）。
+            if delta.unsigned_abs() < TREND_SAME_FLOOR_MS
+                || abs / (median as f64) < TREND_SAME_RATIO
+            {
+                TREND_SAME
+            } else if delta > 0 {
+                TREND_SLOWER
+            } else {
+                TREND_FASTER
+            }
+        }
+        _ => TREND_INSUFFICIENT,
+    };
+
+    Trend {
+        count: samples.len(),
+        history: history.len(),
+        boot_median_ms: boot_median,
+        boot_delta_ms: boot_delta,
+        post_median_ms: post_median,
+        post_delta_ms: post_delta,
+        verdict: verdict.to_string(),
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct BootPerf {
     /// 最近几次开机，新到旧。
     pub samples: Vec<BootSample>,
+    /// 这次开机相对最近几次的参照线。样本不足时它是 insufficient，不给结论。
+    pub trend: Trend,
     /// 最近一次开机里最慢的几个应用，耗时降序。
     pub slow_apps: Vec<SlowApp>,
 }
@@ -446,7 +547,11 @@ pub fn parse(xml: &str) -> BootPerf {
     });
     slow_apps.truncate(MAX_SLOW_APPS);
 
-    BootPerf { samples, slow_apps }
+    BootPerf {
+        trend: trend_of(&samples),
+        samples,
+        slow_apps,
+    }
 }
 
 /// 逐应用耗时表：只取最近一次开机，不设下限、不截断；同一镜像重复记时取较大者。
@@ -580,6 +685,93 @@ mod tests {
         let perf = parse(&xml);
         assert_eq!(perf.samples.len(), 2);
         assert_eq!(perf.samples[0].at, "2026-12-19T11:04:01.901Z");
+    }
+
+    /// 中位数：奇数取中间、偶数取中间两个的均值；空样本给 None 而不是 0。
+    #[test]
+    fn median_of_is_honest_about_empty() {
+        assert_eq!(median_of(vec![]), None);
+        assert_eq!(median_of(vec![7]), Some(7));
+        assert_eq!(median_of(vec![9, 1, 5]), Some(5));
+        assert_eq!(median_of(vec![10, 2, 8, 4]), Some(6));
+    }
+
+    fn sample(at: &str, boot_ms: u64, post_ms: u64) -> BootSample {
+        BootSample {
+            at: at.to_string(),
+            boot_ms,
+            main_path_ms: 0,
+            post_boot_ms: post_ms,
+            startup_apps: 0,
+            logon_wait_ms: 0,
+            devices_ms: 0,
+            explorer_ms: 0,
+            degraded: false,
+        }
+    }
+
+    /// 一次开机当不了「平时」：历史不足两次时不许下结论。
+    #[test]
+    fn trend_needs_history_before_judging() {
+        let one = trend_of(&[sample("a", 90_000, 40_000)]);
+        assert_eq!(one.verdict, TREND_INSUFFICIENT);
+        assert_eq!(one.history, 0);
+        assert_eq!(one.boot_median_ms, None);
+
+        // 两条：历史只有一条，仍然不给结论。
+        let two = trend_of(&[sample("b", 90_000, 40_000), sample("a", 30_000, 10_000)]);
+        assert_eq!(two.verdict, TREND_INSUFFICIENT);
+        assert_eq!(two.history, 1);
+        // 中位数与差值照给：它们是事实，只是不下「更快/更慢」的判词。
+        assert_eq!(two.boot_median_ms, Some(30_000));
+        assert_eq!(two.boot_delta_ms, Some(60_000));
+    }
+
+    /// 差得明显才说更慢，并且两条参照各算各的。
+    #[test]
+    fn trend_says_slower_with_both_references() {
+        let t = trend_of(&[
+            sample("d", 86_300, 69_900),
+            sample("c", 34_500, 18_500),
+            sample("b", 36_000, 20_000),
+            sample("a", 33_000, 17_000),
+        ]);
+        assert_eq!(t.verdict, TREND_SLOWER);
+        assert_eq!(t.history, 3);
+        // 历史整机 33.0 / 34.5 / 36.0 → 中位 34.5
+        assert_eq!(t.boot_median_ms, Some(34_500));
+        assert_eq!(t.boot_delta_ms, Some(51_800));
+        // 进桌面后同样是中位数（17.0 / 18.5 / 20.0）
+        assert_eq!(t.post_median_ms, Some(18_500));
+        assert_eq!(t.post_delta_ms, Some(51_400));
+    }
+
+    /// 噪声不许喊「更快了」：绝对 3 秒线与相对 10% 线取「或」。
+    #[test]
+    fn trend_ignores_noise() {
+        // 36.0 vs 中位 34.5：差 1.5 秒，不到 3 秒线。
+        let small = trend_of(&[
+            sample("c", 36_000, 18_000),
+            sample("b", 34_500, 18_500),
+            sample("a", 34_000, 18_000),
+        ]);
+        assert_eq!(small.verdict, TREND_SAME);
+
+        // 大机器：200 s vs 中位 190 s 差 10 秒（>3 秒），但相对只有 5%。
+        let big = trend_of(&[
+            sample("c", 200_000, 90_000),
+            sample("b", 190_000, 80_000),
+            sample("a", 191_000, 85_000),
+        ]);
+        assert_eq!(big.verdict, TREND_SAME);
+
+        // 反向也对称：明显更快就说更快。
+        let fast = trend_of(&[
+            sample("c", 30_000, 10_000),
+            sample("b", 60_000, 40_000),
+            sample("a", 62_000, 41_000),
+        ]);
+        assert_eq!(fast.verdict, TREND_FASTER);
     }
 
     #[test]

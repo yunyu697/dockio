@@ -146,6 +146,104 @@ function BootStat({ label, value, tone }: { label: string; value: string; tone?:
 }
 
 /**
+ * 开机耗时的参照条。
+ *
+ * 「86.3 秒」自己不含信息——同一台机器上 34 秒和 90 秒都出现过。所以这里画的
+ * 不是装饰：每根柱子就是一次真实开机（老在左、新在右），虚线是历史中位数，
+ * 右边那句判词只在历史够两次时才出现。样本不足时把「才量到几次」说出来，
+ * 而不是拿一次开机冒充「平时」。
+ */
+function TrendRow({ boot }: { boot: BootPerf }) {
+  const { t } = useTranslation();
+  const trend = boot.trend;
+  const ordered = [...boot.samples].reverse();
+  const max = Math.max(
+    1,
+    ...ordered.map((s) => s.boot_ms),
+    trend.boot_median_ms ?? 0,
+  );
+  const medianPct =
+    trend.boot_median_ms === null ? null : (trend.boot_median_ms / max) * 100;
+
+  const med = trend.boot_median_ms === null ? "—" : secOf(trend.boot_median_ms);
+  const delta = Math.abs(trend.boot_delta_ms ?? 0);
+  const sentence =
+    trend.verdict === "insufficient"
+      ? t("health.boot.trendShort", { count: trend.count })
+      : trend.verdict === "slower"
+        ? t("health.boot.trendSlower", { count: trend.count, med, delta: secOf(delta) })
+        : trend.verdict === "faster"
+          ? t("health.boot.trendFaster", { count: trend.count, med, delta: secOf(delta) })
+          : t("health.boot.trendSame", { count: trend.count, med });
+
+  const tone =
+    trend.verdict === "slower"
+      ? "text-[color:var(--color-warning)]"
+      : trend.verdict === "faster"
+        ? "text-[color:var(--color-success)]"
+        : "text-secondary";
+
+  const postDelta = trend.post_delta_ms;
+  // 样本不足时连这句也收起来：「多忙了 51.4 秒」只有拿一次开机当基准才成立。
+  const postKey =
+    trend.verdict !== "insufficient" && postDelta !== null && Math.abs(postDelta) >= 1000
+      ? postDelta > 0
+        ? "health.boot.trendPostSlower"
+        : "health.boot.trendPostFaster"
+      : null;
+
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-[color:var(--line)] px-5 py-3"
+      data-health-trend={trend.verdict}
+    >
+      <div className="min-w-0">
+        <div className="text-caption text-tertiary">
+          {t("health.boot.trendTitle", { count: trend.count })}
+        </div>
+        <div className={`mt-0.5 text-caption ${tone}`} data-trend-sentence={trend.verdict}>
+          {sentence}
+        </div>
+        {postKey ? (
+          <div className="mt-0.5 text-caption text-tertiary" data-trend-post={postDelta}>
+            {t(postKey, { delta: secOf(Math.abs(postDelta ?? 0)) })}
+          </div>
+        ) : null}
+      </div>
+
+      {/* 柱子固定 16px 宽：宽柱子像「进度条」，窄柱子才看得出是几次先后。
+          底下那条细线是零点，虚线是历史中位数——两者都不带数字，是给眼睛的比例尺。 */}
+      <div className="relative flex h-12 shrink-0 items-end gap-1.5 border-b border-[color:var(--color-border-strong)]">
+        {medianPct !== null ? (
+          <div
+            className="pointer-events-none absolute -inset-x-1 border-t border-dashed opacity-60"
+            style={{
+              bottom: `${medianPct}%`,
+              borderTopColor: "var(--color-text-tertiary)",
+            }}
+            data-trend-median={trend.boot_median_ms}
+          />
+        ) : null}
+        {ordered.map((s, i) => {
+          const isLatest = i === ordered.length - 1;
+          return (
+            <div
+              key={s.at}
+              className={`w-4 rounded-t-sm ${
+                isLatest ? "bg-accent" : "bg-[color:var(--color-accent-line)]"
+              }`}
+              style={{ height: `${Math.max(8, (s.boot_ms / max) * 100)}%` }}
+              title={`${stampOf(s.at)} · ${secOf(s.boot_ms)} s`}
+              data-boot-bar={isLatest ? "latest" : "past"}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/**
  * 开机账。
  *
  * 数字全部来自 Windows 自己写的诊断性能日志——和任务管理器「启动影响」
@@ -199,14 +297,9 @@ function BootCard({ boot }: { boot: BootPerf }) {
         <span className="text-caption text-tertiary">
           {t("health.boot.logonWait", { sec: secOf(latest.logon_wait_ms) })}
         </span>
-        {boot.samples.length > 1 ? (
-          <span className="ml-auto text-caption text-tertiary">
-            {t("health.boot.history", {
-              list: boot.samples.map((s) => secOf(s.boot_ms)).join(" / "),
-            })}
-          </span>
-        ) : null}
       </div>
+
+      <TrendRow boot={boot} />
 
       {boot.slow_apps.length > 0 ? (
         <>

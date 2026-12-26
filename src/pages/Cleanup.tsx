@@ -218,6 +218,17 @@ export function Cleanup() {
   const selectedCleanable = rows.filter((r) => r.cleanable && selected[r.key]);
   const reclaimable = selectedCleanable.reduce((sum, r) => sum + (r.size ?? 0), 0);
 
+  // 摊分：分母取当前清单里各项之和，而不是概览的「预计可释放」——后者是另一处
+  // 口径（可能含没列出来的项），拿它当分母会出现三张卡加起来不到 100% 的怪账。
+  const rowsTotal = rows.reduce((sum, r) => sum + (r.size ?? 0), 0);
+  const shareOf = (size: number | null) =>
+    size === null || rowsTotal <= 0 ? null : size / rowsTotal;
+  /** 占比读数：真有量但不足 1% 时写「<1」，别把 7 MB 说成 0%。 */
+  const shareText = (share: number) => {
+    const pct = Math.round(share * 100);
+    return pct === 0 && share > 0 ? "<1" : String(pct);
+  };
+
   const toggle = (key: CleanupKey) => setSelected((s) => ({ ...s, [key]: !s[key] }));
 
   // 回执句子：store 只给 key 与参数（它不知道当前语言），句子在这里逐条列清。
@@ -305,6 +316,23 @@ export function Cleanup() {
                   <div className="mt-0.5 text-caption text-tertiary">
                     {count !== null ? `${count} ${t("common.items")}` : t("common.loading")}
                   </div>
+                  {/* 一个 21.7 GB 不带参照，看不出它是「大头」还是「零头」。 */}
+                  {shareOf(size) !== null && (
+                    <div className="mt-1 flex items-center justify-end gap-1.5">
+                      <span
+                        className="h-1 w-14 overflow-hidden rounded-full bg-[color:var(--color-border-strong)]"
+                        aria-hidden="true"
+                      >
+                        <span
+                          className="block h-full rounded-full bg-accent"
+                          style={{ width: `${Math.min(100, (shareOf(size) ?? 0) * 100)}%` }}
+                        />
+                      </span>
+                      <span className="text-caption text-tertiary" data-cleanup-share={key}>
+                        {t("cleanup.share", { pct: shareText(shareOf(size) ?? 0) })}
+                      </span>
+                    </div>
+                  )}
                 </div>
                 <span
                   className={`ml-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border ${
@@ -329,74 +357,68 @@ export function Cleanup() {
             </div>
           </div>
 
-          {/* 左列下方原本是整片空白（1920×1080 下约 500px）：补上一次运行的账。
-              跑完再看、切页回来再看，这里都有可分项读的字，而不是一片空。 */}
-          <div className="card" data-cleanup-receipt={receipt ? "1" : "0"}>
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="tile tile-teal tile-sm">
-                  <History className="h-4 w-4" />
+          {/* 上一次运行的账：只有真跑过才出现。没账时整块不出现——一张只有标题和
+              「本次启动还没有跑过清理」的空壳卡，比不放更占地方。 */}
+          {receipt && (
+            <div className="card" data-cleanup-receipt="1">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="tile tile-teal tile-sm">
+                    <History className="h-4 w-4" />
+                  </div>
+                  <span className="text-callout font-medium text-primary">
+                    {t("cleanup.receiptTitle")}
+                  </span>
                 </div>
-                <span className="text-callout font-medium text-primary">
-                  {t("cleanup.receiptTitle")}
-                </span>
-              </div>
-              {receipt && (
                 <span className="shrink-0 text-caption text-tertiary">
                   {new Date(receipt.finishedAt).toLocaleTimeString([], {
                     hour: "2-digit",
                     minute: "2-digit",
                   })}
                 </span>
+              </div>
+
+              <div className="mt-2 text-footnote text-secondary">
+                {receiptSentence(receipt)}
+                {` · ${t("cleanup.receiptSpan", { span: fmtSpan(receipt.elapsedMs) })}`}
+              </div>
+              <div className="mt-3 space-y-1.5 border-t border-border pt-3">
+                {steps.map((step) => (
+                  <div
+                    key={step.key}
+                    className="flex items-center justify-between gap-3 text-footnote"
+                    data-receipt-step={step.status}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          step.status === "failed" ? "bg-danger" : "bg-success"
+                        }`}
+                      />
+                      <span className="truncate text-secondary">{titleOf(step.key)}</span>
+                    </span>
+                    <span className="shrink-0 text-caption text-tertiary">
+                      {step.status === "failed"
+                        ? t("cleanup.stepFailed")
+                        : `${t("cleanup.removedCount", { count: step.done })}${
+                            step.freedBytes > 0 ? ` · ${formatBytes(step.freedBytes)}` : ""
+                          }`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {receipt.failedKeys.length > 0 && (
+                <div
+                  className="mt-2 text-caption text-danger"
+                  data-cleanup-failed={receipt.failedKeys.length}
+                >
+                  {t("cleanup.partialFailHint", {
+                    names: receipt.failedKeys.map((k) => titleOf(k)).join("、"),
+                  })}
+                </div>
               )}
             </div>
-
-            {receipt ? (
-              <>
-                <div className="mt-2 text-footnote text-secondary">
-                  {receiptSentence(receipt)}
-                  {` · ${t("cleanup.receiptSpan", { span: fmtSpan(receipt.elapsedMs) })}`}
-                </div>
-                <div className="mt-3 space-y-1.5 border-t border-border pt-3">
-                  {steps.map((step) => (
-                    <div
-                      key={step.key}
-                      className="flex items-center justify-between gap-3 text-footnote"
-                      data-receipt-step={step.status}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            step.status === "failed" ? "bg-danger" : "bg-success"
-                          }`}
-                        />
-                        <span className="truncate text-secondary">{titleOf(step.key)}</span>
-                      </span>
-                      <span className="shrink-0 text-caption text-tertiary">
-                        {step.status === "failed"
-                          ? t("cleanup.stepFailed")
-                          : `${t("cleanup.removedCount", { count: step.done })}${
-                              step.freedBytes > 0 ? ` · ${formatBytes(step.freedBytes)}` : ""
-                            }`}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                {receipt.failedKeys.length > 0 && (
-                  <div
-                    className="mt-2 text-caption text-danger"
-                    data-cleanup-failed={receipt.failedKeys.length}
-                  >
-                    {t("cleanup.partialFailHint", {
-                      names: receipt.failedKeys.map((k) => titleOf(k)).join("、"),
-                    })}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="mt-2 text-footnote text-tertiary">{t("cleanup.receiptEmpty")}</div>
-            )}
-          </div>
+          )}
         </div>
 
         <div className="card cleanup-summary flex h-fit flex-col self-start">

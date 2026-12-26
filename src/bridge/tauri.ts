@@ -400,9 +400,25 @@ export interface SlowDeed {
   verdict: string;
 }
 
+/** 开机耗时的参照线：近几次的中位数与本次的差。 */
+export interface BootTrend {
+  /** 参与统计的开机次数（含本次）。 */
+  count: number;
+  /** 历史样本数（不含本次）；小于 2 时 verdict 恒为 insufficient。 */
+  history: number;
+  boot_median_ms: number | null;
+  /** 本次整机相对中位数的差，正数 = 更慢。 */
+  boot_delta_ms: number | null;
+  post_median_ms: number | null;
+  post_delta_ms: number | null;
+  /** `insufficient` / `faster` / `same` / `slower`。 */
+  verdict: string;
+}
+
 /** 开机账。`null` 表示这一轮读不到（要管理员权限）。 */
 export interface BootPerf {
   samples: BootSample[];
+  trend: BootTrend;
   slow_apps: SlowApp[];
 }
 

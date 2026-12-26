@@ -150,14 +150,29 @@ export function Monitor() {
 
   // 有数据时两张图各占一半高度、把页面撑满；没数据时卡只到内容需要，
   // 一个 240px 高的空框比一句「暂无数据」更让人以为哪里坏了。
+  // 一空一有数据时，空的那行只给内容高、有的那行吃掉剩下的高度——空态卡不再
+  // 撑高，图也不被顶出一条假缝。
   const hasTrend = points.length > 0 || cpuMem.length > 0;
+  const rowTemplate =
+    points.length === 0 && cpuMem.length > 0
+      ? "auto minmax(0, 1fr)"
+      : cpuMem.length === 0 && points.length > 0
+        ? "minmax(0, 1fr) auto"
+        : undefined;
 
   return (
     <div className="page">
       <PageHeader title={t("monitor.title")} subtitle={t("monitor.subtitle")} />
 
-      <div className={`grid grid-cols-1 gap-4 ${hasTrend ? "page-fill" : ""}`}>
-        <div className={`card ${points.length > 0 ? "flex min-h-[220px] flex-col" : ""}`}>
+      <div
+        className={`grid grid-cols-1 gap-4 ${hasTrend ? "page-fill" : ""}`}
+        style={rowTemplate ? { gridTemplateRows: rowTemplate } : undefined}
+      >
+        <div
+          className={`card ${
+            points.length > 0 ? "flex min-h-[220px] flex-col" : "self-start"
+          }`}
+        >
           <div className="mb-3 flex items-center justify-between gap-3">
             <span className="text-headline text-primary">{t("monitor.diskTrend")}</span>
             <span
@@ -214,7 +229,11 @@ export function Monitor() {
           )}
         </div>
 
-        <div className={`card ${cpuMem.length > 0 ? "flex min-h-[220px] flex-col" : ""}`}>
+        <div
+          className={`card ${
+            cpuMem.length > 0 ? "flex min-h-[220px] flex-col" : "self-start"
+          }`}
+        >
           <div className="mb-3 flex items-center justify-between gap-3">
             <span className="text-headline text-primary">{t("monitor.cpuMemTrend")}</span>
             <span className="shrink-0 text-caption text-tertiary" data-cpu-sample={cpuMem.length}>
