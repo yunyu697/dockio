@@ -11,6 +11,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { useWindowVisible } from "@/hooks/useWindowVisible";
@@ -46,12 +47,26 @@ interface CleanupRow {
   cleanable: boolean;
 }
 
-/** 页面上的键与台账里的 key 不是同一个词：账按后端动作名记，界面按页内键走。 */
-const LEDGER_KEY: Record<CleanupKey, string> = {
-  recycleBin: "recycle_bin",
-  thumbnail: "thumbnail_cache",
-  temp: "temp_files",
-};
+/**
+ * 账卡要列的项，顺序与后端 `CLEAR_KEYS` 一致。
+ *
+ * 清理页三项能在本页重来（`here`），系统占用 / WSL 压缩是工具页的活（`view`）：
+ * 后者只给去处，不给假按钮——在清理页调不动它们的提权与确认流程。
+ */
+interface LedgerItem {
+  key: string;
+  labelKey: string;
+  here?: CleanupKey;
+  view?: "systemJunk" | "wsl";
+}
+
+const LEDGER_ITEMS: LedgerItem[] = [
+  { key: "recycle_bin", labelKey: "cleanup.recycleBin", here: "recycleBin" },
+  { key: "thumbnail_cache", labelKey: "cleanup.thumbnail", here: "thumbnail" },
+  { key: "temp_files", labelKey: "cleanup.temp", here: "temp" },
+  { key: "system_junk", labelKey: "cleanup.ledgerSystemJunk", view: "systemJunk" },
+  { key: "wsl_compact", labelKey: "cleanup.ledgerWsl", view: "wsl" },
+];
 
 function fmtSpan(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -83,6 +98,7 @@ function stepEtaMs(step: CleanupStep, now: number): number | null {
 
 export function Cleanup() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [bin, setBin] = useState<RecycleBinInfo | null>(null);
   const [thumb, setThumb] = useState<ThumbnailCacheInfo | null>(null);
   const [temp, setTemp] = useState<TempFilesInfo | null>(null);
@@ -291,15 +307,15 @@ export function Cleanup() {
   };
 
   /**
-   * 每一项的账行：三项都列，没清过的写「从未清理」。
+   * 每一项的账行：五项都列，没清过的写「从未清理」。
    *
-   * 三项都列而不是只列清过的，是因为「缩略图从没清过」本身就是用户要看的信息——
+   * 五项都列而不是只列清过的，是因为「缩略图从没清过」本身就是用户要看的信息——
    * 只列有记录的，会让人以为这一项根本不存在。
    */
-  const ledgerRows = rows.map((row) => {
-    const found = lastClears.find((c) => c.key === LEDGER_KEY[row.key]);
-    return { row, found };
-  });
+  const ledgerRows = LEDGER_ITEMS.map((item) => ({
+    item,
+    found: lastClears.find((c) => c.key === item.key),
+  }));
   const hasLedger = ledgerRows.some((l) => l.found);
 
   // 回执句子：store 只给 key 与参数（它不知道当前语言），句子在这里逐条列清。
@@ -496,30 +512,55 @@ export function Cleanup() {
                   {t("cleanup.ledgerTag")}
                 </span>
               </div>
-              <div className="mt-3 space-y-1.5 border-t border-border pt-3">
-                {ledgerRows.map(({ row, found }) => (
-                  <div
-                    key={row.key}
-                    className="flex items-center justify-between gap-3 text-footnote"
-                    data-ledger-item={found ? (found.ok ? "ok" : "failed") : "never"}
-                  >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          !found ? "bg-border-strong" : found.ok ? "bg-success" : "bg-danger"
-                        }`}
-                      />
-                      <span className="min-w-0 truncate text-secondary" title={t(row.titleKey)}>
-                        {t(row.titleKey)}
+              <div className="mt-3 space-y-2 border-t border-border pt-3">
+                {ledgerRows.map(({ item, found }) => (
+                  <div key={item.key} data-ledger-item={found ? (found.ok ? "ok" : "failed") : "never"}>
+                    <div className="flex items-center justify-between gap-3 text-footnote">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            !found ? "bg-border-strong" : found.ok ? "bg-success" : "bg-danger"
+                          }`}
+                        />
+                        <span className="min-w-0 truncate text-secondary" title={t(item.labelKey)}>
+                          {t(item.labelKey)}
+                        </span>
                       </span>
-                    </span>
-                    <span className="shrink-0 text-caption text-tertiary">
-                      {found
-                        ? `${agoText(found.at)} · ${sourceWord(found.source)} · ${
-                            found.ok ? formatBytes(found.bytes) : t("cleanup.notDone")
-                          }`
-                        : t("cleanup.neverCleared")}
-                    </span>
+                      <span className="shrink-0 text-caption text-tertiary">
+                        {found
+                          ? `${agoText(found.at)} · ${sourceWord(found.source)} · ${
+                              found.ok ? formatBytes(found.bytes) : t("cleanup.notDone")
+                            }`
+                          : t("cleanup.neverCleared")}
+                      </span>
+                    </div>
+                    {/* 没做成的项给一条当场能走的路：本页做得了的（清理页三项）就地重来，
+                        做不了的（工具页两项）给去处。做成过 / 从没清过都没有这条——
+                        这里不是「再清一遍」的常驻入口，一键清理才是。 */}
+                    {found && !found.ok && (
+                      <div className="mt-1.5 flex items-center gap-2 pl-3">
+                        {item.here ? (
+                          <ConfirmButton
+                            label={running ? t("cleanup.retryRunning") : t("cleanup.retry")}
+                            confirmLabel={t("cleanup.retryConfirm")}
+                            cancelLabel={t("common.cancel")}
+                            onConfirm={() => void startRun([item.here as CleanupKey])}
+                            disabled={running}
+                            className="btn-sm btn-secondary"
+                          />
+                        ) : (
+                          <button
+                            className="btn-sm btn-secondary"
+                            onClick={() => navigate("/tools", { state: { view: item.view } })}
+                          >
+                            {t("cleanup.goTools")}
+                          </button>
+                        )}
+                        <span className="min-w-0 truncate text-caption text-tertiary">
+                          {item.here ? t("cleanup.retryHint") : t("cleanup.goToolsHint")}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

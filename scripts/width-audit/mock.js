@@ -296,11 +296,13 @@ var wantTab = (params.get("tab") || "").trim();
       status: "Idle",
     },
     cleanup_log_list: [],
-    // 各项「上次清理」：演示态。回收站 2 天前清过、缩略图 5 天前清过、临时文件从没清过
-    // ——三行正好把「清过 / 清过 / 从未清理」三种口径摆在一屏里。
+    // 各项「上次清理」：演示态。回收站 2 天前清过、缩略图 5 天前清过、临时文件从没清过，
+    // 工具页两项（系统占用 1 天前清过、WSL 从没压缩过）——五项把
+    // 「清过 / 清过 / 从未清理 / 清过 / 从未清理」摆在一屏里。
     cleanup_log_last_clears: [
       { key: "recycle_bin", at: now - 2 * 86400, bytes: Math.round(23.7 * GB), ok: true, source: "manual" },
       { key: "thumbnail_cache", at: now - 5 * 86400, bytes: 7 * 1024 * 1024, ok: true, source: "manual" },
+      { key: "system_junk", at: now - 86400, bytes: Math.round(4.2 * GB), ok: true, source: "manual" },
     ],
     cleanup_log_summary: {
       days: 30,
@@ -912,14 +914,22 @@ var wantTab = (params.get("tab") || "").trim();
     ];
   }
 
-  // ?lastclear=fail：临时文件那一条是「清过但没做成」——账卡要说「没做成」，不是报 0 B。
+  // ?lastclear=fail：临时文件那一条是「清过但没做成」，同时让工具页那项（系统占用）
+  // 也做成过一次——于是同屏只有「本页能重来」与「清过」两种行，便于对照按钮只出现在失败行。
   if (params.get("lastclear") === "fail") {
     data.cleanup_log_last_clears = data.cleanup_log_last_clears.concat([
       { key: "temp_files", at: now - 86400, bytes: 0, ok: false, source: "manual" },
     ]);
   }
 
-  // ?lastclear=none：账里一条都没有 —— 三行都写「从未清理」，概览也没有近 30 天那一行。
+  // ?lastclear=failtool：这次让工具页的 WSL 压缩没做成 —— 失败行给的是「去工具页」，不是重试按钮。
+  if (params.get("lastclear") === "failtool") {
+    data.cleanup_log_last_clears = data.cleanup_log_last_clears.concat([
+      { key: "wsl_compact", at: now - 3 * 3600, bytes: 0, ok: false, source: "manual" },
+    ]);
+  }
+
+  // ?lastclear=none：账里一条都没有 —— 各行都写「从未清理」，概览也没有近 30 天那一行。
   if (params.get("lastclear") === "none") {
     data.cleanup_log_last_clears = [];
     data.cleanup_log_summary = Object.assign({}, data.cleanup_log_summary, {

@@ -621,11 +621,20 @@ pub fn last_recycle_clear_of(app: &AppHandle) -> Option<(i64, i64, bool, String)
     last_recycle_clear(&load(app))
 }
 
-/// 清理页三张卡各自的「上次清理」，按页面顺序排。
+/// 桌面各处「手动清理」的落账项，按页面顺序排：清理页三项在前，工具页两项在后。
 ///
 /// 清理页此前只认本进程内存里的回执：账在 `cleanup-log.json` 里躺着（每次手动清
 /// 都 `record_one` 过），重启一次页面上一个字都不剩——账在，页面上不认，等于没账。
-pub const CLEAR_KEYS: [&str; 3] = ["recycle_bin", "thumbnail_cache", "temp_files"];
+/// 4.1.0 把 `system_junk`（系统占用清理）与 `wsl_compact`（WSL 压缩）也认进来：
+/// 这两处同样 `record_one`，此前在页面上完全认不到，用户只能回工具页重扫一遍才知道
+/// 上次做成没有。规则清的账走 `record_rule`，在规则页自成一套，不进这张卡。
+pub const CLEAR_KEYS: [&str; 5] = [
+    "recycle_bin",
+    "thumbnail_cache",
+    "temp_files",
+    "system_junk",
+    "wsl_compact",
+];
 
 /// 某一项最近一次清理的结果。只给真删过的那条事实，不推结论。
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
@@ -2982,7 +2991,7 @@ mod tests {
         assert!(last_recycle_clear(&[entry(1, "plan", "temp_files", 1)]).is_none());
     }
 
-    /// 清理页要的是「这三项各自上次清了什么」，跨重启也认。
+    /// 清理页要的是「每一项各自上次清了什么」，跨重启也认；4.1.0 起工具页两项也算在内。
     ///
     /// 三件事一起验：试运行/跳过不算清过；失败照样报出来；从没清过的项不造假 0。
     #[test]
@@ -2993,6 +3002,8 @@ mod tests {
         skipped.skipped = true;
         let mut failed = entry(500, "manual", "recycle_bin", 0);
         failed.ok = false;
+        let mut wsl_skipped = entry(600, "manual", "wsl_compact", 0);
+        wsl_skipped.skipped = true;
 
         let rows = vec![
             entry(100, "manual", "recycle_bin", 2_048),
@@ -3001,20 +3012,28 @@ mod tests {
             dry,
             entry(300, "plan", "temp_files", 9_999),
             failed,
+            entry(450, "manual", "system_junk", 4_096),
+            entry(460, "manual", "system_junk", 8_192),
+            wsl_skipped,
         ];
         let got = last_clears(&rows);
 
-        // 顺序跟着页面走：回收站、缩略图、临时文件。
-        assert_eq!(got.len(), 2);
+        // 顺序跟着 CLEAR_KEYS 走：回收站、缩略图、临时文件、系统占用、WSL。
+        assert_eq!(got.len(), 3);
         assert_eq!(got[0].key, "recycle_bin");
         assert_eq!(got[0].at, 500);
         assert!(!got[0].ok, "失败的那次也要报，不能因为字节是 0 就没了");
         assert_eq!(got[1].key, "temp_files");
         assert_eq!(got[1].bytes, 9_999);
         assert_eq!(got[1].source, "plan");
+        // 工具页的系统占用取最新那条，跨项不串（4_096 那条被 8_192 那条盖住）。
+        assert_eq!(got[2].key, "system_junk");
+        assert_eq!(got[2].bytes, 8_192);
 
-        // 缩略图只有一条被跳过的、一条试运行：等于从没清过，不许出条目。
+        // 缩略图只有一条被跳过的、一条试运行：等于从没清过，不许出条目；
+        // WSL 只有一条被跳过的，同理。
         assert!(got.iter().all(|c| c.key != "thumbnail_cache"));
+        assert!(got.iter().all(|c| c.key != "wsl_compact"));
         // 空账不造答案。
         assert!(last_clears(&[]).is_empty());
     }

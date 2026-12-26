@@ -1732,9 +1732,13 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   if (!/min-w-0 truncate text-callout font-medium text-primary"[^>]*title=\{[^}]*t\("cleanup\.summaryTitle"\)/.test(cleanup)) {
     problems.push("清理概览标题没有 truncate + title：长标题会越出卡片并压到视口外");
   }
-  // 3.11.0 起这条判据落在账卡逐项上：概览卡那三行与左卡尺寸重复，已删；
+  // 4.0.0 起这条判据落在账卡逐项上：概览卡那三行与左卡尺寸重复，已删；
   // 但「长名字省略 + title 给全文」这件事不能跟着没了。
-  need("Cleanup.tsx", cleanup, 'className="min-w-0 truncate text-secondary" title={t(row.titleKey)}');
+  // 4.1.0 账卡改按 LEDGER_ITEMS 逐项列（项名不再来自 rows），锚点跟着抬到意图层：
+  // 只认「哪个元素带了 truncate + title=t(...)」，不认变量名——认名字就又会被下一次改名钉死。
+  if (!/min-w-0 truncate text-secondary"\s+title=\{t\(/.test(cleanup)) {
+    problems.push("账卡逐项名没有 truncate + title：长项名会越出卡片且看不到全文");
+  }
   if (!/className="shrink-0 text-caption text-tertiary"/.test(cleanup)) {
     problems.push("账卡读数没放 shrink-0：长名字一来读数就被挤走");
   }
@@ -1742,6 +1746,35 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   if (!/h-5 w-5 shrink-0 items-center justify-center rounded-sm border/.test(cleanup)) {
     problems.push("卡片勾选框的 shrink-0 落进条件里：选中态一改类，整格会被读数挤走");
   }
+
+  // ④ 4.1.0 账卡两件事：账里的项要认得全，没做成的要有一条当场能走的路。
+  // 项清单与后端 CLEAR_KEYS 必须同序同名——一边加项、一边漏项，就会重演
+  // 「账在，页面上认不到」这条老账（只是换成了工具页那两项）。
+  const clearKeys = (() => {
+    const mod = read("src-tauri/src/modules/cleanup_log/mod.rs");
+    const m = mod.match(/pub const CLEAR_KEYS: \[&str; \d+\] = \[([\s\S]*?)\];/);
+    return m ? m[1].split(",").map((s) => s.trim().replace(/"/g, "")).filter(Boolean) : null;
+  })();
+  const ledgerKeys = (() => {
+    const m = cleanup.match(/const LEDGER_ITEMS: LedgerItem\[\] = \[([\s\S]*?)\n\];/);
+    return m
+      ? Array.from(m[1].matchAll(/key: "([a-z_]+)"/g)).map((x) => x[1])
+      : null;
+  })();
+  if (!clearKeys || !ledgerKeys) {
+    problems.push("账项清单取不到：CLEAR_KEYS 或 LEDGER_ITEMS 结构变了，判据无从对账");
+  } else if (clearKeys.join(",") !== ledgerKeys.join(",")) {
+    problems.push(
+      `账卡的项与后端 CLEAR_KEYS 不一致：后端 [${clearKeys.join(", ")}]，页面 [${ledgerKeys.join(", ")}]`,
+    );
+  }
+  // 失败行才长出口：做成过、从没清过的行不该出现「再清一次」。
+  if (!/\{found && !found\.ok && \(/.test(cleanup)) {
+    problems.push("账卡出口没有挂在「失败」条件上：做成过的项也会长出重试按钮");
+  }
+  // 本页能做的走二段确认（回收站清空不可撤销），做不了的给去处、不给假按钮。
+  need("Cleanup.tsx", cleanup, "confirmLabel={t(\"cleanup.retryConfirm\")}");
+  need("Cleanup.tsx", cleanup, 'navigate("/tools", { state: { view: item.view } })');
 
   // ---- 2.8.0 长字段承载页 ----
   // 「量不到」有两种假 PASS：页面根本没打开（工具详情没有 URL 深链）、
