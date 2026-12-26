@@ -14,3 +14,7 @@ npm-debug.log*
 # Editor
 .vscode/
 .idea/
+
+# sidecar 构建产物（不进 git，出包时由 scripts/build-sidecar.ps1 生成）
+sidecar/**/bin/
+sidecar/**/obj/
