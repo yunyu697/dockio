@@ -758,6 +758,22 @@ pub fn service_set(id: &str, percent: f64) -> Result<serde_json::Value, SensorEr
     serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
 }
 
+/// 通过服务做预演：只算不写，回执带当前值、目标值、差值、可写性与保护档位。
+pub fn service_preview(id: &str, percent: f64) -> Result<serde_json::Value, SensorError> {
+    let line = format!(
+        r#"{{"cmd":"preview","id":{},"percent":{}}}"#,
+        serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into()),
+        percent
+    );
+    let reply = pipe_request(&line)?;
+    serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
+}
+
+/// 界面还活着：每轮刷新顺手 ping 一次，看门狗据此判断「有人在看」。
+pub fn service_touch() -> Result<(), SensorError> {
+    pipe_request(r#"{"cmd":"ping"}"#).map(|_| ())
+}
+
 /// 通过服务把通道交回自动（BIOS / 驱动）。
 pub fn service_release(id: &str) -> Result<serde_json::Value, SensorError> {
     let target = if id.is_empty() || id == "all" {

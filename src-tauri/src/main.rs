@@ -235,6 +235,8 @@ fn main() {
             bridge::fan_service_uninstall,
             bridge::fan_channels,
             bridge::fan_set,
+            bridge::fan_preview,
+            bridge::fan_touch,
             bridge::fan_release,
             bridge::relaunch_elevated,
             bridge::cleanup_plan_topup_admin,

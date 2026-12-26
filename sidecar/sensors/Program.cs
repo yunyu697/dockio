@@ -54,10 +54,23 @@ internal static class Program
         var install = false;
         var uninstall = false;
         var statusOnly = false;
+        string guardHb = null;
+        var guardTimeout = SensorsService.GuardTimeoutSec;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
+                case "--rollback-guard":
+                    statusOnly = false;
+                    guardHb = "";
+                    break;
+                case "--hb" when i + 1 < args.Length:
+                    guardHb = args[++i];
+                    break;
+                case "--timeout" when i + 1 < args.Length && int.TryParse(args[i + 1], out var t):
+                    guardTimeout = t;
+                    i++;
+                    break;
                 case "--out" when i + 1 < args.Length:
                     outPath = args[++i];
                     break;
@@ -87,6 +100,16 @@ internal static class Program
 
         // 服务相关的四个入口都在参数解析之后分发：这样 `--out` 写在哪一侧都能拿到
         // （App 用 runas 拉起安装时无法捕获 stdout，只能靠 --out 落文件再读）。
+        if (guardHb is not null)
+        {
+            if (guardHb.Length == 0)
+            {
+                return Emit(Error("guard_missing_hb").ToJsonString(JsonOptions), outPath);
+            }
+
+            return RollbackGuard(guardHb, guardTimeout);
+        }
+
         if (install)
         {
             return Emit(SensorsService.InstallJson(), outPath);
@@ -215,6 +238,8 @@ internal static class Program
         switch (cmd)
         {
             case "ping":
+                // 界面活着：看门狗据此知道「还有人看着」，不做无主放置。
+                SensorsService.Touch();
                 return JsonSerializer.Serialize(
                     new { ok = true, pong = true, elevated = IsElevated(), pid = Environment.ProcessId },
                     JsonOptions);
@@ -224,6 +249,9 @@ internal static class Program
                 var probe = req["probe"] is JsonValue pv
                     && pv.TryGetValue<bool>(out var flag) && flag;
                 return ChannelList(probe).ToJsonString(JsonOptions);
+            case "preview":
+                // 预演：只算不写。让界面在动手前就知道这一下会变成什么样。
+                return Preview((string)req["id"], req["percent"]).ToJsonString(JsonOptions);
             case "set":
                 return SetChannel((string)req["id"], req["percent"]).ToJsonString(JsonOptions);
             case "release":
@@ -516,6 +544,7 @@ internal static class Program
 
     private static JsonObject SetChannel(string id, JsonNode percentNode)
     {
+        EnsureChannels();
         if (id is null || !Channels.TryGetValue(id, out var control))
         {
             return new JsonObject { ["ok"] = false, ["reason"] = "unknown_channel" };
@@ -539,6 +568,8 @@ internal static class Program
         try
         {
             control.SetSoftware((float)percent);
+            // 一进入软件控制就上保险：服务内看门狗 + 进程外回滚守卫。
+            SensorsService.OnSoftwareControl();
             // 写后读回：拿通道自己那条 Control 传感器的实际值，不是把入参原样回显。
             var readback = Readback(id, out var rpm);
             return new JsonObject
@@ -634,6 +665,7 @@ internal static class Program
         if (id == "all" || id is null)
         {
             var n = ReleaseAll();
+            SensorsService.OnReleased();
             return new JsonObject { ["ok"] = true, ["released"] = n };
         }
 
@@ -653,13 +685,20 @@ internal static class Program
         }
     }
 
-    private static int ReleaseAll()
+    // 通道是懒枚举的：任何按 id 操作的入口先确保表已建好，
+    // 否则「先 set 后 channels」这种调用顺序会得到 unknown_channel 这种假失败。
+    private static void EnsureChannels()
     {
-        var n = 0;
         if (Channels.Count == 0 && _computer is not null)
         {
             try { ChannelList(false); } catch { }
         }
+    }
+
+    private static int ReleaseAll()
+    {
+        var n = 0;
+        EnsureChannels();
 
         foreach (var control in Channels.Values)
         {
@@ -672,6 +711,195 @@ internal static class Program
         }
 
         return n;
+    }
+
+    /// <summary>预演：只算不写。界面动手前先看到「会变成什么样、凭什么能写」。</summary>
+    private static JsonObject Preview(string id, JsonNode percentNode)
+    {
+        EnsureChannels();
+        if (id is null || !Channels.TryGetValue(id, out var control))
+        {
+            return new JsonObject { ["ok"] = false, ["reason"] = "unknown_channel" };
+        }
+
+        if (percentNode is not JsonValue pv || !pv.TryGetValue<double>(out var percent))
+        {
+            return new JsonObject { ["ok"] = false, ["reason"] = "bad_percent" };
+        }
+
+        if (percent < 0 || percent > 100)
+        {
+            return new JsonObject { ["ok"] = false, ["reason"] = "percent_out_of_range" };
+        }
+
+        var current = Readback(id, out var rpm);
+        var elevated = IsElevated();
+        string mode;
+        try { mode = control.ControlMode.ToString(); } catch { mode = "Unknown"; }
+
+        return new JsonObject
+        {
+            ["ok"] = true,
+            ["id"] = id,
+            ["wrote"] = false,
+            ["willWrite"] = elevated,
+            ["needsElevation"] = !elevated,
+            ["current"] = current,
+            ["requested"] = Math.Round(percent, 1),
+            ["delta"] = current is double c ? Math.Round(percent - c, 1) : (double?)null,
+            ["fanRpm"] = rpm,
+            ["mode"] = mode,
+            ["guards"] = new JsonObject
+            {
+                ["heartbeatSec"] = SensorsService.HeartbeatTimeoutSec,
+                ["guardSec"] = SensorsService.GuardTimeoutSec,
+                ["cpuC"] = SensorsService.CpuLimitC,
+                ["gpuC"] = SensorsService.GpuLimitC,
+                ["boardC"] = SensorsService.BoardLimitC,
+            },
+        };
+    }
+
+    /// <summary>任一路温度越过自己那一档的上限？给看门狗一个可直接判的事实。</summary>
+    internal static bool OverTemp(out string source, out double peak)
+    {
+        source = null;
+        peak = 0;
+        if (_computer is null)
+        {
+            return false;
+        }
+
+        var hit = false;
+        string foundSource = null;
+        double foundPeak = 0;
+
+        void Visit(IHardware hw, string kind)
+        {
+            try { hw.Update(); } catch { }
+
+            // 只认 CPU / 显卡 / 主板三类：硬盘、内存、电源的读数与风扇策略无关，
+            // 尤其固态那条 "Critical Temperature" 是阈值本身（87 °C 是它的报警线，不是温度），
+            // 拿它当越温会一进软件控制就把全部风扇推到满转——假警报比不保护更糟。
+            var isCpu = kind == "Cpu";
+            var isGpu = kind.StartsWith("Gpu", StringComparison.Ordinal);
+            var isBoard = kind == "Motherboard";
+            if (!isCpu && !isGpu && !isBoard)
+            {
+                return;
+            }
+
+            var limit = isGpu
+                ? SensorsService.GpuLimitC
+                : isCpu ? SensorsService.CpuLimitC : SensorsService.BoardLimitC;
+
+            foreach (var s in hw.Sensors)
+            {
+                if (s.SensorType != SensorType.Temperature
+                    || s.Value is not float v
+                    || float.IsNaN(v)
+                    || float.IsInfinity(v))
+                {
+                    continue;
+                }
+
+                var name = s.Name ?? "";
+                if (name.Contains("Critical", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("Warning", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("Limit", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("Threshold", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("Max", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (v >= limit && v > foundPeak)
+                {
+                    foundPeak = Math.Round((double)v, 1);
+                    foundSource = hw.Name + "::" + s.Name;
+                    hit = true;
+                }
+            }
+
+            foreach (var sub in hw.SubHardware)
+            {
+                Visit(sub, kind);
+            }
+        }
+
+        foreach (var hw in _computer.Hardware)
+        {
+            Visit(hw, hw.HardwareType.ToString());
+        }
+
+        source = foundSource;
+        peak = foundPeak;
+        return hit;
+    }
+
+    /// <summary>越温保护：不是关掉控制，是把还归我们管的风扇推到满转，再交回。</summary>
+    internal static int ForceFull()
+    {
+        var n = 0;
+        if (Channels.Count == 0 && _computer is not null)
+        {
+            try { ChannelList(false); } catch { }
+        }
+
+        foreach (var control in Channels.Values)
+        {
+            try
+            {
+                control.SetSoftware(100f);
+                n++;
+            }
+            catch { }
+        }
+
+        return n;
+    }
+
+    /// <summary>
+    /// 进程外回滚守卫：服务被强杀时，没人会去交回风扇，所以另起一个进程盯着心跳文件。
+    /// 心跳断了才去开设备动手——平时不占驱动，避免两个进程抢同一颗 SuperIO。
+    /// </summary>
+    internal static int RollbackGuard(string hbPath, int timeoutSec)
+    {
+        var started = DateTime.UtcNow;
+        SensorsService.Log("guard_started hb=" + hbPath + " timeout=" + timeoutSec);
+
+        while (true)
+        {
+            if (!File.Exists(hbPath))
+            {
+                // 心跳文件被删 = 服务已经正常交回，守卫不需要动手。
+                SensorsService.Log("guard_disarm");
+                return 0;
+            }
+
+            var age = (DateTime.UtcNow - File.GetLastWriteTimeUtc(hbPath)).TotalSeconds;
+            if (age > timeoutSec)
+            {
+                if (!OpenComputer(out var error))
+                {
+                    SensorsService.Log("guard_open_failed " + error);
+                    return 5;
+                }
+
+                var n = ReleaseAll();
+                CloseForService();
+                SensorsService.Log("guard_rollback released=" + n + " stale=" + Math.Round(age, 1));
+                return 0;
+            }
+
+            if ((DateTime.UtcNow - started).TotalSeconds > 6 * 3600)
+            {
+                SensorsService.Log("guard_expired");
+                return 0;
+            }
+
+            Thread.Sleep(1000);
+        }
     }
 
     // "Fan Control #3" -> 3；没有尾号（例如 GPU 上的 "Control"）返回 null。

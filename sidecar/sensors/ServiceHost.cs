@@ -32,6 +32,20 @@ internal sealed class SensorsService : ServiceBase
     private volatile bool _stopping;
     private string _openError;
 
+    // 安全闭环的四个常数：界面预览回执里读的是同一组数，改一处即可。
+    internal const int HeartbeatTimeoutSec = 90;
+    internal const int GuardTimeoutSec = 120;
+    internal const double CpuLimitC = 85;
+    internal const double GpuLimitC = 90;
+    internal const double BoardLimitC = 80;
+
+    private static DateTime _lastTouchUtc = DateTime.UtcNow;
+    private static volatile bool _softwareControl;
+    private static volatile bool _protection;
+    private static Process _guard;
+    private static string _guardHb;
+    private Thread _watchdog;
+
     public SensorsService()
     {
         ServiceName = ServiceId;
@@ -51,6 +65,141 @@ internal sealed class SensorsService : ServiceBase
 
         _pipeThread = new Thread(PipeLoop) { IsBackground = true, Name = "dockio-sensors-pipe" };
         _pipeThread.Start();
+        _watchdog = new Thread(WatchdogLoop) { IsBackground = true, Name = "dockio-sensors-watchdog" };
+        _watchdog.Start();
+    }
+
+    /// <summary>界面每 ping 一次就摸一下心跳——看门狗据此区分「有人在看」和「界面没了」。</summary>
+    internal static void Touch() => _lastTouchUtc = DateTime.UtcNow;
+
+    /// <summary>一进软件控制就上双保险：服务内看门狗盯界面心跳，进程外守卫盯本服务死活。</summary>
+    internal static void OnSoftwareControl()
+    {
+        _lastTouchUtc = DateTime.UtcNow;
+        _softwareControl = true;
+        ArmGuard();
+    }
+
+    /// <summary>全部交回 BIOS：撤掉软件控制标记，守卫也随之收摊（删心跳文件即退出）。</summary>
+    internal static void OnReleased()
+    {
+        _softwareControl = false;
+        DisarmGuard();
+    }
+
+    private static string GuardDir =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Dockio");
+
+    private static void ArmGuard()
+    {
+        try
+        {
+            Directory.CreateDirectory(GuardDir);
+            _guardHb ??= Path.Combine(GuardDir, "fan-guard.hb");
+            File.WriteAllText(_guardHb, DateTime.UtcNow.ToString("O"));
+
+            if (_guard is { HasExited: false })
+            {
+                return;
+            }
+
+            var exe = Environment.ProcessPath;
+            if (exe is null)
+            {
+                Log("arm_no_exe");
+                return;
+            }
+
+            // 守卫是本服务的子进程（同样是提权身份），服务被强杀它也活着，才叫进程外回滚。
+            _guard = Process.Start(new ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = "--rollback-guard --hb \"" + _guardHb + "\" --timeout " + GuardTimeoutSec,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            Log("armed guard pid=" + (_guard?.Id.ToString() ?? "?"));
+        }
+        catch (Exception ex)
+        {
+            Log("arm_failed " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private static void DisarmGuard()
+    {
+        try
+        {
+            if (_guardHb is not null && File.Exists(_guardHb))
+            {
+                // 删心跳文件就是给守卫的「正常收摊」信号，它会自己退出，不必强杀。
+                File.Delete(_guardHb);
+            }
+
+            if (_guard is { HasExited: false })
+            {
+                _guard.WaitForExit(1500);
+            }
+
+            if (_guard is { HasExited: false })
+            {
+                try { _guard.Kill(); } catch { }
+            }
+
+            _guard = null;
+        }
+        catch (Exception ex)
+        {
+            Log("disarm_failed " + ex.GetType().Name);
+        }
+    }
+
+    private void WatchdogLoop()
+    {
+        while (!_stopping)
+        {
+            Thread.Sleep(2000);
+            if (_stopping || !_softwareControl)
+            {
+                continue;
+            }
+
+            // 心跳文件每 2s 摸一次：守卫据它判断本进程还活着。
+            try
+            {
+                if (_guardHb is not null)
+                {
+                    File.WriteAllText(_guardHb, DateTime.UtcNow.ToString("O"));
+                }
+            }
+            catch { }
+
+            // 越温保护优先于一切：还归我们管的风扇直接推满，且不让它被心跳超时收走。
+            if (Program.OverTemp(out var source, out var peak))
+            {
+                if (!_protection)
+                {
+                    var forced = Program.ForceFull();
+                    _protection = true;
+                    Log("watchdog_overtemp " + source + "=" + peak + "C forced=" + forced);
+                }
+
+                continue;
+            }
+
+            if (_protection)
+            {
+                continue;
+            }
+
+            var idle = (DateTime.UtcNow - _lastTouchUtc).TotalSeconds;
+            if (idle > HeartbeatTimeoutSec)
+            {
+                Log("watchdog_heartbeat_timeout idle=" + Math.Round(idle, 1));
+                Program.ReleaseAllForService();
+                OnReleased();
+            }
+        }
     }
 
     protected override void OnStop()
@@ -70,6 +219,7 @@ internal sealed class SensorsService : ServiceBase
         _stopping = true;
         // 先交回 BIOS，再关设备：顺序反了就会把风扇留在软件占位上。
         Program.ReleaseAllForService();
+        DisarmGuard();
         Program.CloseForService();
         Log("released");
     }

@@ -513,6 +513,24 @@ pub async fn fan_set(id: String, percent: f64) -> Result<serde_json::Value, Stri
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
+/// 预演一路风扇：只算不写。界面在动手前先拿到「会变成什么样」。
+#[tauri::command]
+pub async fn fan_preview(id: String, percent: f64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::service_preview(&id, percent))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 界面还在看：看门狗据此区分「有人管」和「界面没了」。
+#[tauri::command]
+pub async fn fan_touch() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(sensors::service_touch)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
 /// 把一路（或全部）交回自动。
 #[tauri::command]
 pub async fn fan_release(id: String) -> Result<serde_json::Value, String> {
