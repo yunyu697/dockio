@@ -50,6 +50,10 @@ internal static class Program
         var serve = false;
         var channelsOnce = false;
         var probe = false;
+        var service = false;
+        var install = false;
+        var uninstall = false;
+        var statusOnly = false;
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -67,17 +71,42 @@ internal static class Program
                     probe = true;
                     break;
                 case "--service":
-                    // SCM 的入口：不解析别的参数，直接进服务循环。
-                    ServiceBase.Run(new SensorsService());
-                    return 0;
+                    service = true;
+                    break;
                 case "--install-service":
-                    return SensorsService.Install();
+                    install = true;
+                    break;
                 case "--uninstall-service":
-                    return SensorsService.Uninstall();
+                    uninstall = true;
+                    break;
                 case "--service-status":
-                    Console.Out.Write(ServiceStatus());
-                    return 0;
+                    statusOnly = true;
+                    break;
             }
+        }
+
+        // 服务相关的四个入口都在参数解析之后分发：这样 `--out` 写在哪一侧都能拿到
+        // （App 用 runas 拉起安装时无法捕获 stdout，只能靠 --out 落文件再读）。
+        if (install)
+        {
+            return Emit(SensorsService.InstallJson(), outPath);
+        }
+
+        if (uninstall)
+        {
+            return Emit(SensorsService.UninstallJson(), outPath);
+        }
+
+        if (statusOnly)
+        {
+            return Emit(ServiceStatus(), outPath);
+        }
+
+        if (service)
+        {
+            // SCM 的入口：直接进服务循环，别的参数不参与。
+            ServiceBase.Run(new SensorsService());
+            return 0;
         }
 
         if (serve || channelsOnce)
@@ -205,6 +234,21 @@ internal static class Program
             default:
                 return Error("unknown_cmd:" + cmd).ToJsonString(JsonOptions);
         }
+    }
+
+    /// <summary>一条 JSON 回执：要么走 stdout，要么（有 --out 时）落文件。退出码随之定。</summary>
+    private static int Emit(string json, string outPath)
+    {
+        if (outPath is null)
+        {
+            Console.Out.Write(json);
+        }
+        else
+        {
+            File.WriteAllText(outPath, json, Utf8NoBom);
+        }
+
+        return json.Contains("\"ok\":false", StringComparison.Ordinal) ? 5 : 0;
     }
 
     private static JsonObject Error(string reason) =>

@@ -428,6 +428,100 @@ pub async fn query_fan_channels(
     })
 }
 
+// ---------- 风扇服务（批 X · 常驻 Windows 服务）----------
+
+/// 服务在不在、跑没跑。免提权、只读，不弹 UAC。
+#[tauri::command]
+pub fn fan_service_status(app: AppHandle) -> Result<sensors::ServiceStatus, String> {
+    let exe = resolve_sidecar_exe(&app);
+    sensors::service_status(&exe).map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 装服务（会弹一次 UAC）。装完所有读写都走管道，不再提权。
+#[tauri::command]
+pub async fn fan_service_install(app: AppHandle) -> Result<sensors::ServiceActionResult, String> {
+    let exe = resolve_sidecar_exe(&app);
+    let out = std::env::temp_dir().join("dockio-service-install.json");
+    let result = tauri::async_runtime::spawn_blocking(move || sensors::install_service(&exe, &out))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(match result {
+        Ok(res) => res,
+        Err(err) => sensors::ServiceActionResult {
+            ok: false,
+            reason: sensors::sidecar_failure_reason(&err),
+            step: String::new(),
+            exit: 0,
+            hint: "service_install_failed".to_string(),
+            installed: String::new(),
+            pipe: String::new(),
+        },
+    })
+}
+
+/// 卸服务（会弹一次 UAC）。
+#[tauri::command]
+pub async fn fan_service_uninstall(app: AppHandle) -> Result<sensors::ServiceActionResult, String> {
+    let exe = resolve_sidecar_exe(&app);
+    let out = std::env::temp_dir().join("dockio-service-uninstall.json");
+    let result = tauri::async_runtime::spawn_blocking(move || sensors::uninstall_service(&exe, &out))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(match result {
+        Ok(res) => res,
+        Err(err) => sensors::ServiceActionResult {
+            ok: false,
+            reason: sensors::sidecar_failure_reason(&err),
+            step: String::new(),
+            exit: 0,
+            hint: "service_uninstall_failed".to_string(),
+            installed: String::new(),
+            pipe: String::new(),
+        },
+    })
+}
+
+/// 通道清单：服务在跑就走管道（不弹 UAC）；服务不在跑就如实说「服务没起来」，
+/// 不偷偷换成一次性提权——那会在用户没预期的时候弹一个 UAC。
+#[tauri::command]
+pub async fn fan_channels(probe: bool) -> Result<sensors::ChannelSnapshot, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || sensors::service_channels(probe))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(match result {
+        Ok(snap) => snap,
+        Err(err) => sensors::ChannelSnapshot {
+            ok: false,
+            collected_at: String::new(),
+            elevated: false,
+            probed: probe,
+            reason: format!("service_not_running:{}", sensors::sidecar_failure_reason(&err)),
+            channels: Vec::new(),
+        },
+    })
+}
+
+/// 写一路风扇：回执里带写后读回值、配对转速与 `applied`。
+#[tauri::command]
+pub async fn fan_set(id: String, percent: f64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::service_set(&id, percent))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
+/// 把一路（或全部）交回自动。
+#[tauri::command]
+pub async fn fan_release(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::service_release(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| sensors::sidecar_failure_reason(&e))
+}
+
 /// sidecar 落在哪：优先安装目录的 resources，其次可执行文件旁的 `sidecars/`，
 /// 最后认 `DOCKIO_SENSORS_EXE` 环境变量（开发期与取证时指过去，免去装一遍）。
 fn resolve_sidecar_exe(app: &AppHandle) -> std::path::PathBuf {

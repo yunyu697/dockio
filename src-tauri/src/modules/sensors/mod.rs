@@ -628,3 +628,184 @@ mod channel_tests {
         assert!(parse_channels("not json").is_err());
     }
 }
+
+// ---------- 传感器服务（批 X · Windows 服务形态）----------
+//
+// 风扇控制由常驻的 `Dockio.Sensors` 服务持有：它开机自启、跑在 LocalSystem，
+// 界面通过命名管道下指令。界面关掉、用户注销都不影响服务；服务停/系统关机时
+// 它自己先把所有通道交回 BIOS。
+//
+// 装/卸服务需要管理员，只做一次（装的那一次由界面按下、弹一次 UAC）——
+// 之后所有读写都走管道，不再提权。
+
+/// 服务在不在、跑没跑。`state` 是 SCM 的原话（`Running` / `Stopped` / `absent`）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ServiceStatus {
+    pub installed: bool,
+    #[serde(default)]
+    pub state: String,
+    /// 探测失败时的原因（例如 exe 不在）
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// 装/卸服务的回执。失败时带稳定原因码，界面按码发言。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ServiceActionResult {
+    pub ok: bool,
+    #[serde(default)]
+    pub reason: String,
+    /// `create` / `start` / `delete` —— 哪一步没成
+    #[serde(default)]
+    pub step: String,
+    /// sc.exe 的退出码
+    #[serde(default)]
+    pub exit: i32,
+    /// 给界面看的稳定提示码（`service_install_needs_admin` …）
+    #[serde(default)]
+    pub hint: String,
+    /// 服务名 / 管道名（成功时回填，供界面显示「装到哪了」）
+    #[serde(default)]
+    pub installed: String,
+    #[serde(default)]
+    pub pipe: String,
+}
+
+/// 解析 `--service-status` 的 JSON。
+pub fn parse_service_status(text: &str) -> Result<ServiceStatus, SensorError> {
+    serde_json::from_str(text.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
+}
+
+/// 解析 `--install-service` / `--uninstall-service` 的回执。
+pub fn parse_service_action(text: &str) -> Result<ServiceActionResult, SensorError> {
+    serde_json::from_str(text.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
+}
+
+/// 查服务状态：直接跑一次 `--service-status`（免提权、只读、不弹 UAC）。
+pub fn service_status(exe: &Path) -> Result<ServiceStatus, SensorError> {
+    if !exe.is_file() {
+        return Err(SensorError::SidecarMissing(exe.display().to_string()));
+    }
+
+    let output = std::process::Command::new(exe)
+        .arg("--service-status")
+        .output()
+        .map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+
+    parse_service_status(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 装服务：提权跑一次 `--install-service --out <file>`（runas 拿不到 stdout，只能落文件）。
+pub fn install_service(exe: &Path, out: &Path) -> Result<ServiceActionResult, SensorError> {
+    let text = run_elevated(exe, out, "--install-service", Duration::from_secs(90))?;
+    parse_service_action(&text)
+}
+
+/// 卸服务：同上。
+pub fn uninstall_service(exe: &Path, out: &Path) -> Result<ServiceActionResult, SensorError> {
+    let text = run_elevated(exe, out, "--uninstall-service", Duration::from_secs(90))?;
+    parse_service_action(&text)
+}
+
+/// 服务的命名管道（与 sidecar 里的 `PipeName` 必须一致）。
+pub const SERVICE_PIPE: &str = r"\\.\pipe\dockio-sensors";
+
+/// 走管道发一条指令、读一条回执。服务没装/没起来时这里是 Err，调用方负责降级。
+pub fn pipe_request(line: &str) -> Result<String, SensorError> {
+    use std::io::{BufRead, BufReader, Write};
+
+    let mut pipe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(SERVICE_PIPE)
+        .map_err(|e| SensorError::SidecarMissing(format!("pipe {SERVICE_PIPE}: {e}")))?;
+
+    writeln!(pipe, "{line}").map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+    pipe.flush()
+        .map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+
+    let mut reader = BufReader::new(pipe);
+    let mut reply = String::new();
+    reader
+        .read_line(&mut reply)
+        .map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+
+    if reply.trim().is_empty() {
+        return Err(SensorError::SidecarBadOutput("empty_pipe_reply".into()));
+    }
+
+    Ok(reply)
+}
+
+/// 通过服务枚举控制通道（服务在跑就走管道；不在跑由调用方改用一次性 `--channels`）。
+pub fn service_channels(probe: bool) -> Result<ChannelSnapshot, SensorError> {
+    let line = if probe {
+        r#"{"cmd":"channels","probe":true}"#
+    } else {
+        r#"{"cmd":"channels"}"#
+    };
+    parse_channels(&pipe_request(line)?)
+}
+
+/// 通过服务写一路风扇。回执里带「写后读回」的实际值与配对转速，不是把入参回显。
+pub fn service_set(id: &str, percent: f64) -> Result<serde_json::Value, SensorError> {
+    let line = format!(
+        r#"{{"cmd":"set","id":{},"percent":{}}}"#,
+        serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into()),
+        percent
+    );
+    let reply = pipe_request(&line)?;
+    serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
+}
+
+/// 通过服务把通道交回自动（BIOS / 驱动）。
+pub fn service_release(id: &str) -> Result<serde_json::Value, SensorError> {
+    let target = if id.is_empty() || id == "all" {
+        "\"all\"".to_string()
+    } else {
+        serde_json::to_string(id).unwrap_or_else(|_| "\"all\"".into())
+    };
+    let reply = pipe_request(&format!(r#"{{"cmd":"release","id":{target}}}"#))?;
+    serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
+}
+
+#[cfg(test)]
+mod service_tests {
+    use super::*;
+
+    #[test]
+    fn service_status_says_absent_or_state() {
+        let absent = parse_service_status("{\"installed\":false,\"state\":\"absent\"}").unwrap();
+        assert!(!absent.installed);
+        assert_eq!(absent.state, "absent");
+
+        let running = parse_service_status("{\"installed\":true,\"state\":\"Running\"}").unwrap();
+        assert!(running.installed);
+        assert_eq!(running.state, "Running");
+    }
+
+    #[test]
+    fn service_install_failure_keeps_stable_fields() {
+        // 无管理员时的真实回执：这条文案必须能原样解析，界面才能按码说话。
+        let text = r#"{"ok":false,"reason":"sc_failed","step":"create","exit":5,"hint":"service_install_needs_admin"}"#;
+        let res = parse_service_action(text).unwrap();
+        assert!(!res.ok);
+        assert_eq!(res.reason, "sc_failed");
+        assert_eq!(res.step, "create");
+        assert_eq!(res.exit, 5);
+        assert_eq!(res.hint, "service_install_needs_admin");
+    }
+
+    #[test]
+    fn service_action_success_carries_pipe_name() {
+        let text = r#"{"ok":true,"installed":"Dockio.Sensors","pipe":"dockio-sensors"}"#;
+        let res = parse_service_action(text).unwrap();
+        assert!(res.ok);
+        assert_eq!(res.pipe, "dockio-sensors");
+    }
+
+    #[test]
+    fn service_pipe_path_matches_sidecar_name() {
+        assert!(SERVICE_PIPE.ends_with("dockio-sensors"));
+    }
+}
