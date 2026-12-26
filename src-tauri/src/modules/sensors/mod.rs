@@ -350,6 +350,26 @@ pub fn default_sidecar_path(base: &Path) -> PathBuf {
     base.join("sidecars").join("Dockio.Sensors.exe")
 }
 
+/// 把 sidecar 的失败翻译成原因码。码要稳定（前端按码发言），细节放冒号后。
+pub fn sidecar_failure_reason(err: &SensorError) -> String {
+    match err {
+        SensorError::ElevationFailed(d) => format!("elevation_declined:{d}"),
+        SensorError::SidecarMissing(p) => format!("sidecar_missing:{p}"),
+        SensorError::SidecarTimeout(d) => format!("sidecar_timeout:{d:?}"),
+        SensorError::SidecarBadOutput(d) => format!("sidecar_bad_output:{d}"),
+        SensorError::Com(d) => format!("com_failed:{d}"),
+        SensorError::Wmi(d) => format!("wmi_failed:{d}"),
+    }
+}
+
+/// sidecar 这条路没走通时的降级结果：ACPI 那一条该给还是要给，
+/// reason 换成失败原因，`source` 保持 `acpi` —— 界面据 source 说清这批数从哪来。
+pub fn degraded(reason: &str) -> Snapshot {
+    let mut snap = fallback_acpi();
+    snap.reason = reason.to_string();
+    snap
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,11 +414,23 @@ mod tests {
     }
 
     #[test]
-    fn acpi_fallback_never_invents_numbers() {
-        // 空读数时必须 ok=false 且带原因，不能靠 0 充数。
+    fn acpi_fallback_never_invents_numbers() {        // 空读数时必须 ok=false 且带原因，不能靠 0 充数。
         let snap = Snapshot::empty("acpi", "no_thermal_zone");
         assert!(!snap.ok);
         assert!(snap.readings.is_empty());
         assert!(!snap.reason.is_empty());
+    }
+
+    #[test]
+    fn sidecar_failures_map_to_stable_reason_codes() {
+        // 前端按码发言，码必须稳定；细节跟在冒号后，换机器也能认。
+        assert!(sidecar_failure_reason(&SensorError::ElevationFailed("code 5".into()))
+            .starts_with("elevation_declined:"));
+        assert!(sidecar_failure_reason(&SensorError::SidecarMissing("C:\\x.exe".into()))
+            .starts_with("sidecar_missing:"));
+        assert!(sidecar_failure_reason(&SensorError::SidecarTimeout(Duration::from_secs(30)))
+            .starts_with("sidecar_timeout:"));
+        assert!(sidecar_failure_reason(&SensorError::SidecarBadOutput("bad".into()))
+            .starts_with("sidecar_bad_output:"));
     }
 }

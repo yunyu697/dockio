@@ -924,6 +924,45 @@ export function querySystemMetrics(): Promise<SystemMetrics> {
   return invoke<SystemMetrics>("query_system_metrics");
 }
 
+/** One temperature / fan / voltage reading. */
+export interface ThermalReading {
+  /** Hardware path, e.g. "MSI MAG Z390 TOMAHAWK / Nuvoton NCT6797D". */
+  hardware: string;
+  /** Hardware class: Cpu / Motherboard / GpuAmd / Storage / ThermalZone. */
+  kind: string;
+  /** Sensor class: Temperature / Fan / Control / Load. */
+  type: string;
+  /** Sensor name, e.g. "CPU Package" / "Fan #1". */
+  name: string;
+  value: number;
+  /** "°C" / "RPM" / "%" / "W" / "V" */
+  unit: string;
+}
+
+/** One collection pass. `source` says which path the numbers came from. */
+export interface ThermalSnapshot {
+  /** At least one reading was produced. */
+  ok: boolean;
+  /** ISO 8601 or `unix:<secs>` when the sidecar could not fill it. */
+  collected_at: string;
+  /** "sidecar" (elevated, complete) or "acpi" (no elevation, thermal zones only). */
+  source: string;
+  /** Empty when complete; otherwise a reason code such as `acpi_only`. */
+  reason: string;
+  readings: ThermalReading[];
+}
+
+/**
+ * Read temperatures and fan speeds.
+ *
+ * `full = false` stays on the unprivileged path (ACPI thermal zones only), so
+ * opening the page never raises a UAC prompt. `full = true` launches the
+ * elevated sidecar for the complete set.
+ */
+export function queryThermal(full: boolean): Promise<ThermalSnapshot> {
+  return invoke<ThermalSnapshot>("query_thermal", { full });
+}
+
 /** Static system information snapshot. */
 export interface SystemInfo {
   computer_name: string;

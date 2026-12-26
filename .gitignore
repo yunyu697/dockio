@@ -18,3 +18,5 @@ npm-debug.log*
 # sidecar 构建产物（不进 git，出包时由 scripts/build-sidecar.ps1 生成）
 sidecar/**/bin/
 sidecar/**/obj/
+# 传感器 sidecar 构建产物（73 MiB 单文件，随出包进 resources，不入库）
+sidecar/dist/

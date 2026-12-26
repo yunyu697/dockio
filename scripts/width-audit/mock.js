@@ -36,6 +36,73 @@ var wantTab = (params.get("tab") || "").trim();
     ? "very-long-service-endpoint-name.tenant-with-long-name.internal.corporate.example.net"
     : "localhost";
 
+  // ?thermal=ok|acpi|none —— 温度与风扇卡的三态：
+  //   ok   提权拿到的整套（每核 / 主板 / 风扇 / 显卡 / 硬盘）
+  //   acpi 只有免提权那一条 ACPI 热区（界面要给提权出口）
+  //   none 这台机器什么都没报（界面要给原因，不给 0）
+  var wantThermal = (params.get("thermal") || "ok").trim();
+
+  function thermalSnapshot(mode) {
+    var at = "unix:" + now;
+    if (mode === "none") {
+      return { ok: false, collected_at: at, source: "acpi", reason: "no_thermal_zone", readings: [] };
+    }
+    var acpi = {
+      hardware: "ACPI 热区",
+      kind: "ThermalZone",
+      type: "Temperature",
+      name: "\\_TZ.TZ00",
+      value: 27.9,
+      unit: "°C",
+    };
+    if (mode === "acpi") {
+      return { ok: true, collected_at: at, source: "acpi", reason: "acpi_only", readings: [acpi] };
+    }
+    var board = "MSI MAG Z390 TOMAHAWK (MS-7B18) / Nuvoton NCT6797D";
+    var cpu = "Intel Core i9-9900K";
+    var gpu = "AMD Radeon RX 5700 XT";
+    var disk = "Storage";
+    var rows = [
+      { hardware: cpu, kind: "Cpu", type: "Temperature", name: "CPU Package", value: 62, unit: "°C" },
+      { hardware: board, kind: "Motherboard", type: "Temperature", name: "CPU Core", value: 63.5, unit: "°C" },
+      { hardware: board, kind: "Motherboard", type: "Temperature", name: "Temperature #1", value: 66.5, unit: "°C" },
+      { hardware: board, kind: "Motherboard", type: "Temperature", name: "Temperature #2", value: 36, unit: "°C" },
+      { hardware: board, kind: "Motherboard", type: "Temperature", name: "Temperature #3", value: 14, unit: "°C" },
+      { hardware: board, kind: "Motherboard", type: "Temperature", name: "Temperature #5", value: 51, unit: "°C" },
+      { hardware: gpu, kind: "GpuAmd", type: "Temperature", name: "GPU Core", value: 44, unit: "°C" },
+      { hardware: gpu, kind: "GpuAmd", type: "Temperature", name: "GPU Hot Spot", value: 44, unit: "°C" },
+      { hardware: gpu, kind: "GpuAmd", type: "Fan", name: "GPU Fan", value: 690, unit: "RPM" },
+      { hardware: disk, kind: "Storage", type: "Temperature", name: "Temperature", value: 39, unit: "°C" },
+      { hardware: disk, kind: "Storage", type: "Temperature", name: "Temperature", value: 46, unit: "°C" },
+      { hardware: disk, kind: "Storage", type: "Temperature", name: "Temperature", value: 26, unit: "°C" },
+      { hardware: disk, kind: "Storage", type: "Temperature", name: "Temperature", value: 28, unit: "°C" },
+      { hardware: disk, kind: "Storage", type: "Temperature", name: "Temperature", value: 40, unit: "°C" },
+    ];
+    var cores = [56, 58, 61, 59, 64, 60, 57, 62];
+    for (var i = 0; i < cores.length; i += 1) {
+      rows.push({
+        hardware: cpu,
+        kind: "Cpu",
+        type: "Temperature",
+        name: "CPU Core #" + (i + 1),
+        value: cores[i],
+        unit: "°C",
+      });
+    }
+    var rpms = [890.5, 612.2, 0, 0, 476, 670, 0];
+    for (var j = 0; j < rpms.length; j += 1) {
+      rows.push({
+        hardware: board,
+        kind: "Motherboard",
+        type: "Fan",
+        name: "Fan #" + (j + 1),
+        value: rpms[j],
+        unit: "RPM",
+      });
+    }
+    return { ok: true, collected_at: at, source: "sidecar", reason: "", readings: rows };
+  }
+
   var plan = {
     id: "p1",
     name: LONG_NAME,
@@ -202,6 +269,7 @@ var wantTab = (params.get("tab") || "").trim();
       ? { theme: "dark", locale: "zh-CN", rules: [rule], toolUse: {} }
       : {},
     query_system_metrics: null,
+    query_thermal: thermalSnapshot(wantThermal),
     is_elevated: true,
 
     // ---- 规则页（#/rules）----

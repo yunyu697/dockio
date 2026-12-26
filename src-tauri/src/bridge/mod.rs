@@ -48,6 +48,7 @@ use crate::modules::power_schemes::{self, PowerScheme};
 use crate::modules::user_profiles::{self, UserProfile};
 use crate::modules::processes::{self, ProcessInfo};
 use crate::modules::rename::{self, RenameEntry, RenameOutcome, RenamePlan};
+use crate::modules::sensors;
 use crate::modules::startup::{self, StartupItem};
 use crate::modules::startup_deed;
 use crate::modules::scheduled_tasks::{self, ScheduledTask};
@@ -367,6 +368,59 @@ pub fn is_elevated() -> bool {
 pub struct ElevationResult {
     /// True when the elevated copy was launched (and this instance is exiting).
     pub elevated: bool,
+}
+
+/// 温度与风扇读数（只读）。
+///
+/// `full = false`：只走免提权那一路（ACPI 热区），页面一打开就有数，不弹 UAC。
+/// `full = true`：提权拉起 sidecar 读全套（每核 / 主板 / 风扇 / GPU / 硬盘）。
+///
+/// 提权被拒或 sidecar 没跑通时，不吞掉已经拿到的 ACPI 那条，也不把它说成 0：
+/// 返回降级快照，`reason` 说明是哪一步没成，界面据此给一个重试/提权出口。
+#[tauri::command]
+pub async fn query_thermal(app: AppHandle, full: bool) -> Result<sensors::Snapshot, String> {
+    if !full {
+        return Ok(sensors::fallback_acpi());
+    }
+
+    let exe = resolve_sidecar_exe(&app);
+    let out = std::env::temp_dir().join("dockio-sensors.json");
+    let result = tauri::async_runtime::spawn_blocking(move || sensors::run_sidecar(&exe, &out))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(match result {
+        Ok(snap) => snap,
+        Err(err) => sensors::degraded(&sensors::sidecar_failure_reason(&err)),
+    })
+}
+
+/// sidecar 落在哪：优先安装目录的 resources，其次可执行文件旁的 `sidecars/`，
+/// 最后认 `DOCKIO_SENSORS_EXE` 环境变量（开发期与取证时指过去，免去装一遍）。
+fn resolve_sidecar_exe(app: &AppHandle) -> std::path::PathBuf {
+    use tauri::Manager;
+
+    if let Ok(custom) = std::env::var("DOCKIO_SENSORS_EXE") {
+        if !custom.is_empty() {
+            return std::path::PathBuf::from(custom);
+        }
+    }
+    if let Ok(dir) = app.path().resource_dir() {
+        let candidate = sensors::default_sidecar_path(&dir);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = sensors::default_sidecar_path(dir);
+            if candidate.is_file() {
+                return candidate;
+            }
+            return candidate; // 都找不到就报这个位置，便于用户按路径自查
+        }
+    }
+    std::path::PathBuf::from("sidecars").join("Dockio.Sensors.exe")
 }
 
 #[derive(Debug, Serialize)]

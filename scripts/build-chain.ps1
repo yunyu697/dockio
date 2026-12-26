@@ -21,7 +21,8 @@ param(
   [string]$TargetDir = 'E:\cargo-target\dockio',
   [string]$SigningKey = 'D:\dockio-keys\dockio-updater.key',
   [switch]$SkipTest,
-  [switch]$SkipGate
+  [switch]$SkipGate,
+  [switch]$SkipSidecar
 )
 
 $ErrorActionPreference = 'Continue'
@@ -69,6 +70,17 @@ if (Test-Path -LiteralPath $SigningKey) {
 
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $lines = @()
+
+# 传感器 sidecar 最先构建：tauri 的 build.rs 在编译期就校验 resources 里的每一个路径，
+# 缺了它 cargo test / cargo build 直接红（"resource path ... doesn't exist"）。
+# 所以顺序是 sidecar → test → gate → build，不能把 sidecar 放到最后。
+if ($SkipSidecar) {
+  $lines += 'SIDECAR_EXIT=skipped'
+} else {
+  & (Join-Path $repo 'scripts\build-sidecar.ps1') -OutDir (Join-Path $repo 'sidecar\dist') *> (Join-Path $TmpDir 'sidecar.log')
+  $lines += "SIDECAR_EXIT=$LASTEXITCODE"
+}
+[IO.File]::WriteAllLines($sentinel, $lines)
 
 if ($SkipTest) {
   $lines += 'TEST_EXIT=skipped'
