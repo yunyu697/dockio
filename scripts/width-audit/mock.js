@@ -296,8 +296,14 @@ var wantTab = (params.get("tab") || "").trim();
       status: "Idle",
     },
     cleanup_log_list: [],
+    // 各项「上次清理」：演示态。回收站 2 天前清过、缩略图 5 天前清过、临时文件从没清过
+    // ——三行正好把「清过 / 清过 / 从未清理」三种口径摆在一屏里。
+    cleanup_log_last_clears: [
+      { key: "recycle_bin", at: now - 2 * 86400, bytes: Math.round(23.7 * GB), ok: true, source: "manual" },
+      { key: "thumbnail_cache", at: now - 5 * 86400, bytes: 7 * 1024 * 1024, ok: true, source: "manual" },
+    ],
     cleanup_log_summary: {
-      days: 7,
+      days: 30,
       bytes: Math.round(38.2 * GB),
       entries: 12,
       dry: 3,
@@ -305,11 +311,11 @@ var wantTab = (params.get("tab") || "").trim();
       failed: 0,
       plan_bytes: Math.round(30.4 * GB),
       rule_bytes: Math.round(7.8 * GB),
-      manual_bytes: 0,
+      manual_bytes: Math.round(12.4 * GB),
       unknown_bytes: 0,
       plan_entries: 8,
       rule_entries: 4,
-      manual_entries: 0,
+      manual_entries: 9,
       unknown_entries: 0,
       interrupted_runs: 1,
       topup_entries: 2,
@@ -904,6 +910,22 @@ var wantTab = (params.get("tab") || "").trim();
       { key: "temp_files", action: "cleanup" },
       { key: "startup", action: "tools-startup" },
     ];
+  }
+
+  // ?lastclear=fail：临时文件那一条是「清过但没做成」——账卡要说「没做成」，不是报 0 B。
+  if (params.get("lastclear") === "fail") {
+    data.cleanup_log_last_clears = data.cleanup_log_last_clears.concat([
+      { key: "temp_files", at: now - 86400, bytes: 0, ok: false, source: "manual" },
+    ]);
+  }
+
+  // ?lastclear=none：账里一条都没有 —— 三行都写「从未清理」，概览也没有近 30 天那一行。
+  if (params.get("lastclear") === "none") {
+    data.cleanup_log_last_clears = [];
+    data.cleanup_log_summary = Object.assign({}, data.cleanup_log_summary, {
+      manual_bytes: 0,
+      manual_entries: 0,
+    });
   }
 
   // 事件通道：Tauri 2 的 listen 走 invoke('plugin:event|listen') + transformCallback 生成的

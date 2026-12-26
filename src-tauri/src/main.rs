@@ -330,6 +330,7 @@ fn main() {
             bridge::folder_usage,
             bridge::cleanup_log_list,
             bridge::cleanup_log_summary,
+            bridge::cleanup_log_last_clears,
             bridge::cleanup_log_reconcile,
     bridge::cleanup_log_failures,
     bridge::cleanup_log_failure_holders,

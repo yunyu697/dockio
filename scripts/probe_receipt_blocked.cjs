@@ -1726,16 +1726,21 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
     problems.push("默认档位没加 1920：4K 屏上是常态宽度，不量等于不查");
   }
 
-  // ③ 清理概览的标题与明细行：长名字要省略而不是越出卡，且 title 给全文。
+  // ③ 清理页的长名字承载：标题与「上次清理」账卡逐项都要省略而不是越出卡，title 给全文。
   const cleanup = read("src/pages/Cleanup.tsx");
   // 标题在运行态会改口（「清理进行中」/「清理概览」），判据只看「truncate + title 给全文」这件事还在。
   if (!/min-w-0 truncate text-callout font-medium text-primary"[^>]*title=\{[^}]*t\("cleanup\.summaryTitle"\)/.test(cleanup)) {
     problems.push("清理概览标题没有 truncate + title：长标题会越出卡片并压到视口外");
   }
+  // 3.11.0 起这条判据落在账卡逐项上：概览卡那三行与左卡尺寸重复，已删；
+  // 但「长名字省略 + title 给全文」这件事不能跟着没了。
   need("Cleanup.tsx", cleanup, 'className="min-w-0 truncate text-secondary" title={t(row.titleKey)}');
-  // 勾选框常驻段与选中段分两截拼：shrink-0 不许落进条件里（落进去则选中时整格被挤走）。
-  if (!/"shrink-0 "\s*\+\s*\(selected\[row\.key\]/.test(cleanup)) {
-    problems.push("勾选框的 shrink-0 没放常驻段：选中态一改类，整格会被读数挤走");
+  if (!/className="shrink-0 text-caption text-tertiary"/.test(cleanup)) {
+    problems.push("账卡读数没放 shrink-0：长名字一来读数就被挤走");
+  }
+  // 勾选框属卡片常驻段：shrink-0 与尺寸写死，选中态只改颜色不改结构。
+  if (!/h-5 w-5 shrink-0 items-center justify-center rounded-sm border/.test(cleanup)) {
+    problems.push("卡片勾选框的 shrink-0 落进条件里：选中态一改类，整格会被读数挤走");
   }
 
   // ---- 2.8.0 长字段承载页 ----

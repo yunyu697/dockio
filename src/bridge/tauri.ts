@@ -2776,6 +2776,29 @@ export function cleanupLogSummary(days = 30): Promise<CleanupLogSummary> {
   return invoke<CleanupLogSummary>("cleanup_log_summary", { days });
 }
 
+/**
+ * 清理页各项「上次清理」：按项取最近一次真删过的记录。
+ *
+ * 清理页的回执只活在本进程里，重启就没了；这本账落在磁盘上，重启之后
+ * 页面上仍要说得出「回收站上次是什么时候清的、腾了多少」。
+ */
+export interface CleanupLastClear {
+  /** `recycle_bin` / `thumbnail_cache` / `temp_files`。 */
+  key: string;
+  /** Unix 秒。 */
+  at: number;
+  bytes: number;
+  /** 做成没做成；失败的那次也要报，那正是用户最该知道的一次。 */
+  ok: boolean;
+  /** `manual` / `plan` / `rule`。 */
+  source: string;
+}
+
+/** 没清过的项不出现在结果里——由界面写「从未清理」，不在这里造假 0。 */
+export function cleanupLogLastClears(): Promise<CleanupLastClear[]> {
+  return invoke<CleanupLastClear[]>("cleanup_log_last_clears");
+}
+
 /** 每条规则最近一次真动手的结果。规则页用它回答「这条规则到底跑过没有」。 */
 export interface RuleReceipt {
   rule_id: string;

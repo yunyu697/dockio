@@ -20,6 +20,10 @@ import {
   queryTempFiles,
   scanTempFiles,
   formatBytes,
+  cleanupLogLastClears,
+  cleanupLogSummary,
+  type CleanupLastClear,
+  type CleanupLogSummary,
   type RecycleBinInfo,
   type ThumbnailCacheInfo,
   type TempFilesInfo,
@@ -41,6 +45,13 @@ interface CleanupRow {
   count: number | null;
   cleanable: boolean;
 }
+
+/** 页面上的键与台账里的 key 不是同一个词：账按后端动作名记，界面按页内键走。 */
+const LEDGER_KEY: Record<CleanupKey, string> = {
+  recycleBin: "recycle_bin",
+  thumbnail: "thumbnail_cache",
+  temp: "temp_files",
+};
 
 function fmtSpan(ms: number): string {
   const total = Math.max(0, Math.round(ms / 1000));
@@ -82,6 +93,10 @@ export function Cleanup() {
   });
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 台账里各项「上次清理」：回执只活在本进程，重启后要靠它认得出来。 */
+  const [lastClears, setLastClears] = useState<CleanupLastClear[]>([]);
+  /** 近 30 天手动清理的次数与总量：概览卡用，页面上没有第二处说这件事。 */
+  const [manualTally, setManualTally] = useState<CleanupLogSummary | null>(null);
 
   // 运行态在 store 里：页面卸载再挂回来，这里读到的仍是同一趟清理。
   const running = useCleanupStore((s) => s.running);
@@ -110,6 +125,23 @@ export function Cleanup() {
     numbersAt.current = Date.now();
   }, []);
 
+  /**
+   * 账上的事实：各项上次清成什么样、近 30 天手动清了几次。
+   *
+   * 这两件与「现在有多少」分开取：账是磁盘读，量是逐项目录走盘，谁慢都不该
+   * 拖住另一个。取不到就保持空——空着等于「不知道」，不拿 0 冒充。
+   */
+  const loadLedger = useCallback(async () => {
+    await Promise.allSettled([
+      cleanupLogLastClears()
+        .then(setLastClears)
+        .catch(() => {}),
+      cleanupLogSummary(30)
+        .then(setManualTally)
+        .catch(() => {}),
+    ]);
+  }, []);
+
   // Temp size is a heavy background walk: seed from cache, then refill through a
   // TTL-gated refresh. 窗口不可见（托盘 / `--autostart`）时不起全量走盘——
   // %TEMP% 17.2 万文件，真机上走一遍就是几分钟一个核。
@@ -117,6 +149,7 @@ export function Cleanup() {
   useEffect(() => {
     let cancelled = false;
     void refresh();
+    void loadLedger();
     queryTempFiles()
       .then((cached) => {
         if (!cancelled && cached) setTemp(cached);
@@ -139,22 +172,25 @@ export function Cleanup() {
   useEffect(() => {
     if (wasRunning.current && !running) {
       void refresh();
+      // 这一趟刚落的账必须一并重取：不取的话，回执说「清了」而账上还是上一次。
+      void loadLedger();
       queryTempFiles()
         .then((cached) => cached && setTemp(cached))
         .catch(() => {});
     }
     wasRunning.current = running;
-  }, [running, refresh]);
+  }, [running, refresh, loadLedger]);
 
   /** 挂载时就有比读数新的回执（清理是在别的页面跑完的）：补一次刷新。 */
   useEffect(() => {
     if (receipt && receipt.finishedAt > numbersAt.current) {
       void refresh();
+      void loadLedger();
       queryTempFiles()
         .then((cached) => cached && setTemp(cached))
         .catch(() => {});
     }
-  }, [receipt, refresh]);
+  }, [receipt, refresh, loadLedger]);
 
   /** 运行中的秒针：剩余时间与「已用」都要走，但只在跑的时候起定时器。 */
   const [now, setNow] = useState(() => Date.now());
@@ -170,6 +206,7 @@ export function Cleanup() {
     setError(null);
     try {
       await refresh();
+      await loadLedger();
       const info = await scanTempFiles(true);
       if (info) setTemp(info);
     } catch (e) {
@@ -230,6 +267,40 @@ export function Cleanup() {
   };
 
   const toggle = (key: CleanupKey) => setSelected((s) => ({ ...s, [key]: !s[key] }));
+
+  /** 账上的时刻 → 「今天 14:32 / 昨天 / 3 天前 / 2026-12-02」。今天之内才报时分。 */
+  const agoText = (at: number) => {
+    const ms = at * 1000;
+    const then = new Date(ms);
+    const days = Math.floor((Date.now() - ms) / 86_400_000);
+    if (days <= 0) {
+      return t("cleanup.agoToday", {
+        time: then.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      });
+    }
+    if (days === 1) return t("cleanup.agoYesterday");
+    if (days < 30) return t("cleanup.agoDays", { days });
+    return then.toLocaleDateString();
+  };
+
+  /** 这一次是谁动手的：账上存的是后端动作名，界面只认这三档。 */
+  const sourceWord = (source: string) => {
+    if (source === "plan" || source === "topup") return t("cleanup.fromPlan");
+    if (source === "rule") return t("cleanup.fromRule");
+    return t("cleanup.fromManual");
+  };
+
+  /**
+   * 每一项的账行：三项都列，没清过的写「从未清理」。
+   *
+   * 三项都列而不是只列清过的，是因为「缩略图从没清过」本身就是用户要看的信息——
+   * 只列有记录的，会让人以为这一项根本不存在。
+   */
+  const ledgerRows = rows.map((row) => {
+    const found = lastClears.find((c) => c.key === LEDGER_KEY[row.key]);
+    return { row, found };
+  });
+  const hasLedger = ledgerRows.some((l) => l.found);
 
   // 回执句子：store 只给 key 与参数（它不知道当前语言），句子在这里逐条列清。
   // 「被排除规则放过」必须是独立一句——用户自己配的规则没删，和「删干净了」不是一回事。
@@ -347,19 +418,13 @@ export function Cleanup() {
             );
           })}
 
-          <div className="card flex items-start gap-3">
-            <div className="tile tile-green tile-sm">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-footnote font-medium text-primary">{t("cleanup.safeTitle")}</div>
-              <div className="mt-1 text-footnote text-secondary">{t("cleanup.safeHint")}</div>
-            </div>
-          </div>
-
-          {/* 上一次运行的账：只有真跑过才出现。没账时整块不出现——一张只有标题和
-              「本次启动还没有跑过清理」的空壳卡，比不放更占地方。 */}
-          {receipt && (
+          {/* 上一次运行的账。两种来源、一处出口：
+              ①本进程刚跑完 → 详细回执（耗时、逐项件数与释放、失败点名）；
+              ②重启过了 → 台账版（只给三件事：什么时候、谁动手的、腾了多少）。
+              两者都没有才整块不出现，不留空壳卡。
+              位置在「只清理可安全删除的内容」之前：那句是恒定说明，这块是会变的事实；
+              1024×700 下按「三卡 → 账 → 提示」排，账正好落在首屏，不用滚动才看得到。 */}
+          {receipt ? (
             <div className="card" data-cleanup-receipt="1">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
@@ -418,7 +483,58 @@ export function Cleanup() {
                 </div>
               )}
             </div>
-          )}
+          ) : hasLedger ? (
+            <div className="card" data-cleanup-ledger="1">
+              <div className="flex items-center gap-2.5">
+                <div className="tile tile-teal tile-sm">
+                  <History className="h-4 w-4" />
+                </div>
+                <span className="text-callout font-medium text-primary">
+                  {t("cleanup.receiptTitle")}
+                </span>
+                <span className="rounded-sm border border-border px-1.5 py-0.5 text-[10px] leading-none text-tertiary">
+                  {t("cleanup.ledgerTag")}
+                </span>
+              </div>
+              <div className="mt-3 space-y-1.5 border-t border-border pt-3">
+                {ledgerRows.map(({ row, found }) => (
+                  <div
+                    key={row.key}
+                    className="flex items-center justify-between gap-3 text-footnote"
+                    data-ledger-item={found ? (found.ok ? "ok" : "failed") : "never"}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          !found ? "bg-border-strong" : found.ok ? "bg-success" : "bg-danger"
+                        }`}
+                      />
+                      <span className="min-w-0 truncate text-secondary" title={t(row.titleKey)}>
+                        {t(row.titleKey)}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-caption text-tertiary">
+                      {found
+                        ? `${agoText(found.at)} · ${sourceWord(found.source)} · ${
+                            found.ok ? formatBytes(found.bytes) : t("cleanup.notDone")
+                          }`
+                        : t("cleanup.neverCleared")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="card flex items-start gap-3">
+            <div className="tile tile-green tile-sm">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-footnote font-medium text-primary">{t("cleanup.safeTitle")}</div>
+              <div className="mt-1 text-footnote text-secondary">{t("cleanup.safeHint")}</div>
+            </div>
+          </div>
         </div>
 
         <div className="card cleanup-summary flex h-fit flex-col self-start">
@@ -544,25 +660,20 @@ export function Cleanup() {
               <div className="mt-2 text-footnote text-secondary">
                 {t("cleanup.selectedCount", { count: selectedCleanable.length })}
               </div>
-              <div className="mt-5 space-y-2 border-t border-border pt-4">
-                {rows.map((row) => (
-                  <div
-                    key={row.key}
-                    className="flex items-center justify-between gap-3 text-footnote"
-                  >
-                    <span className="min-w-0 truncate text-secondary" title={t(row.titleKey)}>
-                      {t(row.titleKey)}
-                    </span>
-                    <span
-                      className={
-                        "shrink-0 " + (selected[row.key] ? "text-primary" : "text-tertiary")
-                      }
-                    >
-                      {row.size === null ? "—" : formatBytes(row.size)}
-                    </span>
+              {/* 这里原本把左卡已报过的三项尺寸又列一遍：同一屏同一个数出现两次，
+                  既占地方又让人对不上账。换成页面上没有第二处说的一件事——
+                  近 30 天手动清了几次、一共腾了多少。没账时整行不出现。 */}
+              {manualTally && manualTally.manual_entries > 0 && (
+                <div className="mt-5 border-t border-border pt-4" data-cleanup-manual="1">
+                  <div className="text-caption text-tertiary">{t("cleanup.recentManual")}</div>
+                  <div className="mt-1 text-footnote text-primary">
+                    {t("cleanup.recentManualValue", {
+                      count: manualTally.manual_entries,
+                      size: formatBytes(manualTally.manual_bytes),
+                    })}
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
               <ConfirmButton
                 label={t("cleanup.cleanAll")}
                 confirmLabel={t("cleanup.cleanConfirm")}

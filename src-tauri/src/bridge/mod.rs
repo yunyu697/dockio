@@ -1937,6 +1937,15 @@ pub fn cleanup_log_summary(app: AppHandle, days: Option<u32>) -> cleanup_log::Lo
     cleanup_log::summary(&app, days.unwrap_or(30))
 }
 
+/// 清理页三张卡各自的「上次清理」：按项取最近一次真删过的记录。
+///
+/// 不带 `days`：这是「上次是谁、什么时候、腾了多少」，跨重启也要认得出来，
+/// 不该被一个时间窗悄悄抹成「从未清理」。
+#[tauri::command]
+pub fn cleanup_log_last_clears(app: AppHandle) -> Vec<cleanup_log::LastClear> {
+    cleanup_log::last_clears_of(&app)
+}
+
 /// 一轮一轮的对账：预演 vs 实收，差额能不能落到具体的项上。
 ///
 /// 只收做过预演的轮次（到点那些）；手动点一下的轮次没有预演，不在这里充数。
