@@ -70,18 +70,20 @@ async function bundle(entry, name) {
   await check('zh-CN');
   await check('en-US');
 
-  // 两侧念出来的词不能一样（除了确实该一样的）——防「复制粘贴了 zh 的值」。
+  // 两侧念出来的词不能一样——防「复制粘贴了 zh 的值」。
+  // 这里原先还有一份写死的豁免 `new Set(['source.unknown', 'state.unknown'])`，
+  // 但 zh 是「来源不明 / 状态不明」、en 是 "Unknown"，两侧本来就不同，那两条从来没触发过：
+  // 它在唯一的防呆闸上开了两个静默口子，却没有任何一条现在需要它。批 CE 删掉。
   const zh = new Map(seen.filter((l) => l.startsWith('zh-CN ')).map((l) => {
-    const [k, v] = l.slice(7).split(' = ');
+    const [k, v] = l.slice(6).split(' = ');
     return [k, v];
   }));
   const en = new Map(seen.filter((l) => l.startsWith('en-US ')).map((l) => {
-    const [k, v] = l.slice(7).split(' = ');
+    const [k, v] = l.slice(6).split(' = ');
     return [k, v];
   }));
-  const allowSame = new Set(['source.unknown', 'state.unknown']);
   for (const [k, v] of zh) {
-    if (!allowSame.has(k) && en.get(k) === v) {
+    if (en.get(k) === v) {
       problems.push(`两侧同词：${k} = ${v}`);
     }
   }
