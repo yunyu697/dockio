@@ -1,0 +1,31 @@
+# 静态解析看不到、但确实在用的键（i18n:check 的反向判据用这份，批 CD 起）。
+#
+# 为什么需要它：合法用法会把键名放进常量、模板或函数返回值（`const key = `monitor.fan.reason.${code}``
+# 之后再 t(key)、行数据里放 labelKey 再 t(labelKey)），静态解析只能看见 t("字面量")。
+# 旧做法是一份 96 行的孤立键白名单，谁都能往里塞，看不出「凭什么这条算合法」；批 CC 清掉 28 条后，
+# 剩下的 68 条按「产生方式」归成 17 组，每组必须写明出处，由门禁反过来验证。
+#
+# 每行：<模式> <条数> <出处文件> — <这条模式怎么产生键>
+#   - 模式以 . 结尾 = 前缀（该前缀下任意键都归它）；否则 = 完整键名。
+#   - 条数 = 该模式当前覆盖几条键。多一条少一条都红：宽前缀不能拿来藏新出现的死键，
+#     删了键也必须把这行的条数改对。
+#   - 出处 = 产生这些键的源码文件。门禁核对文件存在，且文件里真的出现这个模式的字面前缀；
+#     声明一个源码里没有的前缀，红。
+
+cleanup.                10  src/pages/Cleanup.tsx               — 范围表里放 scopeKey / 项名常量
+health.boot.            6   src/pages/Health.tsx                — deed 与 trend 分支里按状态取键
+monitor.fan.reading     2   src/components/FanControlCard.tsx   — 状态行按阶段取键
+monitor.fan.reason.     16  src/components/FanControlCard.tsx   — `const key = `monitor.fan.reason.${code}` 之后再 t(key)
+monitor.fan.toggle      2   src/components/FanControlCard.tsx   — 开关文案按开/关取键
+monitor.thermal.        6   src/components/ThermalCard.tsx      — 行数据里放 labelKey，渲染时 t(labelKey)
+settings.channel        2   src/pages/Settings.tsx              — `t(`settings.channel${Cap}`)`
+settings.instanceCopied 1   src/pages/Settings.tsx              — 复制结果三元取键
+settings.instanceCopyFailed 1   src/pages/Settings.tsx              — 复制结果三元取键
+settings.instanceExit   4   src/lib/instanceReport.ts           — exitKindKey() 按结局返回键
+settings.instanceKeptQuiet 1   src/components/MergeReceipt.tsx     — 回执里按 raised 取键
+settings.instanceOrigin 4   src/lib/instanceReport.ts           — originKey() 按来源返回键
+settings.instanceRaised 1   src/components/MergeReceipt.tsx     — 回执里按 raised 取键
+settings.instanceSpan   3   src/lib/instanceReport.ts           — spanParts() 按时长档位返回键
+settings.instanceSrc    2   src/pages/Settings.tsx              — 记录行按 source 三元取键
+settings.sec            4   src/pages/Settings.tsx              — 页签表里放 secKey
+settings.theme          3   src/pages/Settings.tsx              — `t(`settings.theme${Cap}`)`
