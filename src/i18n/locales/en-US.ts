@@ -486,6 +486,7 @@ export const enUS: Messages = {
       staticPercent: "Target speed",
       noTarget: "No writable channel",
       takeoverHint: "Now controlled by “{owner}”; enabling takes over",
+      groupHeld: "{n} in group · {owner}",
       fieldSource: "Temperature source",
       sourceSearch: "Search sensors (name or hardware)",
       sourceEmpty: "No matching sensor",

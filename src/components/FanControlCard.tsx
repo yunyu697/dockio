@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Gauge, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { Switch } from "@/components/Switch";
@@ -43,6 +43,11 @@ const PRESET_POINTS: [number, number][] = [
   [70, 65],
   [85, 100],
 ];
+
+/** 磁贴档宽与间距（批 AM）：列数由「方案数」决定时的三个常量，读宽也用它反推能放几档。 */
+const TILE_MIN_W = 340;
+const TILE_MAX_W = 720;
+const TILE_GAP = 8;
 
 /**
  * 首屏快照：上次读到的真值。只用来「先画出来、再刷新」，不参与任何判断。
@@ -648,6 +653,46 @@ export function FanControlCard() {
       .map(([kind, list]) => ({ kind, title: title(list), list }));
   }, [channels]);
 
+  /**
+   * 磁贴列数跟方案数走（批 AM）。
+   *
+   * 为什么不用 CSS `auto-fill` 定列数：auto-fill 按「容器能放几档」铺，方案比档位少时右边
+   * 必定空出整档；而靠「补一张占位卡」去填，要先算补几张——3 档补 1、4 档补 2、5 档补 3，
+   * 只剩 1 条方案时要补 4 张，缺口没消掉，只是把缺口画成了占位块，还和「+ 新建方案」按钮重复。
+   *
+   * 口径：`cols = min(方案数, 容器能放的档位, 5)`，档宽仍以 340 为下限；每档写成
+   * `minmax(0, 720px)` 让 grid 自己取 `min(720, 均分宽)`——于是：
+   *   1319 宽 · 2 条 → 2 列各 655.5（右侧不留空）
+   *   1920 宽 · 2 条 → 2 列，卡宽夹在 720，右侧留白（不把两张卡拉成 1900 的长条）
+   *   1319 宽 · 7 条 → 3 列 434，排 3+3+1
+   * 缺口只在「方案数 ≥ 档位」时出现，那才是网格常态。
+   */
+  const tileGridRef = useRef<HTMLDivElement | null>(null);
+  const [tileW, setTileW] = useState(0);
+  useEffect(() => {
+    const el = tileGridRef.current;
+    if (!el) return;
+    const read = () => {
+      const next = el.clientWidth;
+      setTileW((prev) => (prev === next ? prev : next));
+    };
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [profiles.length]);
+
+  const tileGrid = useMemo(() => {
+    const n = profiles.length;
+    if (n === 0 || tileW === 0) return { cols: 0, style: undefined };
+    const room = Math.max(1, Math.floor((tileW + TILE_GAP) / (TILE_MIN_W + TILE_GAP)));
+    const cols = Math.min(n, room, 5);
+    return {
+      cols,
+      style: { gridTemplateColumns: `repeat(${cols}, minmax(0, ${TILE_MAX_W}px))` },
+    };
+  }, [profiles.length, tileW]);
+
   return (
     <div
       className="card"
@@ -876,11 +921,16 @@ export function FanControlCard() {
             ) : null}
 
             {profiles.length > 0 ? (
-              // 档位由 .fan-tile-grid 定（clamp(320px,19%,720px) 随容器缩）：4K 全宽 5 档、
-              // 1300 宽窗口 3 档、窄窗 2/1 档，方案少于档位就空着右边。
-              // 5.4.0 之前是 auto-fit + 固定 680px 下限——两个方案时每张被拉到 1828px 宽，
-              // 而窗口一收窄又立刻塌成 1 张全宽卡（曲线跟着撑成 800px 高）。
-              <div className="fan-tile-grid mt-2">
+              // 列数由方案数算（见上方 tileStyle）：`min(方案数, 能放的档位, 5)`。
+              // 5.4.0 是 auto-fit + 固定 680px 下限——两个方案时每张被拉到 1828px 宽，
+              // 窗口一收窄又塌成 1 张全宽卡；5.4.2 用 clamp 档宽改成 auto-fill，2 条方案在
+              // 3 档容器里仍会右侧空一整档。5.4.3 起列数跟数据走，空档只在方案数 ≥ 档位时出现。
+              <div
+                className="fan-tile-grid mt-2"
+                ref={tileGridRef}
+                style={tileGrid.style}
+                data-fan-tile-cols={tileGrid.cols || undefined}
+              >
                 {profiles.map((profile) => {
                   const rowed = rowBusy === profile.id || locked;
                   const takenOwner = takenOwnerOf(profile);

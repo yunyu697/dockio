@@ -59,6 +59,7 @@ export function CurvePreview({
   draggable = false,
   onPointDrag,
   tempFloor,
+  height,
 }: {
   points: [number, number][];
   compact?: boolean;
@@ -86,6 +87,11 @@ export function CurvePreview({
    * `t0` 会到 20），不传就会出现「标签显示 25、写进档案变 30」的错位。
    */
   tempFloor?: number;
+  /**
+   * 覆盖默认高度（紧凑 142 / 弹窗 196）。弹窗右栏够宽够高时用更大的画布，
+   * 图内字号不跟着放大——`W` 走实测、`H` 走传入值，刻度密度也随高度自适应。
+   */
+  height?: number;
 }) {
   // 曲线按容器实测宽度重画：把 viewBox 宽钉死在 320 再靠 w-full 拉升，刻度数字与折点标签
   // 会跟着等比放大（726px 宽的磁贴上，图内字号比正文大两倍多），而且卡片越宽图越高。
@@ -112,7 +118,7 @@ export function CurvePreview({
     .map(([temp, percent], origin) => ({ temp, percent, origin }))
     .sort((a, b) => a.temp - b.temp);
   const W = Math.max(240, boxW || 320);
-  const H = compact ? 142 : 196;
+  const H = height ?? (compact ? 142 : 196);
   const padL = 30;
   const padR = 12;
   const padT = 16;
@@ -204,6 +210,61 @@ export function CurvePreview({
 
   const tailFrom = ordered[ordered.length - 1];
   const hasTail = !!tailFrom && tempHi < t1 - 0.001;
+
+  /**
+   * 折点百分比标签的落位（批 AM）。
+   *
+   * 以前一律画在 `y - 6`：40%→65%→100% 这段上升线的标签正好骑在自己那段斜线上，
+   * 图上最该看清的数字被自己的线压住。现在先试点上方，压到折线就翻到点下方，
+   * 两边都压才退回上方——只挪文字，折线与轴域一律不动。
+   */
+  const labelSegs = ordered.map((point, i) => {
+    const ax = x(point.temp);
+    const ay = y(point.percent);
+    // 末点没有下一段，就用它到绘图区右沿的水平延线当障碍。
+    const next = ordered[i + 1];
+    return {
+      ax,
+      ay,
+      bx: next ? x(next.temp) : padL + plotW,
+      by: next ? y(next.percent) : ay,
+    };
+  });
+  const segAtX = (s: { ax: number; ay: number; bx: number; by: number }, px: number) =>
+    s.bx === s.ax ? Math.min(s.ay, s.by) : s.ay + ((px - s.ax) / (s.bx - s.ax)) * (s.by - s.ay);
+  const boxHitsLine = (bx0: number, by0: number, bw: number, bh: number) =>
+    labelSegs.some((s) => {
+      const lo = Math.min(s.ax, s.bx);
+      const hi = Math.max(s.ax, s.bx);
+      if (hi < bx0 - 1 || lo > bx0 + bw + 1) return false;
+      const xa = Math.max(bx0, lo);
+      const xb = Math.min(bx0 + bw, hi);
+      const ya = segAtX(s, xa);
+      const yb = segAtX(s, xb);
+      return !(Math.max(ya, yb) < by0 - 1 || Math.min(ya, yb) > by0 + bh + 1);
+    });
+  const pointLabels = ordered.map((point) => {
+    const cx = x(point.temp);
+    const cy = y(point.percent);
+    const text = `${Math.round(clampPct(point.percent))}%`;
+    const tw = 4.5 * text.length;
+    // 贴到右沿的点标签右对齐并内缩，否则「100%」会顶出绘图区（AG4）。
+    const nearRight = cx > padL + plotW - 18;
+    const left = nearRight ? padL + plotW - 2 - tw : cx - tw / 2;
+    const upBaseline = cy - 6;
+    const downBaseline = cy + 13;
+    // baseline 上移 7 是文字顶、下移 1 是文字底：拿这 8px 高的带子当障碍判定框。
+    let baseline = upBaseline;
+    if (upBaseline - 7 < padT || boxHitsLine(left, upBaseline - 7, tw, 8)) baseline = downBaseline;
+    if (
+      baseline === downBaseline &&
+      upBaseline - 7 >= padT &&
+      boxHitsLine(left, downBaseline - 7, tw, 8)
+    ) {
+      baseline = upBaseline;
+    }
+    return { text, tw, left, baseline, nearRight };
+  });
 
   return (
     <svg
@@ -302,24 +363,23 @@ export function CurvePreview({
         strokeLinejoin="round"
         className="text-accent"
       />
-      {ordered.map((point) => {
-        // 贴到右沿的点，标签改成右对齐并内缩，否则「100%」会顶出绘图区（AG4）。
+      {ordered.map((point, index) => {
         const cx = x(point.temp);
-        const nearRight = cx > padL + plotW - 18;
+        const label = pointLabels[index];
         const dragging = drag?.index === point.origin;
         const active = dragging || (activeIndex != null && point.origin === activeIndex);
         return (
           <g key={point.origin}>
             <circle cx={cx} cy={y(point.percent)} r="2.4" className="fill-accent" />
             <text
-              x={nearRight ? padL + plotW - 2 : cx}
-              y={y(point.percent) - 6}
-              textAnchor={nearRight ? "end" : "middle"}
+              x={label.nearRight ? padL + plotW - 2 : cx}
+              y={label.baseline}
+              textAnchor={label.nearRight ? "end" : "middle"}
               fontSize="8"
               fill="currentColor"
               className="text-secondary"
             >
-              {Math.round(clampPct(point.percent))}%
+              {label.text}
             </text>
             {/*
               执行态：表里那一行被指着时，图上的点要看得见地「站起来」——
@@ -424,14 +484,13 @@ export function CurvePreview({
             const boxW = Math.max(46, 6 + label.length * 4.5);
             const boxH = 13;
             // 折点标签先占位，读数胶囊再从「上 / 下 / 左 / 右」四向里挑一个既不压标签、也不出绘图区的落点。
-            // 以前固定在一点的某一侧，点密的时候正好盖住旁边的百分比。
-            const labelBoxes = ordered.map((point) => {
-              const cx = x(point.temp);
-              const nearRight = cx > padL + plotW - 18;
-              const w = 4.5 * `${Math.round(clampPct(point.percent))}%`.length;
-              const left = nearRight ? padL + plotW - 2 - w : cx - w / 2;
-              return { x0: left, x1: left + w, y0: y(point.percent) - 13, y1: y(point.percent) - 2 };
-            });
+            // 标签本身的位置跟着 pointLabels 走（可能已经翻到点下方），这里必须用同一份坐标。
+            const labelBoxes = pointLabels.map((box) => ({
+              x0: box.left,
+              x1: box.left + box.tw,
+              y0: box.baseline - 7,
+              y1: box.baseline + 1,
+            }));
             const insidePlot = (bx: number, by: number) =>
               bx >= padL + 1 &&
               bx + boxW <= padL + plotW - 1 &&

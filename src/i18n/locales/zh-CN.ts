@@ -475,6 +475,7 @@ export const zhCN = {
       staticPercent: "目标转速",
       noTarget: "没有可写通道",
       takeoverHint: "现由「{owner}」控制，启用后接管",
+      groupHeld: "本组 {n} 路 · {owner}",
       fieldSource: "温度源",
       sourceSearch: "搜索温度源（名称或硬件）",
       sourceEmpty: "没有匹配的温度源",

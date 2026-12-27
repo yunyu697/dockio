@@ -144,12 +144,41 @@ export function FanProfileDialog({
   const sourceNow = sources.find((s) => s.id === draft.source);
   const single = draft.kind === "static";
 
+  /**
+   * 通道按硬件分组（批 AM）。
+   *
+   * 以前板型串写在每行副行里，五路就是五遍 `MSI MAG Z390 TOMAHAWK (MS-7B18) / Nuvoton NCT6797D`；
+   * 真正会变的只有「谁在占着这一路」。板型提到分组标题写一次，副行只留占用者，没有占用者就不占行。
+   */
   const ownerOf = (heldBy?: string | null) => {
     if (!heldBy) return "";
     const id = heldBy.split(":")[1] ?? heldBy;
     const hit = profiles.find((p) => p.id === id);
     return hit?.name || id;
   };
+
+  const channelGroups = useMemo(() => {
+    const rank = (kind: string) => (kind === "Motherboard" ? 0 : kind.startsWith("Gpu") ? 1 : 2);
+    const map = new Map<string, FanChannel[]>();
+    channels.forEach((channel) => {
+      const key = channel.kind || "Other";
+      const list = map.get(key);
+      if (list) list.push(channel);
+      else map.set(key, [channel]);
+    });
+    return Array.from(map.entries())
+      .sort((a, b) => rank(a[0]) - rank(b[0]))
+      .map(([kind, list]) => {
+        const hardware = list[0]?.hardware ?? "";
+        const tail = hardware.split(" / ").pop() ?? "";
+        // 同组被占用的通道若都归同一份方案，这句在组标题说一次就够。
+        // 逐行重复同一串，和以前逐行重复板型是同一个毛病——只是把长串换成了短串。
+        const held = list.map((channel) => ownerOf(channel.heldBy)).filter(Boolean);
+        const uniq = Array.from(new Set(held));
+        const sharedOwner = uniq.length === 1 ? uniq[0] : "";
+        return { kind, title: tail || hardware || kind, hardware, list, sharedOwner, heldCount: held.length };
+      });
+  }, [channels, profiles]);
 
   const toggleTarget = (id: string) => {
     if (locked || busy) return;
@@ -233,7 +262,7 @@ export function FanProfileDialog({
         role="dialog"
         aria-modal="true"
         aria-label={draft.editing ? t("monitor.fan.formEdit") : t("monitor.fan.formCreate")}
-        className="flex max-h-[86vh] min-h-[560px] w-[min(940px,94vw)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
+        className="flex h-[min(720px,86vh)] w-[min(1000px,94vw)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
       >
         {/* 头 */}
         <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">
@@ -286,45 +315,43 @@ export function FanProfileDialog({
           </div>
         ) : null}
 
-        {/* 体：左表单 / 右预览 */}
-        <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_336px]">
+        {/* 体：左栏 360 只说「谁来管、管什么」，右栏是曲线工作区（图 / 点条 / 响应）。 */}
+        <div className="grid min-h-0 flex-1 grid-cols-[360px_minmax(0,1fr)]">
           <div className="min-h-0 overflow-y-auto px-5 py-4">
-            {/* 名称 + 方式 */}
-            <div className="flex flex-wrap items-end gap-3">
-              <label className="min-w-0 flex-1">
-                <span className="mb-1 block text-caption text-secondary">
-                  {t("monitor.fan.stepName")}
-                </span>
-                <input
-                  className="input w-full"
-                  value={draft.name}
-                  disabled={locked || busy}
-                  onChange={(event) => onChange({ ...draft, name: event.target.value })}
-                  data-fan-field="name"
-                />
-              </label>
-              <div className="shrink-0">
-                <span className="mb-1 block text-caption text-secondary">
-                  {t("monitor.fan.stepKind")}
-                </span>
-                <div className="seg">
-                  {(["static", "curve"] as const).map((kind) => (
-                    <button
-                      key={kind}
-                      type="button"
-                      className={`seg-item ${draft.kind === kind ? "seg-item-on" : ""}`}
-                      disabled={locked || busy}
-                      onClick={() => onSwitchKind(kind)}
-                      data-fan-field-kind={kind}
-                    >
-                      {kind === "static" ? t("monitor.fan.kindStatic") : t("monitor.fan.kindCurve")}
-                    </button>
-                  ))}
-                </div>
+            {/* 名称 + 方式：竖排。并排时名称只分到半栏，稍长的方案名一进来就被截。 */}
+            <label className="block min-w-0">
+              <span className="mb-1 block text-caption text-secondary">
+                {t("monitor.fan.stepName")}
+              </span>
+              <input
+                className="input w-full"
+                value={draft.name}
+                disabled={locked || busy}
+                onChange={(event) => onChange({ ...draft, name: event.target.value })}
+                data-fan-field="name"
+              />
+            </label>
+            <div className="mt-3">
+              <span className="mb-1 block text-caption text-secondary">
+                {t("monitor.fan.stepKind")}
+              </span>
+              <div className="seg flex w-full">
+                {(["static", "curve"] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={`seg-item flex-1 ${draft.kind === kind ? "seg-item-on" : ""}`}
+                    disabled={locked || busy}
+                    onClick={() => onSwitchKind(kind)}
+                    data-fan-field-kind={kind}
+                  >
+                    {kind === "static" ? t("monitor.fan.kindStatic") : t("monitor.fan.kindCurve")}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {/* 通道 */}
+            {/* 通道：板型做分组标题只写一次，行内只说「谁占着这一路」。 */}
             <div className="mt-4">
               <div className="mb-1 flex items-baseline justify-between gap-2">
                 <span className="text-caption text-secondary">{t("monitor.fan.stepChannels")}</span>
@@ -332,54 +359,80 @@ export function FanProfileDialog({
                   {single ? t("monitor.fan.stepChannelsStatic") : t("monitor.fan.stepChannelsCurve")}
                 </span>
               </div>
-              <div className="max-h-[240px] overflow-y-auto rounded-lg border border-border">
+              <div className="relative">
+              <div className="max-h-[300px] overflow-y-auto rounded-lg border border-border">
                 {channels.length === 0 ? (
                   <div className="px-3 py-3 text-caption text-tertiary">{t("monitor.fan.noTarget")}</div>
                 ) : (
-                  channels.map((channel) => {
-                    const on = draft.targets.includes(channel.id);
-                    const owner = on ? "" : ownerOf(channel.heldBy);
-                    return (
-                      <label
-                        key={channel.id}
-                        className={`flex cursor-pointer items-center gap-3 border-b border-border px-3 py-2 last:border-b-0 ${
-                          on ? "bg-accent/10" : "hover:bg-inset"
-                        }`}
-                        data-fan-field-target={channel.id}
+                  channelGroups.map((group) => (
+                    <div key={group.kind} data-fan-channel-group={group.kind}>
+                      <div
+                        className="sticky top-0 z-[1] flex items-center justify-between gap-2 border-b border-border bg-inset px-3 py-1 text-caption text-tertiary"
+                        title={group.hardware}
+                        data-fan-channel-group-title={group.kind}
                       >
-                        <input
-                          type={single ? "radio" : "checkbox"}
-                          name={single ? "fan-target-static" : undefined}
-                          className="h-4 w-4 shrink-0 accent-accent"
-                          checked={on}
-                          disabled={locked || busy}
-                          onChange={() => toggleTarget(channel.id)}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-body text-primary">
-                            {channelLabel(channel)}
-                          </span>
-                          {/* 占用者比硬件名更要紧：有它就先说它，硬件缩到 title 里备查。 */}
+                        <span className="min-w-0 truncate">{group.title}</span>
+                        {group.sharedOwner ? (
                           <span
-                            className="block truncate text-caption text-tertiary"
+                            className="shrink-0 truncate"
+                            title={t("monitor.fan.takeoverHint", { owner: group.sharedOwner })}
+                            data-fan-channel-group-owner={group.kind}
+                          >
+                            {t("monitor.fan.groupHeld", { n: group.heldCount, owner: group.sharedOwner })}
+                          </span>
+                        ) : null}
+                      </div>
+                      {group.list.map((channel) => {
+                        const on = draft.targets.includes(channel.id);
+                        // 组标题已经说过「本组 N 路归谁」时，行内不再重复同串。
+                        const owner = on || group.sharedOwner ? "" : ownerOf(channel.heldBy);
+                        return (
+                          <label
+                            key={channel.id}
+                            className={`flex min-h-[46px] cursor-pointer items-center gap-3 border-b border-border px-3 py-2 ${
+                              on ? "bg-accent/10" : "hover:bg-inset"
+                            }`}
+                            data-fan-field-target={channel.id}
                             title={`${channel.hardware}${channel.id ? ` · ${channel.id}` : ""}`}
                           >
-                            {owner
-                              ? t("monitor.fan.takeoverHint", { owner })
-                              : channel.hardware}
-                          </span>
-                        </span>
-                        <span className="shrink-0 tabular-nums text-caption text-secondary">
-                          {channel.fanRpm != null
-                            ? `${Math.round(channel.fanRpm)} RPM`
-                            : channel.fanRpmKnown === false
-                              ? t("monitor.fan.rpmNoSensor")
-                              : t("monitor.fan.rpmDash")}
-                        </span>
-                      </label>
-                    );
-                  })
+                            <input
+                              type={single ? "radio" : "checkbox"}
+                              name={single ? "fan-target-static" : undefined}
+                              className="h-4 w-4 shrink-0 accent-accent"
+                              checked={on}
+                              disabled={locked || busy}
+                              onChange={() => toggleTarget(channel.id)}
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-body text-primary">
+                                {channelLabel(channel)}
+                              </span>
+                              {/* 副行只在有人占着时说占用者：板型已经在分组标题里，不必每行重复。 */}
+                              {owner ? (
+                                <span
+                                  className="block truncate text-caption text-tertiary"
+                                  data-fan-channel-owner={channel.id}
+                                >
+                                  {t("monitor.fan.takeoverHint", { owner })}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="shrink-0 tabular-nums text-caption text-secondary">
+                              {channel.fanRpm != null
+                                ? `${Math.round(channel.fanRpm)} RPM`
+                                : channel.fanRpmKnown === false
+                                  ? t("monitor.fan.rpmNoSensor")
+                                  : t("monitor.fan.rpmDash")}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ))
                 )}
+              </div>
+              {/* 300px 截断时末行只露半截，看着像坏了：底部盖一层渐隐，说明还能往下滚。 */}
+              <div className="pointer-events-none absolute inset-x-px bottom-px h-5 rounded-b-lg bg-gradient-to-t from-surface to-transparent" />
               </div>
             </div>
 
@@ -528,83 +581,47 @@ export function FanProfileDialog({
                   </div>
                 ) : null}
 
-                {/* 折点 */}
-                <div className="mt-3 flex items-baseline justify-between gap-2">
-                  <span className="text-caption text-secondary">{t("monitor.fan.fieldPoints")}</span>
-                  <span className="text-caption text-tertiary">
-                    {t("monitor.fan.previewPoints", { n: draft.points.length })}
+              </div>
+            ) : null}
+          </div>
+
+          {/*
+            右栏：曲线工作区（批 AM）。
+            改之前折点表在左栏、图在右栏 336 宽里只占 303，改一个点要横跨两栏看结果。
+            现在图、点、响应在同一列自上而下：图铺满容器宽 → 点条横向排（4 点一排，12 点三排）
+            → 响应六格一行 → 写到吸底。左栏只留「谁来管、管什么」。
+          */}
+          <div className="flex min-h-0 flex-col border-l border-border bg-inset px-5 py-4">
+            {single ? (
+              <>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-caption font-medium text-secondary">
+                    {t("monitor.fan.preview")}
                   </span>
+                  <span className="text-caption text-tertiary">{t("monitor.fan.kindStatic")}</span>
                 </div>
-                <div className="mt-1 max-w-[540px] overflow-hidden rounded-lg border border-border">
-                  <div className="flex items-center gap-2 border-b border-border bg-inset px-3 py-1 text-caption text-tertiary">
-                    <span className="w-6 shrink-0">#</span>
-                    <span className="w-[104px] shrink-0 pr-7 text-right">{t("monitor.fan.pointTemp")}</span>
-                    <span className="w-4 shrink-0" />
-                    <span className="w-[104px] shrink-0 pr-7 text-right">{t("monitor.fan.pointPercent")}</span>
-                    <span className="flex-1" />
+                <div className="flex flex-1 flex-col justify-center">
+                  <div className="mt-2 flex items-baseline gap-1">
+                    <span className="text-[34px] font-semibold leading-none tabular-nums text-primary">
+                      {draft.percent}
+                    </span>
+                    <span className="text-body text-tertiary">%</span>
                   </div>
-                  {draft.points.map(([temp, percent], index) => (
-                    <div
-                      key={index}
-                      className={`flex items-center gap-2 border-b border-border px-3 py-1 transition-colors last:border-b-0 ${
-                        activePoint === index ? "bg-accent/10" : ""
-                      }`}
-                      data-fan-point={index}
-                      data-fan-point-row={index}
-                      data-fan-point-active={activePoint === index ? "1" : "0"}
-                      onMouseEnter={() => setActivePoint(index)}
-                      onMouseLeave={() => setActivePoint(null)}
-                      // 键盘走到这一行也算「指着它」：Tab 进温度格与鼠标悬停等价。
-                      onFocusCapture={() => setActivePoint(index)}
-                      onBlurCapture={() => setActivePoint(null)}
-                    >
-                      <span className="w-6 shrink-0 text-caption tabular-nums text-tertiary">
-                        {String(index + 1).padStart(2, "0")}
-                      </span>
-                      <div className="relative w-[104px] shrink-0">
-                        <input
-                          className="input w-full pr-7 text-right tabular-nums"
-                          inputMode="numeric"
-                          value={temp}
-                          disabled={locked || busy}
-                          onFocus={(event) => event.currentTarget.select()}
-                          onChange={(event) => setPoint(index, 0, event.target.value)}
-                          aria-label={t("monitor.fan.pointTemp")}
-                        />
-                        <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption text-tertiary">
-                          °C
-                        </span>
-                      </div>
-                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-tertiary" />
-                      <div className="relative w-[104px] shrink-0">
-                        <input
-                          className="input w-full pr-7 text-right tabular-nums"
-                          inputMode="numeric"
-                          value={percent}
-                          disabled={locked || busy}
-                          onFocus={(event) => event.currentTarget.select()}
-                          onChange={(event) => setPoint(index, 1, event.target.value)}
-                          aria-label={t("monitor.fan.pointPercent")}
-                        />
-                        <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption text-tertiary">
-                          %
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        className="ml-auto grid h-6 w-6 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
-                        disabled={locked || busy || draft.points.length <= POINT_MIN}
-                        onClick={() => removePoint(index)}
-                        aria-label={t("monitor.fan.delete")}
-                        data-fan-removepoint={index}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                  <TrackPreview percent={draft.percent} flush />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-3" data-fan-curve-head="1">
+                  <span className="shrink-0 text-caption font-medium text-secondary">
+                    {t("monitor.fan.fieldPoints")}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate tabular-nums text-caption text-tertiary">
+                    {t("monitor.fan.previewRange", { min: tempRange, lo: pctRange })}
+                  </span>
                   <button
                     type="button"
-                    className="flex w-full items-center justify-center gap-1.5 px-3 py-2 text-caption text-secondary transition-colors hover:bg-inset hover:text-primary disabled:opacity-40"
+                    className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-caption text-secondary transition-colors hover:bg-inset hover:text-primary disabled:opacity-40"
                     disabled={locked || busy || draft.points.length >= POINT_MAX}
                     onClick={addPoint}
                     data-fan-addpoint="1"
@@ -614,95 +631,12 @@ export function FanProfileDialog({
                   </button>
                 </div>
 
-                {/* 响应：读数 → 写入这段路怎么走。五项都是 FanControl 曲线里本来就有的语义。 */}
-                <div className="mt-4 max-w-[540px]" data-fan-response="1">
-                  <div className="mb-1 text-caption text-secondary">
-                    {t("monitor.fan.fieldResponse")}
-                  </div>
-                  <div className="grid grid-cols-3 gap-3">
-                    <NumField
-                      label={t("monitor.fan.fieldHysteresis")}
-                      value={draft.hysteresisPercent}
-                      unit="%"
-                      max={20}
-                      field="hysteresis"
-                      disabled={locked || busy}
-                      onChange={(next) => onChange({ ...draft, hysteresisPercent: next })}
-                    />
-                    <NumField
-                      label={t("monitor.fan.fieldDelay")}
-                      value={draft.startDelaySec}
-                      unit="s"
-                      max={600}
-                      field="delay"
-                      disabled={locked || busy}
-                      onChange={(next) => onChange({ ...draft, startDelaySec: next })}
-                    />
-                    <NumField
-                      label={t("monitor.fan.fieldStep")}
-                      value={draft.stepPercent}
-                      unit="%"
-                      max={100}
-                      field="step"
-                      disabled={locked || busy}
-                      onChange={(next) => onChange({ ...draft, stepPercent: next })}
-                    />
-                  </div>
-                  <div className="mt-3 grid grid-cols-3 gap-3">
-                    <NumField
-                      label={t("monitor.fan.fieldStart")}
-                      value={draft.startPercent}
-                      unit="%"
-                      max={100}
-                      field="start"
-                      disabled={locked || busy}
-                      onChange={(next) => onChange({ ...draft, startPercent: next })}
-                    />
-                    <NumField
-                      label={t("monitor.fan.fieldStop")}
-                      value={draft.stopPercent}
-                      unit="%"
-                      max={100}
-                      field="stop"
-                      disabled={locked || busy}
-                      onChange={(next) => onChange({ ...draft, stopPercent: next })}
-                    />
-                    <div className="flex items-end pb-2 text-caption leading-4 text-tertiary">
-                      {t("monitor.fan.responseHint")}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ) : null}
-          </div>
-
-          {/* 右栏：常驻预览。标题贴顶、图在中间区垂直居中、写到吸底，三段落才不空。 */}
-          <div className="flex min-h-0 flex-col overflow-y-auto border-l border-border bg-inset px-4 py-4">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-caption font-medium text-secondary">
-                {t("monitor.fan.preview")}
-              </span>
-              <span className="text-caption text-tertiary">
-                {single ? t("monitor.fan.kindStatic") : t("monitor.fan.kindCurve")}
-              </span>
-            </div>
-
-            <div className="flex flex-1 flex-col justify-center">
-              {single ? (
-                <>
-                  <div className="mt-2 flex items-baseline gap-1">
-                    <span className="text-[34px] font-semibold leading-none tabular-nums text-primary">
-                      {draft.percent}
-                    </span>
-                    <span className="text-body text-tertiary">%</span>
-                  </div>
-                  <TrackPreview percent={draft.percent} flush />
-                </>
-              ) : (
-                <>
+                <div className="mt-2">
                   <CurvePreview
                     points={draft.points}
                     flush
+                    // 右栏比原来的 336 宽得多，高度给到 260：图铺满容器，刻度还是设计字号。
+                    height={260}
                     activeIndex={activePoint}
                     onHoverPoint={setActivePoint}
                     // 服务没起来 / 正在保存时不给拖：图能看，改不了。
@@ -710,18 +644,144 @@ export function FanProfileDialog({
                     onPointDrag={dragPoint}
                     tempFloor={TEMP_MIN}
                   />
-                  <div className="mt-2 space-y-1 text-caption text-tertiary">
-                    <div className="tabular-nums">
-                      {t("monitor.fan.previewRange", { min: tempRange, lo: pctRange })}
+                </div>
+
+                {/* 点条：原来 4 行表格 200px 高，把左栏撑到必须滚动；横向两行一格只占 52。 */}
+                <div
+                  className="mt-3 grid max-h-[110px] grid-cols-4 content-start gap-1.5 overflow-y-auto"
+                  data-fan-points-strip="1"
+                >
+                  {draft.points.map(([temp, percent], index) => (
+                    <div
+                      key={index}
+                      className={`min-w-0 rounded-lg border px-1.5 py-1 transition-colors ${
+                        activePoint === index ? "border-accent bg-accent/10" : "border-border bg-surface"
+                      }`}
+                      data-fan-point={index}
+                      data-fan-point-row={index}
+                      data-fan-point-active={activePoint === index ? "1" : "0"}
+                      onMouseEnter={() => setActivePoint(index)}
+                      onMouseLeave={() => setActivePoint(null)}
+                      // 键盘走到这一格也算「指着它」：Tab 进输入框与鼠标悬停等价。
+                      onFocusCapture={() => setActivePoint(index)}
+                      onBlurCapture={() => setActivePoint(null)}
+                    >
+                      <div className="flex items-center gap-1">
+                        <span className="w-3.5 shrink-0 text-[10px] tabular-nums text-tertiary">
+                          {index + 1}
+                        </span>
+                        <div className="relative min-w-0 flex-1">
+                          <input
+                            className="input h-6 w-full px-1 pr-5 text-right text-caption tabular-nums"
+                            inputMode="numeric"
+                            value={temp}
+                            disabled={locked || busy}
+                            onFocus={(event) => event.currentTarget.select()}
+                            onChange={(event) => setPoint(index, 0, event.target.value)}
+                            aria-label={t("monitor.fan.pointTemp")}
+                          />
+                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-[10px] text-tertiary">
+                            °C
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="grid h-5 w-5 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
+                          disabled={locked || busy || draft.points.length <= POINT_MIN}
+                          onClick={() => removePoint(index)}
+                          aria-label={t("monitor.fan.delete")}
+                          data-fan-removepoint={index}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1">
+                        <ArrowRight className="h-3 w-3 shrink-0 text-tertiary" />
+                        <div className="relative min-w-0 flex-1">
+                          <input
+                            className="input h-6 w-full px-1 pr-4 text-right text-caption tabular-nums"
+                            inputMode="numeric"
+                            value={percent}
+                            disabled={locked || busy}
+                            onFocus={(event) => event.currentTarget.select()}
+                            onChange={(event) => setPoint(index, 1, event.target.value)}
+                            aria-label={t("monitor.fan.pointPercent")}
+                          />
+                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-[10px] text-tertiary">
+                            %
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div className="tabular-nums">
-                      {t("monitor.fan.previewPoints", { n: draft.points.length })}
+                  ))}
+                </div>
+
+                {/*
+                  响应压成一行六格：原来两行三列要 100px，底下被弹窗高度裁掉一半。
+                  前五格是 FanControl 曲线里本来就有的语义，第六格只做分组标题与提示。
+                */}
+                {/* 六列里五格是数字、一格是提示：提示要两行 10px 才说得完，挤在一列里被省略号切掉。
+                    改成七列、提示占两格，数字格仍够放 `100 %`。 */}
+                <div className="mt-3 grid grid-cols-7 gap-1.5" data-fan-response="1">
+                  <NumField
+                    label={t("monitor.fan.fieldHysteresis")}
+                    value={draft.hysteresisPercent}
+                    unit="%"
+                    max={20}
+                    field="hysteresis"
+                    disabled={locked || busy}
+                    onChange={(next) => onChange({ ...draft, hysteresisPercent: next })}
+                  />
+                  <NumField
+                    label={t("monitor.fan.fieldDelay")}
+                    value={draft.startDelaySec}
+                    unit="s"
+                    max={600}
+                    field="delay"
+                    disabled={locked || busy}
+                    onChange={(next) => onChange({ ...draft, startDelaySec: next })}
+                  />
+                  <NumField
+                    label={t("monitor.fan.fieldStep")}
+                    value={draft.stepPercent}
+                    unit="%"
+                    max={100}
+                    field="step"
+                    disabled={locked || busy}
+                    onChange={(next) => onChange({ ...draft, stepPercent: next })}
+                  />
+                  <NumField
+                    label={t("monitor.fan.fieldStart")}
+                    value={draft.startPercent}
+                    unit="%"
+                    max={100}
+                    field="start"
+                    disabled={locked || busy}
+                    onChange={(next) => onChange({ ...draft, startPercent: next })}
+                  />
+                  <NumField
+                    label={t("monitor.fan.fieldStop")}
+                    value={draft.stopPercent}
+                    unit="%"
+                    max={100}
+                    field="stop"
+                    disabled={locked || busy}
+                    onChange={(next) => onChange({ ...draft, stopPercent: next })}
+                  />
+                  <div className="col-span-2 min-w-0">
+                    <span className="mb-1 block truncate text-caption text-secondary">
+                      {t("monitor.fan.fieldResponse")}
+                    </span>
+                    <div
+                      className="line-clamp-2 h-[34px] overflow-hidden text-[10px] leading-[15px] text-tertiary"
+                      title={t("monitor.fan.responseHint")}
+                    >
+                      {t("monitor.fan.responseHint")}
                     </div>
-                    {locked || busy ? null : <div>{t("monitor.fan.curveDragHint")}</div>}
                   </div>
-                </>
-              )}
-            </div>
+                </div>
+              </>
+            )}
 
             {/* 吸到底部：左栏很长时右栏不会只剩上面一块内容浮着。 */}
             <div className="mt-auto border-t border-border pt-3 text-caption text-secondary">
