@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Fan, Thermometer } from "lucide-react";
+import { Thermometer } from "lucide-react";
 import { queryThermal, type ThermalReading, type ThermalSnapshot } from "@/bridge/tauri";
 
 /// 温度与风扇：先说清「现在读到什么」，再说清「为什么这条读不到」。
-/// 打开页面只走免提权那一路（ACPI 热区），不弹 UAC；
-/// 完整读数要管理员，所以给一个明确的按钮，不偷偷提权。
+/// 读全量读数只走常驻服务（LocalSystem），既不需要管理员也不弹 UAC；
+/// 服务没装时才退回 ACPI 热区，并说清去哪装。
 
 interface Group {
   key: "zone" | "cpu" | "mainboard" | "gpu" | "storage" | "fan";
@@ -155,7 +155,8 @@ export function ThermalCard() {
   const source = snap?.source ?? "";
   const reason = snap?.reason ?? "";
   const reasonKey = reason.split(":")[0];
-  const hasFull = source === "sidecar";
+  // 服务（source=service）与老 sidecar（source=sidecar）都是全量读数；只有 ACPI 热区是残的。
+  const hasFull = source === "sidecar" || source === "service";
   const reasonText = useMemo(() => {
     if (failed) return t("monitor.thermal.reasonCommand", { detail: failed });
     if (!reason) return "";
@@ -224,7 +225,7 @@ export function ThermalCard() {
             type="button"
             className="btn btn-ghost btn-sm"
             disabled={busy}
-            onClick={() => void load(hasFull)}
+            onClick={() => void load(false)}
             data-thermal-refresh="1"
           >
             {busy ? t("monitor.thermal.reading") : t("monitor.thermal.refresh")}
@@ -252,22 +253,15 @@ export function ThermalCard() {
         </div>
       )}
 
-      {/* 只拿到 ACPI 时，把「为什么只有一条」和「去哪拿全」并排放，不留一句孤零零的提示。 */}
+      {/* 只拿到 ACPI 时，说清为什么只有一条，以及去哪把服务装上——不再摆会弹 UAC 的按钮。 */}
       {!hasFull ? (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-inset px-3 py-2">
-          <span className="min-w-0 flex-1 text-caption text-secondary" data-thermal-hint="1">
+        <div className="mt-3 rounded-lg bg-inset px-3 py-2">
+          <div className="text-caption text-secondary" data-thermal-hint="1">
             {reasonText || t("monitor.thermal.acpiOnly")}
-          </span>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm shrink-0"
-            disabled={busy}
-            onClick={() => void load(true)}
-            data-thermal-elevate="1"
-          >
-            <Fan className="mr-1.5 h-3.5 w-3.5" />
-            {t("monitor.thermal.elevate")}
-          </button>
+          </div>
+          <div className="mt-1 text-caption text-tertiary" data-thermal-service-hint="1">
+            {t("monitor.thermal.serviceHint")}
+          </div>
         </div>
       ) : reasonText ? (
         <div className="mt-3 text-caption text-warning" data-thermal-hint="1">

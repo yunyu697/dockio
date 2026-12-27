@@ -27,6 +27,24 @@
 | AA5 | 机侧验收暴露的三处残留：①「读回不符」判据从「界面 10 秒抽样」改成服务侧「写完立刻读回」（`tick.written[]` 带 `channel/target/readback/applied`），抽样会撞 BIOS 覆盖间隙、把正跑的风扇误标警告；②保存/启停/删除/改名/全部停用的回执一律挪到 `load()` 之后，避免「已保存」先出、卡片还是旧的；③服务还在探时不摆「安装控制服务」入口，改显「正在读取」 | 曲线在跑时状态行无橙色误报、真写不进的通道仍报；点完开关列表与回执同帧；冷启动首屏不出现「安装控制服务」 | 已完成（`FanProfiles.Tick` 写后即读、`ProfileTick.written` 贯通 Rust 与 TS；`cargo test` 557 passed；三处机侧复核） |
 | AA6 | 机侧第 5 轮暴露的两处：①「被谁接管」原来只靠启用回执当场记一笔，重启就丢，被抢方案退回灰色「已停用」；改由 `channels[].heldBy` 反查占用者派生，任何时候都显示橙色「已停用（被「X」接管）」；②512 窄窗方案行摘要用 `flex-1 truncate` 把「定速 45%」压成「定…」，改成不截断、放不下整段换行、操作组 `ml-auto` 靠右 | 重启后仍能看出谁占了通道；512 宽下摘要完整不出现省略号 | 已完成（`takenOwnerOf()` 从 heldBy 派生、`setTakenBy` 三处全删；`tsc --noEmit` 0 错误；机侧重启后 4 条方案徽标逐条核对） |
 | AA4 | 通道与发版：门禁、4.7.0 出包、真机五态取证（BIOS / 定速启用 / 曲线启用 / 冲突确认 / 接管后）、装新版后重启服务验收、发布与交付、台账、当轮不可逆清理 | `build-chain` 全绿、`cargo test` 绿、截图原图、tag 与双通道发布、交付上传并 GET 核验、台账未推送 0 | 已完成（`build-chain` 四次全绿、`cargo test` 557 passed / 59 ignored、`gate` 七项绿、`tsc` 0 错误；commit `b367b29`、tag `v4.7.0`、stable+test 双通道已发；`Dockio_4.7.0_x64-setup.exe` 28,487,172 B、sha `1BAEF96C…08C3`；交付 zip 28,476,706 B、sha `6E8E1CC4…6FF9`、GET 核验 206/application/zip/字节一致；六张机侧原图已交付并核验；台账 DP-250 已入库、未推送 0） |
+## 批 AC（4.9.0）· 温度读不出 = 接线错了；风扇卡按硬件分组、控制改磁贴
+
+批 AB 交付后用户提出两件事：①「温度与风扇」一直只有一条 ACPI 热区，读数出不来；
+②风扇控制卡把 8 路通道和 4 条方案都做成整行全宽，4K 宽屏两侧大片空白。
+
+**① 的根因是接线，不是硬件不支持**：直连管道 `\\.\pipe\dockio-sensors` 发 `{"cmd":"read"}`，
+回执 `readings=285`（温度 43 条、风扇 8 条、负载 54 条）——常驻服务（LocalSystem）本来就采得到
+全量温度。而 `query_thermal(full=false)` 只走 `fallback_acpi()`，`full=true` 才去 app 自己用
+`runas` 拉起 78 MB sidecar 走一次 UAC。同一份硬件读数两条通路，风扇卡有数、温度卡没数。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| AC1 | 温度改走常驻服务：`query_thermal` 先 `service_snapshot()`（管道 `read`），成功且非空即返回 `source="service"`；失败才退 ACPI；只在 `full=true` 时保留老的提权 sidecar 兜底。**真因补齐**：服务 `read` 回执是 C# 默认序列化的 PascalCase（`Ok/Readings/Reason:null`），app 只认 camelCase，整份回执解析失败后退回 ACPI；`Reading` 与 `Raw` 逐字段 `alias` 两种写法都认，`reason` 改 `Option<String>` | 监控页打开即 `<n>` 路温度（`source=service`），全程不弹 UAC；`cargo test` 有 PascalCase 回执用例与真机 `service_snapshot_reads_this_machine`（ignored）双证 | 进行中 |
+| AC2 | 温度卡去掉会弹 UAC 的「以管理员读取完整读数」按钮，改成「装好服务后免管理员读全量」的一句说明；`hasFull` 判 `sidecar`/`service` 两种 | 界面上不存在 `data-thermal-elevate`；`source=service` 时徽标显示「完整读数」 | 进行中 |
+| AC3 | 风扇卡状态段按硬件分组（主板 SuperIO 一路、显卡一路），组内 4K 200%（1920 逻辑）一行三列 | 两组建材各有标题；1920 逻辑宽时组内是 3 列而不是 1 列长表 | 进行中 |
+| AC4 | 风扇卡控制段改磁贴卡片：1920 逻辑一行 4 张、更宽 5 张；卡片显示名称 + 状态徽标 + 摘要 + 只读轨道（定速）或折线（曲线）+ 通道 + 启停与删除；右上角铅笔按钮进编辑，正常态不可编辑 | 4 条方案在 1920 下排成 4 列；每张磁贴都有 `data-fan-track-preview` 或 `data-fan-curve-preview`；不点铅笔时磁贴内没有任何可改写内容的控件 | 进行中 |
+| AC5 | 通道：门禁、4.9.0 出包、离屏机侧取证（新状态段 / 新磁贴 / 温度 31 路）、发布与交付、台账、当轮不可逆清理 | `build-chain` 全绿、`cargo test` 绿、原图、tag 与双通道发布、交付上传并 GET 核验、台账未推送 0 | 进行中 |
+
 ## 批 AB（4.8.0）· 风扇卡的两处「用起来才疼」
 
 批 AA 交付后暴露的两个日常痛点，都在「每次打开监控页」这条主路上：

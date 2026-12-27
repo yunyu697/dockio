@@ -564,6 +564,27 @@ export function FanControlCard() {
           source: sources.find((s) => s.id === profile.source)?.name ?? profile.source ?? "",
         });
 
+  // 状态按硬件分组：一台机器上主板 SuperIO 的几路与显卡自己的风扇不是一回事，
+  // 混成一列长表格既看不出归属，也把 4K 宽屏的两侧留成空白。
+  const channelGroups = useMemo(() => {
+    const rank = (kind: string) => (kind === "Motherboard" ? 0 : kind.startsWith("Gpu") ? 1 : 2);
+    const title = (list: FanChannel[]) => {
+      const hardware = list[0]?.hardware ?? "";
+      const tail = hardware.split(" / ").pop() ?? "";
+      return tail || list[0]?.kind || "";
+    };
+    const map = new Map<string, FanChannel[]>();
+    channels.forEach((ch) => {
+      const key = ch.kind || "Other";
+      const list = map.get(key);
+      if (list) list.push(ch);
+      else map.set(key, [ch]);
+    });
+    return Array.from(map.entries())
+      .sort((a, b) => rank(a[0]) - rank(b[0]))
+      .map(([kind, list]) => ({ kind, title: title(list), list }));
+  }, [channels]);
+
   return (
     <div
       className="card"
@@ -662,8 +683,12 @@ export function FanControlCard() {
               <span className="text-caption font-medium text-primary">{t("monitor.fan.sectionState")}</span>
               <span className="text-caption text-tertiary">{t("monitor.fan.stateHint")}</span>
             </div>
-            <div className="mt-2 space-y-1.5">
-              {channels.map((ch) => {
+            <div className="mt-2 space-y-2">
+              {channelGroups.map((group) => (
+                <div key={group.kind} data-fan-group={group.kind}>
+                  <div className="text-caption text-tertiary">{group.title}</div>
+                  <div className="mt-1 grid grid-cols-1 gap-1.5 xl:grid-cols-2 2xl:grid-cols-3">
+              {group.list.map((ch) => {
                 const edited = aliasEdit?.id === ch.id;
                 const rowed = rowBusy === ch.id || locked;
                 const control = controlOf(ch);
@@ -745,6 +770,9 @@ export function FanControlCard() {
                   </div>
                 );
               })}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
 
@@ -787,88 +815,101 @@ export function FanControlCard() {
             ) : null}
 
             {profiles.length > 0 ? (
-              <div className="mt-2 space-y-1.5">
+              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 min-[2000px]:grid-cols-5">
                 {profiles.map((profile) => {
                   const rowed = rowBusy === profile.id || locked;
                   const takenOwner = takenOwnerOf(profile);
                   return (
                     <div
                       key={profile.id}
-                      className={`rounded-lg bg-inset px-3 py-2 ${profile.enabled ? "" : "opacity-90"}`}
+                      className={`flex flex-col rounded-lg border border-border bg-surface p-3 ${profile.enabled ? "" : "opacity-90"}`}
                       data-fan-profile={profile.id}
                       data-fan-profile-enabled={profile.enabled ? "1" : "0"}
                       data-fan-profile-kind={profile.type}
                     >
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <span className="shrink-0 whitespace-nowrap text-footnote text-primary" title={profile.id}>
-                          {profile.name || profile.id}
-                        </span>
-                        {profile.enabled ? (
-                          <span
-                            className="badge shrink-0 text-success"
-                            data-fan-profile-state="on"
+                      <div className="flex items-start gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate text-footnote text-primary"
+                            title={profile.name || profile.id}
                           >
-                            {t("monitor.fan.on")}
-                          </span>
-                        ) : takenOwner ? (
-                          // 接管这件事只说一遍：状态徽标本身就是「已停用（被「X」接管）」，
-                          // 再摆一个「已停用」在前面就只是重复。
-                          <span
-                            className="badge shrink-0 text-warning"
-                            data-fan-profile-state="off"
-                            data-fan-profile-taken={profile.id}
-                          >
-                            {t("monitor.fan.displacedBy", { owner: takenOwner })}
-                          </span>
-                        ) : (
-                          <span
-                            className="badge shrink-0 text-tertiary"
-                            data-fan-profile-state="off"
-                          >
-                            {t("monitor.fan.off")}
-                          </span>
-                        )}
-                        {/* 摘要不截断：512 窄窗下「定速 45%」被压成「定…」比换行难看多了，
-                            放不下就整段换到下一行，右侧操作组各自靠右。 */}
-                        <span
-                          className="shrink-0 whitespace-nowrap text-caption text-tertiary"
-                          data-fan-profile-summary={profile.id}
-                        >
-                          {businessOf(profile)}
-                        </span>
-                        <div className="ml-auto flex items-center gap-2">
-                          <Switch
-                            checked={profile.enabled === true}
-                            disabled={rowed}
-                            onChange={() => void toggle(profile)}
-                            label={t(profile.enabled ? "monitor.fan.toggleOff" : "monitor.fan.toggleOn")}
-                          />
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            disabled={rowed}
-                            onClick={() => startEdit(profile)}
-                            data-fan-profile-edit={profile.id}
-                          >
-                            {t("monitor.fan.edit")}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            disabled={rowed}
-                            onClick={() => void remove(profile)}
-                            aria-label={t("monitor.fan.delete")}
-                            data-fan-profile-delete={profile.id}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                            {profile.name || profile.id}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                            {profile.enabled ? (
+                              <span className="badge shrink-0 text-success" data-fan-profile-state="on">
+                                {t("monitor.fan.on")}
+                              </span>
+                            ) : takenOwner ? (
+                              // 接管这件事只说一遍：徽标本身就是「已停用（被「X」接管）」。
+                              <span
+                                className="badge shrink-0 text-warning"
+                                data-fan-profile-state="off"
+                                data-fan-profile-taken={profile.id}
+                              >
+                                {t("monitor.fan.displacedBy", { owner: takenOwner })}
+                              </span>
+                            ) : (
+                              <span className="badge shrink-0 text-tertiary" data-fan-profile-state="off">
+                                {t("monitor.fan.off")}
+                              </span>
+                            )}
+                            <span
+                              className="min-w-0 text-caption text-tertiary"
+                              data-fan-profile-summary={profile.id}
+                            >
+                              {businessOf(profile)}
+                            </span>
+                          </div>
                         </div>
+                        {/* 磁贴正常态只读：要改就点这支铅笔，磁贴上不摆可拖的控件。 */}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs shrink-0"
+                          disabled={rowed}
+                          onClick={() => startEdit(profile)}
+                          aria-label={t("monitor.fan.edit")}
+                          title={t("monitor.fan.edit")}
+                          data-fan-profile-edit={profile.id}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      <div className="mt-1 text-caption text-tertiary" data-fan-profile-targets={profile.id}>
+
+                      {profile.type === "curve" ? (
+                        <CurvePreview points={profile.points ?? []} compact />
+                      ) : (
+                        <TrackPreview percent={profile.percent ?? 0} />
+                      )}
+
+                      <div
+                        className="mt-2 text-caption text-tertiary"
+                        data-fan-profile-targets={profile.id}
+                      >
                         {t("monitor.fan.profileTargets", {
                           n: profile.targets.length,
                           channels: profile.targets.map(nameOfChannel).join(" / "),
                         })}
+                      </div>
+
+                      <div className="mt-auto flex items-center justify-between gap-2 pt-2">
+                        <Switch
+                          checked={profile.enabled === true}
+                          disabled={rowed}
+                          onChange={() => void toggle(profile)}
+                          label={t(profile.enabled ? "monitor.fan.toggleOff" : "monitor.fan.toggleOn")}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          disabled={rowed}
+                          onClick={() => void remove(profile)}
+                          aria-label={t("monitor.fan.delete")}
+                          title={t("monitor.fan.delete")}
+                          data-fan-profile-delete={profile.id}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -1271,8 +1312,30 @@ function uniqueChannels(rows: { channel: string }[]): string[] {
   return seen;
 }
 
+/** 定速预览：一条水平轨道 + 填充，只读。磁贴上不摆可拖的滑块，改值一律走编辑。 */
+function TrackPreview({ percent }: { percent: number }) {
+  const raw = Number.isFinite(percent) ? percent : 0;
+  const clamped = Math.max(0, Math.min(100, Math.round(raw)));
+
+  return (
+    <div className="mt-2" data-fan-track-preview="1" aria-label={`fan track ${clamped}%`}>
+      <div className="relative h-1.5 w-full rounded-full bg-inset">
+        <div
+          className="absolute inset-y-0 left-0 rounded-full bg-accent"
+          style={{ width: `${clamped}%` }}
+        />
+        <div
+          className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full border-2 border-accent bg-inset"
+          style={{ left: `calc(${clamped}% - 0.375rem)` }}
+        />
+      </div>
+      <div className="mt-1 text-caption text-tertiary">{clamped}%</div>
+    </div>
+  );
+}
+
 /** 折线预览：只画这条折线本身，不给假刻度——温度 30–100、百分比 0–100 固定范围。 */
-function CurvePreview({ points }: { points: [number, number][] }) {
+function CurvePreview({ points, compact }: { points: [number, number][]; compact?: boolean }) {
   const sorted = [...points].sort((a, b) => a[0] - b[0]);
   const x = (temp: number) => ((Math.min(100, Math.max(30, temp)) - 30) / 70) * 260;
   const y = (percent: number) => 96 - (Math.min(100, Math.max(0, percent)) / 100) * 88;
@@ -1281,7 +1344,7 @@ function CurvePreview({ points }: { points: [number, number][] }) {
   return (
     <svg
       viewBox="0 0 260 104"
-      className="mt-2 h-24 w-full max-w-[26rem]"
+      className={compact ? "mt-2 h-16 w-full" : "mt-2 h-24 w-full max-w-[26rem]"}
       role="img"
       data-fan-curve-preview="1"
       aria-label="curve preview"

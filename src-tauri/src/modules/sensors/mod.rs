@@ -26,20 +26,29 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// 一条读数。`unit` 由来源决定（°C / RPM / % / W / V / MHz）。
+///
+/// 字段名有两种来源：一次性 sidecar 输出 camelCase（`hardware`），常驻服务的
+/// `read` 回执是 C# 默认序列化的 PascalCase（`Hardware`）。两种都要接：
+/// 服务与 app 的版本不同步时，解析不能只认其中一种，否则整份回执一个字都读不出来。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Reading {
     /// 硬件路径，例如 `MSI MAG Z390 TOMAHAWK (MS-7B18) / Nuvoton NCT6797D`
+    #[serde(alias = "Hardware")]
     pub hardware: String,
     /// 硬件类别（Cpu / Motherboard / GpuAmd / Storage …）
+    #[serde(alias = "Kind")]
     pub kind: String,
     /// 传感器类别（Temperature / Fan / Load …）
-    #[serde(rename = "type")]
+    #[serde(rename = "type", alias = "Type")]
     pub sensor_type: String,
     /// 传感器名，例如 `Fan #1` / `CPU Package`
+    #[serde(alias = "Name")]
     pub name: String,
     /// 读数
+    #[serde(alias = "Value")]
     pub value: f64,
     /// 单位
+    #[serde(alias = "Unit")]
     pub unit: String,
 }
 
@@ -275,33 +284,45 @@ pub fn run_sidecar(exe: &Path, out: &Path) -> Result<Snapshot, SensorError> {
 
 /// 解析 sidecar JSON，并把「ok=false / 空读数」如实翻译成 reason，不补 0。
 pub fn parse_snapshot(text: &str) -> Result<Snapshot, SensorError> {
+    parse_snapshot_with(text, "sidecar")
+}
+
+/// 同一份回执结构，来源不同就照实写：常驻服务的管道回执是 `service`，
+/// 一次性拉起的 sidecar 是 `sidecar`。界面按 `source` 判「这份读数是不是全量」，
+/// 不能把服务回执也谎称成 sidecar——否则「服务在跑」这件事在界面上没有痕迹。
+pub fn parse_snapshot_with(text: &str, source: &str) -> Result<Snapshot, SensorError> {
+    // 服务回执是 `{"Ok":true,"CollectedAt":…,"Reason":null,"Readings":[…]}`，
+    // sidecar 输出是 camelCase。同一个结构体接两种写法，界面对来源不做假设。
     #[derive(Deserialize)]
     struct Raw {
+        #[serde(alias = "Ok")]
         ok: bool,
         #[serde(default)]
-        #[serde(rename = "collectedAt")]
+        #[serde(rename = "collectedAt", alias = "CollectedAt")]
         collected_at: String,
         #[serde(default)]
+        #[serde(alias = "Elevated")]
         elevated: bool,
-        #[serde(default)]
-        #[serde(rename = "reason")]
-        reason: String,
-        #[serde(default)]
+        // 服务端读全了会写 `"Reason":null`，不能按 String 解。
+        #[serde(default, alias = "Reason")]
+        reason: Option<String>,
+        #[serde(default, alias = "Readings")]
         readings: Vec<Reading>,
     }
 
     let raw: Raw =
         serde_json::from_str(text).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+    let reason = raw.reason.unwrap_or_default();
 
     if !raw.ok {
         return Ok(Snapshot {
             ok: false,
             collected_at: raw.collected_at,
-            source: "sidecar".to_string(),
-            reason: if raw.reason.is_empty() {
+            source: source.to_string(),
+            reason: if reason.is_empty() {
                 "sidecar_failed".to_string()
             } else {
-                raw.reason
+                reason
             },
             readings: Vec::new(),
         });
@@ -311,7 +332,7 @@ pub fn parse_snapshot(text: &str) -> Result<Snapshot, SensorError> {
         return Ok(Snapshot {
             ok: false,
             collected_at: raw.collected_at,
-            source: "sidecar".to_string(),
+            source: source.to_string(),
             reason: if raw.elevated {
                 "no_sensor_visible".to_string()
             } else {
@@ -324,7 +345,7 @@ pub fn parse_snapshot(text: &str) -> Result<Snapshot, SensorError> {
     Ok(Snapshot {
         ok: true,
         collected_at: raw.collected_at,
-        source: "sidecar".to_string(),
+        source: source.to_string(),
         reason: String::new(),
         readings: raw.readings,
     })
@@ -394,6 +415,62 @@ mod tests {
         assert_eq!(snap.readings.len(), 2);
         assert_eq!(snap.readings[1].name, "Fan #1");
         assert_eq!(snap.readings[1].value, 903.01);
+    }
+
+    #[test]
+    fn service_snapshot_keeps_its_own_source() {
+        // 服务回执与一次性 sidecar 结构相同，但来源必须照实写：
+        // 界面靠 source 判「这份读数走的是不是常驻服务」，谎称 sidecar 会让人以为还缺提权。
+        let json = r#"{"ok":true,"collectedAt":"2026-12-27T09:34:55+08:00","elevated":true,
+            "readings":[
+              {"hardware":"Cpu:Intel Core i9-9900K","kind":"Cpu","type":"Temperature","name":"CPU Package","value":53.0,"unit":"°C"}
+            ]}"#;
+        let snap = parse_snapshot_with(json, "service").expect("应能解析");
+        assert_eq!(snap.source, "service");
+        assert!(snap.ok);
+        assert_eq!(snap.readings.len(), 1);
+        // 老入口不变：默认仍是 sidecar，历史调用与既有断言都不用改。
+        assert_eq!(parse_snapshot(json).unwrap().source, "sidecar");
+    }
+
+    #[test]
+    fn service_pascal_case_reply_parses() {
+        // 真机回执长这样（C# 默认序列化 + 读全了 Reason 为 null）。
+        // 这条测试的意义：以前只认 camelCase，整份回执解析失败后又悄悄退回 ACPI，
+        // 界面上看着像「这台机器读不到温度」。
+        let json = r#"{"Ok":true,"CollectedAt":"2026-12-27T09:49:10.7144819+08:00",
+            "Elevated":true,"HardwareCount":14,"Reason":null,"Readings":[
+              {"Hardware":"MSI MAG Z390 TOMAHAWK (MS-7B18) / Nuvoton NCT6797D","Kind":"Motherboard","Type":"Temperature","Name":"CPU Core","Value":53,"Unit":"°C"},
+              {"Hardware":"MSI MAG Z390 TOMAHAWK (MS-7B18) / Nuvoton NCT6797D","Kind":"Motherboard","Type":"Fan","Name":"Fan #5","Value":314,"Unit":"RPM"}
+            ]}"#;
+        let snap = parse_snapshot_with(json, "service").expect("PascalCase 服务回执要能解析");
+        assert!(snap.ok);
+        assert_eq!(snap.source, "service");
+        assert!(snap.reason.is_empty());
+        assert_eq!(snap.readings.len(), 2);
+        assert_eq!(snap.readings[0].sensor_type, "Temperature");
+        assert_eq!(snap.readings[0].name, "CPU Core");
+        assert_eq!(snap.readings[1].value, 314.0);
+    }
+
+    #[test]
+    #[ignore = "需要真机：常驻服务在跑且命名管道可达"]
+    fn service_snapshot_reads_this_machine() {
+        // 这条走真管道，验的是「服务在跑时界面能不能真拿到全量」——
+        // 只断言解析成功是不够的，上一版就是解析对了、接线错了。
+        let raw = pipe_request(r#"{"cmd":"read"}"#).expect("管道应可连");
+        println!("raw_len={} head={:?}", raw.len(), &raw[..raw.len().min(160)]);
+        println!("raw_tail={:?}", &raw[raw.len().saturating_sub(120)..]);
+        let snap = parse_snapshot_with(&raw, "service").expect("回执应可解析");
+        assert!(snap.ok, "reason={} readings={}", snap.reason, snap.readings.len());
+        assert_eq!(snap.source, "service");
+        assert!(!snap.readings.is_empty(), "服务回执里应有读数");
+        let temps = snap
+            .readings
+            .iter()
+            .filter(|r| r.sensor_type == "Temperature")
+            .count();
+        assert!(temps > 0, "全量读数里应有温度");
     }
 
     #[test]
@@ -793,6 +870,14 @@ pub fn pipe_request(line: &str) -> Result<String, SensorError> {
     }
 
     Ok(reply)
+}
+
+/// 通过常驻服务读全量传感器（温度 / 风扇 / 负载 …）。
+///
+/// 服务以 LocalSystem 运行，传感器枚举本来就在它进程里：这条路径免提权、不弹 UAC，
+/// 也不用为了一句读数再拉起一个 78 MB 的 sidecar。
+pub fn service_snapshot() -> Result<Snapshot, SensorError> {
+    parse_snapshot_with(&pipe_request(r#"{"cmd":"read"}"#)?, "service")
 }
 
 /// 通过服务枚举控制通道（服务在跑就走管道；不在跑由调用方改用一次性 `--channels`）。

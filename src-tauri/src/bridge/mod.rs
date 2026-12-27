@@ -372,13 +372,24 @@ pub struct ElevationResult {
 
 /// 温度与风扇读数（只读）。
 ///
-/// `full = false`：只走免提权那一路（ACPI 热区），页面一打开就有数，不弹 UAC。
-/// `full = true`：提权拉起 sidecar 读全套（每核 / 主板 / 风扇 / GPU / 硬盘）。
+/// `full = false`：先用立刻能拿到的读数占位。
+/// `full = true`：要全套（每核 / 主板 / 风扇 / GPU / 硬盘）。
+///
+/// 顺序是「服务 → ACPI → 提权 sidecar」：常驻服务以 LocalSystem 跑，传感器枚举本就在它里面，
+/// 走管道问一句就是全量，免提权、不弹 UAC，也不用再拉起那个 78 MB 的 sidecar。
+/// 只有服务没装/没起来时，才回落到 ACPI 热区；`full = true` 才会去试提权那条老路。
 ///
 /// 提权被拒或 sidecar 没跑通时，不吞掉已经拿到的 ACPI 那条，也不把它说成 0：
 /// 返回降级快照，`reason` 说明是哪一步没成，界面据此给一个重试/提权出口。
 #[tauri::command]
 pub async fn query_thermal(app: AppHandle, full: bool) -> Result<sensors::Snapshot, String> {
+    let via_service = tauri::async_runtime::spawn_blocking(sensors::service_snapshot).await;
+    if let Ok(Ok(snap)) = via_service {
+        if snap.ok && !snap.readings.is_empty() {
+            return Ok(snap);
+        }
+    }
+
     if !full {
         return Ok(sensors::fallback_acpi());
     }
