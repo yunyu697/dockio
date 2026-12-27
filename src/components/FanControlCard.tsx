@@ -223,6 +223,24 @@ export function FanControlCard() {
   const enabledCount = useMemo(() => profiles.filter((p) => p.enabled).length, [profiles]);
   const writableChannels = useMemo(() => channels.filter((c) => c.writable !== "no"), [channels]);
 
+  /** 有启用中的曲线方案时，光点得跟上服务 2s 一次的 tick；10s 那一档只管心跳与通道读数。 */
+  const liveCurve = useMemo(
+    () => (state?.profiles ?? []).some((p) => p.enabled === true && p.type === "curve"),
+    [state?.profiles],
+  );
+
+  useEffect(() => {
+    if (!running || !liveCurve) return;
+    const timer = window.setInterval(() => {
+      // 窗口在后台时不打管道：光点看不见，读数也没人看。
+      if (document.visibilityState !== "visible") return;
+      void fanProfiles()
+        .then((next) => setState(next))
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [running, liveCurve]);
+
   /**
    * 温度源分组：最近用过的一组置顶（没有搜索词时），其余按 CPU / 主板 / 显卡 / 硬盘 / 其他。
    * 搜索词直接过滤名字与 id —— 「core」「radeon」「nvme」都能打。
@@ -283,6 +301,14 @@ export function FanControlCard() {
   );
 
   const tickOf = (id: string) => (state?.tick ?? []).find((row) => row.id === id);
+  /** 曲线光点认的是 tick 里算出来的工作点；这一轮没算出来（有 reason）就不画点，别拿旧点冒充。 */
+  const liveOf = (id: string): { temp: number; percent: number } | null => {
+    const row = tickOf(id);
+    const temp = row?.sourceTemp;
+    const percent = row?.percent;
+    if (typeof temp !== "number" || typeof percent !== "number") return null;
+    return { temp, percent };
+  };
 
   /**
    * 一路的「控制方式」：BIOS / 定速 x% / 曲线「名」· 目标 y%。只读。
@@ -890,7 +916,11 @@ export function FanControlCard() {
                       {/* 预览撑满磁贴剩余高度：同排有曲线卡（更高）时，定速轨道落在中间而不是顶上去留一片空。 */}
                       <div className="flex flex-1 flex-col justify-center">
                         {profile.type === "curve" ? (
-                          <CurvePreview points={profile.points ?? []} compact />
+                          <CurvePreview
+                            points={profile.points ?? []}
+                            compact
+                            live={profile.enabled ? liveOf(profile.id) : null}
+                          />
                         ) : (
                           <TrackPreview percent={profile.percent ?? 0} />
                         )}
@@ -1359,7 +1389,16 @@ function TrackPreview({ percent }: { percent: number }) {
  * 以前只画一根没有任何刻度的折线：看不出「多少度转多少」，也看不出这张图本该占满整张卡片——
  * viewBox 比例和固定高度打架，实际只画在中间一小块。现在比例固定、宽度铺满、点值直接标在点上。
  */
-function CurvePreview({ points, compact }: { points: [number, number][]; compact?: boolean }) {
+function CurvePreview({
+  points,
+  compact,
+  live,
+}: {
+  points: [number, number][];
+  compact?: boolean;
+  /** 服务这一轮 tick 算出来的工作点（温度 + 占空比）。停用的方案不给，图上就没有光点。 */
+  live?: { temp: number; percent: number } | null;
+}) {
   const sorted = [...points].sort((a, b) => a[0] - b[0]);
   const W = 320;
   const H = compact ? 142 : 196;
@@ -1465,6 +1504,70 @@ function CurvePreview({ points, compact }: { points: [number, number][]; compact
           </text>
         </g>
       ))}
+
+      {/*
+        当前工作点：温度在横轴、占空比在纵轴，光点就是「这条曲线此刻落在哪」。
+        位置由服务 2s 一次的 tick 推过来，走 CSS transition 滑过去，别让它一格一格跳。
+        读数胶囊绕到点所在象限的对角，尽量不压住折线本身。
+      */}
+      {live
+        ? (() => {
+            const lt = clampTemp(live.temp);
+            const lp = clampPct(live.percent);
+            const px = x(lt);
+            const py = y(lp);
+            const boxW = 60;
+            const boxH = 13;
+            const onRight = px > padL + plotW * 0.55;
+            const onLow = py > padT + plotH * 0.5;
+            const boxX = onRight ? padL + 3 : padL + plotW - 3 - boxW;
+            const boxY = onLow ? padT + 3 : padT + plotH - 3 - boxH;
+            return (
+              <g data-fan-curve-live="1">
+                <line
+                  x1={px}
+                  x2={px}
+                  y1={py}
+                  y2={padT + plotH}
+                  stroke="currentColor"
+                  strokeWidth="0.8"
+                  strokeDasharray="2 3"
+                  className="text-accent"
+                  opacity="0.45"
+                />
+                <g
+                  className="fan-live-move"
+                  style={{ transform: `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)` }}
+                >
+                  <circle r="7" className="fill-accent fan-live-ping" opacity="0.3" />
+                  <circle r="4" className="fill-accent stroke-surface" strokeWidth="1.4" />
+                </g>
+                <g data-fan-curve-live-label="1">
+                  {/* 底板要真能盖住网格：跟图底同色等于没画，白底 + 一道淡边才看得出这是一块读数。 */}
+                  <rect
+                    x={boxX}
+                    y={boxY}
+                    width={boxW}
+                    height={boxH}
+                    rx="3"
+                    className="fill-surface stroke-accent-line"
+                    strokeWidth="0.8"
+                  />
+                  <text
+                    x={boxX + boxW / 2}
+                    y={boxY + boxH / 2 + 2.6}
+                    textAnchor="middle"
+                    fontSize="7.5"
+                    fill="currentColor"
+                    className="text-primary"
+                  >
+                    {`${Math.round(lt)}°C · ${Math.round(lp)}%`}
+                  </text>
+                </g>
+              </g>
+            );
+          })()
+        : null}
     </svg>
   );
 }
