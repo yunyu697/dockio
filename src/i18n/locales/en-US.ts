@@ -2139,6 +2139,8 @@ export const enUS: Messages = {
     trayFanMenuBroken: "Last rebuild failed — the tray bar may be stale",
     trayFanMenuMissing: "No snapshot yet: reopen Dockio and check this line again.",
     trayFanMenuUnreadable: "The snapshot can't be read (likely corrupt): restarting Dockio rewrites it.",
+    trayFanMenuOn: "on",
+    trayFanMenuOff: "off",
     thisPc: "This PC Icon Guard",
     policy: "Policy Tweaks",
     policySubtitle: "Toggle everyday system policies right here without digging through the Group Policy editor; turning off restores the system default.",

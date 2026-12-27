@@ -6064,6 +6064,28 @@ export function Tools() {
                 {trayMenu.error ? `：${trayMenu.error}` : ""}
               </div>
             )}
+            {trayMenu?.status === "ok" && (trayMenu.items?.length ?? 0) > 0 && (
+              // 托盘那栏点开才看得见；这里逐条镜像出来，用户对着托盘看一眼就能核对
+              // 「菜单里有没有这条、勾在哪条」，不必截图也不必数条数。
+              <ul className="mt-2 flex flex-col gap-1">
+                {trayMenu.items!.map((item) => (
+                  <li
+                    key={item.id}
+                    className="flex items-center gap-2 text-footnote"
+                    data-tray-menu-item={item.id}
+                    data-tray-menu-checked={item.checked ? "1" : "0"}
+                  >
+                    <span className={item.checked ? "text-primary" : "text-tertiary"}>
+                      {item.checked ? "✓" : "·"}
+                    </span>
+                    <span className="truncate text-secondary">{item.label}</span>
+                    <span className="text-tertiary">
+                      {item.checked ? t("tools.trayFanMenuOn") : t("tools.trayFanMenuOff")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
             {trayMenu && trayMenu.status !== "ok" && trayMenu.status !== "error" && (
               <div className="mt-1 text-footnote text-tertiary" data-tray-menu-missing={trayMenu.status}>
                 {trayMenu.status === "missing"

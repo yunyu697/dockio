@@ -2079,6 +2079,8 @@ export const zhCN = {
     trayFanMenuBroken: "上次重建没成功，托盘那栏可能不是最新的",
     trayFanMenuMissing: "还没读到快照：重启 Dockio 后再看这一行。",
     trayFanMenuUnreadable: "快照文件读不出来（可能坏了）：重启 Dockio 会重写一份。",
+    trayFanMenuOn: "已启用",
+    trayFanMenuOff: "未启用",
     thisPc: "此电脑图标防护",
     policy: "组策略优化",
     policySubtitle: "把日常常用的系统策略集中在这里直接开关，无需进入组策略编辑器逐层查找；关闭即恢复系统默认。",
