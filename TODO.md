@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 151 · 进行中 0 · 待验收 0 · 已完成 148 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
+> 当前：待办 154 · 进行中 0 · 待验收 0 · 已完成 151 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -541,3 +541,16 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 | CD5 | 每条孤立键必须被某条声明覆盖 | 两侧塞 `app.__cdProbe` → exit 1「未声明孤立键：1」；还原 exit 0 | 已完成 5.5.6 |
 
 包 `Dockio_5.5.6_x64-setup.exe` 28,510,578 B（sha256 `B1B412B5…4DC728`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=392`；stable/test 清单均 5.5.6、`check_channel` exit 0（两通道 GET 200 / 同字节 / signature 324 字符）、tag `v5.5.6` + Release、zip 28,500,123 B（sha256 `B696E56B…26F468`）GET 200 且字节/类型对上。
+## 批 CE（5.5.7）· 唯一那条防呆闸上挂着的两个静默口子
+
+实测读数与判据落 `docs/release-notes/5.5.7.md`；本节只留计数与出口。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| CE1 | 两侧同词检查不再有豁免 | `allowSame` 与其引用全部消失；`npm run probe:entry` 绿（来源 7 档 + 状态 7 档 + 动作） | 已完成 5.5.7 |
+| CE2 | 报错里的键名不再缺首字母 | en 的 `clSource_unknown` 抄成「来源不明」→ 报 `两侧同词：source.unknown = 来源不明`、exit 1（改前为 `ource.unknown`）；还原 exit 0 | 已完成 5.5.7 |
+| CE3 | 门禁整链不退化 | `npm run gate` 绿：typecheck + i18n 三项 + probe:entry / ledger / blocked + hierarchy selftest + hierarchy（70 个源文件 R1–R7） | 已完成 5.5.7 |
+
+判死的理由：那份豁免写死 `source.unknown` / `state.unknown` 两条，但取键名用 `l.slice(7)` 而 `zh-CN ` 只有 6 个字符，比较的是 `ource.unknown` —— 从写下那天起就没匹配上过；而这两个键现在 zh 是「来源不明 / 状态不明」、en 是 `Unknown`，本来也不同。豁免在纸上，实际既拦不住也放不过。
+
+包 `Dockio_5.5.7_x64-setup.exe` 28,511,526 B（sha256 `E50026A0…C9399A`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=409`；stable/test 清单均 5.5.7、`check_channel` exit 0（两通道 GET 200 / 同字节 / signature 324 字符）、tag `v5.5.7` + Release、zip 28,501,068 B（sha256 `E3EEE216…A14061`）GET 200 且字节/类型对上。
