@@ -2500,6 +2500,13 @@ export const enUS: Messages = {
     updateDownloading: "Downloading {percent}% ({done} / {total})",
     updateInstalling: "Installing — Dockio will restart shortly…",
     updateFailed: "Update failed: {error}",
+    updateConnecting: "Reaching the update channel… {sec}s",
+    updateSlow: "Slow network, still waiting ({sec}s, 20s max)",
+    updateTimeout: "No manifest within 20s: the network is unstable or the channel is blocked. Retry later.",
+    updateOffline: "Can't reach the update channel (offline or blocked). Check the network and retry.",
+    updateManifestMissing: "The channel has no manifest for this build yet — publishing hasn't reached this version.",
+    updateManifestBad: "The channel manifest can't be read (malformed). Retry once; if it persists, the publisher has to fix it.",
+    updateRetry: "Retry",
     updateNote: "Upgrades only: a lower version on the target channel counts as up to date. Every package is verified against the built-in signing key.",
   },
   common: {

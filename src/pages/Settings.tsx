@@ -15,6 +15,7 @@ import {
   checkUpdate,
   installUpdate,
   onUpdateProgress,
+  onUpdateCheckProgress,
   writeClipboardText,
   formatBytes,
   UPDATE_CHANNELS,
@@ -22,6 +23,7 @@ import {
   type InstanceState,
   type InstallScope,
   type UpdateChannel,
+  type UpdateCheckProgress,
   type UpdateInfo,
   type UpdateProgress,
 } from "@/bridge/tauri";
@@ -101,6 +103,9 @@ export function Settings() {
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  // 检查更新的阶段与耗时：null = 没在检查。后端每 500 ms 交一次心跳。
+  const [checkPhase, setCheckPhase] = useState<UpdateCheckProgress["phase"] | null>(null);
+  const [checkElapsed, setCheckElapsed] = useState(0);
 
   const storedChannel = settings?.update_channel
     ? toUpdateChannel(settings.update_channel)
@@ -159,6 +164,22 @@ export function Settings() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     void onUpdateProgress(setProgress).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten?.();
+  }, []);
+
+  // 检查更新的心跳：只认 connecting / slow，done 只表示这一轮收口（耗时留着给失败句）。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void onUpdateCheckProgress((ev) => {
+      if (ev.phase === "done") {
+        setCheckElapsed(ev.elapsed_ms);
+        return;
+      }
+      setCheckPhase(ev.phase);
+      setCheckElapsed(ev.elapsed_ms);
+    }).then((fn) => {
       unlisten = fn;
     });
     return () => unlisten?.();
@@ -224,19 +245,33 @@ export function Settings() {
     setUpdateError(null);
   };
 
+  // 插件原文（含 reqwest / URL / JSON 细节）对用户没有意义，只留作兜底：
+  // 认得的四个码各给一句「发生了什么 + 下一步能做什么」。
+  const describeUpdateError = (e: unknown) => {
+    const raw = String(e);
+    if (raw.includes("update_timeout")) return t("settings.updateTimeout");
+    if (raw.includes("update_offline")) return t("settings.updateOffline");
+    if (raw.includes("update_manifest_missing")) return t("settings.updateManifestMissing");
+    if (raw.includes("update_manifest_bad")) return t("settings.updateManifestBad");
+    return t("settings.updateFailed", { error: raw.replace(/^update_failed:/, "") });
+  };
+
   const runCheck = async () => {
     setChecking(true);
     setUpdateError(null);
     setFound(null);
     setChecked(false);
+    setCheckPhase("connecting");
+    setCheckElapsed(0);
     try {
       const info = await checkUpdate(activeChannel);
       setFound(info);
       setChecked(true);
     } catch (e) {
-      setUpdateError(String(e));
+      setUpdateError(describeUpdateError(e));
     } finally {
       setChecking(false);
+      setCheckPhase(null);
     }
   };
 
@@ -697,8 +732,15 @@ export function Settings() {
           )}
 
           {updateError && (
-            <div className="mt-2 text-footnote text-danger">
-              {t("settings.updateFailed", { error: updateError })}
+            <div className="mt-2 flex flex-wrap items-center gap-2" data-update-error={updateError}>
+              <span className="text-footnote text-danger">{updateError}</span>
+              <button
+                className="btn-ghost btn-sm"
+                onClick={() => void runCheck()}
+                disabled={checking || installing}
+              >
+                {t("settings.updateRetry")}
+              </button>
             </div>
           )}
           <div className="mt-3 text-footnote text-tertiary">{t("settings.updateNote")}</div>
@@ -706,6 +748,19 @@ export function Settings() {
           {/* 检查/安装是这一段唯一的动作，落在卡底与字段行用一条 hairline 分开：
               它不回答「设成什么」，只回答「现在去问一次」。 */}
           <div className="card-actions">
+            {checking && (
+              <span
+                className="mr-auto self-center text-footnote text-secondary"
+                data-update-check-phase={checkPhase ?? ""}
+                data-update-check-elapsed={checkElapsed}
+              >
+                {checkPhase === "slow"
+                  ? t("settings.updateSlow", { sec: Math.max(1, Math.round(checkElapsed / 1000)) })
+                  : t("settings.updateConnecting", {
+                      sec: Math.max(0, Math.round(checkElapsed / 1000)),
+                    })}
+              </span>
+            )}
             {checked && !found && (
               <span className="mr-auto self-center text-footnote text-secondary">
                 {t("settings.updateUpToDate")}

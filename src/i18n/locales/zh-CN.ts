@@ -2440,6 +2440,13 @@ export const zhCN = {
     updateDownloading: "正在下载 {percent}%（{done} / {total}）",
     updateInstalling: "正在安装，应用即将重启…",
     updateFailed: "更新失败：{error}",
+    updateConnecting: "正在连更新通道… {sec} s",
+    updateSlow: "网络慢，还在等（已 {sec} s，最多 20 s）",
+    updateTimeout: "20 秒内没读到通道清单：网络不稳或通道被拦。稍后重试。",
+    updateOffline: "连不上更新通道（网络不通或被拦）。检查网络后重试。",
+    updateManifestMissing: "通道里没有这份清单：发布侧还没发到这个版本。",
+    updateManifestBad: "通道清单读不懂（格式坏了）。重试一次；仍然这样就等发布侧修。",
+    updateRetry: "重试",
     updateNote: "只升不降：目标通道的版本比当前低时视为已是最新；包体签名由内置公钥校验。",
   },
   common: {

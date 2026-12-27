@@ -24,6 +24,25 @@ pub const CHANNELS: [&str; 2] = ["test", "stable"];
 
 const EVENT_PROGRESS: &str = "update://progress";
 
+/// 检查更新的阶段心跳（`update://check`）：前端据此把「正在连通道…」写成带秒数的
+/// 一句话，而不是让按钮一直转。
+const EVENT_CHECK: &str = "update://check";
+
+/// 检查更新必须收口的时限。插件 `UpdaterBuilder::timeout` 默认**不设超时**
+/// （见 tauri-plugin-updater 2.14 `sets the timeout… When it is not set, the
+/// requests do not time out`），这是「点了要等 12 秒、断网就一直转」的根因。
+const CHECK_TIMEOUT_SECS: u64 = 20;
+
+/// 外层兜底比插件自身超时多 2 秒：插件先响，外层只在插件没按时回来时收口。
+const CHECK_OUTER_SECS: u64 = CHECK_TIMEOUT_SECS + 2;
+
+/// 下载安装是另一件事：28 MB 的包在慢网要几分钟，20 秒的检查超时不能套在它身上，
+/// 否则更新永远装不完。
+const INSTALL_TIMEOUT_SECS: u64 = 600;
+
+/// 超过这个耗时就不再只说「正在检查」，改口「网络慢，还在等」。
+const SLOW_AFTER_MS: u64 = 8_000;
+
 /// 由版本号推出订阅线：预发布（Alpha / Beta / RC）都算 `test`，正式版才是
 /// `stable`。发布侧的逐级通道归档由 `scripts/version.py channel` 负责。
 pub fn channel_of(version: &str) -> &'static str {
@@ -44,8 +63,11 @@ fn endpoint(channel: &str) -> Result<String, String> {
     if !CHANNELS.contains(&channel) {
         return Err(format!("未知更新通道：{channel}"));
     }
-    // 本机验收时用 DOCKIO_UPDATE_BASE 指向本地 http 目录；签名仍然生效，
-    // 换源换不掉包体，所以这个开关不降低安全性。
+    // 本机验收可把地址指到 https 端点或镜像；**http 会被插件直接拒**
+    // （`InsecureTransportProtocol`：The configured updater endpoint must use a
+    // secure protocol），这一点 `docs/updates.md` §3 已写明，注释曾经写成
+    // 「指向本地 http 目录」，照着做的人会以为通道坏了。
+    // 签名仍然生效，换源换不掉包体，所以这个开关不降低安全性。
     let base = std::env::var("DOCKIO_UPDATE_BASE").unwrap_or_else(|_| DEFAULT_BASE.to_string());
     Ok(format!(
         "{}/{}/latest-{}.json",
@@ -55,13 +77,34 @@ fn endpoint(channel: &str) -> Result<String, String> {
     ))
 }
 
-fn build(app: &AppHandle, channel: &str) -> Result<tauri_plugin_updater::Updater, String> {
+fn build(app: &AppHandle, channel: &str, timeout_secs: u64) -> Result<tauri_plugin_updater::Updater, String> {
     let url = tauri::Url::parse(&endpoint(channel)?).map_err(|e| format!("更新地址不合法：{e}"))?;
     app.updater_builder()
         .endpoints(vec![url])
         .map_err(|e| format!("更新地址不合法：{e}"))?
+        .timeout(std::time::Duration::from_secs(timeout_secs))
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// 把插件错误压成前端能翻成人话的稳定码。原文只留在 `update_failed:` 后面的兜底里：
+/// 界面上出现 `reqwest error (builder)` 这种串对用户没有意义，但完全丢掉又查不下去。
+fn classify_check_error(e: &tauri_plugin_updater::Error) -> String {
+    use tauri_plugin_updater::Error as E;
+    match e {
+        E::Reqwest(err) if err.is_timeout() => "update_timeout".into(),
+        E::Reqwest(_) | E::Network(_) => "update_offline".into(),
+        E::ReleaseNotFound => "update_manifest_missing".into(),
+        E::Serialization(_) | E::InvalidUpdaterFormat => "update_manifest_bad".into(),
+        other => format!("update_failed:{other}"),
+    }
+}
+
+/// 检查更新时的心跳：`phase` 只有 connecting / slow 两档，`done` 表示本轮收口。
+#[derive(Clone, Serialize)]
+pub struct CheckProgress {
+    pub phase: &'static str,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,8 +147,54 @@ struct Progress {
 /// 检查目标通道有没有比当前运行的版本更新的包。已是最新返回 None。
 #[tauri::command]
 pub async fn update_check(app: AppHandle, channel: String) -> Result<Option<UpdateInfo>, String> {
-    let updater = build(&app, &channel)?;
-    let found = updater.check().await.map_err(|e| e.to_string())?;
+    let updater = build(&app, &channel, CHECK_TIMEOUT_SECS)?;
+    let started = std::time::Instant::now();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // 心跳：先把「正在连通道」交出去，之后每 500 ms 刷新一次耗时。
+    {
+        let app2 = app.clone();
+        let stop2 = stop.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if stop2.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                let ms = started.elapsed().as_millis() as u64;
+                let phase = if ms >= SLOW_AFTER_MS { "slow" } else { "connecting" };
+                let _ = app2.emit(EVENT_CHECK, CheckProgress { phase, elapsed_ms: ms });
+            }
+        });
+    }
+    let _ = app.emit(
+        EVENT_CHECK,
+        CheckProgress {
+            phase: "connecting",
+            elapsed_ms: 0,
+        },
+    );
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(CHECK_OUTER_SECS),
+        updater.check(),
+    )
+    .await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let _ = app.emit(
+        EVENT_CHECK,
+        CheckProgress {
+            phase: "done",
+            elapsed_ms,
+        },
+    );
+
+    let found = match outcome {
+        Err(_) => return Err("update_timeout".into()),
+        Ok(Err(e)) => return Err(classify_check_error(&e)),
+        Ok(Ok(found)) => found,
+    };
     Ok(found.map(|u| UpdateInfo {
         version: u.version.to_string(),
         current_version: u.current_version.to_string(),
@@ -119,7 +208,7 @@ pub async fn update_check(app: AppHandle, channel: String) -> Result<Option<Upda
 /// 覆盖"中途失败"的情形。
 #[tauri::command]
 pub async fn update_install(app: AppHandle, channel: String) -> Result<(), String> {
-    let updater = build(&app, &channel)?;
+    let updater = build(&app, &channel, INSTALL_TIMEOUT_SECS)?;
     let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
         return Err("已是最新版本".into());
     };
@@ -196,5 +285,36 @@ mod tests {
         let url = endpoint("test").expect("test is a channel");
         assert!(url.ends_with("/test/latest-test.json"), "{url}");
         assert!(endpoint("alpha").is_err());
+    }
+
+    /// 界面要翻成人话的只有这几个码；认不出的必须留原文，不许悄悄说「检查失败」。
+    #[test]
+    fn check_errors_carry_a_stable_code() {
+        use tauri_plugin_updater::Error as E;
+        assert_eq!(
+            classify_check_error(&E::ReleaseNotFound),
+            "update_manifest_missing"
+        );
+        assert_eq!(
+            classify_check_error(&E::InvalidUpdaterFormat),
+            "update_manifest_bad"
+        );
+        assert_eq!(
+            classify_check_error(&E::Network("dns lookup failed".into())),
+            "update_offline"
+        );
+        assert!(
+            classify_check_error(&E::AuthenticationFailed).starts_with("update_failed:"),
+            "认不出的错误必须带原文"
+        );
+    }
+
+    /// 三段时限的关系是判据本身：外层兜底必须比插件内超时晚，慢档必须早于收口，
+    /// 否则「20 s 内给出可重试错误」这条出口在数上就不成立。
+    #[test]
+    fn check_deadline_beats_the_slow_notice() {
+        assert!(CHECK_OUTER_SECS > CHECK_TIMEOUT_SECS);
+        assert!(SLOW_AFTER_MS < CHECK_TIMEOUT_SECS * 1000);
+        assert!(INSTALL_TIMEOUT_SECS > CHECK_TIMEOUT_SECS * 10);
     }
 }

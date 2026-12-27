@@ -2142,6 +2142,12 @@ export interface UpdateProgress {
   total: number | null;
 }
 
+/** 检查更新的心跳：connecting（还早）→ slow（超过 8 s）→ done（本轮收口）。 */
+export interface UpdateCheckProgress {
+  phase: "connecting" | "slow" | "done";
+  elapsed_ms: number;
+}
+
 export function getBuildInfo(): Promise<BuildInfo> {
   return invoke<BuildInfo>("app_build_info");
 }
@@ -2163,6 +2169,13 @@ export function onUpdateProgress(
   handler: (event: UpdateProgress) => void,
 ): Promise<UnlistenFn> {
   return listen<UpdateProgress>("update://progress", (ev) => handler(ev.payload));
+}
+
+/** 检查更新的阶段心跳：界面据此显示耗时，而不是只有一个转圈。 */
+export function onUpdateCheckProgress(
+  handler: (event: UpdateCheckProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<UpdateCheckProgress>("update://check", (ev) => handler(ev.payload));
 }
 
 /** Utility: format bytes to human readable string. */
