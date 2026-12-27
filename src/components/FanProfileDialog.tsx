@@ -42,7 +42,9 @@ interface FanProfileDialogProps {
 }
 
 const TEMP_MIN = 30;
-const TEMP_MAX = 100;
+// 上限必须跟着 sidecar 走：FanProfiles.cs 的 Normalize 允许 -20…120，显卡热点的方案本来就有
+// 110/120 两个点。这里写 100 的话，只要在弹窗里碰一下那两个点的温度，方案就被悄悄夹成 100。
+const TEMP_MAX = 120;
 const POINT_MIN = 2;
 const POINT_MAX = 12;
 
@@ -177,6 +179,15 @@ export function FanProfileDialog({
     row[0] = clamp(row[0], TEMP_MIN, TEMP_MAX);
     row[1] = clamp(row[1], 0, 100);
     next[index] = row;
+    onChange({ ...draft, points: next });
+  };
+
+  /** 图上拖点 / 方向键微调：只改目标下标那两个数字，其余折点、顺序、轴域都不碰。 */
+  const dragPoint = (index: number, temp: number, percent: number) => {
+    if (locked || busy) return;
+    const next = [...draft.points] as [number, number][];
+    if (!next[index]) return;
+    next[index] = [clamp(temp, TEMP_MIN, TEMP_MAX), clamp(percent, 0, 100)];
     onChange({ ...draft, points: next });
   };
 
@@ -694,6 +705,10 @@ export function FanProfileDialog({
                     flush
                     activeIndex={activePoint}
                     onHoverPoint={setActivePoint}
+                    // 服务没起来 / 正在保存时不给拖：图能看，改不了。
+                    draggable={!locked && !busy}
+                    onPointDrag={dragPoint}
+                    tempFloor={TEMP_MIN}
                   />
                   <div className="mt-2 space-y-1 text-caption text-tertiary">
                     <div className="tabular-nums">
@@ -702,6 +717,7 @@ export function FanProfileDialog({
                     <div className="tabular-nums">
                       {t("monitor.fan.previewPoints", { n: draft.points.length })}
                     </div>
+                    {locked || busy ? null : <div>{t("monitor.fan.curveDragHint")}</div>}
                   </div>
                 </>
               )}

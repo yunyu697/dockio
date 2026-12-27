@@ -939,6 +939,9 @@
    3660 宽 → 5 档（约 726/张）；1300 宽 → 3 档（约 348/张）；再窄退 2 档、1 档。 */
 .fan-tile-grid {
   display: grid;
-  gap: 8px;
+  /* 横向 8 是同一行里两张卡的距离；纵向必须更大，否则换行后两行贴成一片，
+     看不出是两组方案（5 条方案在 1333 宽窗口里就是 3 + 2 两行）。 */
+  column-gap: 8px;
+  row-gap: 16px;
   grid-template-columns: repeat(auto-fill, minmax(clamp(340px, 19%, 720px), 1fr));
 }

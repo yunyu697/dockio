@@ -56,6 +56,9 @@ export function CurvePreview({
   live,
   activeIndex = null,
   onHoverPoint,
+  draggable = false,
+  onPointDrag,
+  tempFloor,
 }: {
   points: [number, number][];
   compact?: boolean;
@@ -71,12 +74,26 @@ export function CurvePreview({
   activeIndex?: number | null;
   /** 鼠标在图上某一点上时回报原始下标，离开报 null。 */
   onHoverPoint?: (index: number | null) => void;
+  /**
+   * 允许直接拖点。只给弹窗：磁贴是只读预览，图上不该出现能拖的东西。
+   * 拖动与方向键微调都走 `onPointDrag` 回传，图自己不存数据——数据的真身是 draft.points。
+   */
+  draggable?: boolean;
+  /** 拖点 / 方向键微调后的新值：原始下标（不是排序后下标）+ 新温度 + 新占比。 */
+  onPointDrag?: (index: number, temp: number, percent: number) => void;
+  /**
+   * 拖点的温度下限（表单自己的 `TEMP_MIN`）。轴域左沿可能比它更低（方案里有 20 °C 的点时
+   * `t0` 会到 20），不传就会出现「标签显示 25、写进档案变 30」的错位。
+   */
+  tempFloor?: number;
 }) {
   // 曲线按容器实测宽度重画：把 viewBox 宽钉死在 320 再靠 w-full 拉升，刻度数字与折点标签
   // 会跟着等比放大（726px 宽的磁贴上，图内字号比正文大两倍多），而且卡片越宽图越高。
   // 量到多少画多宽、高度恒定，图内文字永远是设计字号，磁贴高度也不再随宽度变。
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [boxW, setBoxW] = useState(0);
+  // 拖动中的那个点：只用来画「跟着手走的点」和实时读数胶囊，数据本身已经写回 draft。
+  const [drag, setDrag] = useState<{ index: number; temp: number; percent: number } | null>(null);
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
@@ -114,6 +131,61 @@ export function CurvePreview({
     padL + (Math.min(t1, Math.max(t0, temp)) - t0) / span * plotW;
   const y = (percent: number) => padT + (1 - clampPct(percent) / 100) * plotH;
 
+  // 屏幕坐标 → 数据：viewBox 与 css 尺寸可能不等（窄卡里 W 有 240 的下限），两个方向各算一次比例。
+  // 温度夹在**当前轴域**里而不是 30–120：轴是方案自己定的，拖不出绘图区，也就不会因为拖动去扩轴。
+  const dragTempLo = Math.max(t0, tempFloor ?? t0);
+  const toData = (clientX: number, clientY: number) => {
+    const el = svgRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const vx = (clientX - rect.left) * (W / rect.width);
+    const vy = (clientY - rect.top) * (H / rect.height);
+    return {
+      temp: Math.round(Math.min(t1, Math.max(dragTempLo, t0 + ((vx - padL) / plotW) * span))),
+      percent: Math.round(Math.min(100, Math.max(0, 100 * (1 - (vy - padT) / plotH)))),
+    };
+  };
+
+  const beginDrag = (origin: number, temp: number, percent: number, pointerId: number) => {
+    if (!draggable || !onPointDrag) return;
+    setDrag({ index: origin, temp, percent });
+    // 指针捕获挂到 svg 上：手滑出图外也还收得到 move，松手一定收得到 up。
+    svgRef.current?.setPointerCapture?.(pointerId);
+  };
+
+  const moveDrag = (clientX: number, clientY: number) => {
+    if (!drag || !onPointDrag) return;
+    const next = toData(clientX, clientY);
+    if (!next) return;
+    if (next.temp === drag.temp && next.percent === drag.percent) return;
+    setDrag({ index: drag.index, ...next });
+    onPointDrag(drag.index, next.temp, next.percent);
+  };
+
+  const endDrag = (pointerId: number) => {
+    if (!drag) return;
+    setDrag(null);
+    svgRef.current?.releasePointerCapture?.(pointerId);
+  };
+
+  /** 方向键微调：←/→ 改温度、↑/↓ 改占比，各 1 个单位（°C / %）。 */
+  const nudge = (origin: number, temp: number, percent: number, key: string) => {
+    if (!draggable || !onPointDrag) return false;
+    let dt = 0;
+    let dp = 0;
+    if (key === "ArrowLeft") dt = -1;
+    else if (key === "ArrowRight") dt = 1;
+    else if (key === "ArrowUp") dp = 1;
+    else if (key === "ArrowDown") dp = -1;
+    else return false;
+    const nextTemp = Math.min(t1, Math.max(dragTempLo, Math.round(temp) + dt));
+    const nextPercent = Math.min(100, Math.max(0, Math.round(percent) + dp));
+    if (nextTemp === Math.round(temp) && nextPercent === Math.round(percent)) return true;
+    onPointDrag(origin, nextTemp, nextPercent);
+    return true;
+  };
+
   const line = ordered
     .map((point) => `${x(point.temp).toFixed(1)},${y(point.percent).toFixed(1)}`)
     .join(" ");
@@ -143,7 +215,13 @@ export function CurvePreview({
       data-fan-curve-preview="1"
       data-fan-curve-span={`${t0}-${t1}`}
       data-fan-curve-points={pointFingerprint}
+      data-fan-curve-draggable={draggable ? "1" : "0"}
       aria-label="curve preview"
+      // 拖动中手滑出图外也要跟手：捕获在 svg 上，move/up 都从这儿收。
+      style={{ touchAction: "none" }}
+      onPointerMove={(event) => moveDrag(event.clientX, event.clientY)}
+      onPointerUp={(event) => endDrag(event.pointerId)}
+      onPointerCancel={(event) => endDrag(event.pointerId)}
     >
       <rect x={padL} y={padT} width={plotW} height={plotH} rx="4" className="fill-inset" />
 
@@ -228,7 +306,8 @@ export function CurvePreview({
         // 贴到右沿的点，标签改成右对齐并内缩，否则「100%」会顶出绘图区（AG4）。
         const cx = x(point.temp);
         const nearRight = cx > padL + plotW - 18;
-        const active = activeIndex != null && point.origin === activeIndex;
+        const dragging = drag?.index === point.origin;
+        const active = dragging || (activeIndex != null && point.origin === activeIndex);
         return (
           <g key={point.origin}>
             <circle cx={cx} cy={y(point.percent)} r="2.4" className="fill-accent" />
@@ -257,24 +336,78 @@ export function CurvePreview({
               />
             ) : null}
             {/*
-              命中区比点大得多：R=2.4 的点用鼠标根本点不住。透明圆只负责指针，
-              触发的是「图上点 ↔ 表里行」的高亮，不做拖拽（拖点仍挂在 AH4）。
+              命中区比点大得多：R=2.4 的点用鼠标根本点不住。透明圆负责指针：
+              有 hover 回调时它与表联动高亮，可拖时它还是按住就走的把手（Tab 也能落到它上面）。
             */}
-            {onHoverPoint ? (
+            {onHoverPoint || draggable ? (
               <circle
                 cx={cx}
                 cy={y(point.percent)}
                 r="9"
                 fill="transparent"
-                style={{ cursor: "pointer" }}
+                style={{ cursor: draggable ? (dragging ? "grabbing" : "grab") : "pointer" }}
                 data-fan-curve-point={point.origin}
-                onMouseEnter={() => onHoverPoint(point.origin)}
-                onMouseLeave={() => onHoverPoint(null)}
+                tabIndex={draggable ? 0 : undefined}
+                role={draggable ? "slider" : undefined}
+                aria-label={draggable ? `${Math.round(point.temp)}°C ${Math.round(point.percent)}%` : undefined}
+                onMouseEnter={onHoverPoint ? () => onHoverPoint(point.origin) : undefined}
+                onMouseLeave={onHoverPoint ? () => onHoverPoint(null) : undefined}
+                onFocus={onHoverPoint ? () => onHoverPoint(point.origin) : undefined}
+                onBlur={onHoverPoint ? () => onHoverPoint(null) : undefined}
+                onPointerDown={(event) => {
+                  if (!draggable) return;
+                  // 按下就接管指针，避免浏览器顺手开始拖选文字。
+                  event.preventDefault();
+                  beginDrag(point.origin, Math.round(point.temp), Math.round(point.percent), event.pointerId);
+                }}
+                onKeyDown={(event) => {
+                  if (!nudge(point.origin, point.temp, point.percent, event.key)) return;
+                  event.preventDefault();
+                }}
               />
             ) : null}
           </g>
         );
       })}
+
+      {/*
+        拖动中的实时读数：一块跟手的小胶囊，松手就消失——数值这时候已经写进折点表了，
+        图不该再多留一份「刚才拖到哪」的残影。位置夹在绘图区内，拖到角上也不越界。
+      */}
+      {drag
+        ? (() => {
+            const dx = x(drag.temp);
+            const dy = y(drag.percent);
+            const label = `${drag.temp}°C · ${drag.percent}%`;
+            const bw = Math.max(44, 6 + label.length * 4.5);
+            const bh = 13;
+            const bx = Math.min(padL + plotW - 1 - bw, Math.max(padL + 1, dx - bw / 2));
+            const by = Math.min(padT + plotH - 1 - bh, Math.max(padT + 1, dy - bh - 9));
+            return (
+              <g data-fan-drag-label="1">
+                <rect
+                  x={bx}
+                  y={by}
+                  width={bw}
+                  height={bh}
+                  rx="3"
+                  className="fill-surface stroke-accent"
+                  strokeWidth="1"
+                />
+                <text
+                  x={bx + bw / 2}
+                  y={by + bh / 2 + 2.6}
+                  textAnchor="middle"
+                  fontSize="7.5"
+                  fill="currentColor"
+                  className="text-primary"
+                >
+                  {label}
+                </text>
+              </g>
+            );
+          })()
+        : null}
 
       {/*
         当前工作点：温度在横轴、占空比在纵轴，光点就是「这条曲线此刻落在哪」。

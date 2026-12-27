@@ -505,6 +505,7 @@ export const zhCN = {
       preview: "预览",
       previewRange: "{min} °C · 占空比 {lo}%",
       previewPoints: "{n} 个折点，按温度自动排序",
+      curveDragHint: "图上可直接拖动折点：左右改温度、上下改占比；聚焦后方向键每次 1 个单位。",
       previewTargets: "写到 {n} 路",
       dialogClose: "关闭",
       dialogDirty: "还有没保存的改动",

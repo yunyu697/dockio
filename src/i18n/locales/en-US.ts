@@ -516,6 +516,7 @@ export const enUS: Messages = {
       preview: "Preview",
       previewRange: "{min} °C · duty {lo}%",
       previewPoints: "{n} points, sorted by temperature",
+      curveDragHint: "Drag a point on the chart: left/right sets temperature, up/down sets duty; arrow keys move it by 1 after focus.",
       previewTargets: "Writes to {n} channel(s)",
       dialogClose: "Close",
       dialogDirty: "There are unsaved changes",
