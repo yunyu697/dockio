@@ -384,6 +384,9 @@ export function FanControlCard() {
       points: PRESET_POINTS.map(([a, b]) => [a, b] as [number, number]),
       hysteresisPercent: 3,
       startDelaySec: 5,
+      stepPercent: 8,
+      startPercent: 0,
+      stopPercent: 0,
       enabled: false,
       editing: false,
     });
@@ -406,6 +409,9 @@ export function FanControlCard() {
       ),
       hysteresisPercent: profile.hysteresisPercent ?? 3,
       startDelaySec: profile.startDelaySec ?? 5,
+      stepPercent: profile.stepPercent ?? 8,
+      startPercent: profile.startPercent ?? 0,
+      stopPercent: profile.stopPercent ?? 0,
       enabled: profile.enabled === true,
       editing: true,
     });
@@ -464,6 +470,9 @@ export function FanControlCard() {
               .sort((a, b) => a[0] - b[0]),
             hysteresisPercent: draft.hysteresisPercent,
             startDelaySec: draft.startDelaySec,
+            stepPercent: draft.stepPercent,
+            startPercent: draft.startPercent,
+            stopPercent: draft.stopPercent,
           };
 
     setBusy(true);
@@ -783,7 +792,9 @@ export function FanControlCard() {
             ) : null}
 
             {profiles.length > 0 ? (
-              <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 min-[2000px]:grid-cols-5">
+              // auto-fit 而不是固定列数：方案少时卡片自己长满一行（曲线跟着变宽），
+              // 方案多时按最小 680px 折算列数——4K@200% 下一个视口正好 5 张，不留空轨道。
+              <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(680px,1fr))] gap-2">
                 {profiles.map((profile) => {
                   const rowed = rowBusy === profile.id || locked;
                   const takenOwner = takenOwnerOf(profile);

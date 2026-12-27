@@ -37,10 +37,15 @@ export function TrackPreview({ percent, flush }: { percent: number; flush?: bool
 }
 
 /**
- * 曲线预览：带温度轴（30–100 °C）与占比轴（0–100 %），按容器宽度等比铺满。
+ * 曲线预览：带温度轴与占比轴，按容器宽度等比铺满。
  *
- * 以前只画一根没有任何刻度的折线：看不出「多少度转多少」，也看不出这张图本该占满整张卡片——
- * viewBox 比例和固定高度打架，实际只画在中间一小块。现在比例固定、宽度铺满、点值直接标在点上。
+ * 轴域**由方案自己定**，不钉死在 100 °C：
+ * - 常规方案（末点 ≤ 100 °C）横轴仍是 30–100，外观与 5.1.0 一致；
+ * - 末点超过 100 °C 时（显卡热点的 110/120 那种），轴自动延到 10 的整数倍，
+ *   不再把三个点压到同一条竖线上；
+ * - 末点之后按末点值画一段水平延线——方案说 110 °C 满转，那图上就是到 110 才满，
+ *   再往上是一条 100% 的横线。**不给「超过多少度强制满转」这类提示**：那会把
+ *   「方案怎么写的」和「软件怎么兜的」混成一句话，反而制造歧义。
  */
 export function CurvePreview({
   points,
@@ -59,20 +64,36 @@ export function CurvePreview({
   const W = 320;
   const H = compact ? 142 : 196;
   const padL = 30;
-  const padR = 10;
+  const padR = 12;
   const padT = 16;
   const padB = 20;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const clampTemp = (v: number) => Math.min(100, Math.max(30, v));
+
+  const tempLo = sorted[0]?.[0] ?? 30;
+  const tempHi = sorted[sorted.length - 1]?.[0] ?? 100;
+  const t0 = Math.min(30, Math.floor(tempLo / 10) * 10);
+  const t1 = Math.max(100, Math.ceil(tempHi / 10) * 10);
+  const span = Math.max(10, t1 - t0);
+
   const clampPct = (v: number) => Math.min(100, Math.max(0, v));
-  const x = (temp: number) => padL + ((clampTemp(temp) - 30) / 70) * plotW;
+  const x = (temp: number) =>
+    padL + (Math.min(t1, Math.max(t0, temp)) - t0) / span * plotW;
   const y = (percent: number) => padT + (1 - clampPct(percent) / 100) * plotH;
+
   const line = sorted
     .map(([temp, percent]) => `${x(temp).toFixed(1)},${y(percent).toFixed(1)}`)
     .join(" ");
-  const xTicks = [30, 50, 70, 90, 100];
+
+  // 刻度：每 20 °C 一档、轴右沿再补一档（30–100 时正好是 30/50/70/90/100，与旧图一致）。
+  const step = span > 110 ? 30 : 20;
+  const xTicks: number[] = [];
+  for (let v = t0; v < t1 - 0.001; v += step) xTicks.push(v);
+  xTicks.push(t1);
   const yTicks = [0, 50, 100];
+
+  const tailFrom = sorted[sorted.length - 1];
+  const hasTail = !!tailFrom && tempHi < t1 - 0.001;
 
   return (
     <svg
@@ -80,6 +101,7 @@ export function CurvePreview({
       className={`w-full ${flush ? "" : "mt-2"}`}
       role="img"
       data-fan-curve-preview="1"
+      data-fan-curve-span={`${t0}-${t1}`}
       aria-label="curve preview"
     >
       <rect x={padL} y={padT} width={plotW} height={plotH} rx="4" className="fill-inset" />
@@ -132,10 +154,26 @@ export function CurvePreview({
             className="text-tertiary"
           >
             {/* 单位只写在最右一档，省掉与末档重叠的独立 °C 标注。 */}
-            {v === 100 ? `${v}°C` : `${v}°`}
+            {v === t1 ? `${v}°C` : `${v}°`}
           </text>
         </g>
       ))}
+
+      {/* 末点之后：按末点值延到轴右沿，表示「再热就是这个值」。 */}
+      {hasTail ? (
+        <line
+          x1={x(tempHi)}
+          y1={y(tailFrom[1])}
+          x2={padL + plotW}
+          y2={y(tailFrom[1])}
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeDasharray="3 2.5"
+          className="text-accent"
+          opacity="0.75"
+          data-fan-curve-tail="1"
+        />
+      ) : null}
 
       <polyline
         points={line}
@@ -145,21 +183,26 @@ export function CurvePreview({
         strokeLinejoin="round"
         className="text-accent"
       />
-      {sorted.map(([temp, percent], index) => (
-        <g key={index}>
-          <circle cx={x(temp)} cy={y(percent)} r="2.4" className="fill-accent" />
-          <text
-            x={x(temp)}
-            y={y(percent) - 6}
-            textAnchor="middle"
-            fontSize="8"
-            fill="currentColor"
-            className="text-secondary"
-          >
-            {Math.round(clampPct(percent))}%
-          </text>
-        </g>
-      ))}
+      {sorted.map(([temp, percent], index) => {
+        // 贴到右沿的点，标签改成右对齐并内缩，否则「100%」会顶出绘图区（AG4）。
+        const cx = x(temp);
+        const nearRight = cx > padL + plotW - 18;
+        return (
+          <g key={index}>
+            <circle cx={cx} cy={y(percent)} r="2.4" className="fill-accent" />
+            <text
+              x={nearRight ? padL + plotW - 2 : cx}
+              y={y(percent) - 6}
+              textAnchor={nearRight ? "end" : "middle"}
+              fontSize="8"
+              fill="currentColor"
+              className="text-secondary"
+            >
+              {Math.round(clampPct(percent))}%
+            </text>
+          </g>
+        );
+      })}
 
       {/*
         当前工作点：温度在横轴、占空比在纵轴，光点就是「这条曲线此刻落在哪」。
@@ -168,16 +211,43 @@ export function CurvePreview({
       */}
       {live
         ? (() => {
-            const lt = clampTemp(live.temp);
+            const lt = Math.min(t1, Math.max(t0, live.temp));
             const lp = clampPct(live.percent);
             const px = x(lt);
             const py = y(lp);
-            const boxW = 60;
+            const label = `${Math.round(lt)}°C · ${Math.round(lp)}%`;
+            const boxW = Math.max(46, 6 + label.length * 4.5);
             const boxH = 13;
-            const onRight = px > padL + plotW * 0.55;
-            const onLow = py > padT + plotH * 0.5;
-            const boxX = onRight ? padL + 3 : padL + plotW - 3 - boxW;
-            const boxY = onLow ? padT + 3 : padT + plotH - 3 - boxH;
+            // 折点标签先占位，读数胶囊再从「上 / 下 / 左 / 右」四向里挑一个既不压标签、也不出绘图区的落点。
+            // 以前固定在一点的某一侧，点密的时候正好盖住旁边的百分比。
+            const labelBoxes = sorted.map(([temp, percent]) => {
+              const cx = x(temp);
+              const nearRight = cx > padL + plotW - 18;
+              const w = 4.5 * `${Math.round(clampPct(percent))}%`.length;
+              const left = nearRight ? padL + plotW - 2 - w : cx - w / 2;
+              return { x0: left, x1: left + w, y0: y(percent) - 13, y1: y(percent) - 2 };
+            });
+            const insidePlot = (bx: number, by: number) =>
+              bx >= padL + 1 &&
+              bx + boxW <= padL + plotW - 1 &&
+              by >= padT + 1 &&
+              by + boxH <= padT + plotH - 1;
+            const clearOfLabels = (bx: number, by: number) =>
+              !labelBoxes.some(
+                (r) => bx < r.x1 + 2 && bx + boxW > r.x0 - 2 && by < r.y1 + 2 && by + boxH > r.y0 - 2,
+              );
+            const spots: Array<[number, number]> = [
+              [px - boxW / 2, py - 6 - boxH],
+              [px - boxW / 2, py + 6],
+              [px - 6 - boxW, py - boxH / 2],
+              [px + 6, py - boxH / 2],
+            ];
+            const spot =
+              spots.find(([bx, by]) => insidePlot(bx, by) && clearOfLabels(bx, by)) ??
+              spots.find(([bx, by]) => insidePlot(bx, by)) ??
+              spots[0];
+            const boxX = Math.min(padL + plotW - 1 - boxW, Math.max(padL + 1, spot[0]));
+            const boxY = Math.min(padT + plotH - 1 - boxH, Math.max(padT + 1, spot[1]));
             return (
               <g data-fan-curve-live="1">
                 <line
@@ -217,7 +287,7 @@ export function CurvePreview({
                     fill="currentColor"
                     className="text-primary"
                   >
-                    {`${Math.round(lt)}°C · ${Math.round(lp)}%`}
+                    {label}
                   </text>
                 </g>
               </g>

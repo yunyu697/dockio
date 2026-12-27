@@ -4279,6 +4279,14 @@ export interface FanProfile {
   points?: [number, number][];
   hysteresisPercent?: number | null;
   startDelaySec?: number | null;
+  /** 一轮最多改多少个百分点（FanControl 的 step，默认 8）。 */
+  stepPercent?: number | null;
+  /** 起转阈值：从 0 起步时至少抬到这里，0 = 不启用。 */
+  startPercent?: number | null;
+  /** 停转阈值：目标低于它就归 0，0 = 不启用。 */
+  stopPercent?: number | null;
+  /** 加载期没通过校验：方案还在盘上、但不参与控制，这里给原因。 */
+  rejected?: string | null;
 }
 
 export interface FanProfileSource {

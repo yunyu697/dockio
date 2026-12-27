@@ -20,12 +20,17 @@ internal static class FanProfiles
     internal const int SchemaVersion = 2;
     internal const int DefaultHysteresisPercent = 3;
     internal const int DefaultStartDelaySec = 5;
+    // FanControl 曲线的 step 就是 8：一轮最多挪这么多，温度跳一格不会让风扇整段呼啸。
+    internal const int DefaultStepPercent = 8;
 
     private static readonly object Gate = new();
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
     private static readonly List<JsonObject> Profiles = new();
     private static readonly Dictionary<string, string> Aliases = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, double> LastApplied = new(StringComparer.Ordinal);
+    // 加载期没通过校验的方案：保留在内存与文件里，只是不参与控制，并把原因带在快照上。
+    // 绝不能在加载阶段丢弃——下一次 Save 会按内存重写，等于把用户的方案从盘上删掉。
+    private static readonly Dictionary<string, string> Rejected = new(StringComparer.Ordinal);
 
     // 抢占顺序：数字大的更晚启用。仅用于「谁最后动的谁生效」的兜底与显示顺序。
     private static long _seq;
@@ -49,6 +54,7 @@ internal static class FanProfiles
             Profiles.Clear();
             Aliases.Clear();
             LastApplied.Clear();
+            Rejected.Clear();
             _loadReason = null;
 
             try
@@ -97,10 +103,21 @@ internal static class FanProfiles
 
         foreach (var row in rows)
         {
-            if (row is JsonObject profile && Normalize(profile, out _))
+            if (row is not JsonObject profile)
             {
-                Profiles.Add(profile);
+                continue;
             }
+
+            // 校验只回答「这条能不能用来控风扇」，不回答「要不要留下它」。
+            // 在这里丢等于：只要有一个字段读不出，用户下次任何一次保存都会把它从盘上抹掉。
+            if (!Normalize(profile, out var reason))
+            {
+                var id = (string)profile["id"] ?? "";
+                Rejected[id] = reason;
+                SensorsService.Log($"profile_rejected id={id} reason={reason}");
+            }
+
+            Profiles.Add(profile);
         }
 
         if (node["aliases"] is JsonObject aliases)
@@ -218,7 +235,22 @@ internal static class FanProfiles
     {
         lock (Gate)
         {
-            return new JsonArray(Profiles.OrderByDescending(SeqOf).Select(p => p.DeepClone()).ToArray());
+            var rows = new JsonArray();
+            foreach (var profile in Profiles.OrderByDescending(SeqOf))
+            {
+                var copy = profile.DeepClone();
+                var id = (string)copy["id"] ?? "";
+                if (Rejected.TryGetValue(id, out var reason))
+                {
+                    // 带原因、并且对外一律算停用：它还在盘上，但这一轮没有在控风扇。
+                    copy["rejected"] = reason;
+                    copy["enabled"] = false;
+                }
+
+                rows.Add(copy);
+            }
+
+            return rows;
         }
     }
 
@@ -294,6 +326,9 @@ internal static class FanProfiles
             {
                 Profiles.Add(profile);
             }
+
+            // 这次存进来的已经过校验：把加载期的「不能用」标记撤掉。
+            Rejected.Remove(id ?? "");
 
             var displaced = new JsonArray();
             if (Truthy(profile["enabled"]))
@@ -373,6 +408,7 @@ internal static class FanProfiles
             var released = Truthy(target["enabled"]) ? ReleaseExclusive(target) : 0;
             Profiles.Remove(target);
             LastApplied.Remove(id);
+            Rejected.Remove(id);
 
             return Save(out var error)
                 ? new JsonObject { ["ok"] = true, ["deleted"] = 1, ["released"] = released }
@@ -438,7 +474,9 @@ internal static class FanProfiles
         List<JsonObject> active;
         lock (Gate)
         {
-            active = Profiles.Where(p => Truthy(p["enabled"])).ToList();
+            active = Profiles
+                .Where(p => Truthy(p["enabled"]) && !Rejected.ContainsKey((string)p["id"] ?? ""))
+                .ToList();
         }
 
         if (active.Count == 0)
@@ -558,11 +596,32 @@ internal static class FanProfiles
         }
 
         var percent = Interpolate(points, temp);
-        var hysteresis = Number(profile["hysteresisPercent"]) ?? DefaultHysteresisPercent;
+        var lastApplied = LastApplied.TryGetValue(id, out var last) ? last : (double?)null;
 
-        if (LastApplied.TryGetValue(id, out var last) && Math.Abs(percent - last) < hysteresis)
+        // 起停滞环（FanControl 的 Start / Stop）：低于停转阈值归 0；从 0 起步时先抬到起转阈值。
+        // 两项都填 0 就是整段不启用——不填不替用户做决定。
+        var startPercent = Number(profile["startPercent"]) ?? 0;
+        var stopPercent = Number(profile["stopPercent"]) ?? 0;
+        if (stopPercent > 0 && percent < stopPercent && (lastApplied ?? stopPercent) > 0)
         {
-            percent = last; // 滞回：小于阈值的变化不写，避免在阈值附近来回抖。
+            percent = 0;
+        }
+        else if (startPercent > 0 && percent > 0 && (lastApplied ?? startPercent) <= 0)
+        {
+            percent = Math.Max(percent, startPercent);
+        }
+
+        // 单步限幅（FanControl 的 step）：跟上次写下去的值比，一轮最多挪 step 个百分点。
+        var step = Number(profile["stepPercent"]) ?? DefaultStepPercent;
+        if (lastApplied is double previous && step > 0 && step < 100 && Math.Abs(percent - previous) > step)
+        {
+            percent = Math.Min(100, Math.Max(0, previous + Math.Sign(percent - previous) * step));
+        }
+
+        var hysteresis = Number(profile["hysteresisPercent"]) ?? DefaultHysteresisPercent;
+        if (lastApplied is double baseline && Math.Abs(percent - baseline) < hysteresis)
+        {
+            percent = baseline; // 滞回：小于阈值的变化不写，避免在阈值附近来回抖。
         }
 
         LastApplied[id] = percent;
@@ -602,7 +661,7 @@ internal static class FanProfiles
         {
             lock (Gate)
             {
-                return Profiles.Any(p => Truthy(p["enabled"]));
+                return Profiles.Any(p => Truthy(p["enabled"]) && !Rejected.ContainsKey((string)p["id"] ?? ""));
             }
         }
     }
@@ -640,7 +699,9 @@ internal static class FanProfiles
         List<JsonObject> enabled;
         lock (Gate)
         {
-            enabled = Profiles.Where(p => Truthy(p["enabled"])).ToList();
+            enabled = Profiles
+                .Where(p => Truthy(p["enabled"]) && !Rejected.ContainsKey((string)p["id"] ?? ""))
+                .ToList();
         }
 
         var claimants = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -868,13 +929,29 @@ internal static class FanProfiles
             }
 
             profile["points"] = sorted;
-            profile["hysteresisPercent"] ??= DefaultHysteresisPercent;
-            profile["startDelaySec"] ??= DefaultStartDelaySec;
+            // 默认值一律按 double 写：`JsonValue.Create(3)`（int）读 double 会返回 false，
+            // 补进去的默认值自己就成了「读不出的数」——旧代码靠 `?? 默认` 把这层错盖住了。
+            profile["hysteresisPercent"] ??= (double)DefaultHysteresisPercent;
+            profile["startDelaySec"] ??= (double)DefaultStartDelaySec;
+            // 响应三项：老档缺字段走默认，越界直接拒——不静默改用户填的数。
+            profile["stepPercent"] ??= (double)DefaultStepPercent;
+            profile["startPercent"] ??= 0.0;
+            profile["stopPercent"] ??= 0.0;
+            foreach (var key in new[] { "hysteresisPercent", "stepPercent", "startPercent", "stopPercent" })
+            {
+                var value = Number(profile[key]);
+                if (value is not double v || v < 0 || v > 100)
+                {
+                    reason = "curve_response_out_of_range";
+                    return false;
+                }
+            }
+
             profile.Remove("percent");
         }
 
         profile["enabled"] ??= false;
-        profile["seq"] ??= 0;
+        profile["seq"] ??= 0.0;
         return true;
     }
 
@@ -907,8 +984,42 @@ internal static class FanProfiles
     private static bool Truthy(JsonNode node) =>
         node is JsonValue v && v.TryGetValue<bool>(out var flag) && flag;
 
-    private static double? Number(JsonNode node) =>
-        node is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
+    // 读数字必须容忍「整数写成 3 而不是 3.0」：JsonNode 解析出来的 3 是整型，
+    // TryGetValue<double> 对它返回 false，整条曲线就会静默退回默认值（用户填 10 s 还是 5 s）。
+    private static double? Number(JsonNode node)
+    {
+        if (node is not JsonValue v)
+        {
+            return null;
+        }
+
+        if (v.TryGetValue<double>(out var d))
+        {
+            return d;
+        }
+
+        if (v.TryGetValue<long>(out var l))
+        {
+            return l;
+        }
+
+        if (v.TryGetValue<int>(out var i))
+        {
+            return i;
+        }
+
+        if (v.TryGetValue<decimal>(out var m))
+        {
+            return (double)m;
+        }
+
+        if (v.TryGetValue<JsonElement>(out var element) && element.ValueKind == JsonValueKind.Number)
+        {
+            return element.GetDouble();
+        }
+
+        return null;
+    }
 
     private static JsonObject Problem(string reason) => new() { ["ok"] = false, ["reason"] = reason };
 }

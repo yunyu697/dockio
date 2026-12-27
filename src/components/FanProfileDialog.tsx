@@ -15,6 +15,12 @@ export type FanDraft = {
   points: [number, number][];
   hysteresisPercent: number;
   startDelaySec: number;
+  /** 一轮最多改多少个百分点（FanControl 的 step，默认 8；100 = 不限）。 */
+  stepPercent: number;
+  /** 起转阈值：从 0 起步时至少抬到这里，0 = 不启用。 */
+  startPercent: number;
+  /** 停转阈值：目标低于它就归 0，0 = 不启用。 */
+  stopPercent: number;
   enabled: boolean;
   editing: boolean;
 };
@@ -43,6 +49,47 @@ const POINT_MAX = 12;
 function clamp(value: number, lo: number, hi: number) {
   if (!Number.isFinite(value)) return lo;
   return Math.min(hi, Math.max(lo, Math.round(value)));
+}
+
+/** 一个数字格：标签 / 右对齐数字 / 单位后缀 / 打开即全选。响应区五格共用。 */
+function NumField({
+  label,
+  value,
+  unit,
+  max,
+  field,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  unit: string;
+  max: number;
+  field: string;
+  disabled: boolean;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <label className="min-w-0">
+      <span className="mb-1 block text-caption text-secondary">{label}</span>
+      <div className="relative">
+        <input
+          className="input w-full pr-7 text-right tabular-nums"
+          inputMode="numeric"
+          value={value}
+          disabled={disabled}
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) =>
+            onChange(clamp(Number(event.target.value.replace(/[^\d]/g, "")), 0, max))
+          }
+          data-fan-field={field}
+        />
+        <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption text-tertiary">
+          {unit}
+        </span>
+      </div>
+    </label>
+  );
 }
 
 /** 通道显示名：有别名就「别名（Fan #1）」，没有就是原名。原文永远保留兜底。 */
@@ -541,64 +588,63 @@ export function FanProfileDialog({
                   </button>
                 </div>
 
-                {/* 迟滞与启动 */}
-                <div className="mt-3 grid max-w-[420px] grid-cols-2 gap-3">
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-caption text-secondary">
-                      {t("monitor.fan.fieldHysteresis")}
-                    </span>
-                    <div className="relative">
-                      <input
-                        className="input w-full pr-7 text-right tabular-nums"
-                        inputMode="numeric"
-                        value={draft.hysteresisPercent}
-                        disabled={locked || busy}
-                        onFocus={(event) => event.currentTarget.select()}
-                        onChange={(event) =>
-                          onChange({
-                            ...draft,
-                            hysteresisPercent: clamp(
-                              Number(event.target.value.replace(/[^\d]/g, "")),
-                              0,
-                              20,
-                            ),
-                          })
-                        }
-                        data-fan-field="hysteresis"
-                      />
-                      <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption text-tertiary">
-                        %
-                      </span>
+                {/* 响应：读数 → 写入这段路怎么走。五项都是 FanControl 曲线里本来就有的语义。 */}
+                <div className="mt-4 max-w-[540px]" data-fan-response="1">
+                  <div className="mb-1 text-caption text-secondary">
+                    {t("monitor.fan.fieldResponse")}
+                  </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <NumField
+                      label={t("monitor.fan.fieldHysteresis")}
+                      value={draft.hysteresisPercent}
+                      unit="%"
+                      max={20}
+                      field="hysteresis"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, hysteresisPercent: next })}
+                    />
+                    <NumField
+                      label={t("monitor.fan.fieldDelay")}
+                      value={draft.startDelaySec}
+                      unit="s"
+                      max={600}
+                      field="delay"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, startDelaySec: next })}
+                    />
+                    <NumField
+                      label={t("monitor.fan.fieldStep")}
+                      value={draft.stepPercent}
+                      unit="%"
+                      max={100}
+                      field="step"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, stepPercent: next })}
+                    />
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-3">
+                    <NumField
+                      label={t("monitor.fan.fieldStart")}
+                      value={draft.startPercent}
+                      unit="%"
+                      max={100}
+                      field="start"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, startPercent: next })}
+                    />
+                    <NumField
+                      label={t("monitor.fan.fieldStop")}
+                      value={draft.stopPercent}
+                      unit="%"
+                      max={100}
+                      field="stop"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, stopPercent: next })}
+                    />
+                    <div className="flex items-end pb-2 text-caption leading-4 text-tertiary">
+                      {t("monitor.fan.responseHint")}
                     </div>
-                  </label>
-                  <label className="min-w-0">
-                    <span className="mb-1 block text-caption text-secondary">
-                      {t("monitor.fan.fieldDelay")}
-                    </span>
-                    <div className="relative">
-                      <input
-                        className="input w-full pr-7 text-right tabular-nums"
-                        inputMode="numeric"
-                        value={draft.startDelaySec}
-                        disabled={locked || busy}
-                        onFocus={(event) => event.currentTarget.select()}
-                        onChange={(event) =>
-                          onChange({
-                            ...draft,
-                            startDelaySec: clamp(
-                              Number(event.target.value.replace(/[^\d]/g, "")),
-                              0,
-                              600,
-                            ),
-                          })
-                        }
-                        data-fan-field="delay"
-                      />
-                      <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption text-tertiary">
-                        s
-                      </span>
-                    </div>
-                  </label>
+                  </div>
                 </div>
               </div>
             ) : null}

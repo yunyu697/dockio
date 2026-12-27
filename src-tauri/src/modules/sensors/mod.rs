@@ -958,6 +958,15 @@ pub struct FanProfile {
     pub hysteresis_percent: Option<f64>,
     #[serde(default, rename = "startDelaySec")]
     pub start_delay_sec: Option<f64>,
+    /// 一轮最多改多少个百分点（FanControl 的 step），None 时服务侧按 8 走。
+    #[serde(default, rename = "stepPercent")]
+    pub step_percent: Option<f64>,
+    /// 起转阈值：从 0 起步时至少抬到这里，0/None = 不启用。
+    #[serde(default, rename = "startPercent")]
+    pub start_percent: Option<f64>,
+    /// 停转阈值：目标低于它就归 0，0/None = 不启用。
+    #[serde(default, rename = "stopPercent")]
+    pub stop_percent: Option<f64>,
 }
 
 /// 抢占回执里被停用的那一个：谁、叫什么、让出了哪几路。
@@ -1208,11 +1217,16 @@ mod service_tests {
             points: vec![(40.0, 30.0), (70.0, 80.0)],
             hysteresis_percent: Some(3.0),
             start_delay_sec: Some(5.0),
+            step_percent: Some(8.0),
+            start_percent: None,
+            stop_percent: None,
         };
         let text = serde_json::to_string(&profile).unwrap();
         assert!(text.contains("\"type\":\"curve\""));
         assert!(text.contains("\"hysteresisPercent\":3"));
         assert!(text.contains("\"startDelaySec\":5"));
+        // 新三项必须真上线：漏了 rename，服务侧就永远收到 null，界面填了等于没填。
+        assert!(text.contains("\"stepPercent\":8"));
         assert!(text.contains("\"points\":[[40,30],[70,80]]") || text.contains("\"points\":[[40.0,30.0],[70.0,80.0]]"));
     }
 
