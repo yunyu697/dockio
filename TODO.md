@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 142 · 进行中 0 · 待验收 0 · 已完成 139 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
+> 当前：待办 147 · 进行中 0 · 待验收 0 · 已完成 144 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -515,3 +515,16 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 | CB3 | 读不到快照时不排假清单 | `status` 非 `ok` 时不出清单，只出灰字（`missing` / `unreadable` 各有下一步动作），沿用 CA5 口径 | 已完成 5.5.4 |
 
 包 `Dockio_5.5.4_x64-setup.exe` 28,513,849 B（sha256 `C5A6351B…E7264D`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=403`；stable/test 清单均 5.5.4（`notes` 是正文，test 只留 `latest-test.json`）、`check_channel` exit 0（两通道包 GET 200 / 28,513,849 B / signature 324 字符）、tag `v5.5.4` + Release、zip 28,503,393 B（sha256 `A358E072…5ECF7`）与两张机侧裁图均 GET 200 且字节/类型对上。
+## 批 CC（5.5.5）· 语言包里的死键与「基线腐烂」
+
+实测读数与判据落 `docs/release-notes/5.5.5.md`；本节只留计数与出口。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| CC1 | 96 条基线孤立键逐条判死，删掉 28 条两侧 | 叶子键 zh 2332 → 2304 / en 同；基线 96 → 68；`缺键 0、单侧 0、孤立 68、基线消失 0` | 已完成 5.5.5 |
+| CC2 | 基线里留着已不存在的键会红 | 塞 `fake.goneKey` → exit 1 报「基线里已消失的键：1」；还原 exit 0 | 已完成 5.5.5 |
+| CC3 | 另两个方向仍红 | 两侧各塞假键 → exit 1「新增孤立键：1」；删 `nav.dashboard` → exit 1「单侧键 en-only 1」；均还原 exit 0 | 已完成 5.5.5 |
+| CC4 | 界面零变化 | 六页 DOM 文本里 28 条键名一个不出现，删前删后关键词读数一致；风扇曲线右栏仍有拖动提示、无「个折点」无裸键 | 已完成 5.5.5 |
+| CC5 | 探针按界面现状断键名 | `probe_receipt_blocked.cjs` 的 `instanceRecentTitle` → `singleInstanceMerged` | 已完成 5.5.5 |
+
+包 `Dockio_5.5.5_x64-setup.exe` 28,511,714 B（sha256 `78FEB90D…966D2`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=406`；stable/test 清单均 5.5.5（`notes` 是正文，test 只留 `latest-test.json`）、`check_channel` exit 0（两通道 GET 200 / 同字节 / signature 324 字符）、tag `v5.5.5` + Release、zip 28,501,250 B（sha256 `C925C571…61891`）GET 200 且字节/类型对上。
