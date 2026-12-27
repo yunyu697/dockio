@@ -4,7 +4,18 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 120 · 进行中 0 · 待验收 0 · 已完成 117 · 挂账 1（Z4 托盘图标真机点击）· 待开工 0
+> 当前：待办 124 · 进行中 0 · 待验收 0 · 已完成 121 · 挂账 1（Z4 托盘图标真机点击）· 待开工 0
+
+## 批 BX（发布链路热修，不升版）· 装了 5.4.7 还报「已是最新」
+
+现象：5.4.3~5.4.7 五批都建了 `vX` 版本 Release，但都没跑 `publish.ps1`，更新通道（stable / test）的清单与安装包一直停在 5.4.2 —— 客户端读通道清单，自然报「已是最新」。这不是网络问题，是发布只做了一半。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| BX1 | 通道修复：`publish.ps1` 把 5.4.7 推到 stable 并把清单镜像到 test | 已完成：stable/test 清单 `version=5.4.7`；包 `GET 200 / 28,501,651 B / application/octet-stream`（与本地一致）；signature 解码 324 字符 | 已完成 |
+| BX2 | 加发布后自检 `scripts/check_channel.ps1`：通道清单版本 = 当前版本、包 200 且字节数一致、signature 非空 | 已完成：绿跑 exit 0（两通道 eq）；造红两次 exit 1（拿 28,491,193 B 的交付 zip 冒充本地包 → 报两通道字节数不一致） | 已完成 |
+| BX3 | `docs/updates.md` §4 加第 4 步自检，并写明「版本页 ≠ 通道」 | 已完成：`gh release create` 只建 notes，客户端只读 `latest-<channel>.json` | 已完成 |
+| BX4 | 端到端取证：装着的 5.4.2 里点「检查更新」应查到 5.4.7 | 已完成：5.4.2（`C:\Program Files\Dockio`）离屏 + CDP，`app_build_info=5.4.2`、`update_check(stable/test)` 均返回 `version 5.4.7 / current_version 5.4.2`；界面渲染「发现新版本 v5.4.7」+ 发行说明 + 「下载并安装」，`foregroundIsTarget=false` | 已完成 |
 
 ## 批 BQ（5.4.7）· 设置页在 4K 下别只占四成宽
 

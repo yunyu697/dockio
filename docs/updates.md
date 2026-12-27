@@ -63,7 +63,13 @@ npm run build
 # 3) 发布到版本对应的通道（可先 -DryRun 看清单）
 #    必须 pwsh：脚本是 UTF-8 无 BOM，windows powershell 5.1 会按 ANSI 读成乱码并语法崩
 pwsh -NoProfile -File scripts/publish.ps1
+
+# 4) 发布后自检：通道清单版本必须等于当前版本，包能拉到且字节数一致，签名非空
+#    这一步红了就说明「只建了版本页、没推通道」——装了新包的客户端会报「已是最新」
+pwsh -NoProfile -File scripts/check_channel.ps1 -Exe <本地安装包>
 ```
+
+第 4 步不能省：`gh release create vX` 只建版本页（带 notes、无资产），客户端读的是通道 Release 里的 `latest-<channel>.json`，两者互不相干。只建版本页、不跑 `publish.ps1`，通道就停在上一个版本，客户端查更新一律返回 null。
 
 `publish.ps1` 会：读版本 → 推通道 → 找 `Dockio_<ver>_x64-setup.exe` 与 `.sig` → 生成 `latest-<通道>.json` → 建通道 Release（首见）→ 删旧安装包资产 → 覆盖上传。
 
