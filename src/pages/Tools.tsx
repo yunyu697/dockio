@@ -87,6 +87,8 @@ import {
   applyRename,
   queryTrayToggles,
   setTrayToggle,
+  trayMenuSnapshot,
+  type TrayMenuSnapshot,
   type RenameOutcome,
   type NamespaceIcon,
   type PolicyTweak,
@@ -578,6 +580,8 @@ export function Tools() {
   const [trayItems, setTrayItems] = useState<TrayItem[]>([]);
   const [trayBusy, setTrayBusy] = useState(false);
   const [busyTray, setBusyTray] = useState<string | null>(null);
+  // 托盘里那条「风扇方案」栏只有点开才看得见，这里放它的上一次构建读数。
+  const [trayMenu, setTrayMenu] = useState<TrayMenuSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyClsid, setBusyClsid] = useState<string | null>(null);
@@ -1609,6 +1613,8 @@ export function Tools() {
     setError(null);
     try {
       setTrayItems(await queryTrayToggles());
+      // 快照读失败不该把整页拖红：托盘本身是否可用与这份读数无关。
+      setTrayMenu(await trayMenuSnapshot().catch(() => null));
     } catch (e) {
       setError(String(e));
     } finally {
@@ -6038,6 +6044,39 @@ export function Tools() {
               ))}
             </div>
           )}
+
+          <div className="mt-4 rounded-lg border border-border px-4 py-3" data-tray-menu-block="1">
+            <div className="flex flex-wrap items-baseline gap-2 text-body">
+              <span className="text-secondary">{t("tools.trayFanMenu")}</span>
+              <span className="text-primary" data-tray-menu-count={trayMenu?.items?.length ?? 0}>
+                {trayMenu?.items?.length ?? 0} {t("tools.trayFanMenuUnit")}
+              </span>
+              {trayMenu?.generatedAt && (
+                <span className="text-footnote text-tertiary" data-tray-menu-at={trayMenu.generatedAt}>
+                  {t("tools.trayFanMenuRebuilt")}{" "}
+                  {new Date(trayMenu.generatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                </span>
+              )}
+            </div>
+            {trayMenu && trayMenu.status === "error" && (
+              <div className="mt-1 text-footnote text-danger" data-tray-menu-error={trayMenu.detail || trayMenu.status}>
+                {t("tools.trayFanMenuBroken")}
+                {trayMenu.error ? `：${trayMenu.error}` : ""}
+              </div>
+            )}
+            {trayMenu && trayMenu.status !== "ok" && trayMenu.status !== "error" && (
+              <div className="mt-1 text-footnote text-tertiary" data-tray-menu-missing={trayMenu.status}>
+                {trayMenu.status === "missing"
+                  ? t("tools.trayFanMenuMissing")
+                  : t("tools.trayFanMenuUnreadable")}
+              </div>
+            )}
+            {!trayMenu && !trayBusy && (
+              <div className="mt-1 text-footnote text-tertiary" data-tray-menu-missing="unloaded">
+                {t("tools.trayFanMenuMissing")}
+              </div>
+            )}
+          </div>
 
           <div className="mt-4 text-footnote text-tertiary">{t("tools.trayHint")}</div>
         </div>

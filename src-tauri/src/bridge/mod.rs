@@ -561,51 +561,90 @@ pub async fn fan_profiles() -> Result<sensors::ProfileState, String> {
 }
 
 /// 新增或覆盖一个方案。校验在服务侧做，失败原因原样回给界面。
+/// 改完顺手重建托盘那栏：菜单条目就是从方案表逐条生成的，入口可以忘记叫刷新，
+/// 但不该让菜单和方案对不上。
 #[tauri::command]
-pub async fn fan_profile_save(profile: sensors::FanProfile) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || sensors::profile_save(&profile))
+pub async fn fan_profile_save(
+    app: tauri::AppHandle,
+    profile: sensors::FanProfile,
+) -> Result<serde_json::Value, String> {
+    let out = tauri::async_runtime::spawn_blocking(move || sensors::profile_save(&profile))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| sensors::sidecar_failure_reason(&e))
+        .map_err(|e| sensors::sidecar_failure_reason(&e));
+    if out.is_ok() {
+        crate::platform::tray::refresh_curves(&app);
+    }
+    out
 }
 
 /// 删一个方案；它占的通道会立刻交回 BIOS。
 #[tauri::command]
-pub async fn fan_profile_delete(id: String) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || sensors::profile_delete(&id))
+pub async fn fan_profile_delete(
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let out = tauri::async_runtime::spawn_blocking(move || sensors::profile_delete(&id))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| sensors::sidecar_failure_reason(&e))
+        .map_err(|e| sensors::sidecar_failure_reason(&e));
+    if out.is_ok() {
+        crate::platform::tray::refresh_curves(&app);
+    }
+    out
 }
 
 /// 启停一个方案。启用即抢占，回执的 `displaced` 说明停用了谁、让出哪几路。
+/// 托盘那栏跟着重建，所以「面板里勾掉的」和「托盘里打勾的」不会各说各话。
 #[tauri::command]
-pub async fn fan_profile_toggle(id: String, enabled: bool) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || sensors::profile_toggle(&id, enabled))
+pub async fn fan_profile_toggle(
+    app: tauri::AppHandle,
+    id: String,
+    enabled: bool,
+) -> Result<serde_json::Value, String> {
+    let out = tauri::async_runtime::spawn_blocking(move || sensors::profile_toggle(&id, enabled))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| sensors::sidecar_failure_reason(&e))
+        .map_err(|e| sensors::sidecar_failure_reason(&e));
+    if out.is_ok() {
+        crate::platform::tray::refresh_curves(&app);
+    }
+    out
 }
 
 /// 全部停用并交回 BIOS。
 #[tauri::command]
-pub async fn fan_profile_clear() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(sensors::profile_clear)
+pub async fn fan_profile_clear(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let out = tauri::async_runtime::spawn_blocking(sensors::profile_clear)
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| sensors::sidecar_failure_reason(&e))
+        .map_err(|e| sensors::sidecar_failure_reason(&e));
+    if out.is_ok() {
+        crate::platform::tray::refresh_curves(&app);
+    }
+    out
 }
 
-/// 给一路通道起别名（空串 = 清除）。名字存服务侧，界面与托盘共用。
+/// 给一路通道起别名（空串 = 清除）。名字存服务侧，界面与托盘共用，
+/// 所以改完要让托盘那栏跟着换字。
 #[tauri::command]
-pub async fn fan_set_alias(id: String, alias: String) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || sensors::set_channel_alias(&id, &alias))
+pub async fn fan_set_alias(
+    app: tauri::AppHandle,
+    id: String,
+    alias: String,
+) -> Result<serde_json::Value, String> {
+    let out = tauri::async_runtime::spawn_blocking(move || sensors::set_channel_alias(&id, &alias))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| sensors::sidecar_failure_reason(&e))
+        .map_err(|e| sensors::sidecar_failure_reason(&e));
+    if out.is_ok() {
+        crate::platform::tray::refresh_curves(&app);
+    }
+    out
 }
 
-/// 托盘里那一栏「风扇方案」重建一次（界面保存/删除/启停后叫）。
+/// 托盘那栏再重建一次。上面几个入口已经自己重建了，这个命令留给界面
+/// 在只改了别处状态时补一次（幂等）。
 #[tauri::command]
 pub async fn fan_profile_refresh_tray(app: tauri::AppHandle) {
     crate::platform::tray::refresh_curves(&app);
@@ -1529,6 +1568,13 @@ pub async fn query_tray_toggles() -> Result<Vec<TrayItem>, String> {
 #[tauri::command]
 pub async fn set_tray_toggle(id: String, promoted: bool) -> Result<(), String> {
     run_blocking(move || tray_toggles::set_promoted(&id, promoted)).await
+}
+
+/// 托盘「风扇方案」栏上一次构建出来的样子：界面上看不见那栏，只能靠这份读数
+/// 说清「挂了几条、勾在哪条、上次重建成没成」。
+#[tauri::command]
+pub async fn tray_menu_snapshot() -> Result<serde_json::Value, String> {
+    run_blocking(|| Ok(crate::platform::tray::snapshot())).await
 }
 
 /// F-05: Return the cached temp-size snapshot without walking the disk.

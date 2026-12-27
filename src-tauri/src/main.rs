@@ -312,6 +312,7 @@ fn main() {
             bridge::apply_rename,
             bridge::query_tray_toggles,
             bridge::set_tray_toggle,
+            bridge::tray_menu_snapshot,
             bridge::query_temp_files,
             bridge::scan_temp_files,
             bridge::window_on_screen,

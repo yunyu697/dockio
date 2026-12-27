@@ -1816,6 +1816,19 @@ export function setTrayToggle(id: string, promoted: boolean): Promise<void> {
   return invoke<void>("set_tray_toggle", { id, promoted });
 }
 
+export type TrayMenuSnapshot = {
+  status?: string;
+  detail?: string;
+  error?: string | null;
+  generatedAt?: string;
+  source?: string;
+  items?: { id: string; label: string; checked: boolean }[];
+};
+
+export function trayMenuSnapshot(): Promise<TrayMenuSnapshot> {
+  return invoke<TrayMenuSnapshot>("tray_menu_snapshot");
+}
+
 /** Scanned reclaimable entries under the temp directories. */
 export interface TempFilesInfo {
   size_bytes: number;

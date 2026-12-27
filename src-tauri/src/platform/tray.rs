@@ -6,6 +6,7 @@
 // we flip `TRAY_READY` to false so the window keeps its normal close behaviour
 // instead of trapping the user in an invisible process.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -13,6 +14,76 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager};
 
 use crate::modules::sensors;
+
+/// 托盘菜单上一次构建出来的样子。菜单本身只有点开才看得见，界面里没有任何
+/// 读数能反映「托盘那栏现在有几条、勾在哪条」，所以每次重建都往
+/// `%LOCALAPPDATA%\Dockio\tray-menu.json` 落一份，供对账与报障。
+struct MenuEntry {
+    id: String,
+    label: String,
+    checked: bool,
+}
+
+/// 菜单为什么是空的：服务没跑 / 服务在跑但没有方案。空菜单不能只留一个空数组，
+/// 否则「托盘没跟上」和「本来就没有方案」分不开。
+fn empty_detail(state: Option<&sensors::ProfileState>) -> &'static str {
+    match state {
+        None => "service-unavailable",
+        Some(s) if s.profiles.is_empty() => "no-profiles",
+        Some(_) => "ok",
+    }
+}
+
+/// 上一份快照原样给界面：托盘那栏只有点开才看得见，界面上至少要能说清
+/// 「现在挂了几条、上次重建成没成」。没有快照不算错误，返回 status=missing。
+pub fn snapshot() -> serde_json::Value {
+    let Some(path) = snapshot_path() else {
+        return serde_json::json!({ "status": "unavailable" });
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .unwrap_or_else(|_| serde_json::json!({ "status": "unreadable" })),
+        Err(_) => serde_json::json!({ "status": "missing" }),
+    }
+}
+
+fn snapshot_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("Dockio").join("tray-menu.json"))
+}
+
+/// 落一份快照。写不进去不影响托盘本身：托盘是功能，快照只是读数。
+fn write_snapshot(
+    entries: &[MenuEntry],
+    source: &str,
+    status: &str,
+    detail: &str,
+    error: Option<&str>,
+) {
+    let Some(path) = snapshot_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let stamp = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    let items: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|e| serde_json::json!({ "id": e.id, "label": e.label, "checked": e.checked }))
+        .collect();
+    let payload = serde_json::json!({
+        "generatedAt": stamp,
+        "source": source,
+        "status": status,
+        "detail": detail,
+        "error": error,
+        "items": items,
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        if std::fs::write(&path, text).is_err() {
+        }
+    }
+}
 
 /// 32px tray bitmap, inlined so the tray never depends on a loose file next to
 /// the executable. Regenerate with `npx @tauri-apps/cli icon source-icon.svg`
@@ -39,7 +110,13 @@ pub fn show_main(app: &AppHandle) {
 /// Create the tray icon and menu. `zh` picks the menu language.
 pub fn init(app: &AppHandle, zh: bool) -> tauri::Result<()> {
     TRAY_ZH.store(zh, Ordering::Relaxed);
-    let menu = build_menu(app, zh)?;
+    let (menu, entries, detail) = match build_menu(app, zh) {
+        Ok(v) => v,
+        Err(e) => {
+            write_snapshot(&[], "init", "error", "menu-build-failed", Some(&e.to_string()));
+            return Err(e);
+        }
+    };
 
     let mut builder = TrayIconBuilder::with_id("dockio-tray")
         .tooltip("Dockio")
@@ -72,27 +149,42 @@ pub fn init(app: &AppHandle, zh: bool) -> tauri::Result<()> {
 
     builder.build(app)?;
     TRAY_READY.store(true, Ordering::Relaxed);
+    write_snapshot(&entries, "init", "ok", detail, None);
     Ok(())
 }
 
 /// 重建盘子（方案增删或启停后由界面叫一次）：托盘里那条「风扇方案」得跟着动。
 /// 服务没在跑时这一栏仍会出现，但下面只有一句「控制服务未运行」。
+/// 任何一步失败都落进快照：这里原本三处都静默 return，界面全绿而托盘没跟上。
 pub fn refresh_curves(app: &AppHandle) {
     if !is_ready() {
+        write_snapshot(&[], "refresh", "error", "tray-not-ready", None);
         return;
     }
 
     let zh = TRAY_ZH.load(Ordering::Relaxed);
-    let Ok(menu) = build_menu(app, zh) else {
+    let (menu, entries, detail) = match build_menu(app, zh) {
+        Ok(v) => v,
+        Err(e) => {
+            write_snapshot(&[], "refresh", "error", "menu-build-failed", Some(&e.to_string()));
+            return;
+        }
+    };
+
+    let Some(tray) = app.tray_by_id("dockio-tray") else {
+        write_snapshot(&entries, "refresh", "error", "tray-icon-missing", None);
         return;
     };
 
-    if let Some(tray) = app.tray_by_id("dockio-tray") {
-        let _ = tray.set_menu(Some(menu));
+    match tray.set_menu(Some(menu)) {
+        Ok(_) => write_snapshot(&entries, "refresh", "ok", detail, None),
+        Err(e) => {
+            write_snapshot(&entries, "refresh", "error", "menu-attach-failed", Some(&e.to_string()));
+        }
     }
 }
 
-fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
+fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<(Menu<tauri::Wry>, Vec<MenuEntry>, &'static str)> {
     let show_label = if zh { "显示主窗口" } else { "Show Dockio" };
     let quit_label = if zh { "退出 Dockio" } else { "Quit Dockio" };
     let profiles_label = if zh { "风扇方案" } else { "Fan profiles" };
@@ -104,6 +196,8 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
 
     let profiles_menu = Submenu::with_id(app, "tray-profiles", profiles_label, true)?;
     let state = sensors::profile_state().ok();
+    let detail = empty_detail(state.as_ref());
+    let mut entries: Vec<MenuEntry> = Vec::new();
     match state.as_ref().map(|s| s.profiles.as_slice()) {
         Some(profiles) if !profiles.is_empty() => {
             for profile in profiles {
@@ -116,6 +210,11 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
                     profile.enabled,
                     None::<&str>,
                 )?;
+                entries.push(MenuEntry {
+                    id: format!("tray-profile:{}", profile.id),
+                    label: label.clone(),
+                    checked: profile.enabled,
+                });
                 profiles_menu.append(&item)?;
             }
             profiles_menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -133,7 +232,8 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
         }
     }
 
-    Menu::with_items(app, &[&show, &profiles_menu, &quit])
+    let menu = Menu::with_items(app, &[&show, &profiles_menu, &quit])?;
+    Ok((menu, entries, detail))
 }
 
 fn handle_menu(app: &AppHandle, id: &str) {
