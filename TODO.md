@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 135 · 进行中 0 · 待验收 0 · 已完成 132 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
+> 当前：待办 139 · 进行中 0 · 待验收 0 · 已完成 136 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -491,3 +491,16 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 | BX9 | 复核的时间夹进检查剩余预算 | 常量关系可断言，最坏仍 20 s 收口 | 已完成 5.5.2 |
 
 包 `Dockio_5.5.2_x64-setup.exe` 28,509,343 B（首遍 28,512,591 B 因 BX9 的预算改造整批重出）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=374`；stable/test 清单均 5.5.2（`notes` 是正文）、test 只留 `latest-test.json`（包不重复托管）、`check_channel` exit 0（两通道包 GET 200 / 28,509,343 B / signature 324 字符）、tag `v5.5.2` + Release、zip 与两张机侧原图均 GET 200 核验。
+## 批 CA（5.5.3）· 托盘那栏以前只有点开才看得见
+
+实测读数与判据落 `docs/release-notes/5.5.3.md`；本节只留计数与出口。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| CA1 | 托盘「风扇方案」栏每次构建落快照 | `%LOCALAPPDATA%\Dockio\tray-menu.json` 的 `items` 与方案表逐条对应（id/label/checked），`source` 分 `init` / `refresh` | 已完成 5.5.3 |
+| CA2 | 界面上读得到那栏的条数与重建时刻 | 工具页「托盘图标管理」`[data-tray-menu-block]`：`风扇方案栏 2 条 · 上次重建 02:40`，`data-tray-menu-count=2` | 已完成 5.5.3 |
+| CA3 | 改方案后那栏自己重建，不靠入口记得叫 | 只调 `fan_profile_toggle`（保存/删除/启停/全部停用/改别名同为自动重建）→ 快照 `source=refresh`、`checked` 随之变；删掉快照文件后同一条命令又写回 | 已完成 5.5.3 |
+| CA4 | 重建失败不再静默 | `refresh_curves` 四条失败路径各写 `status=error` + `detail`（`tray-not-ready` / `menu-build-failed` / `tray-icon-missing` / `menu-attach-failed`），界面那行红字附原文 | 已完成 5.5.3 |
+| CA5 | 读不到快照时不冒充「重建失败」 | 写坏 → 灰字「快照文件读不出来（可能坏了）：重启 Dockio 会重写一份。」；删掉 → 灰字「还没读到快照：重启 Dockio 后再看这一行。」（首版两态都套了红字，同批重出包） | 已完成 5.5.3 |
+
+包 `Dockio_5.5.3_x64-setup.exe` 28,508,054 B（同批重出两次：先补自动重建、再补三态提示；首遍 28,502,458 B 未发布）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=386`；stable/test 清单均 5.5.3（`notes` 是正文，test 只留 `latest-test.json`，改版说明后用 API 原文覆盖 test 清单——CDN 对 release 资产有缓存，`Invoke-WebRequest` 拿到的可能是上一版）、`check_channel` exit 0（两通道包 GET 200 / 28,508,054 B / signature 324 字符）、tag `v5.5.3` + Release、zip 28,497,591 B（sha256 `B22FF3BD…3C484`）与四张机侧原图均 GET 200 且字节/类型对上。
