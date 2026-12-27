@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 139 · 进行中 0 · 待验收 0 · 已完成 136 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
+> 当前：待办 142 · 进行中 0 · 待验收 0 · 已完成 139 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -504,3 +504,14 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 | CA5 | 读不到快照时不冒充「重建失败」 | 写坏 → 灰字「快照文件读不出来（可能坏了）：重启 Dockio 会重写一份。」；删掉 → 灰字「还没读到快照：重启 Dockio 后再看这一行。」（首版两态都套了红字，同批重出包） | 已完成 5.5.3 |
 
 包 `Dockio_5.5.3_x64-setup.exe` 28,508,054 B（同批重出两次：先补自动重建、再补三态提示；首遍 28,502,458 B 未发布）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=386`；stable/test 清单均 5.5.3（`notes` 是正文，test 只留 `latest-test.json`，改版说明后用 API 原文覆盖 test 清单——CDN 对 release 资产有缓存，`Invoke-WebRequest` 拿到的可能是上一版）、`check_channel` exit 0（两通道包 GET 200 / 28,508,054 B / signature 324 字符）、tag `v5.5.3` + Release、zip 28,497,591 B（sha256 `B22FF3BD…3C484`）与四张机侧原图均 GET 200 且字节/类型对上。
+## 批 CB（5.5.4）· 托盘那栏逐条镜像到界面
+
+实测读数与判据落 `docs/release-notes/5.5.4.md`；本节只留计数与出口。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| CB1 | 界面逐条给出托盘菜单条目与勾选态 | `[data-tray-menu-item]` 两条：`tray-profile:fc-gpu` / `tray-profile:fc-cpu`，`data-tray-menu-checked=1`，文字「✓ FanControl · GPU / 已启用」 | 已完成 5.5.4 |
+| CB2 | 勾选态跟着方案走，不另算一遍 | 关 `fc-gpu` → 该行 `data-tray-menu-checked=0`、文字「· … 未启用」，`fc-cpu` 仍为 `1`；恢复后回 `1`（快照 `source=refresh`、两条 `checked=true`） | 已完成 5.5.4 |
+| CB3 | 读不到快照时不排假清单 | `status` 非 `ok` 时不出清单，只出灰字（`missing` / `unreadable` 各有下一步动作），沿用 CA5 口径 | 已完成 5.5.4 |
+
+包 `Dockio_5.5.4_x64-setup.exe` 28,513,849 B（sha256 `C5A6351B…E7264D`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=403`；stable/test 清单均 5.5.4（`notes` 是正文，test 只留 `latest-test.json`）、`check_channel` exit 0（两通道包 GET 200 / 28,513,849 B / signature 324 字符）、tag `v5.5.4` + Release、zip 28,503,393 B（sha256 `A358E072…5ECF7`）与两张机侧裁图均 GET 200 且字节/类型对上。
