@@ -96,6 +96,14 @@ if (fresh.length) {
   for (const k of fresh) console.log("  " + k);
   console.log("  要么把它用回去，要么删掉；确认是「键名存在变量/模板里」的合法用法，再写进 " + BASELINE);
 }
+// 基线腐烂也要红（批 CC）：基线里留着一行已经不存在的键，说明有人删了键却没删基线行。
+// 过去只打一句「基线可清理」，没人看，基线就这样越攒越像真的（BN3 的键删掉后还挂在里面）。
+if (stale.length) {
+  bad = true;
+  console.log("基线里已消失的键（语言包里没了、基线还留着）：" + stale.length);
+  for (const k of stale) console.log("  " + k);
+  console.log("  删键时把 " + BASELINE + " 里对应那行一起删掉。");
+}
 
 if (bad) {
   console.log("i18n:check 红");

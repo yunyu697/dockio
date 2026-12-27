@@ -759,7 +759,9 @@ for (const key of [
   "instanceCollapse",
   "instanceRaised",
   "instanceKeptQuiet",
-  "instanceRecentTitle",
+  // 段标题当时叫 instanceRecentTitle，现在设置页改成一句 `singleInstanceMerged`
+  //（「本次运行合并了 {count} 次重复启动」）。断的是「这一段标题必须存在」，键名跟着界面走。
+  "singleInstanceMerged",
   "instanceCopyReport",
   "instanceCopied",
   "instanceCopyFailed",

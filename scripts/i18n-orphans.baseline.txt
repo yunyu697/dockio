@@ -2,14 +2,6 @@
 # 为什么需要这份基线：大量合法用法把键名放在常量或模板里（`const key = \`monitor.fan.reason.${code}\``
 # 之后再 t(key)、`scopeKey: "cleanup.scopeX"`），静态解析看不到这些引用。
 # 规则：这里列出的放过；新出现的孤立键会让 i18n:check 红。删掉某个键时把对应行也删掉。
-app.name
-app.slogan
-app.sloganSub
-cleanup.cleaning
-cleanup.dns
-cleanup.fontCache
-cleanup.freed
-cleanup.goToolsHint
 cleanup.ledgerSystemJunk
 cleanup.ledgerWsl
 cleanup.recycleBin
@@ -20,23 +12,12 @@ cleanup.temp
 cleanup.tempDesc
 cleanup.thumbnail
 cleanup.thumbnailDesc
-cleanup.updateCache
-common.confirm
-common.save
-common.sizeBytes
-dashboard.cleanupLastFailed
 health.boot.deedHeld
 health.boot.deedHeldHint
 health.boot.deedPending
 health.boot.deedPendingHint
-health.boot.history
-health.boot.trendLatest
 health.boot.trendPostFaster
 health.boot.trendPostSlower
-monitor.fan.cancel
-monitor.fan.guard
-monitor.fan.nameWithAlias
-monitor.fan.previewPoints
 monitor.fan.readingData
 monitor.fan.readingStatus
 monitor.fan.reason.curve_points_invalid
@@ -57,20 +38,14 @@ monitor.fan.reason.profile_store_corrupt
 monitor.fan.reason.profile_unknown_target
 monitor.fan.toggleOff
 monitor.fan.toggleOn
-monitor.fan.writableNo
-monitor.fan.writableUnknown
-monitor.fan.writableYes
 monitor.thermal.acpiZone
 monitor.thermal.cpu
 monitor.thermal.fan
 monitor.thermal.gpu
 monitor.thermal.mainboard
 monitor.thermal.storage
-settings.about
-settings.appearance
 settings.channelStable
 settings.channelTest
-settings.general
 settings.instanceCopied
 settings.instanceCopyFailed
 settings.instanceExitElevated
@@ -83,13 +58,11 @@ settings.instanceOriginElevated
 settings.instanceOriginManual
 settings.instanceOriginUpdate
 settings.instanceRaised
-settings.instanceRecentTitle
 settings.instanceSpanHour
 settings.instanceSpanMin
 settings.instanceSpanSec
 settings.instanceSrcLogin
 settings.instanceSrcUser
-settings.logs
 settings.secAppearance
 settings.secInstance
 settings.secSystem
@@ -97,4 +70,3 @@ settings.secUpdate
 settings.themeDark
 settings.themeLight
 settings.themeSystem
-settings.update
