@@ -26,7 +26,6 @@ import {
   type UpdateProgress,
 } from "@/bridge/tauri";
 import { buildInstanceReport, clockStamp, exitKindKey, originKey, spanParts } from "@/lib/instanceReport";
-import { useNarrowViewport } from "@/lib/useViewport";
 import i18n from "@/i18n";
 
 /** 旧版存过 alpha/beta/rc，一律归到测试版；只认 test / stable 两个值。 */
@@ -57,7 +56,6 @@ function toSection(raw: string | null): SettingsSection {
 
 export function Settings() {
   const { t } = useTranslation();
-  const narrow = useNarrowViewport();
   const [searchParams, setSearchParams] = useSearchParams();
   const fromUrl = toSection(searchParams.get("tab"));
   // 四段常驻之后，「当前段」只决定左栏哪一条亮着、滚到哪里，不再决定谁渲染：
@@ -136,15 +134,20 @@ export function Settings() {
     return () => window.clearTimeout(id);
   }, [initialSection]);
 
-  // 滚动时点亮「最靠上、且已经越过段首的那一段」，让左栏和眼前的内容对得上。
+  // 滚动时点亮「最靠上、且已经越过页签条底边的那一段」，让页签和眼前的内容对得上。
   useEffect(() => {
     const scroller = bodyRef.current?.closest(".app-main");
     if (!scroller) return undefined;
     const onScroll = () => {
+      // 阈值必须跟着吸顶页签走，不能是个写死的数：段首靠 scroll-margin-top（56）停在
+      // 页签下方约 35 px，阈值比它小的话，点「系统」跳过去之后滚动事件会把高亮判回
+      // 「外观」——页签上亮着的那一段不是你正在看的那一段。
+      const tabsBottom =
+        (document.querySelector(".settings-tabs-wrap")?.getBoundingClientRect().bottom ?? 0) + 40;
       let current: SettingsSection = "appearance";
       for (const key of SETTINGS_SECTIONS) {
         const el = document.getElementById(`settings-${key}`);
-        if (el && el.getBoundingClientRect().top <= 140) current = key;
+        if (el && el.getBoundingClientRect().top <= tabsBottom) current = key;
       }
       setActive((prev) => (prev === current ? prev : current));
     };
@@ -280,41 +283,28 @@ export function Settings() {
     <div className="page">
       <PageHeader title={t("settings.title")} />
 
-      <div className="settings-split">
-        {narrow ? (
-          // 窄窗里横排的段导航要摊两行，比内容还高；收成一个下拉只占一行，
-          // 段落仍然在 URL 上（tab=），贴给人看的链接照样能落到那一段。
-          <select
-            className="settings-select"
-            aria-label={t("settings.sections")}
-            value={active}
-            onChange={(e) => gotoSection(toSection(e.target.value))}
-            data-settings-section={active}
-          >
-            {SETTINGS_SECTIONS.map((key) => (
-              <option key={key} value={key}>
-                {t(SECTION_LABEL[key])}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <nav className="settings-rail" aria-label={t("settings.sections")}>
-            {SETTINGS_SECTIONS.map((key) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => gotoSection(key)}
-                aria-current={active === key ? "page" : undefined}
-                data-settings-section={key}
-                className={`settings-rail-item ${active === key ? "settings-rail-item-on" : ""}`}
-              >
-                {t(SECTION_LABEL[key])}
-              </button>
-            ))}
-          </nav>
-        )}
+      {/* 四段仍在一页里常驻，页签只回答「跳到哪一段」。
+          用一条吸顶的顶部页签替掉左侧 180px 纵栏：纵栏在宽窗口里除了把正文往右
+          推 180px 之外没多出一个入口，滚到第二屏还看不见；横排页签吸在顶上，
+          滚到哪一段都能当场改主意，宽度也全还给内容。 */}
+      <div className="settings-tabs-wrap">
+        <nav className="settings-tabs" aria-label={t("settings.sections")} data-settings-tabs="1">
+          {SETTINGS_SECTIONS.map((key) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => gotoSection(key)}
+              aria-current={active === key ? "page" : undefined}
+              data-settings-section={key}
+              className={`settings-tab ${active === key ? "settings-tab-on" : ""}`}
+            >
+              {t(SECTION_LABEL[key])}
+            </button>
+          ))}
+        </nav>
+      </div>
 
-        <div className="settings-body" ref={bodyRef}>
+      <div className="settings-body" ref={bodyRef}>
         <section
           id="settings-appearance"
           data-settings-block="appearance"
@@ -734,7 +724,6 @@ export function Settings() {
         </section>
 
         {error && <div className="text-footnote text-danger">{error}</div>}
-        </div>
       </div>
     </div>
   );

@@ -1597,7 +1597,19 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   const settings = read("src/pages/Settings.tsx");
   need("Settings.tsx", settings, "useSearchParams");
   need("Settings.tsx", settings, "data-settings-section");
-  need("Settings.tsx", settings, "settings-rail-item-on");
+  need("Settings.tsx", settings, "data-settings-tabs");
+  need("Settings.tsx", settings, "settings-tab-on");
+  // 滚动点亮必须拿吸顶页签的底边当阈值：写死一个数（原来 140）时，点「系统」跳过去，
+  // 滚动事件会把高亮判回「外观」——亮着的那一段不是眼前那一段。
+  // 认 `querySelector(".settings-tabs-wrap")` 而不是裸类名：类名在 JSX 里本来就写着，
+  // 按裸类名断言等于什么都没验（本条第一版就是这么绿过去的）。
+  need("Settings.tsx", settings, 'querySelector(".settings-tabs-wrap")');
+  // 顶部页签替掉左侧纵栏之后，两套导航不许并存：留着旧类就是「改了但没改净」。
+  for (const dead of ["settings-rail", "settings-split", "settings-select"]) {
+    if (settings.includes(dead)) {
+      problems.push(`Settings.tsx 里还留着 ${dead}：顶部页签与左侧纵栏两套导航并存`);
+    }
+  }
   for (const key of ["appearance", "system", "instance", "update"]) {
     // 判据认「段容器」而不是某种写法：四段常驻后不再有 `section === "x"` 的
     // 条件渲染，但只要每段有自己的容器，卡就不会掉到所有段外面。
@@ -1605,15 +1617,15 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
       problems.push(`设置页缺「${key}」段容器：这一段的卡会掉到所有段外面，等于没分段`);
     }
   }
-  need("main.css", css, ".settings-rail-item-on");
+  need("main.css", css, ".settings-tab-on");
   // 同一个类只许定义一次：后一条会把选中态盖成普通文字色（同 DT-2132 的坑）。
-  // 数「行首选择器」而不是数裸词：`.settings-rail-item-on:hover` 属于同一个选择器列表，
+  // 数「行首选择器」而不是数裸词：`.settings-tab-on:hover` 属于同一个选择器列表，
   // 按 `类名 + {` 数会漏掉它（列表用逗号结尾），按裸词数又会把 hover 那条算成第二次。
-  if ((css.match(/^\s*\.settings-rail-item-on[,\s{]/gm) || []).length !== 1) {
-    problems.push(".settings-rail-item-on 被定义了不止一次：选中态会被后一条盖掉");
+  if ((css.match(/^\s*\.settings-tab-on[,\s{]/gm) || []).length !== 1) {
+    problems.push(".settings-tab-on 被定义了不止一次：选中态会被后一条盖掉");
   }
-  const railOnRules = css.split("}").filter((block) => /\.settings-rail-item-on/.test(block + "}"));
-  if (!railOnRules.some((block) => /color:\s*var\(--color-accent\)/.test(block))) {
+  const tabOnRules = css.split("}").filter((block) => /\.settings-tab-on/.test(block + "}"));
+  if (!tabOnRules.some((block) => /color:\s*var\(--color-accent\)/.test(block))) {
     problems.push("设置段选中态没落到 accent：亮着的段会与未选中段分不出来");
   }
 
@@ -1660,16 +1672,34 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
     problems.push("ConfirmButton 两态没共用同一层布局容器：armed 时 mt-6/w-full 留在按钮里，点一次整块会挪位置");
   }
   need("ConfirmButton.tsx", confirmBtn, 'className="btn-ghost shrink-0"');
-  // ③ 窄窗设置页：split 改成 column 后 align-items 不跟着改，内容卡按 min-content 收窄。
-  // narrowBlock 是上面 if 分支里的局部量，这里重新切一次（判据要能在本段独立成立）。
-  const narrowCss = narrowAt === -1 ? "" : css.slice(narrowAt);
-  const settingsSplitNarrow = narrowCss.match(/\.settings-split\s*\{[^}]*\}/s);
-  if (!settingsSplitNarrow || !/align-items:\s*stretch/.test(settingsSplitNarrow[0])) {
-    problems.push("窄窗 .settings-split 没改 align-items:stretch：内容卡塌到 258px，右侧整片空");
+  // ③ 顶部页签必须真的常驻：不吸顶的话滚过第一屏入口就没了，「用页签代理左栏」只做了一半。
+  const tabsWrap = css.match(/\.settings-tabs-wrap\s*\{[^}]*\}/s);
+  if (!tabsWrap || !/position:\s*sticky/.test(tabsWrap[0]) || !/top:\s*0/.test(tabsWrap[0])) {
+    problems.push("顶部页签没吸顶（.settings-tabs-wrap 缺 position:sticky / top:0）：滚过第一屏入口就没了");
   }
-  const settingsRailNarrow = narrowCss.match(/\.settings-rail\s*\{[^}]*\}/s);
-  if (!settingsRailNarrow || !/max-width:\s*42rem/.test(settingsRailNarrow[0])) {
-    problems.push("窄窗段导航横跨整窗、下方卡片只到 672：这条读起来像页眉，不像这几段的入口");
+  // 吸顶之后条底下会滚过内容：底色必须实、且与本页同色，否则卡会从条里透出来。
+  if (!tabsWrap || !/background:\s*var\(--color-bg\)/.test(tabsWrap[0])) {
+    problems.push("吸顶页签条没有实底（应为 var(--color-bg)）：滚动时下面的卡会从条里透出来");
+  }
+  // 4K 下条横贯整窗、卡片只到 1400：那一条读起来像页眉，不像「这几段的入口」。
+  if (!tabsWrap || !/max-width:\s*\d+px/.test(tabsWrap[0])) {
+    problems.push(".settings-tabs-wrap 没跟内容同宽（缺 max-width）：宽屏下条横贯整窗、卡片只到 1400");
+  }
+  // 英文段名比中文长一倍：横排允许滚、绝不换行，否则页签条自己摊成两行、吸顶时吃掉半个屏。
+  const tabsRow = css.match(/\.settings-tabs\s*\{[^}]*\}/s);
+  if (!tabsRow || !/overflow-x:\s*auto/.test(tabsRow[0])) {
+    problems.push(".settings-tabs 没有 overflow-x:auto：英文段名在窄窗放不下，整条会溢出窗口");
+  }
+  const tabItem = css.split("}").find((block) => /^\s*\.settings-tab\s*\{/m.test(block + "}"));
+  if (!tabItem || !/white-space:\s*nowrap/.test(tabItem)) {
+    problems.push(".settings-tab 没有 nowrap：窄窗里段名折行，吸顶的页签条会吃掉半个屏");
+  }
+  // ④ 段首跳过去不能被吸顶页签盖住：43 = 8 上内衬 + 34 页签 + 1 分隔线。
+  //    行首匹配，别撞上 `.settings-block + .settings-block`（那条只写 margin-top）。
+  const blockRule = css.split("}").find((block) => /^\s*\.settings-block\s*\{/m.test(block + "}"));
+  const scrollMargin = blockRule && blockRule.match(/scroll-margin-top:\s*(\d+)px/);
+  if (!scrollMargin || Number(scrollMargin[1]) < 43) {
+    problems.push(".settings-block 的 scroll-margin-top 小于吸顶页签高度：跳段后段标题被页签压住");
   }
   // ④ 取证手段本身也要在位：没有脚本就只能靠肉眼，多宽度问题下一轮还会漏。
   const widthAudit = read("scripts/width-audit.ps1");

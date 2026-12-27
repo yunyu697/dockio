@@ -344,51 +344,74 @@
   }
 
   /* ---- Settings sections ----
-     六张卡纵排时，找「单实例」要滚过外观、语言、提权三段。改成左栏段导航 + 右侧单段。
+     六张卡纵排时，找「单实例」要滚过外观、语言、提权三段。改成段导航 + 单页常驻。
+     段入口是一条吸顶的横排页签：左侧纵栏除了把正文往右推 180px，没多出一个入口，
+     滚到第二屏还看不见；横排页签吸在顶上，滚到哪一段都能当场跳，宽度全还给内容。
      选中态沿用 chip-on 这一套（面 + 线 + accent 字），不借导航渐变：渐变在这个产品里
      只有一个含义——「你现在在这一页」。 */
-  .settings-split {
-    display: flex;
-    align-items: flex-start;
-    gap: 20px;
+  .settings-tabs-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    /* 吸顶之后滚过去的内容要从底下消失：底色必须与本页同色、不留透明。 */
+    padding-top: 8px;
+    /* 与内容同宽：窄窗里没有差别，4K 全宽下条横贯整窗、卡片只到 1400 时，这一条
+       读起来像页眉，而不是「这几段的入口」（与 AGENTS 里的同一条口径）。 */
+    max-width: 1400px;
+    background: var(--color-bg);
+    /* 吸顶停位在 app-main 的 padding 内沿，上方那 20 px 里会露出一条滚过去的卡片边：
+       往上投一块同色实底盖住。未滚动时它与页面同色，看不出来。 */
+    box-shadow: 0 -20px 0 var(--color-bg);
+    border-bottom: 1px solid var(--color-border);
   }
-  .settings-rail {
-    flex: none;
-    width: 180px;
+  .settings-tabs {
     display: flex;
-    flex-direction: column;
     gap: 2px;
-    padding: 4px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--color-border);
-    background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+    overflow-x: auto;
+    scrollbar-width: none;
   }
-  .settings-rail-item {
-    height: 32px;
-    padding: 0 10px;
-    border-radius: var(--radius-sm);
-    text-align: left;
+  /* 英文段名（Appearance / Instance）在窄窗里比中文长一倍：横排允许滚，不换行，
+     换行会把页签条摊成两行、吸顶时吃掉半个屏。 */
+  .settings-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .settings-tab {
+    position: relative;
+    flex: none;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: var(--radius-sm) var(--radius-sm) 0 0;
     font-size: 13px;
     line-height: 18px;
     font-weight: 500;
+    white-space: nowrap;
     color: var(--color-text-secondary);
     transition: background-color 150ms ease, color 150ms ease;
   }
-  .settings-rail-item:hover {
+  .settings-tab:hover {
     background: var(--color-surface-hover);
     color: var(--color-text-primary);
   }
-  .settings-rail-item:focus-visible {
+  .settings-tab:focus-visible {
     outline: none;
     box-shadow: var(--shadow-focus);
   }
-  .settings-rail-item-on,
-  .settings-rail-item-on:hover {
-    background: var(--color-accent-soft);
+  .settings-tab-on,
+  .settings-tab-on:hover {
     color: var(--color-accent);
   }
+  /* 2px 底线压在页签条自己的边框上：亮着的那一段与内容区那条分隔线连成一条。 */
+  .settings-tab-on::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--color-accent);
+  }
   .settings-body {
-    flex: 1;
     min-width: 0;
     /* 上限 1400：再宽下去，一段里两列每列都超过 700，字段名与控件之间
        会拉开一条没人读的空档——空白不是靠留白留出来的，是靠这层上限收掉的。 */
@@ -405,7 +428,8 @@
     margin-top: 22px;
   }
   .settings-block {
-    scroll-margin-top: 8px;
+    /* 吸顶页签占 8+34+1=43px：段首跳过来时若只留 8px，标题会被页签压住。 */
+    scroll-margin-top: 56px;
   }
   .settings-block-title {
     margin-bottom: 10px;
@@ -430,22 +454,6 @@
       grid-template-columns: minmax(0, 1fr);
     }
   }
-  /* 窄窗的段导航：横向 chip 摊两行同样占高，收成一个下拉只占一行。 */
-  .settings-select {
-    width: 100%;
-    height: 36px;
-    padding: 0 10px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--color-border);
-    background: var(--color-surface);
-    color: var(--color-text-primary);
-    font-size: 13px;
-  }
-  .settings-select:focus-visible {
-    outline: none;
-    box-shadow: var(--shadow-focus);
-  }
-
   /* 段内字段行：左「这一项是什么」，右「能选什么 / 现在是什么」。
      一段只有一张卡，卡标题不再出现——左栏已经写着段名，卡标题只会把
      同一个维度切第二次（「外观与语言」段里再切「外观」「语言」两张卡）。 */
@@ -842,26 +850,6 @@
     }
     .search-kbd {
       display: none;
-    }
-    /* 窄窗放不下第二条纵栏：段导航摊成一行 chip，段落仍在 URL 上。
-       摊平后必须把 align-items 从 flex-start 改回 stretch：横排时它让段导航
-       贴左，但换成 column 之后它让整个内容区按 min-content 收窄 ——
-       外观卡只剩 258px，右侧 600px 全空。 */
-    .settings-split {
-      flex-direction: column;
-      align-items: stretch;
-      gap: 12px;
-    }
-    .settings-rail {
-      width: 100%;
-      /* 和右侧内容同一个宽上限：段导航横跨整个窗口、底下卡片只到 672 时，
-         这一条读起来像页眉，而不是"这几段的入口"。 */
-      max-width: 42rem;
-      flex-direction: row;
-      flex-wrap: wrap;
-    }
-    .settings-rail-item {
-      flex: none;
     }
     /* 窄窗里字段名收一档：104 + 20 间距在 720px 内容宽里占掉六分之一，
        而右侧控件（三档按钮 + 说明）正需要这 20px。 */

@@ -4,8 +4,18 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 113 · 进行中 0 · 待验收 0 · 已完成 110 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2
+> 当前：待办 117 · 进行中 0 · 待验收 4 · 已完成 110 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2
 
+## 批 BP（5.4.6）· 设置页的段入口挪到顶上，并且跟着滚
+
+设置页从 3.1.0（批 L2）起就是四段常驻一页 + 左侧 180 px 纵栏。常驻这个口径仍然成立（切换式分段在宽窗口只剩两行设置项、其余全空），要换的是入口的位置：纵栏在宽窗口里只做对了一件事——省掉一条横向栏，代价是把正文整块右推 180 px；滚到第二屏它还跟着内容一起滚走，「我在哪一段 / 怎么跳到下一段」这两件当页导航该回答的事全没了。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| BP1 | 段入口改为顶部横排页签：删掉 `.settings-split` / `.settings-rail` / `.settings-rail-item` 与窄窗 `select` 分支，`Settings.tsx` 不再按 `narrow` 分两套渲染；四段容器 `data-settings-block` 与 URL `?tab=` 语义不变 | `Settings.tsx` 内不出现 `settings-rail` / `settings-split` / `settings-select`；四段 `data-settings-block` 齐全；`?tab=instance` 深链仍落到那一段 | 待验收 · 5.4.6 |
+| BP2 | 页签条吸顶常驻：`.settings-tabs-wrap` 用 `position: sticky; top: 0` + `background: var(--color-bg)` 实底 + `border-bottom`；`.settings-tabs` 允许横向滚（`overflow-x: auto`、隐藏滚动条），`.settings-tab` 不换行；选中态是压在分隔线上的 2 px accent 底线 | 宽窗滚到第二/第三段时页签条上沿仍在滚动容器顶部（不随内容滚走）；窄窗 4 个中文段名一行放得下、英文段名横滚不换行；页面无横向溢出；**点任一段页签跳过去后，亮着的那条就是该段**（吸顶前阈值写死 140 时会被滚动事件判回「外观」，机侧读数已抓到）；页签条与内容同宽（4K 下条横贯整窗等于页眉），吸顶时向上 20 px 不留残影 | 待验收 · 5.4.6 |
+| BP3 | 门禁换判据：`probe_receipt_blocked.cjs` 里钉左栏结构的三条（`.settings-rail-item-on` 单次定义 / 选中态 accent / 窄窗 `.settings-split` stretch）随结构失效，换成按新结构可验的四条 + 一条反向（旧类不许回来）；`.settings-block` 的 `scroll-margin-top` 8 → 56（页签 43 + 余量） | 四条判据逐一造红（去 `sticky`、去 `overflow-x`、`scroll-margin-top` 回 8、塞 `settings-rail`）各 exit 1 且报出对应那句；另加第五条「滚动点亮必须用 `querySelector(".settings-tabs-wrap")` 取阈值」，把阈值改回 140 也 exit 1；还原后 exit 0；`npm run gate` 全绿 | 待验收 · 5.4.6 |
+| BP4 | 出包与取证：`set_version 5.4.6`、`gate`、`build-chain`（后台）、离屏 + CDP 在 1319 与 3787 两档取「页签在顶 + 滚到第二段仍吸顶」原图、双通道发布、交付 zip 与原图（GET 核验）、台账与清理 | 四段 EXIT=0；`foregroundIsTarget=false`、全程不动真实鼠标键盘；两档原图各一张且 GET 200 字节数一致 | 待验收 · 5.4.6 |
 ## 批 BN（5.4.4）· 磁贴宽度上限不再是一个固定数
 
 5.4.3 把列数改成跟方案数走，单张仍写死 720。这个数是在「1319 窗口、两条方案」下定的，那时两张刚好铺满；到 4K 200% 全宽（CSS 3623）同两条只占 1448、右边空 2175，控制区看起来像整块漏了。改法不是补占位卡（5.4.3 已否），也不是把卡无限拉宽（会成两张 1800 横幅、曲线平得看不出折点），而是让上限跟着本行均分宽走。
