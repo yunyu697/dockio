@@ -932,3 +932,13 @@
     opacity: 0;
   }
 }
+
+/* 风扇方案磁贴的档位。
+   下限不能写死一个大数：5.4.0 用 680px，只有接近 4K 全宽（容器 ≈3660）才折得出 5 档，
+   窗口一收窄就只剩 1 张，整块退回「一张全宽大卡」。这里用 clamp 把下限做成随容器缩的档宽：
+   3660 宽 → 5 档（约 726/张）；1300 宽 → 3 档（约 348/张）；再窄退 2 档、1 档。 */
+.fan-tile-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(340px, 19%, 720px), 1fr));
+}

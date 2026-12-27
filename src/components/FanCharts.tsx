@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from "react";
+
 /**
  * 风扇卡与方案弹窗共用的两张图。
  *
@@ -70,11 +72,29 @@ export function CurvePreview({
   /** 鼠标在图上某一点上时回报原始下标，离开报 null。 */
   onHoverPoint?: (index: number | null) => void;
 }) {
+  // 曲线按容器实测宽度重画：把 viewBox 宽钉死在 320 再靠 w-full 拉升，刻度数字与折点标签
+  // 会跟着等比放大（726px 宽的磁贴上，图内字号比正文大两倍多），而且卡片越宽图越高。
+  // 量到多少画多宽、高度恒定，图内文字永远是设计字号，磁贴高度也不再随宽度变。
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [boxW, setBoxW] = useState(0);
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el) return;
+    const apply = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setBoxW((prev) => (Math.abs(prev - w) >= 1 ? w : prev));
+    };
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   // 排序只为连线与轴域，origin 记着它原来在表里的第几行，联动才不会串行。
   const ordered = points
     .map(([temp, percent], origin) => ({ temp, percent, origin }))
     .sort((a, b) => a.temp - b.temp);
-  const W = 320;
+  const W = Math.max(240, boxW || 320);
   const H = compact ? 142 : 196;
   const padL = 30;
   const padR = 12;
@@ -115,7 +135,9 @@ export function CurvePreview({
 
   return (
     <svg
+      ref={svgRef}
       viewBox={`0 0 ${W} ${H}`}
+      height={H}
       className={`w-full ${flush ? "" : "mt-2"}`}
       role="img"
       data-fan-curve-preview="1"

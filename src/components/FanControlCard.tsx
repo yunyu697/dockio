@@ -876,11 +876,11 @@ export function FanControlCard() {
             ) : null}
 
             {profiles.length > 0 ? (
-              // auto-fill 而不是 auto-fit：一行按 680px 折算出固定档位（4K@200% 下 5 档、
-              // 1920 下 2 档），方案少于档位就空着右边，卡片宽度不跟着方案数量膨胀。
-              // 5.4.0 之前是 auto-fit——两个方案时每张被拉到 1828px 宽，曲线跟着按比例撑成
-              // 800px 高，卡片里一半是空白，正是「都做成全宽、实际空着」那个毛病。
-              <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(680px,1fr))] gap-2">
+              // 档位由 .fan-tile-grid 定（clamp(320px,19%,720px) 随容器缩）：4K 全宽 5 档、
+              // 1300 宽窗口 3 档、窄窗 2/1 档，方案少于档位就空着右边。
+              // 5.4.0 之前是 auto-fit + 固定 680px 下限——两个方案时每张被拉到 1828px 宽，
+              // 而窗口一收窄又立刻塌成 1 张全宽卡（曲线跟着撑成 800px 高）。
+              <div className="fan-tile-grid mt-2">
                 {profiles.map((profile) => {
                   const rowed = rowBusy === profile.id || locked;
                   const takenOwner = takenOwnerOf(profile);
