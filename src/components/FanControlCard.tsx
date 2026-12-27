@@ -1,40 +1,72 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Gauge, ShieldCheck } from "lucide-react";
+import { Gauge, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Switch } from "@/components/Switch";
 import {
   fanChannels,
-  fanPreview,
-  fanRelease,
+  fanProfileClear,
+  fanProfileDelete,
+  fanProfileRefreshTray,
+  fanProfileSave,
+  fanProfiles,
+  fanProfileToggle,
   fanServiceInstall,
   fanServiceStatus,
-  fanSet,
+  fanSetAlias,
   fanTouch,
   type FanChannel,
   type FanChannelSnapshot,
+  type FanProfile,
+  type FanProfileState,
   type FanServiceStatus,
 } from "@/bridge/tauri";
 
 /**
- * 风扇控制卡（批 X）。
+ * 风扇控制卡（批 AA，收成一张卡）。
  *
- * 口径：
- * · 控制走已安装的 Dockio.Sensors 服务，界面本身不提权——按一次「应用」不弹 UAC；
- * · 每次动手前先预演（只算不写），把「当前 → 目标」和本次写入凭什么能成先摆出来；
- * · 写后读回的是通道自己的实际 PWM 与配对转速，不是把入参回显；
- * · 界面每 20s 摸一次心跳；心跳断、温度越线、服务停机都有兜底（由服务侧执行）。
+ * 口径（用户定稿的模型）：
+ * · 一张卡两段：**状态**只读（别名 + 实时转速 + 控制方式），**控制**里放「方案」；
+ * · 定速与曲线都是「方案」，不在入口处分流——只给「+ 新建方案」，方式在表单里单选；
+ * · 一路通道同时只归一个启用方案，启用即抢占（弹确认条，被抢的方案落成「被 X 接管」）；
+ * · 没有任何方案启用 = BIOS 控制，方案默认保存成停用，开关才真写风扇；
+ * · 方案存服务侧档案（`%ProgramData%\Dockio\fan-profiles.json`），关窗、锁屏照走。
  */
+type Draft = {
+  id: string;
+  name: string;
+  kind: "static" | "curve";
+  targets: string[];
+  percent: number;
+  source: string;
+  points: [number, number][];
+  hysteresisPercent: number;
+  startDelaySec: number;
+  enabled: boolean;
+  editing: boolean;
+};
+
+const PRESET_POINTS: [number, number][] = [
+  [40, 30],
+  [55, 40],
+  [70, 65],
+  [85, 100],
+];
+
 export function FanControlCard() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<FanServiceStatus | null>(null);
   const [snap, setSnap] = useState<FanChannelSnapshot | null>(null);
+  const [state, setState] = useState<FanProfileState | null>(null);
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [installNote, setInstallNote] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, number>>({});
-  const [receipts, setReceipts] = useState<Record<string, string>>({});
-  const [rowBusy, setRowBusy] = useState<string>("");
-  const [guards, setGuards] = useState<{ heartbeatSec: number; guardSec: number; cpuC: number; gpuC: number; boardC: number } | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [receipt, setReceipt] = useState("");
+  const [rowBusy, setRowBusy] = useState("");
+  const [aliasEdit, setAliasEdit] = useState<{ id: string; value: string } | null>(null);
+  /** 启用撞通道时先确认：确认式接管，不硬阻止。 */
+  const [pending, setPending] = useState<{ profile: FanProfile; rows: { channel: string; owner: string }[] } | null>(null);
 
   const load = useCallback(async (probe = false) => {
     setBusy(true);
@@ -42,16 +74,19 @@ export function FanControlCard() {
       const st = await fanServiceStatus();
       setStatus(st);
       if (st.installed && st.state === "Running") {
-        const s = await fanChannels(probe);
+        const [s, p] = await Promise.all([fanChannels(probe), fanProfiles()]);
         setSnap(s);
-        setFailed(s.ok ? "" : s.reason ?? "");
+        setState(p);
+        setFailed(s.ok ? (p.ok ? "" : p.loadReason ?? "") : s.reason ?? "");
       } else {
         setSnap(null);
+        setState(null);
         setFailed("");
       }
     } catch (e) {
       setFailed(String(e));
       setSnap(null);
+      setState(null);
     } finally {
       setBusy(false);
     }
@@ -61,70 +96,307 @@ export function FanControlCard() {
     void load(false);
   }, [load]);
 
-  // 心跳：界面还在看，服务就不该把风扇判成「没人管」。
-  useEffect(() => {
-    if (!status?.installed || status.state !== "Running") return;
-    const timer = window.setInterval(() => {
-      void fanTouch().catch(() => {});
-    }, 20000);
-    return () => window.clearInterval(timer);
-  }, [status?.installed, status?.state]);
-
-  const channels = useMemo(() => snap?.channels ?? [], [snap?.channels]);
   const running = status?.installed === true && status.state === "Running";
 
-  const valueOf = (ch: FanChannel) => drafts[ch.id] ?? Math.round(ch.percent ?? 50);
+  // 界面还在看，服务就不该把风扇判成「没人管」；方案读数每 10s 刷一次。
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => {
+      void fanTouch().catch(() => {});
+      void fanProfiles()
+        .then((next) => setState(next))
+        .catch(() => {});
+      void fanChannels(false)
+        .then((next) => setSnap(next))
+        .catch(() => {});
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [running]);
 
-  const apply = async (ch: FanChannel) => {
-    const target = valueOf(ch);
-    setRowBusy(ch.id);
+  const channels = useMemo(() => snap?.channels ?? [], [snap?.channels]);
+  const profiles = useMemo(() => state?.profiles ?? [], [state?.profiles]);
+  const sources = useMemo(() => state?.sources ?? [], [state?.sources]);
+  const enabledCount = useMemo(() => profiles.filter((p) => p.enabled).length, [profiles]);
+  const writableChannels = useMemo(() => channels.filter((c) => c.writable !== "no"), [channels]);
+
+  const reasonText = (code: string) => {
+    const key = `monitor.fan.reason.${code.split(":")[0]}`;
+    const text = t(key);
+    return text === key ? code : text;
+  };
+
+  const nameOfChannel = useCallback(
+    (id: string) => {
+      const ch = channels.find((c) => c.id === id);
+      if (!ch) return id.split("::").pop() ?? id;
+      return displayName(ch);
+    },
+    // displayName 是纯函数，依赖 channels 即可
+    [channels],
+  );
+
+  const tickOf = (id: string) => (state?.tick ?? []).find((row) => row.id === id);
+
+  /**
+   * 一路的「控制方式」：BIOS / 定速 x% / 曲线「名」· 目标 y%。只读。
+   *
+   * 硬件不给面子时不许骗人，但也不能反过来冤枉它：判据只认服务侧「写完立刻读回」
+   * 的那一笔账（tick.written）。用界面上的 10 秒抽样去比目标会撞上 BIOS 覆盖的间隙，
+   * 把正按方案跑的通道标成警告——本机 Fan #1 与 GPU Fan 是真的写不进去，那两路才该亮。
+   */
+  const controlOf = (ch: FanChannel): { text: string; warn: boolean } => {
+    const held = ch.heldBy ?? "";
+    const cut = held.indexOf(":");
+    if (cut < 0) return { text: t("monitor.fan.controlBios"), warn: false };
+    const kind = held.slice(0, cut);
+    const id = held.slice(cut + 1);
+    const profile = profiles.find((p) => p.id === id);
+    const tick = tickOf(id);
+    const row = (tick?.written ?? []).find((w) => w.channel === ch.id);
+    const warn = row != null && row.applied === false;
+    const suffix =
+      warn && row?.readback != null
+        ? t("monitor.fan.readbackSuffix", { percent: Math.round(row.readback) })
+        : "";
+
+    if (kind === "static") {
+      const target = Math.round(row?.target ?? profile?.percent ?? 0);
+      return { text: t("monitor.fan.controlStatic", { percent: target }) + suffix, warn };
+    }
+    const name = profile?.name || id;
+    if (tick?.percent == null) {
+      return { text: t("monitor.fan.controlCurveNoTick", { name }), warn: false };
+    }
+    const target = Math.round(tick.percent);
+    return { text: t("monitor.fan.controlCurve", { name, percent: target }) + suffix, warn };
+  };
+
+  /**
+   * 停用的方案是不是被别的启用方案占了通道：从 channels 的 heldBy 派生，不是界面记账。
+   *
+   * 上一版用「启用回执里的 displaced」当场记一笔，重启（或刷新后服务侧重算 heldBy）就丢了，
+   * 于是「曲线方案」明明被「机箱常速」占着通道，却只显示一枚灰色「已停用」——刚抢完看得见、
+   * 第二天看不见。改为按 heldBy 反查占用者，任何时候都能一眼看出被谁接管。
+   */
+  const takenOwnerOf = (profile: FanProfile): string | null => {
+    if (profile.enabled) return null;
+    for (const ch of profile.targets) {
+      const held = channels.find((c) => c.id === ch)?.heldBy ?? "";
+      const cut = held.indexOf(":");
+      if (cut < 0) continue;
+      const ownerId = held.slice(cut + 1);
+      if (!ownerId || ownerId === profile.id) continue;
+      const owner = profiles.find((p) => p.id === ownerId);
+      return owner?.name || ownerId;
+    }
+    return null;
+  };
+
+  const toggle = async (profile: FanProfile, confirmed = false) => {
+    if (!profile.enabled && !confirmed) {
+      const rows = profiles
+        .filter((o) => o.enabled && o.id !== profile.id)
+        .flatMap((o) =>
+          o.targets
+            .filter((ch) => profile.targets.includes(ch))
+            .map((ch) => ({ channel: ch, owner: o.name || o.id })),
+        );
+      if (rows.length > 0) {
+        setPending({ profile, rows });
+        setReceipt("");
+        return;
+      }
+    }
+
+    setRowBusy(profile.id);
+    setPending(null);
     try {
-      // 先预演：这一次会写成什么样、能不能写，都不落笔先算清。
-      const plan = await fanPreview(ch.id, target);
-      if (plan.guards) setGuards(plan.guards);
-      if (!plan.ok) {
-        setReceipts((p) => ({ ...p, [ch.id]: t("monitor.fan.receiptFailed", { reason: plan.reason ?? "" }) }));
+      const res = await fanProfileToggle(profile.id, !profile.enabled);
+      if (!res.ok) {
+        setReceipt(t("monitor.fan.rejected", { reason: reasonText(res.reason ?? "") }));
         return;
       }
-      if (plan.willWrite === false) {
-        setReceipts((p) => ({ ...p, [ch.id]: t("monitor.fan.notElevated") }));
-        return;
+      const displaced = res.displaced ?? [];
+      const channelsTaken = displaced.reduce((n, row) => n + row.channels.length, 0);
+      // 回执最后写：先把列表拉成服务侧的真值，再落这句话，避免「已经说保存好了，卡片还是旧的」。
+      let note = t("monitor.fan.enabledNote");
+      if (profile.enabled) {
+        note = t("monitor.fan.disabledNote", { n: res.released ?? 0 });
+      } else if (displaced.length > 0) {
+        note = t(
+          "monitor.fan.displacedNote",
+          { n: channelsTaken, names: displaced.map((row) => row.name || row.id).join(" / ") },
+        );
       }
-
-      const r = await fanSet(ch.id, target);
-      if (!r.ok) {
-        setReceipts((p) => ({ ...p, [ch.id]: t("monitor.fan.receiptFailed", { reason: r.reason ?? "" }) }));
-        return;
-      }
-      const got = r.readback ?? null;
-      const rpm = r.fanRpm != null && r.fanRpm > 0 ? `${Math.round(r.fanRpm)} RPM` : "";
-      setReceipts((p) => ({
-        ...p,
-        [ch.id]: r.applied
-          ? t("monitor.fan.receiptApplied", { got: got ?? "—", want: r.requested ?? target, rpm })
-          : t("monitor.fan.receiptMismatch", { got: got ?? "—", want: r.requested ?? target }),
-      }));
       await load(false);
+      setReceipt(note);
+      void fanProfileRefreshTray().catch(() => {});
     } catch (e) {
-      setReceipts((p) => ({ ...p, [ch.id]: t("monitor.fan.receiptFailed", { reason: String(e) }) }));
+      setReceipt(t("monitor.fan.rejected", { reason: String(e) }));
     } finally {
       setRowBusy("");
     }
   };
 
-  const release = async (ch: FanChannel) => {
-    setRowBusy(ch.id);
+  const remove = async (profile: FanProfile) => {
+    setRowBusy(profile.id);
     try {
-      const r = await fanRelease(ch.id);
-      setReceipts((p) => ({
-        ...p,
-        [ch.id]: r.ok
-          ? t("monitor.fan.receiptReleased")
-          : t("monitor.fan.receiptFailed", { reason: r.reason ?? "" }),
-      }));
+      const res = await fanProfileDelete(profile.id);
+      const note = res.ok
+        ? t("monitor.fan.deleted", { n: res.released ?? 0 })
+        : t("monitor.fan.rejected", { reason: reasonText(res.reason ?? "") });
+      if (draft?.id === profile.id) setDraft(null);
       await load(false);
+      setReceipt(note);
+      void fanProfileRefreshTray().catch(() => {});
     } catch (e) {
-      setReceipts((p) => ({ ...p, [ch.id]: t("monitor.fan.receiptFailed", { reason: String(e) }) }));
+      setReceipt(t("monitor.fan.rejected", { reason: String(e) }));
+    } finally {
+      setRowBusy("");
+    }
+  };
+
+  const stopAll = async () => {
+    setBusy(true);
+    try {
+      const res = await fanProfileClear();
+      await load(false);
+      setReceipt(
+        res.ok
+          ? t("monitor.fan.clearedNote", { n: res.released ?? 0 })
+          : t("monitor.fan.rejected", { reason: reasonText(res.reason ?? "") }),
+      );
+      void fanProfileRefreshTray().catch(() => {});
+    } catch (e) {
+      setReceipt(t("monitor.fan.rejected", { reason: String(e) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startNew = () => {
+    const first = writableChannels[0]?.id ?? "";
+    setDraft({
+      id: `profile-${Date.now().toString(36)}`,
+      name: t("monitor.fan.defaultStaticName"),
+      kind: "static",
+      targets: first ? [first] : [],
+      percent: 50,
+      source: sources[0]?.id ?? "",
+      points: PRESET_POINTS.map(([a, b]) => [a, b] as [number, number]),
+      hysteresisPercent: 3,
+      startDelaySec: 5,
+      enabled: false,
+      editing: false,
+    });
+    setPending(null);
+    setReceipt("");
+  };
+
+  const startEdit = (profile: FanProfile) => {
+    setDraft({
+      id: profile.id,
+      name: profile.name || profile.id,
+      kind: profile.type === "static" ? "static" : "curve",
+      targets: [...profile.targets],
+      percent: Math.round(profile.percent ?? 50),
+      source: profile.source ?? sources[0]?.id ?? "",
+      points: (profile.points?.length ? profile.points : PRESET_POINTS).map(
+        ([a, b]) => [a, b] as [number, number],
+      ),
+      hysteresisPercent: profile.hysteresisPercent ?? 3,
+      startDelaySec: profile.startDelaySec ?? 5,
+      enabled: profile.enabled === true,
+      editing: true,
+    });
+    setPending(null);
+    setReceipt("");
+  };
+
+  const switchKind = (kind: "static" | "curve") => {
+    if (!draft) return;
+    const nextName = draft.editing
+      ? draft.name
+      : kind === "static"
+        ? t("monitor.fan.defaultStaticName")
+        : t("monitor.fan.defaultCurveName");
+    setDraft({
+      ...draft,
+      kind,
+      name: nextName,
+      // 定速只管一路：切成定速时只留第一路。
+      targets: kind === "static" ? draft.targets.slice(0, 1) : draft.targets,
+      source: draft.source || sources[0]?.id || "",
+    });
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    if (draft.targets.length === 0) {
+      setReceipt(t("monitor.fan.rejected", { reason: t("monitor.fan.reason.profile_missing_targets") }));
+      return;
+    }
+    if (draft.kind === "curve" && !draft.source) {
+      setReceipt(t("monitor.fan.rejected", { reason: t("monitor.fan.reason.curve_missing_source") }));
+      return;
+    }
+
+    const profile: FanProfile =
+      draft.kind === "static"
+        ? {
+            id: draft.id,
+            name: draft.name.trim() || draft.id,
+            type: "static",
+            targets: draft.targets.slice(0, 1),
+            enabled: draft.enabled,
+            percent: draft.percent,
+          }
+        : {
+            id: draft.id,
+            name: draft.name.trim() || draft.id,
+            type: "curve",
+            targets: draft.targets,
+            enabled: draft.enabled,
+            source: draft.source,
+            points: [...draft.points].sort((a, b) => a[0] - b[0]),
+            hysteresisPercent: draft.hysteresisPercent,
+            startDelaySec: draft.startDelaySec,
+          };
+
+    setBusy(true);
+    try {
+      const res = await fanProfileSave(profile);
+      if (!res.ok) {
+        setReceipt(t("monitor.fan.rejected", { reason: reasonText(res.reason ?? "") }));
+        return;
+      }
+      setDraft(null);
+      await load(false);
+      setReceipt(draft.enabled ? t("monitor.fan.savedOn") : t("monitor.fan.savedOff"));
+      void fanProfileRefreshTray().catch(() => {});
+    } catch (e) {
+      setReceipt(t("monitor.fan.rejected", { reason: String(e) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveAlias = async (id: string) => {
+    const value = (aliasEdit?.value ?? "").trim();
+    setRowBusy(id);
+    try {
+      const res = await fanSetAlias(id, value);
+      const note = res.ok
+        ? value
+          ? t("monitor.fan.aliasSaved", { alias: value })
+          : t("monitor.fan.aliasCleared")
+        : t("monitor.fan.rejected", { reason: reasonText(res.reason ?? "") });
+      setAliasEdit(null);
+      await load(false);
+      setReceipt(note);
+      void fanProfileRefreshTray().catch(() => {});
+    } catch (e) {
+      setReceipt(t("monitor.fan.rejected", { reason: String(e) }));
     } finally {
       setRowBusy("");
     }
@@ -148,27 +420,23 @@ export function FanControlCard() {
     }
   };
 
-  const writableLabel = (ch: FanChannel) =>
-    ch.writable === "yes"
-      ? t("monitor.fan.writableYes")
-      : ch.writable === "no"
-        ? t("monitor.fan.writableNo")
-        : t("monitor.fan.writableUnknown");
-
-  const modeLabel = (ch: FanChannel) =>
-    /software/i.test(ch.mode) ? t("monitor.fan.modeSoftware") : t("monitor.fan.modeDefault");
-
-  const guardText = guards
-    ? t("monitor.fan.guardNote", {
-        hb: guards.heartbeatSec,
-        cpu: guards.cpuC,
-        gpu: guards.gpuC,
-        board: guards.boardC,
-      })
-    : t("monitor.fan.guardNoteShort");
+  const businessOf = (profile: FanProfile) =>
+    profile.type === "static"
+      ? t("monitor.fan.profileStatic", { percent: Math.round(profile.percent ?? 0) })
+      : t("monitor.fan.profileCurve", {
+          points: profile.points?.length ?? 0,
+          source: sources.find((s) => s.id === profile.source)?.name ?? profile.source ?? "",
+        });
 
   return (
-    <div className="card" data-fan-card="1" data-fan-service={status ? (running ? "running" : status.state.toLowerCase()) : "unknown"}>
+    <div
+      className="card"
+      data-fan-card="1"
+      data-fan-cards="1"
+      data-fan-service={status ? (running ? "running" : status.state.toLowerCase()) : "unknown"}
+      data-fan-profile-count={profiles.length}
+      data-fan-profile-enabled={enabledCount}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="tile tile-blue tile-sm">
@@ -189,7 +457,12 @@ export function FanControlCard() {
           ) : null}
         </div>
         <div className="flex items-center gap-2">
-          {running ? (
+          {status === null ? (
+            // 还在探：这时的正确动作是等，不是叫人「安装控制服务」——服务明明在跑。
+            <button type="button" className="btn btn-ghost btn-sm" disabled data-fan-pending="1">
+              {t("monitor.fan.reading")}
+            </button>
+          ) : running ? (
             <>
               <button
                 type="button"
@@ -224,7 +497,11 @@ export function FanControlCard() {
         </div>
       </div>
 
-      {!running ? (
+      {status === null ? (
+        <div className="mt-3 rounded-lg bg-inset px-3 py-2 text-caption text-secondary" data-fan-hint="1">
+          {t("monitor.fan.reading")}
+        </div>
+      ) : !running ? (
         <div className="mt-3 rounded-lg bg-inset px-3 py-2 text-caption text-secondary" data-fan-hint="1">
           {status?.installed ? t("monitor.fan.stoppedHint") : t("monitor.fan.installNote")}
           {installNote ? <div className="mt-1 text-tertiary">{installNote}</div> : null}
@@ -235,92 +512,581 @@ export function FanControlCard() {
           {failed ? <div className="mt-1 text-caption text-warning">{failed}</div> : null}
         </div>
       ) : (
-        <div className="mt-3 space-y-2">
-          {channels.map((ch) => {
-            const pct = valueOf(ch);
-            const receipt = receipts[ch.id];
-            const rowed = rowBusy === ch.id;
-            return (
+        <>
+          {/* —— 状态：只读 —— */}
+          <div className="mt-4" data-fan-section="state">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="text-caption font-medium text-primary">{t("monitor.fan.sectionState")}</span>
+              <span className="text-caption text-tertiary">{t("monitor.fan.stateHint")}</span>
+            </div>
+            <div className="mt-2 space-y-1.5">
+              {channels.map((ch) => {
+                const edited = aliasEdit?.id === ch.id;
+                const rowed = rowBusy === ch.id;
+                const control = controlOf(ch);
+                return (
+                  <div
+                    key={ch.id}
+                    className="rounded-lg bg-inset px-3 py-2"
+                    data-fan-state-row={ch.id}
+                    data-fan-held-by={ch.heldBy ?? "bios"}
+                  >
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span
+                        className="shrink-0 whitespace-nowrap text-footnote text-primary"
+                        title={ch.hardware}
+                      >
+                        {displayName(ch)}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs shrink-0"
+                        disabled={rowed}
+                        onClick={() =>
+                          setAliasEdit({ id: ch.id, value: ch.alias ?? "" })
+                        }
+                        data-fan-alias-edit={ch.id}
+                      >
+                        <Pencil className="mr-1 h-3 w-3" />
+                        {t("monitor.fan.aliasEdit")}
+                      </button>
+                      <span className="text-caption text-tertiary" data-fan-rpm={ch.id}>
+                        {ch.fanRpm != null && ch.fanRpm > 0
+                          ? `${Math.round(ch.fanRpm)} RPM`
+                          : t("monitor.fan.rpmStopped")}
+                      </span>
+                      <span
+                        className={`ml-auto text-caption ${control.warn ? "text-warning" : "text-secondary"}`}
+                        data-fan-control={ch.id}
+                        data-fan-control-kind={ch.heldBy ? ch.heldBy.split(":")[0] : "bios"}
+                        data-fan-control-warn={control.warn ? "1" : "0"}
+                      >
+                        {control.text}
+                      </span>
+                      {ch.writable === "no" ? (
+                        <span className="badge shrink-0 text-tertiary" data-fan-readonly={ch.id}>
+                          {t("monitor.fan.readOnlyChannel")}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {edited ? (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2" data-fan-alias-form={ch.id}>
+                        <input
+                          className="input max-w-[16rem]"
+                          value={aliasEdit?.value ?? ""}
+                          placeholder={t("monitor.fan.aliasPlaceholder")}
+                          onChange={(e) => setAliasEdit({ id: ch.id, value: e.target.value })}
+                          data-fan-alias-input={ch.id}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={rowed}
+                          onClick={() => void saveAlias(ch.id)}
+                          data-fan-alias-save={ch.id}
+                        >
+                          {t("monitor.fan.aliasSave")}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={rowed}
+                          onClick={() => setAliasEdit(null)}
+                          data-fan-alias-cancel={ch.id}
+                        >
+                          {t("monitor.fan.aliasCancel")}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* —— 控制：方案 —— */}
+          <div className="mt-4" data-fan-section="control">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-caption font-medium text-primary">
+                {t("monitor.fan.sectionControl")}
+                <span className="ml-2 font-normal text-tertiary" data-fan-count="1">
+                  {t("monitor.fan.count", { n: profiles.length, active: enabledCount })}
+                </span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy || draft !== null}
+                  onClick={startNew}
+                  data-fan-new-profile="1"
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  {t("monitor.fan.newProfile")}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy || enabledCount === 0}
+                  onClick={() => void stopAll()}
+                  data-fan-stop-all="1"
+                >
+                  {t("monitor.fan.stopAll")}
+                </button>
+              </div>
+            </div>
+
+            {profiles.length === 0 && !draft ? (
+              <div className="mt-2 text-footnote text-secondary" data-fan-profiles-empty="1">
+                {t("monitor.fan.empty")}
+              </div>
+            ) : null}
+
+            {profiles.length > 0 ? (
+              <div className="mt-2 space-y-1.5">
+                {profiles.map((profile) => {
+                  const rowed = rowBusy === profile.id;
+                  const takenOwner = takenOwnerOf(profile);
+                  return (
+                    <div
+                      key={profile.id}
+                      className={`rounded-lg bg-inset px-3 py-2 ${profile.enabled ? "" : "opacity-90"}`}
+                      data-fan-profile={profile.id}
+                      data-fan-profile-enabled={profile.enabled ? "1" : "0"}
+                      data-fan-profile-kind={profile.type}
+                    >
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span className="shrink-0 whitespace-nowrap text-footnote text-primary" title={profile.id}>
+                          {profile.name || profile.id}
+                        </span>
+                        {profile.enabled ? (
+                          <span
+                            className="badge shrink-0 text-success"
+                            data-fan-profile-state="on"
+                          >
+                            {t("monitor.fan.on")}
+                          </span>
+                        ) : takenOwner ? (
+                          // 接管这件事只说一遍：状态徽标本身就是「已停用（被「X」接管）」，
+                          // 再摆一个「已停用」在前面就只是重复。
+                          <span
+                            className="badge shrink-0 text-warning"
+                            data-fan-profile-state="off"
+                            data-fan-profile-taken={profile.id}
+                          >
+                            {t("monitor.fan.displacedBy", { owner: takenOwner })}
+                          </span>
+                        ) : (
+                          <span
+                            className="badge shrink-0 text-tertiary"
+                            data-fan-profile-state="off"
+                          >
+                            {t("monitor.fan.off")}
+                          </span>
+                        )}
+                        {/* 摘要不截断：512 窄窗下「定速 45%」被压成「定…」比换行难看多了，
+                            放不下就整段换到下一行，右侧操作组各自靠右。 */}
+                        <span
+                          className="shrink-0 whitespace-nowrap text-caption text-tertiary"
+                          data-fan-profile-summary={profile.id}
+                        >
+                          {businessOf(profile)}
+                        </span>
+                        <div className="ml-auto flex items-center gap-2">
+                          <Switch
+                            checked={profile.enabled === true}
+                            disabled={rowed}
+                            onChange={() => void toggle(profile)}
+                            label={t(profile.enabled ? "monitor.fan.toggleOff" : "monitor.fan.toggleOn")}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={rowed}
+                            onClick={() => startEdit(profile)}
+                            data-fan-profile-edit={profile.id}
+                          >
+                            {t("monitor.fan.edit")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={rowed}
+                            onClick={() => void remove(profile)}
+                            aria-label={t("monitor.fan.delete")}
+                            data-fan-profile-delete={profile.id}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="mt-1 text-caption text-tertiary" data-fan-profile-targets={profile.id}>
+                        {t("monitor.fan.profileTargets", {
+                          n: profile.targets.length,
+                          channels: profile.targets.map(nameOfChannel).join(" / "),
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {pending ? (
               <div
-                key={ch.id}
-                className="rounded-lg bg-inset px-3 py-2"
-                data-fan-row="1"
-                data-fan-writable={ch.writable}
-                data-fan-mode={/software/i.test(ch.mode) ? "software" : "default"}
+                className="mt-2 rounded-lg border border-border px-3 py-2"
+                data-fan-conflict="1"
               >
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span className="shrink-0 whitespace-nowrap text-footnote text-primary" title={ch.id}>
-                    {ch.name}
-                  </span>
-                  <span className="min-w-0 max-w-[18rem] flex-1 truncate text-caption text-tertiary" title={ch.hardware}>
-                    {ch.hardware}
-                  </span>
-                  <span className={`badge shrink-0 ${ch.writable === "yes" ? "text-success" : "text-tertiary"}`}>
-                    {writableLabel(ch)}
-                  </span>
+                <div className="text-caption text-warning">
+                  {t("monitor.fan.conflictTitle", {
+                    name: pending.profile.name || pending.profile.id,
+                    channels: uniqueChannels(pending.rows).map(nameOfChannel).join(" / "),
+                  })}
+                </div>
+                <div className="mt-1 space-y-0.5">
+                  {uniqueChannels(pending.rows).map((channel) => (
+                    <div key={channel} className="text-caption text-secondary" data-fan-conflict-line={channel}>
+                      {t("monitor.fan.conflictLine", {
+                        channel: nameOfChannel(channel),
+                        owner: pending.rows.find((row) => row.channel === channel)?.owner ?? "",
+                      })}
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void toggle(pending.profile, true)}
+                    data-fan-conflict-confirm="1"
+                  >
+                    {t("monitor.fan.conflictConfirm")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setPending(null)}
+                    data-fan-conflict-cancel="1"
+                  >
+                    {t("monitor.fan.conflictCancel")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {draft ? (
+              <div className="mt-2 rounded-lg border border-border px-3 py-3" data-fan-form="1">
+                <div className="text-caption font-medium text-primary">
+                  {draft.editing ? t("monitor.fan.formEdit") : t("monitor.fan.formCreate")}
                 </div>
 
-                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <span className="text-caption text-secondary" data-fan-pwm={ch.id}>
-                    {ch.percent != null ? `${Math.round(ch.percent)}%` : t("monitor.fan.pwmUnknown")}
-                  </span>
-                  <span className="text-caption text-tertiary" data-fan-rpm={ch.id}>
-                    {ch.fanRpm != null && ch.fanRpm > 0
-                      ? `${Math.round(ch.fanRpm)} RPM`
-                      : t("monitor.fan.rpmStopped")}
-                  </span>
-                  <span className="text-caption text-tertiary">{modeLabel(ch)}</span>
+                {/* 1 方案名称 */}
+                <label className="mt-2 flex flex-col gap-1">
+                  <span className="text-caption text-tertiary">{t("monitor.fan.stepName")}</span>
+                  <input
+                    className="input max-w-[20rem]"
+                    value={draft.name}
+                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    data-fan-field="name"
+                  />
+                </label>
 
-                  <div className="ml-auto flex flex-wrap items-center gap-2">
+                {/* 2 选择通道 */}
+                <div className="mt-3">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="text-caption text-tertiary">{t("monitor.fan.stepChannels")}</span>
+                    <span className="text-caption text-tertiary">
+                      {draft.kind === "static"
+                        ? t("monitor.fan.stepChannelsStatic")
+                        : t("monitor.fan.stepChannelsCurve")}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                    {writableChannels.length === 0 ? (
+                      <span className="text-caption text-warning">{t("monitor.fan.noTarget")}</span>
+                    ) : (
+                      writableChannels.map((ch) => {
+                        const owner = profiles.find(
+                          (p) => p.enabled && p.id !== draft.id && p.targets.includes(ch.id),
+                        );
+                        return (
+                          <label
+                            key={ch.id}
+                            className="flex items-center gap-1.5 text-caption text-secondary"
+                          >
+                            <input
+                              type={draft.kind === "static" ? "radio" : "checkbox"}
+                              name="fan-profile-target"
+                              checked={draft.targets.includes(ch.id)}
+                              onChange={(e) => {
+                                const next =
+                                  draft.kind === "static"
+                                    ? [ch.id]
+                                    : e.target.checked
+                                      ? [...draft.targets, ch.id]
+                                      : draft.targets.filter((x) => x !== ch.id);
+                                setDraft({ ...draft, targets: next });
+                              }}
+                              data-fan-field-target={ch.id}
+                            />
+                            {displayName(ch)}
+                            {owner ? (
+                              <span className="text-tertiary" data-fan-field-owner={ch.id}>
+                                {t("monitor.fan.takeoverHint", { owner: owner.name || owner.id })}
+                              </span>
+                            ) : null}
+                          </label>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* 3 控制方式（单选框） */}
+                <div className="mt-3">
+                  <span className="text-caption text-tertiary">{t("monitor.fan.stepKind")}</span>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+                    <label className="flex items-center gap-1.5 text-caption text-secondary">
+                      <input
+                        type="radio"
+                        name="fan-profile-kind"
+                        checked={draft.kind === "static"}
+                        onChange={() => switchKind("static")}
+                        data-fan-field-kind="static"
+                      />
+                      {t("monitor.fan.kindStatic")}
+                    </label>
+                    <label className="flex items-center gap-1.5 text-caption text-secondary">
+                      <input
+                        type="radio"
+                        name="fan-profile-kind"
+                        checked={draft.kind === "curve"}
+                        onChange={() => switchKind("curve")}
+                        data-fan-field-kind="curve"
+                      />
+                      {t("monitor.fan.kindCurve")}
+                    </label>
+                  </div>
+                </div>
+
+                {draft.kind === "static" ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2" data-fan-static="1">
+                    <span className="text-caption text-tertiary">{t("monitor.fan.staticPercent")}</span>
                     <input
                       type="range"
                       min={0}
                       max={100}
                       step={1}
-                      value={pct}
-                      disabled={rowed}
-                      onChange={(e) => setDrafts((p) => ({ ...p, [ch.id]: Number(e.target.value) }))}
-                      className="w-28 md:w-36"
-                      data-fan-slider={ch.id}
-                      aria-label={t("monitor.fan.sliderLabel", { name: ch.name })}
+                      value={draft.percent}
+                      onChange={(e) => setDraft({ ...draft, percent: Number(e.target.value) })}
+                      className="w-40 md:w-56"
+                      aria-label={t("monitor.fan.staticPercent")}
+                      data-fan-field-percent="1"
                     />
-                    <span className="w-9 text-right text-caption text-primary tabular-nums">{pct}%</span>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={rowed}
-                      onClick={() => void apply(ch)}
-                      data-fan-apply={ch.id}
-                    >
-                      {rowed ? t("monitor.fan.applying") : t("monitor.fan.apply")}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      disabled={rowed}
-                      onClick={() => void release(ch)}
-                      data-fan-release={ch.id}
-                    >
-                      {t("monitor.fan.release")}
-                    </button>
+                    <span className="w-10 text-right text-caption text-primary tabular-nums">
+                      {draft.percent}%
+                    </span>
                   </div>
-                </div>
+                ) : (
+                  <div className="mt-2" data-fan-curve="1">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-caption text-tertiary">{t("monitor.fan.fieldSource")}</span>
+                      <select
+                        className="input max-w-[20rem]"
+                        value={draft.source}
+                        onChange={(e) => setDraft({ ...draft, source: e.target.value })}
+                        data-fan-field="source"
+                      >
+                        {sources.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {`${s.name} · ${Math.round(s.value)}°C`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                {receipt ? (
-                  <div className="mt-1 text-caption text-secondary" data-fan-receipt={ch.id}>
-                    {receipt}
+                    <div className="mt-2 flex items-center justify-between">
+                      <span className="text-caption text-tertiary">{t("monitor.fan.fieldPoints")}</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() =>
+                          setDraft({
+                            ...draft,
+                            points: [
+                              ...draft.points,
+                              [
+                                Math.min(95, (draft.points[draft.points.length - 1]?.[0] ?? 60) + 5),
+                                100,
+                              ] as [number, number],
+                            ],
+                          })
+                        }
+                        data-fan-addpoint="1"
+                      >
+                        {t("monitor.fan.addPoint")}
+                      </button>
+                    </div>
+                    <div className="mt-1 space-y-1">
+                      {draft.points.map((point, index) => (
+                        <div key={index} className="flex items-center gap-2" data-fan-point={index}>
+                          <input
+                            type="number"
+                            className="input w-20"
+                            value={point[0]}
+                            onChange={(e) => {
+                              const next = [...draft.points];
+                              next[index] = [Number(e.target.value), point[1]];
+                              setDraft({ ...draft, points: next });
+                            }}
+                            aria-label={t("monitor.fan.pointTemp")}
+                          />
+                          <span className="text-caption text-tertiary">°C →</span>
+                          <input
+                            type="number"
+                            className="input w-20"
+                            value={point[1]}
+                            onChange={(e) => {
+                              const next = [...draft.points];
+                              next[index] = [point[0], Number(e.target.value)];
+                              setDraft({ ...draft, points: next });
+                            }}
+                            aria-label={t("monitor.fan.pointPercent")}
+                          />
+                          <span className="text-caption text-tertiary">%</span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={draft.points.length <= 2}
+                            onClick={() =>
+                              setDraft({ ...draft, points: draft.points.filter((_, i) => i !== index) })
+                            }
+                            data-fan-removepoint={index}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                    <CurvePreview points={draft.points} />
+
+                    <div className="mt-2 grid gap-2 md:grid-cols-2">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-caption text-tertiary">{t("monitor.fan.fieldHysteresis")}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          className="input"
+                          value={draft.hysteresisPercent}
+                          onChange={(e) => setDraft({ ...draft, hysteresisPercent: Number(e.target.value) })}
+                          data-fan-field="hysteresis"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-caption text-tertiary">{t("monitor.fan.fieldDelay")}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={120}
+                          className="input"
+                          value={draft.startDelaySec}
+                          onChange={(e) => setDraft({ ...draft, startDelaySec: Number(e.target.value) })}
+                          data-fan-field="delay"
+                        />
+                      </label>
+                    </div>
                   </div>
-                ) : null}
+                )}
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busy}
+                    onClick={() => void save()}
+                    data-fan-save="1"
+                  >
+                    {busy ? t("monitor.fan.saving") : t("monitor.fan.save")}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={busy}
+                    onClick={() => setDraft(null)}
+                    data-fan-cancel="1"
+                  >
+                    {t("monitor.fan.cancel")}
+                  </button>
+                </div>
               </div>
-            );
-          })}
-        </div>
+            ) : null}
+          </div>
+        </>
       )}
+
+      {receipt ? (
+        <div className="mt-2 text-caption text-secondary" data-fan-receipt="1">
+          {receipt}
+        </div>
+      ) : null}
+
+      {failed && channels.length > 0 ? (
+        <div className="mt-2 text-caption text-warning" data-fan-failed="1">
+          {reasonText(failed)}
+        </div>
+      ) : null}
+
+      {state?.path && running ? (
+        <div className="mt-2 text-caption text-tertiary" data-fan-store="1">
+          {t("monitor.fan.store", { path: state.path })}
+        </div>
+      ) : null}
 
       <div className="mt-3 flex items-start gap-2 rounded-lg bg-inset px-3 py-2" data-fan-guard="1">
         <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-        <span className="min-w-0 flex-1 text-caption text-tertiary">{guardText}</span>
+        <span className="min-w-0 flex-1 text-caption text-tertiary">{t("monitor.fan.guardNoteShort")}</span>
       </div>
     </div>
+  );
+}
+
+/** 通道显示名：有别名就「别名（Fan #1）」，没有就是原名。原文永远保留兜底。 */
+function displayName(ch: FanChannel): string {
+  if (!ch.alias) return ch.name;
+  return `${ch.alias}（${ch.name}）`;
+}
+
+/** 冲突行按通道去重，保持出现顺序。 */
+function uniqueChannels(rows: { channel: string }[]): string[] {
+  const seen: string[] = [];
+  rows.forEach((row) => {
+    if (!seen.includes(row.channel)) seen.push(row.channel);
+  });
+  return seen;
+}
+
+/** 折线预览：只画这条折线本身，不给假刻度——温度 30–100、百分比 0–100 固定范围。 */
+function CurvePreview({ points }: { points: [number, number][] }) {
+  const sorted = [...points].sort((a, b) => a[0] - b[0]);
+  const x = (temp: number) => ((Math.min(100, Math.max(30, temp)) - 30) / 70) * 260;
+  const y = (percent: number) => 96 - (Math.min(100, Math.max(0, percent)) / 100) * 88;
+  const line = sorted.map(([temp, percent]) => `${x(temp).toFixed(1)},${y(percent).toFixed(1)}`).join(" ");
+
+  return (
+    <svg
+      viewBox="0 0 260 104"
+      className="mt-2 h-24 w-full max-w-[26rem]"
+      role="img"
+      data-fan-curve-preview="1"
+      aria-label="curve preview"
+    >
+      <rect x="0" y="0" width="260" height="104" rx="6" className="fill-inset" />
+      <polyline points={line} fill="none" stroke="currentColor" strokeWidth="2" className="text-accent" />
+      {sorted.map(([temp, percent], index) => (
+        <circle key={index} cx={x(temp)} cy={y(percent)} r="2.5" className="fill-accent" />
+      ))}
+    </svg>
   );
 }

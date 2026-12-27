@@ -66,9 +66,9 @@ internal sealed class SensorsService : ServiceBase
         _pipeThread = new Thread(PipeLoop) { IsBackground = true, Name = "dockio-sensors-pipe" };
         _pipeThread.Start();
 
-        // 曲线跟着服务走：服务起来就自己读盘，不依赖界面先跑一次。
-        FanCurves.Load();
-        Log("curves_loaded " + (FanCurves.List()["curves"] as System.Text.Json.Nodes.JsonArray)?.Count);
+        // 方案跟着服务走：服务起来就自己读盘，不依赖界面先跑一次。
+        FanProfiles.Load();
+        Log("profiles_loaded " + (FanProfiles.List()["profiles"] as System.Text.Json.Nodes.JsonArray)?.Count);
 
         _watchdog = new Thread(WatchdogLoop) { IsBackground = true, Name = "dockio-sensors-watchdog" };
         _watchdog.Start();
@@ -171,7 +171,7 @@ internal sealed class SensorsService : ServiceBase
 
             // 曲线自己就是控制者：它不需要界面在场，也不看 _softwareControl——
             // 否则「没有界面手动接管」时曲线永远不启动，等于曲线只在上一次手动后才生效。
-            var curvesOn = FanCurves.HasEnabled;
+            var curvesOn = FanProfiles.HasEnabled;
             if (!_softwareControl && !curvesOn)
             {
                 continue;
@@ -203,7 +203,7 @@ internal sealed class SensorsService : ServiceBase
             {
                 try
                 {
-                    FanCurves.Tick();
+                    FanProfiles.Tick();
                 }
                 catch (Exception ex)
                 {
@@ -228,7 +228,7 @@ internal sealed class SensorsService : ServiceBase
 
             // 心跳超时只收「界面手动开的那份控制」：曲线在跑时主人是曲线，不是界面。
             var idle = (DateTime.UtcNow - _lastTouchUtc).TotalSeconds;
-            if (idle > HeartbeatTimeoutSec && !FanCurves.HasEnabled)
+            if (idle > HeartbeatTimeoutSec && !FanProfiles.HasEnabled)
             {
                 Log("watchdog_heartbeat_timeout idle=" + Math.Round(idle, 1));
                 Program.ReleaseAllForService();

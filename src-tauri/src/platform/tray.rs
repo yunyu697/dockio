@@ -75,7 +75,7 @@ pub fn init(app: &AppHandle, zh: bool) -> tauri::Result<()> {
     Ok(())
 }
 
-/// 重建盘子（曲线增删或启停后由界面叫一次）：托盘里那条「风扇曲线」得跟着动。
+/// 重建盘子（方案增删或启停后由界面叫一次）：托盘里那条「风扇方案」得跟着动。
 /// 服务没在跑时这一栏仍会出现，但下面只有一句「控制服务未运行」。
 pub fn refresh_curves(app: &AppHandle) {
     if !is_ready() {
@@ -95,66 +95,66 @@ pub fn refresh_curves(app: &AppHandle) {
 fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
     let show_label = if zh { "显示主窗口" } else { "Show Dockio" };
     let quit_label = if zh { "退出 Dockio" } else { "Quit Dockio" };
-    let curves_label = if zh { "风扇曲线" } else { "Fan curves" };
-    let release_label = if zh { "全部交回 BIOS" } else { "Hand all back to BIOS" };
+    let profiles_label = if zh { "风扇方案" } else { "Fan profiles" };
+    let release_label = if zh { "全部停用（交回 BIOS）" } else { "Stop all (back to BIOS)" };
     let idle_label = if zh { "控制服务未运行" } else { "Control service is not running" };
 
     let show = MenuItem::with_id(app, "tray-show", show_label, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray-quit", quit_label, true, None::<&str>)?;
 
-    let curves_menu = Submenu::with_id(app, "tray-curves", curves_label, true)?;
-    let state = sensors::curve_state().ok();
-    match state.as_ref().map(|s| s.curves.as_slice()) {
-        Some(curves) if !curves.is_empty() => {
-            for curve in curves {
-                let label = if curve.name.is_empty() { &curve.id } else { &curve.name };
+    let profiles_menu = Submenu::with_id(app, "tray-profiles", profiles_label, true)?;
+    let state = sensors::profile_state().ok();
+    match state.as_ref().map(|s| s.profiles.as_slice()) {
+        Some(profiles) if !profiles.is_empty() => {
+            for profile in profiles {
+                let label = if profile.name.is_empty() { &profile.id } else { &profile.name };
                 let item = CheckMenuItem::with_id(
                     app,
-                    format!("tray-curve:{}", curve.id),
+                    format!("tray-profile:{}", profile.id),
                     label,
                     true,
-                    curve.enabled,
+                    profile.enabled,
                     None::<&str>,
                 )?;
-                curves_menu.append(&item)?;
+                profiles_menu.append(&item)?;
             }
-            curves_menu.append(&PredefinedMenuItem::separator(app)?)?;
-            let release = MenuItem::with_id(app, "tray-curves-release", release_label, true, None::<&str>)?;
-            curves_menu.append(&release)?;
+            profiles_menu.append(&PredefinedMenuItem::separator(app)?)?;
+            let release = MenuItem::with_id(app, "tray-profiles-release", release_label, true, None::<&str>)?;
+            profiles_menu.append(&release)?;
         }
         Some(_) => {
-            let empty = MenuItem::with_id(app, "tray-curves-empty", idle_label, false, None::<&str>)?;
-            curves_menu.append(&empty)?;
+            let empty = MenuItem::with_id(app, "tray-profiles-empty", idle_label, false, None::<&str>)?;
+            profiles_menu.append(&empty)?;
         }
         None => {
             // 服务没跑（或没装）：这里如实说一句，不放可点的假条目。
-            let empty = MenuItem::with_id(app, "tray-curves-empty", idle_label, false, None::<&str>)?;
-            curves_menu.append(&empty)?;
+            let empty = MenuItem::with_id(app, "tray-profiles-empty", idle_label, false, None::<&str>)?;
+            profiles_menu.append(&empty)?;
         }
     }
 
-    Menu::with_items(app, &[&show, &curves_menu, &quit])
+    Menu::with_items(app, &[&show, &profiles_menu, &quit])
 }
 
 fn handle_menu(app: &AppHandle, id: &str) {
     match id {
         "tray-show" => show_main(app),
         "tray-quit" => app.exit(0),
-        "tray-curves-release" => {
+        "tray-profiles-release" => {
             let app = app.clone();
             std::thread::spawn(move || {
-                let _ = sensors::curve_clear();
+                let _ = sensors::profile_clear();
                 refresh_curves(&app);
             });
         }
-        other if other.starts_with("tray-curve:") => {
-            let curve_id = other.trim_start_matches("tray-curve:").to_string();
+        other if other.starts_with("tray-profile:") => {
+            let profile_id = other.trim_start_matches("tray-profile:").to_string();
             let app = app.clone();
             std::thread::spawn(move || {
-                // 先读一次现值再翻面：托盘只负责「切一下」，判定仍在服务侧。
-                if let Ok(state) = sensors::curve_state() {
-                    if let Some(curve) = state.curves.iter().find(|c| c.id == curve_id) {
-                        let _ = sensors::curve_toggle(&curve.id, !curve.enabled);
+                // 先读一次现值再翻面：托盘只负责「切一下」，抢占判定仍在服务侧。
+                if let Ok(state) = sensors::profile_state() {
+                    if let Some(profile) = state.profiles.iter().find(|p| p.id == profile_id) {
+                        let _ = sensors::profile_toggle(&profile.id, !profile.enabled);
                     }
                 }
                 refresh_curves(&app);

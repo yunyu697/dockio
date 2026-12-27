@@ -4174,6 +4174,10 @@ export interface FanChannel {
   /** yes / no / unknown；unknown 表示还没做写探。 */
   writable: string;
   note: string | null;
+  /** 用户给这一路起的别名（批 AA，存服务侧）。没有就是 null。 */
+  alias?: string | null;
+  /** 这一路现在归谁：`static:<id>` / `curve:<id>` / null（=BIOS 控制）。 */
+  heldBy?: string | null;
 }
 
 export interface FanChannelSnapshot {
@@ -4258,97 +4262,117 @@ export function fanRelease(id: string): Promise<FanReceipt> {
 export function fanTouch(): Promise<void> {
   return invoke<void>("fan_touch");
 }
-// —— 风扇曲线（批 Y）：曲线定义落在服务侧，界面只下发定义与看读数 ——
+// —— 风扇方案（批 AA）：定速与曲线都是「方案」，一个通道同时只归一个启用方案 ——
 
-export interface FanCurvePoint {
-  0: number;
-  1: number;
-}
-
-export interface FanCurve {
+export interface FanProfile {
   id: string;
   name?: string;
-  source: string;
+  /** static（定速）/ curve（曲线） */
+  type: "static" | "curve";
   targets: string[];
-  points: [number, number][];
-  hysteresisPercent?: number;
-  startDelaySec?: number;
   enabled?: boolean;
+  seq?: number;
+  /** 定速方案的目标百分比 */
+  percent?: number | null;
+  /** 曲线方案的温度源 */
+  source?: string | null;
+  points?: [number, number][];
+  hysteresisPercent?: number | null;
+  startDelaySec?: number | null;
 }
 
-export interface FanCurveSource {
+export interface FanProfileSource {
   id: string;
   name: string;
   value: number;
 }
 
-/** 一条通道被多条启用曲线同时指定时的归属：owner 每轮写，others 让位。 */
-export interface FanCurveConflict {
+/** 一路通道被两个启用方案同时指定时的归属：owner 每轮写，others 让位。 */
+export interface FanProfileConflict {
   channel: string;
   owner: string;
   others?: string[];
 }
 
-export interface FanCurveState {
+export interface FanProfileTick {
+  id: string;
+  type?: string;
+  sourceTemp?: number | null;
+  percent?: number | null;
+  reason?: string | null;
+  /** 本轮有几路因为被更新的方案接管而没写。 */
+  shadowed?: number;
+  yieldedTo?: string | null;
+  /** 本轮真正写下去的每一路，以及写完立刻读回来的值。 */
+  written?: FanProfileTickChannel[];
+}
+
+export interface FanProfileTickChannel {
+  channel: string;
+  target?: number | null;
+  readback?: number | null;
+  applied?: boolean;
+}
+
+export interface FanProfileState {
   ok: boolean;
   version?: number;
   path?: string;
   loadReason?: string | null;
-  sources: FanCurveSource[];
-  curves: FanCurve[];
-  conflicts?: FanCurveConflict[];
+  sources: FanProfileSource[];
+  profiles: FanProfile[];
+  /** 通道 id → 别名，服务侧档案，托盘与界面共用 */
+  aliases?: Record<string, string>;
+  tick?: FanProfileTick[];
+  conflicts?: FanProfileConflict[];
 }
 
-export interface FanCurveTick {
+/** 启用即抢占：被停用的那一个方案，以及它让出的通道。 */
+export interface FanProfileDisplaced {
   id: string;
-  sourceTemp?: number | null;
-  percent?: number | null;
-  reason?: string | null;
-  /** 本轮有几路因为被更新的曲线接管而没写。 */
-  shadowed?: number;
-  yieldedTo?: string | null;
+  name?: string;
+  channels: string[];
 }
 
-export interface FanCurveLive {
+export interface FanProfileAction {
   ok: boolean;
-  tick?: FanCurveTick[];
-  applied?: { id: string; percent: number }[];
-  conflicts?: FanCurveConflict[];
-}
-
-export interface FanCurveAction {
-  ok: boolean;
+  id?: string;
+  alias?: string | null;
   saved?: boolean;
-  deleted?: number;
   enabled?: boolean;
   released?: number;
+  stopped?: number;
+  profile?: FanProfile;
+  displaced?: FanProfileDisplaced[];
   reason?: string;
 }
 
-export function fanCurves(): Promise<FanCurveState> {
-  return invoke<FanCurveState>("fan_curves");
+export function fanProfiles(): Promise<FanProfileState> {
+  return invoke<FanProfileState>("fan_profiles");
 }
 
-export function fanCurveSave(curve: FanCurve): Promise<FanCurveAction> {
-  return invoke<FanCurveAction>("fan_curve_save", { curve });
+export function fanProfileSave(profile: FanProfile): Promise<FanProfileAction> {
+  return invoke<FanProfileAction>("fan_profile_save", { profile });
 }
 
-export function fanCurveDelete(id: string): Promise<FanCurveAction> {
-  return invoke<FanCurveAction>("fan_curve_delete", { id });
+export function fanProfileDelete(id: string): Promise<FanProfileAction> {
+  return invoke<FanProfileAction>("fan_profile_delete", { id });
 }
 
-export function fanCurveToggle(id: string, enabled: boolean): Promise<FanCurveAction> {
-  return invoke<FanCurveAction>("fan_curve_toggle", { id, enabled });
+/** 启停一个方案。启用即抢占：回执的 displaced 说明停用了谁、让出哪几路。 */
+export function fanProfileToggle(id: string, enabled: boolean): Promise<FanProfileAction> {
+  return invoke<FanProfileAction>("fan_profile_toggle", { id, enabled });
 }
 
-export function fanCurveLive(): Promise<FanCurveLive> {
-  return invoke<FanCurveLive>("fan_curve_live");
+export function fanProfileRefreshTray(): Promise<void> {
+  return invoke<void>("fan_profile_refresh_tray");
 }
 
-export function fanCurveRefreshTray(): Promise<void> {
-  return invoke<void>("fan_curve_refresh_tray");
+export function fanProfileClear(): Promise<FanProfileAction> {
+  return invoke<FanProfileAction>("fan_profile_clear");
 }
 
-export function fanCurveClear(): Promise<FanCurveAction> {
-  return invoke<FanCurveAction>("fan_curve_clear");
+/** 给一路通道起别名（空串 = 清除，回落到硬件原名）。 */
+export function fanSetAlias(id: string, alias: string): Promise<FanProfileAction> {
+  return invoke<FanProfileAction>("fan_set_alias", { id, alias });
 }

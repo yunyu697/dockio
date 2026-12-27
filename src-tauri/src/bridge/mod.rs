@@ -540,63 +540,63 @@ pub async fn fan_release(id: String) -> Result<serde_json::Value, String> {
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
-/// 读全部曲线、可选温度源与读档结论。
+/// 读全部方案、别名、可选温度源与读档结论。
 #[tauri::command]
-pub async fn fan_curves() -> Result<sensors::CurveState, String> {
-    tauri::async_runtime::spawn_blocking(sensors::curve_state)
+pub async fn fan_profiles() -> Result<sensors::ProfileState, String> {
+    tauri::async_runtime::spawn_blocking(sensors::profile_state)
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
-/// 新增或覆盖一条曲线。校验在服务侧做，失败原因原样回给界面。
+/// 新增或覆盖一个方案。校验在服务侧做，失败原因原样回给界面。
 #[tauri::command]
-pub async fn fan_curve_save(curve: sensors::FanCurve) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || sensors::curve_save(&curve))
+pub async fn fan_profile_save(profile: sensors::FanProfile) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::profile_save(&profile))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
-/// 删一条曲线；它占的通道会立刻交回 BIOS。
+/// 删一个方案；它占的通道会立刻交回 BIOS。
 #[tauri::command]
-pub async fn fan_curve_delete(id: String) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || sensors::curve_delete(&id))
+pub async fn fan_profile_delete(id: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::profile_delete(&id))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
-/// 启停一条曲线。关掉它就必须把通道交回，否则风扇会卡在最后一个百分比上。
+/// 启停一个方案。启用即抢占，回执的 `displaced` 说明停用了谁、让出哪几路。
 #[tauri::command]
-pub async fn fan_curve_toggle(id: String, enabled: bool) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || sensors::curve_toggle(&id, enabled))
+pub async fn fan_profile_toggle(id: String, enabled: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::profile_toggle(&id, enabled))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
-/// 最近一轮曲线回路的读数（源温度 / 算出的百分比 / 没动作的原因）。
+/// 全部停用并交回 BIOS。
 #[tauri::command]
-pub async fn fan_curve_live() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(sensors::curve_live)
+pub async fn fan_profile_clear() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(sensors::profile_clear)
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
-/// 全部关掉并交回 BIOS。
+/// 给一路通道起别名（空串 = 清除）。名字存服务侧，界面与托盘共用。
 #[tauri::command]
-pub async fn fan_curve_clear() -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(sensors::curve_clear)
+pub async fn fan_set_alias(id: String, alias: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || sensors::set_channel_alias(&id, &alias))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| sensors::sidecar_failure_reason(&e))
 }
 
-/// 托盘里那一栏「风扇曲线」重建一次（界面保存/删除/启停后叫）。
+/// 托盘里那一栏「风扇方案」重建一次（界面保存/删除/启停后叫）。
 #[tauri::command]
-pub async fn fan_curve_refresh_tray(app: tauri::AppHandle) {
+pub async fn fan_profile_refresh_tray(app: tauri::AppHandle) {
     crate::platform::tray::refresh_curves(&app);
 }
 

@@ -256,19 +256,19 @@ internal static class Program
                 return SetChannel((string)req["id"], req["percent"]).ToJsonString(JsonOptions);
             case "release":
                 return Release((string)req["id"]).ToJsonString(JsonOptions);
-            case "curve_get":
-                return FanCurves.List().ToJsonString(JsonOptions);
-            case "curve_set":
-                return FanCurves.Upsert(req["curve"] as JsonObject ?? new JsonObject()).ToJsonString(JsonOptions);
-            case "curve_delete":
-                return FanCurves.Delete((string)req["id"]).ToJsonString(JsonOptions);
-            case "curve_toggle":
+            case "profile_get":
+                return FanProfiles.List().ToJsonString(JsonOptions);
+            case "profile_save":
+                return FanProfiles.Upsert(req["profile"] as JsonObject ?? new JsonObject()).ToJsonString(JsonOptions);
+            case "profile_delete":
+                return FanProfiles.Delete((string)req["id"]).ToJsonString(JsonOptions);
+            case "profile_toggle":
                 var on = req["enabled"] is JsonValue ev && ev.TryGetValue<bool>(out var flagOn) && flagOn;
-                return FanCurves.Toggle((string)req["id"], on).ToJsonString(JsonOptions);
-            case "curve_status":
-                return FanCurves.Status().ToJsonString(JsonOptions);
-            case "curve_clear":
-                return FanCurves.Clear().ToJsonString(JsonOptions);
+                return FanProfiles.Toggle((string)req["id"], on).ToJsonString(JsonOptions);
+            case "profile_clear":
+                return FanProfiles.Clear().ToJsonString(JsonOptions);
+            case "alias_set":
+                return FanProfiles.SetAlias((string)req["id"], (string)req["alias"]).ToJsonString(JsonOptions);
             case "quit":
                 quit = true;
                 return new JsonObject { ["ok"] = true, ["bye"] = true }.ToJsonString(JsonOptions);
@@ -516,6 +516,9 @@ internal static class Program
                 ["fanRpm"] = rpm,
                 ["writable"] = writable,
                 ["note"] = probeNote,
+                // 批 AA：名字与归属都由服务侧给，界面与托盘共用同一份事实。
+                ["alias"] = FanProfiles.AliasOf(id),
+                ["heldBy"] = FanProfiles.HeldBy(id),
             });
         }
     }
@@ -607,7 +610,8 @@ internal static class Program
         }
     }
 
-    private static double? Readback(string id, out double? fanRpm)
+    /// <summary>写完立刻读回来：只有这个读数能证明固件真收下了，界面抽样不算。</summary>
+    internal static double? Readback(string id, out double? fanRpm)
     {
         fanRpm = null;
         foreach (var hw in _computer.Hardware)

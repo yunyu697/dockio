@@ -17,6 +17,9 @@ param(
   [switch]$Collapse,
   [switch]$Arm,
   [string]$ArmButton = '一键清理',
+  [int]$Scroll = 0,
+  [int]$ScrollAfter = 0,
+  [string[]]$Click = @(),
   [string]$OutDir = 'E:\cargo-target\dockio\tmp\shots',
   [string]$Name = 'shot',
   [switch]$Restore
@@ -90,8 +93,19 @@ function Invoke-ByName([string]$name) {
 }
 
 # 侧栏两态按钮、页面主按钮：必须真实点击，Invoke 不生效
+# 名字后加 #n 表示同名元素里的第 n 个（1 起），用于「启用/编辑/删除」这类重复按钮
 function Click-ByName([string]$name) {
-  $el = Find-El $name
+  $nth = 1
+  if ($name -match '^(.*)#(\d+)$') { $name = $Matches[1]; $nth = [int]$Matches[2] }
+  $el = $null
+  if ($nth -le 1) {
+    $el = Find-El $name
+  } else {
+    $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $list = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c)
+    if ($list.Count -ge $nth) { $el = $list[$nth - 1] }
+    $name = "$name#$nth"
+  }
   if (-not $el) { Write-Output "  ! 未找到「$name」"; return $false }
   $r = $el.Current.BoundingRectangle
   $cx = [int]($r.X + $r.Width / 2)
@@ -109,10 +123,6 @@ function Click-ByName([string]$name) {
 if ($Sidebar) { Click-ByName '展开侧栏' | Out-Null }
 if ($Collapse) { Click-ByName '收起侧栏' | Out-Null }
 if ($Page) { Invoke-ByName $Page | Out-Null; Start-Sleep -Milliseconds 900 }
-if ($Arm) { Click-ByName $ArmButton | Out-Null; Start-Sleep -Milliseconds 800 }
-
-[IO.Directory]::CreateDirectory($OutDir) | Out-Null
-$png = Join-Path $OutDir ($Name + '.png')
 
 function Get-Frame([IntPtr]$h) {
   $r = New-Object ShotWin32+RECT
@@ -124,6 +134,31 @@ function Get-Frame([IntPtr]$h) {
   if (($r.R - $r.L) -gt 2 * $inset) { $r.L += $inset; $r.T += $inset; $r.R -= $inset; $r.B -= $inset }
   return $r
 }
+
+[IO.Directory]::CreateDirectory($OutDir) | Out-Null
+$png = Join-Path $OutDir ($Name + '.png')
+
+# 页面内滚动：真鼠标滚轮，落在窗口中心，否则 WebView2 收不到
+function Scroll-By([int]$notches) {
+  if ($notches -eq 0) { return }
+  $frame = Get-Frame $hwnd
+  $cx = [int](($frame.L + $frame.R) / 2)
+  $cy = [int](($frame.T + $frame.B) / 2)
+  [ShotWin32]::SetCursorPos($cx, $cy) | Out-Null
+  Start-Sleep -Milliseconds 120
+  $dir = if ($notches -gt 0) { [uint32]4294967176 } else { [uint32]120 }   # -120 的 uint32 表示
+  for ($i = 0; $i -lt [math]::Abs($notches); $i++) {
+    [ShotWin32]::mouse_event(0x0800, 0, 0, $dir, [UIntPtr]::Zero)   # MOUSEEVENTF_WHEEL
+    Start-Sleep -Milliseconds 90
+  }
+  Start-Sleep -Milliseconds 500
+  Write-Output ("  scroll {0} 格" -f $notches)
+}
+
+if ($Scroll -ne 0) { Scroll-By $Scroll }
+foreach ($c in $Click) { if ($c) { Click-ByName $c | Out-Null; Start-Sleep -Milliseconds 500 } }
+if ($ScrollAfter -ne 0) { Scroll-By $ScrollAfter }
+if ($Arm) { Click-ByName $ArmButton | Out-Null; Start-Sleep -Milliseconds 800 }
 
 # 截图与几何同帧：抓屏前后各取一次扩展框，一致才落盘
 $ok = $false

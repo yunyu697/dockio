@@ -471,6 +471,12 @@ pub struct FanChannel {
     /// 不可写或不确定时的原因码（`needs_elevation` / `write_failed:…`）
     #[serde(default)]
     pub note: Option<String>,
+    /// 用户给这一路起的别名（服务侧档案；没有就回落到 `name`）
+    #[serde(default)]
+    pub alias: Option<String>,
+    /// 这一路现在归谁：`static:<方案 id>` / `curve:<方案 id>` / null（= BIOS 控制）
+    #[serde(default, rename = "heldBy")]
+    pub held_by: Option<String>,
 }
 
 /// 一次通道枚举的结果。
@@ -802,30 +808,53 @@ pub fn service_release(id: &str) -> Result<serde_json::Value, SensorError> {
     serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
 }
 
-/// 曲线定义（服务侧落盘的那份）。前端只认这几个字段，多的字段原样带回服务。
+/// 一个「方案」（批 AA）：定速或曲线。同一通道同时只允许一个方案启用。
+/// 字段是扁平的：定速用 `percent`，曲线用 `source`/`points`，服务侧校验时互斥。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
-pub struct FanCurve {
+pub struct FanProfile {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// `static`（定速）/ `curve`（曲线）
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub targets: Vec<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    /// 启用顺序：数字大的更晚启用，只作归属兜底。
+    #[serde(default)]
+    pub seq: i64,
+    /// 定速方案的目标百分比
+    #[serde(default)]
+    pub percent: Option<f64>,
+    /// 曲线方案的温度源
+    #[serde(default)]
+    pub source: Option<String>,
+    /// `[[温度, 百分比], ...]`，服务侧会按温度升序重排
+    #[serde(default)]
+    pub points: Vec<(f64, f64)>,
+    #[serde(default, rename = "hysteresisPercent")]
+    pub hysteresis_percent: Option<f64>,
+    #[serde(default, rename = "startDelaySec")]
+    pub start_delay_sec: Option<f64>,
+}
+
+/// 抢占回执里被停用的那一个：谁、叫什么、让出了哪几路。
+/// 界面走 JSON 直接读，Rust 端只在单测与类型校验里用到。
+#[allow(dead_code)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct ProfileDisplacement {
     pub id: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
-    pub source: String,
-    #[serde(default)]
-    pub targets: Vec<String>,
-    /// `[[温度, 百分比], ...]`，服务侧会按温度升序重排。
-    #[serde(default)]
-    pub points: Vec<(f64, f64)>,
-    #[serde(default, rename = "hysteresisPercent")]
-    pub hysteresis_percent: f64,
-    #[serde(default, rename = "startDelaySec")]
-    pub start_delay_sec: f64,
-    #[serde(default)]
-    pub enabled: bool,
+    pub channels: Vec<String>,
 }
 
 /// 能当曲线输入的温度源（只列真读得到数的那几路）。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
-pub struct CurveSource {
+pub struct ProfileSource {
     pub id: String,
     #[serde(default)]
     pub name: String,
@@ -833,9 +862,10 @@ pub struct CurveSource {
     pub value: f64,
 }
 
-/// 一条通道被多条启用曲线抢时的归属：`owner` 每轮写，`others` 是让位者。
+/// 一路通道被两个启用方案同时指定时的归属：`owner` 每轮写，`others` 让位。
+/// 正常路径下服务侧已在启用时抢占，这里只作手改档的兜底展示。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
-pub struct CurveConflict {
+pub struct ProfileConflict {
     pub channel: String,
     #[serde(default)]
     pub owner: String,
@@ -843,9 +873,43 @@ pub struct CurveConflict {
     pub others: Vec<String>,
 }
 
-/// `curve_get` 的整份状态：曲线 + 可选温度源 + 存储位置与读档结论。
+/// 最近一轮控制回路里每个方案的读数：曲线读到多少度、算出多少、为什么没动作。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
-pub struct CurveState {
+pub struct ProfileTick {
+    pub id: String,
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default, rename = "sourceTemp")]
+    pub source_temp: Option<f64>,
+    #[serde(default)]
+    pub percent: Option<f64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub shadowed: i64,
+    #[serde(default, rename = "yieldedTo")]
+    pub yielded_to: Option<String>,
+    /// 本轮真正写下去的每一路，以及写完立刻读回来的值。
+    #[serde(default)]
+    pub written: Vec<ProfileTickChannel>,
+}
+
+/// 一轮写入的逐路账：写多少、读回多少、固件认没认。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct ProfileTickChannel {
+    #[serde(default)]
+    pub channel: String,
+    #[serde(default)]
+    pub target: Option<f64>,
+    #[serde(default)]
+    pub readback: Option<f64>,
+    #[serde(default)]
+    pub applied: bool,
+}
+
+/// `profile_get` 的整份状态：方案 + 别名 + 可选温度源 + 存储位置与读档结论。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct ProfileState {
     #[serde(default)]
     pub ok: bool,
     #[serde(default)]
@@ -855,49 +919,60 @@ pub struct CurveState {
     #[serde(default, rename = "loadReason")]
     pub load_reason: Option<String>,
     #[serde(default)]
-    pub sources: Vec<CurveSource>,
+    pub sources: Vec<ProfileSource>,
     #[serde(default)]
-    pub curves: Vec<FanCurve>,
+    pub profiles: Vec<FanProfile>,
+    /// 通道 id → 别名（服务侧档案，托盘与界面共用）
     #[serde(default)]
-    pub conflicts: Vec<CurveConflict>,
+    pub aliases: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub tick: Vec<ProfileTick>,
+    #[serde(default)]
+    pub conflicts: Vec<ProfileConflict>,
 }
 
 fn curve_json(reply: String) -> Result<serde_json::Value, SensorError> {
     serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
 }
 
-/// 读全部曲线与可选温度源。
-pub fn curve_state() -> Result<CurveState, SensorError> {
-    let reply = pipe_request(r#"{"cmd":"curve_get"}"#)?;
+/// 读全部方案、别名与可选温度源。
+pub fn profile_state() -> Result<ProfileState, SensorError> {
+    let reply = pipe_request(r#"{"cmd":"profile_get"}"#)?;
     serde_json::from_str(reply.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
 }
 
-/// 新增或覆盖一条曲线；校验由服务做，失败原因原样回来（`curve_unknown_target` 等）。
-pub fn curve_save(curve: &FanCurve) -> Result<serde_json::Value, SensorError> {
-    let payload = serde_json::to_string(curve).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
-    curve_json(pipe_request(&format!(r#"{{"cmd":"curve_set","curve":{payload}}}"#))?)
+/// 新增或覆盖一个方案；校验由服务做，失败原因原样回来
+/// （`profile_unknown_target` / `profile_static_single_target` / `curve_points_invalid` 等）。
+pub fn profile_save(profile: &FanProfile) -> Result<serde_json::Value, SensorError> {
+    let payload = serde_json::to_string(profile).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
+    curve_json(pipe_request(&format!(r#"{{"cmd":"profile_save","profile":{payload}}}"#))?)
 }
 
-pub fn curve_delete(id: &str) -> Result<serde_json::Value, SensorError> {
+pub fn profile_delete(id: &str) -> Result<serde_json::Value, SensorError> {
     let id = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
-    curve_json(pipe_request(&format!(r#"{{"cmd":"curve_delete","id":{id}}}"#))?)
+    curve_json(pipe_request(&format!(r#"{{"cmd":"profile_delete","id":{id}}}"#))?)
 }
 
-pub fn curve_toggle(id: &str, enabled: bool) -> Result<serde_json::Value, SensorError> {
+/// 启停一个方案。启用即抢占：回执的 `displaced` 列出被停用者与让出的通道。
+pub fn profile_toggle(id: &str, enabled: bool) -> Result<serde_json::Value, SensorError> {
     let id = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
     curve_json(pipe_request(&format!(
-        r#"{{"cmd":"curve_toggle","id":{id},"enabled":{enabled}}}"#
+        r#"{{"cmd":"profile_toggle","id":{id},"enabled":{enabled}}}"#
     ))?)
 }
 
-/// 最近一轮控制回路读数：哪条曲线、源温度多少、算出多少、为什么没动作。
-pub fn curve_live() -> Result<serde_json::Value, SensorError> {
-    curve_json(pipe_request(r#"{"cmd":"curve_status"}"#)?)
+/// 全部停用并把通道交回 BIOS。
+pub fn profile_clear() -> Result<serde_json::Value, SensorError> {
+    curve_json(pipe_request(r#"{"cmd":"profile_clear"}"#)?)
 }
 
-/// 关掉全部曲线并把通道交回 BIOS。
-pub fn curve_clear() -> Result<serde_json::Value, SensorError> {
-    curve_json(pipe_request(r#"{"cmd":"curve_clear"}"#)?)
+/// 给一路通道起别名（空串 = 清除别名，回落到硬件原名）。
+pub fn set_channel_alias(channel: &str, alias: &str) -> Result<serde_json::Value, SensorError> {
+    let channel = serde_json::to_string(channel).unwrap_or_else(|_| "\"\"".into());
+    let alias = serde_json::to_string(alias).unwrap_or_else(|_| "\"\"".into());
+    curve_json(pipe_request(&format!(
+        r#"{{"cmd":"alias_set","id":{channel},"alias":{alias}}}"#
+    ))?)
 }
 
 #[cfg(test)]
@@ -941,33 +1016,47 @@ mod service_tests {
     }
 
     #[test]
-    fn curve_state_reads_service_payload() {
-        // 服务侧真实回执的裁剪版：字段名是 camelCase，点半点结构是两元组。
-        let text = r#"{"ok":true,"version":1,"path":"C:\\ProgramData\\Dockio\\fan-curves.json",
-            "loadReason":"curve_store_absent",
+    fn profile_state_reads_both_kinds_and_aliases() {
+        // 服务侧真实回执的裁剪版：定速与曲线都在同一张表里，字段名是 camelCase。
+        let text = r#"{"ok":true,"version":2,"path":"C:\\ProgramData\\Dockio\\fan-profiles.json",
+            "loadReason":"profiles_migrated",
             "sources":[{"id":"Intel Core i9-9900K::CPU Package","name":"CPU Package","value":66}],
-            "curves":[{"id":"cpu-main","name":"CPU 主曲线","source":"Intel Core i9-9900K::CPU Package",
-                       "targets":["Fan #1"],"points":[[40,30],[70,80]],
-                       "hysteresisPercent":3,"startDelaySec":5,"enabled":true}]}"#;
-        let state: CurveState = serde_json::from_str(text).unwrap();
+            "aliases":{"Fan #1":"机箱后","Fan #2":"CPU 风扇"},
+            "profiles":[
+              {"id":"p-static","name":"机箱常速 50%","type":"static","targets":["Fan #1"],
+               "enabled":true,"seq":9,"percent":50},
+              {"id":"p-curve","name":"CPU 曲线","type":"curve","targets":["Fan #2"],
+               "enabled":false,"seq":3,"source":"Intel Core i9-9900K::CPU Package",
+               "points":[[40,30],[70,80]],"hysteresisPercent":3,"startDelaySec":5}]}"#;
+        let state: ProfileState = serde_json::from_str(text).unwrap();
         assert!(state.ok);
-        assert_eq!(state.version, 1);
-        assert_eq!(state.load_reason.as_deref(), Some("curve_store_absent"));
-        assert_eq!(state.sources.len(), 1);
-        assert_eq!(state.sources[0].value, 66.0);
-        assert_eq!(state.curves.len(), 1);
-        assert_eq!(state.curves[0].points, vec![(40.0, 30.0), (70.0, 80.0)]);
-        assert_eq!(state.curves[0].hysteresis_percent, 3.0);
-        assert!(state.curves[0].enabled);
+        assert_eq!(state.version, 2);
+        assert_eq!(state.load_reason.as_deref(), Some("profiles_migrated"));
+        assert_eq!(state.aliases.get("Fan #1").map(String::as_str), Some("机箱后"));
+        assert_eq!(state.profiles.len(), 2);
+
+        let stat = &state.profiles[0];
+        assert_eq!(stat.kind, "static");
+        assert_eq!(stat.percent, Some(50.0));
+        assert_eq!(stat.targets, vec!["Fan #1".to_string()]);
+        assert!(stat.enabled);
+
+        let curve = &state.profiles[1];
+        assert_eq!(curve.kind, "curve");
+        assert_eq!(curve.percent, None);
+        assert_eq!(curve.source.as_deref(), Some("Intel Core i9-9900K::CPU Package"));
+        assert_eq!(curve.points, vec![(40.0, 30.0), (70.0, 80.0)]);
+        assert_eq!(curve.hysteresis_percent, Some(3.0));
+        assert!(!curve.enabled);
     }
 
     #[test]
-    fn curve_state_carries_channel_ownership() {
-        // 两条曲线抢同一路：界面要靠 owner / others 把「谁管、谁让位」说出来。
-        let text = r#"{"ok":true,"version":1,
-            "curves":[{"id":"a","source":"s","targets":["Fan #1"],"points":[[40,30],[70,80]],"enabled":true}],
+    fn profile_state_carries_channel_ownership() {
+        // 手改档留下两方案共用一路时，界面要靠 owner / others 把「谁管、谁让位」说出来。
+        let text = r#"{"ok":true,"version":2,
+            "profiles":[{"id":"a","type":"curve","source":"s","targets":["Fan #1"],"points":[[40,30],[70,80]],"enabled":true}],
             "conflicts":[{"channel":"Fan #1","owner":"b","others":["a"]}]}"#;
-        let state: CurveState = serde_json::from_str(text).unwrap();
+        let state: ProfileState = serde_json::from_str(text).unwrap();
         assert_eq!(state.conflicts.len(), 1);
         assert_eq!(state.conflicts[0].channel, "Fan #1");
         assert_eq!(state.conflicts[0].owner, "b");
@@ -975,30 +1064,49 @@ mod service_tests {
     }
 
     #[test]
-    fn curve_state_tolerates_missing_optional_fields() {
-        // 坏档只报原因、不给曲线：界面要靠这份「空 + 原因」说话，不能因为缺字段就整条 Err。
-        let text = r#"{"ok":true,"version":1,"loadReason":"curve_store_corrupt:JsonReaderException"}"#;
-        let state: CurveState = serde_json::from_str(text).unwrap();
-        assert!(state.curves.is_empty());
+    fn profile_state_tolerates_missing_optional_fields() {
+        // 坏档只报原因、不给方案：界面要靠这份「空 + 原因」说话，不能因为缺字段就整条 Err。
+        let text = r#"{"ok":true,"version":2,"loadReason":"profile_store_corrupt:JsonReaderException"}"#;
+        let state: ProfileState = serde_json::from_str(text).unwrap();
+        assert!(state.profiles.is_empty());
         assert!(state.sources.is_empty());
-        assert_eq!(state.load_reason.as_deref(), Some("curve_store_corrupt:JsonReaderException"));
+        assert!(state.aliases.is_empty());
+        assert_eq!(state.load_reason.as_deref(), Some("profile_store_corrupt:JsonReaderException"));
     }
 
     #[test]
-    fn curve_save_uses_camel_case_on_the_wire() {
-        let curve = FanCurve {
+    fn profile_save_uses_camel_case_and_the_type_field_on_the_wire() {
+        let profile = FanProfile {
             id: "cpu-main".into(),
             name: "CPU".into(),
-            source: "s".into(),
+            kind: "curve".into(),
             targets: vec!["c".into()],
-            points: vec![(40.0, 30.0), (70.0, 80.0)],
-            hysteresis_percent: 3.0,
-            start_delay_sec: 5.0,
             enabled: true,
+            seq: 1,
+            percent: None,
+            source: Some("s".into()),
+            points: vec![(40.0, 30.0), (70.0, 80.0)],
+            hysteresis_percent: Some(3.0),
+            start_delay_sec: Some(5.0),
         };
-        let text = serde_json::to_string(&curve).unwrap();
+        let text = serde_json::to_string(&profile).unwrap();
+        assert!(text.contains("\"type\":\"curve\""));
         assert!(text.contains("\"hysteresisPercent\":3"));
         assert!(text.contains("\"startDelaySec\":5"));
         assert!(text.contains("\"points\":[[40,30],[70,80]]") || text.contains("\"points\":[[40.0,30.0],[70.0,80.0]]"));
+    }
+
+    #[test]
+    fn displaced_list_says_who_was_stopped_and_where() {
+        // 启用即抢占的回执：界面据此把被抢的那张卡标成「已停用（被 X 接管）」。
+        let text = r#"{"ok":true,"id":"p-curve","enabled":true,"released":0,
+            "displaced":[{"id":"p-static","name":"机箱常速 50%","channels":["Fan #1"]}]}"#;
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        let rows: Vec<ProfileDisplacement> =
+            serde_json::from_value(value["displaced"].clone()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "p-static");
+        assert_eq!(rows[0].name, "机箱常速 50%");
+        assert_eq!(rows[0].channels, vec!["Fan #1".to_string()]);
     }
 }
