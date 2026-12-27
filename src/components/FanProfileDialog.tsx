@@ -646,6 +646,15 @@ export function FanProfileDialog({
                   />
                 </div>
 
+                {/* 拖点提示（批 BO）：5.4.3 重排右栏时把这行删了，key 留在语言包里没人引用，
+                    图上明明能拖却没有任何一处说出来。只在真能拖时出现——服务没起来 / 正在
+                    保存时给这行等于骗人。 */}
+                {!locked && !busy ? (
+                  <p className="mt-2 text-footnote leading-relaxed text-tertiary" data-fan-drag-hint="1">
+                    {t("monitor.fan.curveDragHint")}
+                  </p>
+                ) : null}
+
                 {/* 点条：原来 4 行表格 200px 高，把左栏撑到必须滚动；横向两行一格只占 52。 */}
                 <div
                   className="mt-3 grid max-h-[110px] grid-cols-4 content-start gap-1.5 overflow-y-auto"
