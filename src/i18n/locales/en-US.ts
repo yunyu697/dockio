@@ -2507,6 +2507,10 @@ export const enUS: Messages = {
     updateManifestMissing: "The channel has no manifest for this build yet — publishing hasn't reached this version.",
     updateManifestBad: "The channel manifest can't be read (malformed). Retry once; if it persists, the publisher has to fix it.",
     updateRetry: "Retry",
+    updateManifestDate: "Manifest published {date}",
+    updateDownloadBroken: "Download broke at {done} of {total} (~{percent}%). Downloading again starts over.",
+    updateDownloadBrokenNoTotal: "Download broke at {done} (the server sent no length). Downloading again starts over.",
+    updateDownloadRetry: "Download again",
     updateNote: "Upgrades only: a lower version on the target channel counts as up to date. Every package is verified against the built-in signing key.",
   },
   common: {

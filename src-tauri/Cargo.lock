@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "dockio"
-version = "5.5.0"
+version = "5.5.1"
 dependencies = [
  "base64 0.23.1",
  "png",
@@ -934,6 +934,7 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-updater",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "windows 0.61.3",
 ]

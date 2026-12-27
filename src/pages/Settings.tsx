@@ -38,6 +38,15 @@ function toUpdateChannel(v: string): UpdateChannel {
 /** 设置页这一行只给三次：再多就成日志了，要查全的去看回执。 */
 const RECENT_SHOWN = 3;
 
+/** 清单里的 `pub_date` 是 ISO-8601（UTC）。界面上要的是本机的「哪天几点」：
+ *  判断清单是不是刚推的，看 GMT 字符串等于没看。 */
+function formatManifestDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 /** 六张卡单页纵排时要滚过外观、语言、提权才看得到单实例，所以按「你在改什么」分段。
  *  段落在 URL 上：`#/settings?tab=instance` 可直接贴给人看。 */
 const SETTINGS_SECTIONS = ["appearance", "system", "instance", "update"] as const;
@@ -102,7 +111,14 @@ export function Settings() {
   const [checked, setChecked] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
-  const [updateError, setUpdateError] = useState<string | null>(null);
+  // 失败句记三样：给人看的一句、给排查的原文、以及下一步该走哪个按钮。
+  // 检查失败下一步是「重试检查」，下载断了下一步是「重新下载」——同一句「重试」
+  // 会把人指到错的按钮上。
+  const [updateError, setUpdateError] = useState<{
+    text: string;
+    raw: string;
+    retry: "check" | "install";
+  } | null>(null);
   // 检查更新的阶段与耗时：null = 没在检查。后端每 500 ms 交一次心跳。
   const [checkPhase, setCheckPhase] = useState<UpdateCheckProgress["phase"] | null>(null);
   const [checkElapsed, setCheckElapsed] = useState(0);
@@ -246,14 +262,33 @@ export function Settings() {
   };
 
   // 插件原文（含 reqwest / URL / JSON 细节）对用户没有意义，只留作兜底：
-  // 认得的四个码各给一句「发生了什么 + 下一步能做什么」。
-  const describeUpdateError = (e: unknown) => {
+  // 认得的码各给一句「发生了什么 + 下一步能做什么」，并指出下一步该点哪个按钮。
+  const describeUpdateError = (
+    e: unknown,
+  ): { text: string; raw: string; retry: "check" | "install" } => {
     const raw = String(e);
-    if (raw.includes("update_timeout")) return t("settings.updateTimeout");
-    if (raw.includes("update_offline")) return t("settings.updateOffline");
-    if (raw.includes("update_manifest_missing")) return t("settings.updateManifestMissing");
-    if (raw.includes("update_manifest_bad")) return t("settings.updateManifestBad");
-    return t("settings.updateFailed", { error: raw.replace(/^update_failed:/, "") });
+    const check = (text: string) => ({ text, raw, retry: "check" as const });
+    if (raw.includes("update_timeout")) return check(t("settings.updateTimeout"));
+    if (raw.includes("update_offline")) return check(t("settings.updateOffline"));
+    if (raw.includes("update_manifest_missing")) return check(t("settings.updateManifestMissing"));
+    if (raw.includes("update_manifest_bad")) return check(t("settings.updateManifestBad"));
+    // 下载断点：update_failed_download:<已下字节>:<总字节|0>:<插件原文>。
+    // 三段定死、其余全归原文（原文自己带冒号），所以只切前三刀。
+    if (raw.startsWith("update_failed_download:")) {
+      const head = raw.split(":", 3);
+      const done = Number(head[1]) || 0;
+      const total = Number(head[2]) || 0;
+      const text =
+        total > 0
+          ? t("settings.updateDownloadBroken", {
+              done: formatBytes(done),
+              total: formatBytes(total),
+              percent: Math.min(100, Math.round((done / total) * 100)),
+            })
+          : t("settings.updateDownloadBrokenNoTotal", { done: formatBytes(done) });
+      return { text, raw, retry: "install" };
+    }
+    return check(t("settings.updateFailed", { error: raw.replace(/^update_failed:/, "") }));
   };
 
   const runCheck = async () => {
@@ -285,11 +320,11 @@ export function Settings() {
       setInstalling(false);
       setChecked(false);
     } catch (e) {
-      setUpdateError(String(e));
+      // 失败也要留住最后一次进度：断点与总量就在那条进度里。
+      setUpdateError(describeUpdateError(e));
       setInstalling(false);
     }
   };
-
   const downloadedPct =
     progress && progress.total && progress.total > 0
       ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
@@ -696,6 +731,16 @@ export function Settings() {
               <div className="text-body text-primary">
                 {t("settings.updateAvailable", { version: found.version })}
               </div>
+              {/* 只报版本号看不出清单新旧：发布只做一半时，「发现 5.5.0」可能是
+                  三天前的旧清单。发布时间给到分钟，够判断是不是刚推的。 */}
+              {found.date && (
+                <div
+                  className="mt-1 text-footnote text-tertiary"
+                  data-update-manifest-date={found.date}
+                >
+                  {t("settings.updateManifestDate", { date: formatManifestDate(found.date) })}
+                </div>
+              )}
               {found.notes && (
                 <div className="mt-1 max-h-32 overflow-y-auto whitespace-pre-line text-footnote text-secondary">
                   {found.notes}
@@ -711,7 +756,9 @@ export function Settings() {
             </div>
           )}
 
-          {installing && (
+          {/* 断了也留着这条：进度条停在哪，就是断点在哪。只消失不解释，
+              用户会以为是界面出错。 */}
+          {(installing || (updateError && progress)) && (
             <div className="mt-3">
               <div className="text-footnote text-secondary">
                 {progress?.phase === "installing"
@@ -732,14 +779,20 @@ export function Settings() {
           )}
 
           {updateError && (
-            <div className="mt-2 flex flex-wrap items-center gap-2" data-update-error={updateError}>
-              <span className="text-footnote text-danger">{updateError}</span>
+            <div
+              className="mt-2 flex flex-wrap items-center gap-2"
+              data-update-error={updateError.text}
+              data-update-error-raw={updateError.raw}
+            >
+              <span className="text-footnote text-danger">{updateError.text}</span>
               <button
                 className="btn-ghost btn-sm"
-                onClick={() => void runCheck()}
+                onClick={() => void (updateError.retry === "install" ? runInstall() : runCheck())}
                 disabled={checking || installing}
               >
-                {t("settings.updateRetry")}
+                {updateError.retry === "install"
+                  ? t("settings.updateDownloadRetry")
+                  : t("settings.updateRetry")}
               </button>
             </div>
           )}

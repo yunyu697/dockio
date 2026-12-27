@@ -2447,6 +2447,10 @@ export const zhCN = {
     updateManifestMissing: "通道里没有这份清单：发布侧还没发到这个版本。",
     updateManifestBad: "通道清单读不懂（格式坏了）。重试一次；仍然这样就等发布侧修。",
     updateRetry: "重试",
+    updateManifestDate: "清单发布 {date}",
+    updateDownloadBroken: "下载在 {done} 处断了（共 {total}，约 {percent}%）。重新下载会从头再来。",
+    updateDownloadBrokenNoTotal: "下载在 {done} 处断了（服务端没给总长）。重新下载会从头再来。",
+    updateDownloadRetry: "重新下载",
     updateNote: "只升不降：目标通道的版本比当前低时视为已是最新；包体签名由内置公钥校验。",
   },
   common: {

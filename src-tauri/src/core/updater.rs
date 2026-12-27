@@ -87,6 +87,15 @@ fn build(app: &AppHandle, channel: &str, timeout_secs: u64) -> Result<tauri_plug
         .map_err(|e| e.to_string())
 }
 
+/// 下载阶段失败的码：`update_failed_download:<已下字节>:<总字节|0>:<插件原文>`。
+///
+/// 只有一句「更新失败」对用户没用——28 MB 的包在 GitHub 上断了是常事，用户要知道
+/// 断在哪、重试是不是从头来。数字由后端给，因为只有后端看得到下载回调的累计；
+/// 前端只负责译成人话。原文可能自带冒号，所以三段定死、其余全归原文。
+fn download_failure_code(downloaded: u64, total: u64, msg: &str) -> String {
+    format!("update_failed_download:{downloaded}:{total}:{msg}")
+}
+
 /// 把插件错误压成前端能翻成人话的稳定码。原文只留在 `update_failed:` 后面的兜底里：
 /// 界面上出现 `reqwest error (builder)` 这种串对用户没有意义，但完全丢掉又查不下去。
 fn classify_check_error(e: &tauri_plugin_updater::Error) -> String {
@@ -105,6 +114,14 @@ fn classify_check_error(e: &tauri_plugin_updater::Error) -> String {
 pub struct CheckProgress {
     pub phase: &'static str,
     pub elapsed_ms: u64,
+}
+
+/// 清单的发布时间按契约给 RFC3339。`time::OffsetDateTime` 的 Display 是
+/// 「2026-12-28 0:12:00.0 +00:00:00」——前端的 `new Date()` 解析不了，
+/// 会原样把这段显示到界面上（5.5.1 机侧第一次取证就撞到了）。
+fn iso_date(d: time::OffsetDateTime) -> String {
+    use time::format_description::well_known::Rfc3339;
+    d.format(&Rfc3339).unwrap_or_else(|_| d.to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -199,7 +216,8 @@ pub async fn update_check(app: AppHandle, channel: String) -> Result<Option<Upda
         version: u.version.to_string(),
         current_version: u.current_version.to_string(),
         notes: u.body.clone(),
-        date: u.date.map(|d| d.to_string()),
+        // 契约是 RFC3339（见 `iso_date`）。
+        date: u.date.map(iso_date),
         channel,
     }))
 }
@@ -209,23 +227,34 @@ pub async fn update_check(app: AppHandle, channel: String) -> Result<Option<Upda
 #[tauri::command]
 pub async fn update_install(app: AppHandle, channel: String) -> Result<(), String> {
     let updater = build(&app, &channel, INSTALL_TIMEOUT_SECS)?;
-    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+    // 连清单都读不到时，码要和「检查更新」是同一套——否则用户在两个按钮上看到
+    // 两种说法，还以为是两条链路。
+    let Some(update) = updater.check().await.map_err(|e| classify_check_error(&e))? else {
         return Err("已是最新版本".into());
     };
 
     let chunk_handle = app.clone();
     let finish_handle = app.clone();
-    let mut downloaded: u64 = 0;
+    // 下载回调是 `FnMut` 闭包，累计值必须能被回调之外读到（失败时要报断点），
+    // 所以放原子量而不是普通局部变量。
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let total_seen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let done_cb = done.clone();
+    let total_cb = total_seen.clone();
 
-    update
+    let outcome = update
         .download_and_install(
             move |chunk_len, total| {
-                downloaded += chunk_len as u64;
+                let now = done_cb.fetch_add(chunk_len as u64, std::sync::atomic::Ordering::Relaxed)
+                    + chunk_len as u64;
+                if let Some(t) = total {
+                    total_cb.store(t, std::sync::atomic::Ordering::Relaxed);
+                }
                 let _ = chunk_handle.emit(
                     EVENT_PROGRESS,
                     Progress {
                         phase: "downloading",
-                        downloaded,
+                        downloaded: now,
                         total,
                     },
                 );
@@ -260,8 +289,16 @@ pub async fn update_install(app: AppHandle, channel: String) -> Result<(), Strin
                 );
             },
         )
-        .await
-        .map_err(|e| e.to_string())?;
+        .await;
+
+    if let Err(e) = outcome {
+        // 失败时必须说清「断在哪」，所以带上回调累计到的字节与总长（服务端没给就是 0）。
+        return Err(download_failure_code(
+            done.load(std::sync::atomic::Ordering::Relaxed),
+            total_seen.load(std::sync::atomic::Ordering::Relaxed),
+            &e.to_string(),
+        ));
+    }
 
     // 正常路径到不了这里：安装器已经把本进程结束掉了，新版本由安装器拉起。
     // 留着是为了「安装器没结束我们」的分支——那种情况下也得把控制权交出去。
@@ -307,6 +344,34 @@ mod tests {
             classify_check_error(&E::AuthenticationFailed).starts_with("update_failed:"),
             "认不出的错误必须带原文"
         );
+    }
+
+    /// 清单发布时间必须是 RFC3339：`time` 的 Display 带空格分隔与 `+00:00:00`，
+    /// 前端 `new Date()` 解析不了会原样显示到界面上。
+    #[test]
+    fn manifest_date_is_rfc3339() {
+        let d = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).expect("valid stamp");
+        let s = iso_date(d);
+        assert!(!s.contains(' '), "{s}");
+        assert!(s.contains('T'), "{s}");
+        assert!(s.ends_with('Z') || s.ends_with("+00:00"), "{s}");
+    }
+
+    /// 下载失败的码必须同时带出「断点」与「总量」：只给一句话，用户没法判断
+    /// 是网慢还是包坏了，也不知道重试会不会从头再来。
+    #[test]
+    fn download_failure_carries_the_break_point() {
+        let code = download_failure_code(9_437_184, 28_505_466, "reqwest error: connection reset");
+        let parts: Vec<&str> = code.splitn(4, ':').collect();
+        assert_eq!(parts.len(), 4, "{code}");
+        assert_eq!(parts[0], "update_failed_download");
+        assert_eq!(parts[1], "9437184");
+        assert_eq!(parts[2], "28505466");
+        assert_eq!(parts[3], "reqwest error: connection reset");
+
+        // 服务端没给 Content-Length 时总量记 0，前端据此只说「断在哪」。
+        let no_total = download_failure_code(1_024, 0, "boom");
+        assert!(no_total.starts_with("update_failed_download:1024:0:"), "{no_total}");
     }
 
     /// 三段时限的关系是判据本身：外层兜底必须比插件内超时晚，慢档必须早于收口，
