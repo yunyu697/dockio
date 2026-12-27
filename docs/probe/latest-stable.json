@@ -1,0 +1,11 @@
+{
+  "version": "9.9.9",
+  "notes": "探针清单（本机验收用）：验证「清单发布时间」与「下载断点」两句，不是真实版本。",
+  "pub_date": "2026-12-28T00:12:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHByb2JlIG9ubHkKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ==",
+      "url": "https://github.com/yunyu697/dockio/releases/download/probe/Dockio_9.9.9_x64-setup.exe"
+    }
+  }
+}
