@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 57 · 进行中 0 · 待验收 0 · 已完成 56 · 挂账 1（Z4 托盘图标真机点击，取证条件不具备）
+> 当前：待办 62 · 进行中 0 · 待验收 0 · 已完成 61 · 挂账 1（Z4 托盘图标真机点击，取证条件不具备）
 
 ## 批 AA（4.7.0）· 风扇控制收成一张卡：状态只读 + 可增删启停的方案
 
@@ -39,11 +39,11 @@
 
 | ID | 内容 | 出口判据 | 状态 |
 | --- | --- | --- | --- |
-| AC1 | 温度改走常驻服务：`query_thermal` 先 `service_snapshot()`（管道 `read`），成功且非空即返回 `source="service"`；失败才退 ACPI；只在 `full=true` 时保留老的提权 sidecar 兜底。**真因补齐**：服务 `read` 回执是 C# 默认序列化的 PascalCase（`Ok/Readings/Reason:null`），app 只认 camelCase，整份回执解析失败后退回 ACPI；`Reading` 与 `Raw` 逐字段 `alias` 两种写法都认，`reason` 改 `Option<String>` | 监控页打开即 `<n>` 路温度（`source=service`），全程不弹 UAC；`cargo test` 有 PascalCase 回执用例与真机 `service_snapshot_reads_this_machine`（ignored）双证 | 进行中 |
-| AC2 | 温度卡去掉会弹 UAC 的「以管理员读取完整读数」按钮，改成「装好服务后免管理员读全量」的一句说明；`hasFull` 判 `sidecar`/`service` 两种 | 界面上不存在 `data-thermal-elevate`；`source=service` 时徽标显示「完整读数」 | 进行中 |
-| AC3 | 风扇卡状态段按硬件分组（主板 SuperIO 一路、显卡一路），组内 4K 200%（1920 逻辑）一行三列 | 两组建材各有标题；1920 逻辑宽时组内是 3 列而不是 1 列长表 | 进行中 |
-| AC4 | 风扇卡控制段改磁贴卡片：1920 逻辑一行 4 张、更宽 5 张；卡片显示名称 + 状态徽标 + 摘要 + 只读轨道（定速）或折线（曲线）+ 通道 + 启停与删除；右上角铅笔按钮进编辑，正常态不可编辑 | 4 条方案在 1920 下排成 4 列；每张磁贴都有 `data-fan-track-preview` 或 `data-fan-curve-preview`；不点铅笔时磁贴内没有任何可改写内容的控件 | 进行中 |
-| AC5 | 通道：门禁、4.9.0 出包、离屏机侧取证（新状态段 / 新磁贴 / 温度 31 路）、发布与交付、台账、当轮不可逆清理 | `build-chain` 全绿、`cargo test` 绿、原图、tag 与双通道发布、交付上传并 GET 核验、台账未推送 0 | 进行中 |
+| AC1 | 温度改走常驻服务：`query_thermal` 先 `service_snapshot()`（管道 `read`），成功且非空即返回 `source="service"`；失败才退 ACPI；只在 `full=true` 时保留老的提权 sidecar 兜底。**真因补齐**：服务 `read` 回执是 C# 默认序列化的 PascalCase（`Ok/Readings/Reason:null`），app 只认 camelCase，整份回执解析失败后退回 ACPI；`Reading` 与 `Raw` 逐字段 `alias` 两种写法都认，`reason` 改 `Option<String>` | 监控页打开即 `<n>` 路温度（`source=service`），全程不弹 UAC；`cargo test` 有 PascalCase 回执用例与真机 `service_snapshot_reads_this_machine`（ignored）双证 | 已完成 4.9.0（真机管道 raw_len=36013、285 条读数/温度 43 条；界面 `source=service` 徽标「完整读数」，CPU 61 °C / 主板 58 °C / 显卡 36 °C·545 RPM / 硬盘 27–87 °C / 机箱风扇 371–717.3 RPM；真机 ignored 测试 1 passed） |
+| AC2 | 温度卡去掉会弹 UAC 的「以管理员读取完整读数」按钮，改成「装好服务后免管理员读全量」的一句说明；`hasFull` 判 `sidecar`/`service` 两种 | 界面上不存在 `data-thermal-elevate`；`source=service` 时徽标显示「完整读数」 | 已完成 4.9.0（`data-thermal-service-hint` 取代 `data-thermal-elevate`；机侧徽标「完整读数」） |
+| AC3 | 风扇卡状态段按硬件分组（主板 SuperIO 一路、显卡一路），组内 4K 200%（1920 逻辑）一行三列 | 两组建材各有标题；1920 逻辑宽时组内是 3 列而不是 1 列长表 | 已完成 4.9.0（两组：`Nuvoton NCT6797D` 7 路 + `AMD Radeon RX 5700 XT` 1 路，1920 下三列，第 3 行只剩 Fan #7） |
+| AC4 | 风扇卡控制段改磁贴卡片：1920 逻辑一行 4 张、更宽 5 张；卡片显示名称 + 状态徽标 + 摘要 + 只读轨道（定速）或折线（曲线）+ 通道 + 启停与删除；右上角铅笔按钮进编辑，正常态不可编辑 | 4 条方案在 1920 下排成 4 列；每张磁贴都有 `data-fan-track-preview` 或 `data-fan-curve-preview`；不点铅笔时磁贴内没有任何可改写内容的控件 | 已完成 4.9.0（4 张一行：机箱常速 定速 45% 轨道、曲线方案/进风温度曲线/cpu-main 三条折线；铅笔在右上，磁贴内无可写控件） |
+| AC5 | 通道：门禁、4.9.0 出包、离屏机侧取证（新状态段 / 新磁贴 / 温度 31 路）、发布与交付、台账、当轮不可逆清理 | `build-chain` 全绿、`cargo test` 绿、原图、tag 与双通道发布、交付上传并 GET 核验、台账未推送 0 | 已完成（`build-chain` 389 s：SIDECAR/TEST/GATE/BUILD 全 0，`cargo test` 559 passed / 60 ignored + 真机 ignored 1 passed；commit `7ccbffd`、tag `v4.9.0`；stable+test 双通道已发、旧 4.8.0 资产已删；exe 28,480,337 B、sha `3B904FED…3AFB`；交付 zip 28,469,867 B、sha `E15EC507…ECE3E`，3 个链接 GET 核验 206 且字节一致；台账 DP-252 未推送 0） |
 
 ## 批 AB（4.8.0）· 风扇卡的两处「用起来才疼」
 
