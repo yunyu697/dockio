@@ -1518,23 +1518,40 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   }
 
   // 一个动作一种说法：返回文案统一成导航名，别再有「返回 XX」的十几种写法。
-  // 只留 unBack（「让它回来」，是放回待办的意思，不是返回导航）。
   const zhLocale = read("src/i18n/locales/zh-CN.ts");
   const enLocale = read("src/i18n/locales/en-US.ts");
-  // 允许保留的 Back 键：unBack（「让它回来」，放回待办，不是返回导航），
-  // 以及 un*BackDone（「已回来」这类回执）。其余 *Back 一律算返回专用词条。
-  const backAllowed = (key) => key === "unBack" || /^un[A-Za-z]*BackDone$/.test(key);
+  // 允许保留的 Back 键只有两类，且两类都必须当场命中至少一个键（豁免不许空转）：
+  //   unBack       「让它回来」——放回待办，不是返回导航
+  //   *RolledBack  「已回滚」回执——是结果，不是导航
+  // 批 CF 之前这里是 `key === "unBack" || /^un[A-Za-z]*BackDone$/`，两个毛病：
+  //   ① 第二条分支永远走不到：语言包里确实有 `unBackDone`（「{name}」已回来），但被检集合
+  //      只收「以 Back 结尾」的键，`unBackDone` 结尾是 Done，压根进不了这个集合，
+  //      所以那条正则写下来就没被调用过一次；
+  //   ② 扫描只认 `^ {4}` 顶层，而 `cpTrialRolledBack` / `skNarrowRolledBack` 在 2 空格的
+  //      嵌套层里，根本没进视野——真正被比的只有 unBack 一个键，等于规则只认它自己。
+  // 现在：被检集合按任意缩进收全，放行按语义分两类，且每类都必须当场命中至少一个键。
+  const keepBack = [
+    { name: "unBack", hit: (k) => k === "unBack" },
+    { name: "*RolledBack", hit: (k) => /RolledBack$/.test(k) },
+  ];
   for (const [name, body] of [
     ["zh-CN.ts", zhLocale],
     ["en-US.ts", enLocale],
   ]) {
-    const backKeys = [...body.matchAll(/^ {4}(\w*Back):\s/gm)].map((m) => m[1]);
-    const navBack = backKeys.filter((key) => !backAllowed(key));
+    // 任意缩进：嵌套层里的 Back 键同样是用户能看到的词。
+    const backKeys = [...body.matchAll(/^[ \t]+(\w*Back):\s/gm)].map((m) => m[1]);
+    const navBack = backKeys.filter((key) => !keepBack.some((r) => r.hit(key)));
     if (navBack.length) {
       problems.push(`${name} 里又出现返回专用词条 ${navBack.join("/")}：返回文案只留导航名`);
     }
     if (!backKeys.includes("unBack")) {
       problems.push(`${name} 丢了 unBack：「让它回来」不是返回导航，别一起清掉`);
+    }
+    for (const rule of keepBack) {
+      const hits = backKeys.filter(rule.hit).length;
+      if (hits === 0) {
+        problems.push(`${name} 里的放行规则 ${rule.name} 一条也没命中：空转的豁免要删掉`);
+      }
     }
   }
 
