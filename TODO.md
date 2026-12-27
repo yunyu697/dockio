@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 154 · 进行中 0 · 待验收 0 · 已完成 151 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
+> 当前：待办 158 · 进行中 0 · 待验收 0 · 已完成 155 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -554,3 +554,17 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 判死的理由：那份豁免写死 `source.unknown` / `state.unknown` 两条，但取键名用 `l.slice(7)` 而 `zh-CN ` 只有 6 个字符，比较的是 `ource.unknown` —— 从写下那天起就没匹配上过；而这两个键现在 zh 是「来源不明 / 状态不明」、en 是 `Unknown`，本来也不同。豁免在纸上，实际既拦不住也放不过。
 
 包 `Dockio_5.5.7_x64-setup.exe` 28,511,526 B（sha256 `E50026A0…C9399A`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=409`；stable/test 清单均 5.5.7、`check_channel` exit 0（两通道 GET 200 / 同字节 / signature 324 字符）、tag `v5.5.7` + Release、zip 28,501,068 B（sha256 `E3EEE216…A14061`）GET 200 且字节/类型对上。
+## 批 CF（5.5.8）· 整条 gate 链上的写死豁免清完
+
+实测读数与判据落 `docs/release-notes/5.5.8.md`；本节只留计数与出口。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| CF1 | 嵌套层里的返回导航词条也能拦住 | 2 空格嵌套层插 `probeDetailBack: "返回"` → exit 1「又出现返回专用词条 probeDetailBack」（改前完全看不见）；还原 exit 0 | 已完成 5.5.8 |
+| CF2 | 空转的放行规则会红 | `*RolledBack` 判定改成永不命中 → exit 1「放行规则 \*RolledBack 一条也没命中：空转的豁免要删掉」+ 两个键被判成返回词条；还原 exit 0 | 已完成 5.5.8 |
+| CF3 | `unBack` 丢了仍红 | 改名 → exit 1「丢了 unBack」+ 空转；还原 exit 0 | 已完成 5.5.8 |
+| CF4 | 门禁整链无写死豁免且不退化 | `probe:blocked` 绿；`gate` 绿（typecheck + i18n 三项 + 三个探针 + hierarchy selftest + hierarchy 70 文件 R1–R7）；六个脚本逐个核过，其余五处无豁免结构 | 已完成 5.5.8 |
+
+`backAllowed` 的两个毛病：① `/^un[A-Za-z]*BackDone$/` 走不到——`unBackDone` 存在但结尾是 Done，进不了「以 Back 结尾」的被检集合；② 只认 `^ {4}` 顶层，`cpTrialRolledBack`/`skNarrowRolledBack` 在 2 空格嵌套层里没进视野，真正被比的只有 `unBack` 一个键。现在按任意缩进收全（两侧各 3 个键），放行按语义分两类且命中 0 即红。
+
+包 `Dockio_5.5.8_x64-setup.exe` 28,519,527 B（sha256 `3DF9ADDA…15BE3C`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=413`；stable/test 清单均 5.5.8、`check_channel` exit 0（两通道 GET 200 / 同字节 / signature 324 字符）、tag `v5.5.8` + Release、zip 28,509,077 B（sha256 `4E656C7C…7FF5D`）GET 200 且字节/类型对上。
