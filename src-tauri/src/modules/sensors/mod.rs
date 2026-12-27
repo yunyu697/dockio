@@ -687,8 +687,25 @@ pub fn parse_service_action(text: &str) -> Result<ServiceActionResult, SensorErr
     serde_json::from_str(text.trim()).map_err(|e| SensorError::SidecarBadOutput(e.to_string()))
 }
 
-/// 查服务状态：直接跑一次 `--service-status`（免提权、只读、不弹 UAC）。
+/// 查服务状态。
+///
+/// 两条路，先走快的那条：
+/// - **管道先探一次**（`WaitNamedPipeW`，超时 0）。管道是服务自己建的，服务一停管道就没了，
+///   所以「管道在」等价于「服务在跑」。这一步不建连接、不发指令，不占用服务的一次监听，
+///   毫秒级返回。
+/// - 管道不在，才回落到拉起 sidecar 问 `--service-status`。那条路要加载 78 MB 程序集、
+///   一次 1–3 秒，但它能回答快路径答不了的那半个问题：是「装了但停了」还是「根本没装」。
+///
+/// 改这条之前，界面每次打开监控页都要先等那 1–3 秒，冷启动时整块卡在「正在读取…」。
 pub fn service_status(exe: &Path) -> Result<ServiceStatus, SensorError> {
+    if pipe_alive() {
+        return Ok(ServiceStatus {
+            installed: true,
+            state: "Running".to_string(),
+            reason: String::new(),
+        });
+    }
+
     if !exe.is_file() {
         return Err(SensorError::SidecarMissing(exe.display().to_string()));
     }
@@ -699,6 +716,24 @@ pub fn service_status(exe: &Path) -> Result<ServiceStatus, SensorError> {
         .map_err(|e| SensorError::SidecarBadOutput(e.to_string()))?;
 
     parse_service_status(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 管道在不在。只看名字能不能解析出监听实例，不打开连接。
+///
+/// `WaitNamedPipeW` 超时给 0 时是「有实例就成功、没实例立即失败」，失败原因才有信息量：
+/// 只有「找不到文件/路径」说明管道压根不存在；`ERROR_PIPE_BUSY`（服务正在处理上一个连接）
+/// 和超时都说明服务活着。
+fn pipe_alive() -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{GetLastError, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
+
+    let name = HSTRING::from(SERVICE_PIPE);
+    if unsafe { WaitNamedPipeW(&name, 0) }.as_bool() {
+        return true;
+    }
+    let err = unsafe { GetLastError() };
+    err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND
 }
 
 /// 装服务：提权跑一次 `--install-service --out <file>`（runas 拿不到 stdout，只能落文件）。

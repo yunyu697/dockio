@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Gauge, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { ChevronDown, Gauge, Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { Switch } from "@/components/Switch";
 import {
   fanChannels,
@@ -17,6 +17,7 @@ import {
   type FanChannel,
   type FanChannelSnapshot,
   type FanProfile,
+  type FanProfileSource,
   type FanProfileState,
   type FanServiceStatus,
 } from "@/bridge/tauri";
@@ -52,16 +53,88 @@ const PRESET_POINTS: [number, number][] = [
   [85, 100],
 ];
 
+/**
+ * 首屏快照：上次读到的真值。只用来「先画出来、再刷新」，不参与任何判断。
+ *
+ * 为什么要它：状态探测已经是毫秒级（管道探活），可通道 8 路 + 31 个温度源还得走一次管道
+ * 往返；冷启动那一两秒整张卡空着，看上去像坏了。用上次读数占位，真值回来就覆盖。
+ * 缓存态一律禁止写操作——旧读数不能当现况去点开关。
+ */
+const CACHE_KEY = "dockio.fan.snapshot.v1";
+const CACHE_MAX_AGE_MS = 24 * 3600 * 1000;
+/** 上次选过的温度源。31 路里挑过一次，下次不该再从头上找一遍。 */
+const SOURCE_LAST_KEY = "dockio.fan.lastSource";
+
+/**
+ * 温度源按硬件归类。只用来给选择面板分组，不参与任何匹配或判断——
+ * 归错组最多是位置不理想，不会让人选不到。
+ */
+type SourceGroup = "cpu" | "board" | "gpu" | "drive" | "other";
+
+function groupOfSource(source: FanProfileSource): SourceGroup {
+  const text = `${source.id} ${source.name}`.toLowerCase();
+  // 显卡先判：AMD 的显存/热点温度叫 GPU Core、GPU Hot Spot，名字里带 core，
+  // 先判处理器会把它们归到处理器组（机侧已复现）。
+  if (/(gpu|radeon|geforce|nvidia|amdgpu|vddc|hot ?spot|vram)/.test(text)) return "gpu";
+  if (/(cpu|core|ryzen|intel|package|ccd|tdie|threadripper)/.test(text)) return "cpu";
+  if (/(nuvoton|it87|super io|board|mainboard|mag |tomahawk|chipset|vrm|motherboard|acpi)/.test(text)) {
+    return "board";
+  }
+  if (/(drive|ssd|hdd|nvme|samsung|wdc|seagate|toshiba|crucial|disk|hgst|evo)/.test(text)) return "drive";
+  return "other";
+}
+
+type FanCache = {
+  at: number;
+  status: FanServiceStatus;
+  snap: FanChannelSnapshot;
+  state: FanProfileState;
+};
+
+function readFanCache(): FanCache | null {
+  try {
+    const raw = window.localStorage.getItem(CACHE_KEY);
+    if (!raw) return null;
+    const cached = JSON.parse(raw) as FanCache;
+    if (!cached?.status) return null;
+    if (!Array.isArray(cached.snap?.channels) || !Array.isArray(cached.state?.profiles)) return null;
+    // 跨天的读数没有参考价值，宁可空一帧也不要拿昨天的风扇当现在。
+    if (Date.now() - (cached.at ?? 0) > CACHE_MAX_AGE_MS) return null;
+    return cached;
+  } catch {
+    return null;
+  }
+}
+
+function writeFanCache(status: FanServiceStatus, snap: FanChannelSnapshot, state: FanProfileState) {
+  try {
+    window.localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), status, snap, state }));
+  } catch {
+    // 存不下就算了，这只是首屏占位，不影响任何功能。
+  }
+}
+
 export function FanControlCard() {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<FanServiceStatus | null>(null);
-  const [snap, setSnap] = useState<FanChannelSnapshot | null>(null);
-  const [state, setState] = useState<FanProfileState | null>(null);
+  // 首帧就带上上次的真值（如果有），别让用户对着空卡等管道往返。
+  const cached = useMemo(() => readFanCache(), []);
+  const [status, setStatus] = useState<FanServiceStatus | null>(() => cached?.status ?? null);
+  const [snap, setSnap] = useState<FanChannelSnapshot | null>(() => cached?.snap ?? null);
+  const [state, setState] = useState<FanProfileState | null>(() => cached?.state ?? null);
+  /** 这一帧画的是缓存还是真值；缓存期间禁止一切写操作。 */
+  const [fromCache, setFromCache] = useState(() => cached !== null);
+  /** 读到哪一步了：给「正在读取」这句话分阶段，别让人等一句没信息的话。 */
+  const [phase, setPhase] = useState<"status" | "data" | "ready">(() =>
+    cached ? "data" : "status",
+  );
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [installNote, setInstallNote] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  /** 温度源选择面板：31 项塞进原生下拉是找不到的，展开成可搜的分组列表。 */
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const [sourceQuery, setSourceQuery] = useState("");
   const [receipt, setReceipt] = useState("");
   const [rowBusy, setRowBusy] = useState("");
   const [aliasEdit, setAliasEdit] = useState<{ id: string; value: string } | null>(null);
@@ -70,14 +143,30 @@ export function FanControlCard() {
 
   const load = useCallback(async (probe = false) => {
     setBusy(true);
+    setPhase("status");
     try {
-      const st = await fanServiceStatus();
+      // 三件事一起发。状态探测现在是毫秒级（管道探活），但没必要等它回来再去问通道：
+      // 服务不在时这两个请求会立刻失败，不会拖慢失败路径。
+      const statusP = fanServiceStatus();
+      const snapP = fanChannels(probe).catch(() => null);
+      const profP = fanProfiles().catch(() => null);
+
+      const st = await statusP;
       setStatus(st);
       if (st.installed && st.state === "Running") {
-        const [s, p] = await Promise.all([fanChannels(probe), fanProfiles()]);
-        setSnap(s);
-        setState(p);
-        setFailed(s.ok ? (p.ok ? "" : p.loadReason ?? "") : s.reason ?? "");
+        setPhase("data");
+        const [s, p] = await Promise.all([snapP, profP]);
+        if (s && p) {
+          setSnap(s);
+          setState(p);
+          setFailed(s.ok ? (p.ok ? "" : p.loadReason ?? "") : s.reason ?? "");
+          if (s.ok && p.ok) writeFanCache(st, s, p);
+        } else {
+          // 有一个没应答：旧值不动（缓存里那份还能看），只把原因说出来。
+          setFailed(
+            (s && !s.ok ? s.reason : "") || (p && !p.ok ? p.loadReason : "") || "pipe_no_answer",
+          );
+        }
       } else {
         setSnap(null);
         setState(null);
@@ -88,6 +177,8 @@ export function FanControlCard() {
       setSnap(null);
       setState(null);
     } finally {
+      setFromCache(false);
+      setPhase("ready");
       setBusy(false);
     }
   }, []);
@@ -97,6 +188,8 @@ export function FanControlCard() {
   }, [load]);
 
   const running = status?.installed === true && status.state === "Running";
+  /** 这一帧的读数还算不算数：读的过程中、或是缓存占位时，都不许动开关。 */
+  const locked = busy || (fromCache && phase !== "ready");
 
   // 界面还在看，服务就不该把风扇判成「没人管」；方案读数每 10s 刷一次。
   useEffect(() => {
@@ -118,6 +211,49 @@ export function FanControlCard() {
   const sources = useMemo(() => state?.sources ?? [], [state?.sources]);
   const enabledCount = useMemo(() => profiles.filter((p) => p.enabled).length, [profiles]);
   const writableChannels = useMemo(() => channels.filter((c) => c.writable !== "no"), [channels]);
+
+  /**
+   * 温度源分组：最近用过的一组置顶（没有搜索词时），其余按 CPU / 主板 / 显卡 / 硬盘 / 其他。
+   * 搜索词直接过滤名字与 id —— 「core」「radeon」「nvme」都能打。
+   */
+  const sourceBuckets = useMemo(() => {
+    const query = sourceQuery.trim().toLowerCase();
+    const matched = query
+      ? sources.filter(
+          (s) => s.name.toLowerCase().includes(query) || s.id.toLowerCase().includes(query),
+        )
+      : sources;
+    let lastId = "";
+    try {
+      lastId = window.localStorage.getItem(SOURCE_LAST_KEY) ?? "";
+    } catch {
+      lastId = "";
+    }
+    const recent = query ? undefined : matched.find((s) => s.id === lastId);
+    const groups: { key: string; label: string; items: FanProfileSource[] }[] = [];
+    if (recent) {
+      groups.push({ key: "recent", label: t("monitor.fan.sourceRecent"), items: [recent] });
+    }
+    for (const group of ["cpu", "board", "gpu", "drive", "other"] as SourceGroup[]) {
+      const items = matched.filter((s) => groupOfSource(s) === group && s.id !== recent?.id);
+      if (items.length > 0) {
+        groups.push({ key: group, label: t(`monitor.fan.sourceGroup.${group}`), items });
+      }
+    }
+    return { groups, matched };
+  }, [sources, sourceQuery, t]);
+
+  const pickSource = (id: string) => {
+    setDraft((cur) => (cur ? { ...cur, source: id } : cur));
+    try {
+      window.localStorage.setItem(SOURCE_LAST_KEY, id);
+    } catch {
+      // 记不住就算了，不影响选择本身。
+    }
+    setSourceOpen(false);
+    setSourceQuery("");
+  };
+
 
   const reasonText = (code: string) => {
     const key = `monitor.fan.reason.${code.split(":")[0]}`;
@@ -455,19 +591,26 @@ export function FanControlCard() {
                   : t("monitor.fan.serviceAbsent")}
             </span>
           ) : null}
+          {fromCache && phase !== "ready" ? (
+            // 这一屏是上次的读数，正在被真值替换；写操作此刻全部锁着。
+            <span className="badge text-tertiary" data-fan-cache="1">
+              {t("monitor.fan.refreshing")}
+            </span>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           {status === null ? (
             // 还在探：这时的正确动作是等，不是叫人「安装控制服务」——服务明明在跑。
+            // 等的这一两秒也得说清在等什么：先连服务，再读通道。
             <button type="button" className="btn btn-ghost btn-sm" disabled data-fan-pending="1">
-              {t("monitor.fan.reading")}
+              {t(phase === "data" ? "monitor.fan.readingData" : "monitor.fan.readingStatus")}
             </button>
           ) : running ? (
             <>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                disabled={busy}
+                disabled={locked}
                 onClick={() => void load(true)}
                 data-fan-probe="1"
               >
@@ -476,7 +619,7 @@ export function FanControlCard() {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                disabled={busy}
+                disabled={locked}
                 onClick={() => void load(false)}
                 data-fan-refresh="1"
               >
@@ -522,7 +665,7 @@ export function FanControlCard() {
             <div className="mt-2 space-y-1.5">
               {channels.map((ch) => {
                 const edited = aliasEdit?.id === ch.id;
-                const rowed = rowBusy === ch.id;
+                const rowed = rowBusy === ch.id || locked;
                 const control = controlOf(ch);
                 return (
                   <div
@@ -646,7 +789,7 @@ export function FanControlCard() {
             {profiles.length > 0 ? (
               <div className="mt-2 space-y-1.5">
                 {profiles.map((profile) => {
-                  const rowed = rowBusy === profile.id;
+                  const rowed = rowBusy === profile.id || locked;
                   const takenOwner = takenOwnerOf(profile);
                   return (
                     <div
@@ -890,21 +1033,82 @@ export function FanControlCard() {
                   </div>
                 ) : (
                   <div className="mt-2" data-fan-curve="1">
-                    <label className="flex flex-col gap-1">
+                    <div className="flex flex-col gap-1">
                       <span className="text-caption text-tertiary">{t("monitor.fan.fieldSource")}</span>
-                      <select
-                        className="input max-w-[20rem]"
-                        value={draft.source}
-                        onChange={(e) => setDraft({ ...draft, source: e.target.value })}
-                        data-fan-field="source"
+                      <button
+                        type="button"
+                        className="input flex max-w-[20rem] items-center justify-between gap-2 text-left"
+                        onClick={() => {
+                          setSourceOpen((open) => !open);
+                          setSourceQuery("");
+                        }}
+                        data-fan-source-btn={draft.source}
+                        data-fan-source-open={sourceOpen ? "1" : "0"}
                       >
-                        {sources.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {`${s.name} · ${Math.round(s.value)}°C`}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        <span className="min-w-0 truncate">
+                          {(() => {
+                            const hit = sources.find((s) => s.id === draft.source);
+                            return hit ? `${hit.name} · ${Math.round(hit.value)}°C` : draft.source;
+                          })()}
+                        </span>
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-tertiary" />
+                      </button>
+                      {sourceOpen ? (
+                        <div
+                          className="mt-1 max-h-64 w-full max-w-[20rem] overflow-y-auto rounded-lg bg-inset p-1"
+                          data-fan-source-panel="1"
+                        >
+                          <div className="relative mb-1">
+                            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-tertiary" />
+                            <input
+                              className="input h-7 pl-6 text-caption"
+                              autoFocus
+                              value={sourceQuery}
+                              placeholder={t("monitor.fan.sourceSearch")}
+                              onChange={(e) => setSourceQuery(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && sourceBuckets.matched[0]) {
+                                  e.preventDefault();
+                                  pickSource(sourceBuckets.matched[0].id);
+                                }
+                                if (e.key === "Escape") {
+                                  setSourceOpen(false);
+                                  setSourceQuery("");
+                                }
+                              }}
+                              data-fan-source-search="1"
+                            />
+                          </div>
+                          {sourceBuckets.groups.length === 0 ? (
+                            <div className="px-2 py-2 text-caption text-tertiary">
+                              {t("monitor.fan.sourceEmpty")}
+                            </div>
+                          ) : (
+                            sourceBuckets.groups.map((group) => (
+                              <div key={group.key} data-fan-source-group={group.key}>
+                                <div className="px-2 py-1 text-caption text-tertiary">{group.label}</div>
+                                {group.items.map((s) => (
+                                  <button
+                                    key={s.id}
+                                    type="button"
+                                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-caption hover:bg-hover ${
+                                      s.id === draft.source ? "text-accent" : "text-primary"
+                                    }`}
+                                    onClick={() => pickSource(s.id)}
+                                    data-fan-source-option={s.id}
+                                  >
+                                    <span className="min-w-0 truncate">{s.name}</span>
+                                    <span className="shrink-0 tabular-nums text-tertiary">
+                                      {Math.round(s.value)}°C
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
 
                     <div className="mt-2 flex items-center justify-between">
                       <span className="text-caption text-tertiary">{t("monitor.fan.fieldPoints")}</span>
@@ -1004,7 +1208,7 @@ export function FanControlCard() {
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
-                    disabled={busy}
+                    disabled={locked}
                     onClick={() => void save()}
                     data-fan-save="1"
                   >
@@ -1013,7 +1217,7 @@ export function FanControlCard() {
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    disabled={busy}
+                    disabled={locked}
                     onClick={() => setDraft(null)}
                     data-fan-cancel="1"
                   >
