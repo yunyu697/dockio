@@ -1681,9 +1681,30 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   if (!tabsWrap || !/background:\s*var\(--color-bg\)/.test(tabsWrap[0])) {
     problems.push("吸顶页签条没有实底（应为 var(--color-bg)）：滚动时下面的卡会从条里透出来");
   }
-  // 4K 下条横贯整窗、卡片只到 1400：那一条读起来像页眉，不像「这几段的入口」。
+  // 4K 下条横贯整窗、卡片只到限宽：那一条读起来像页眉，不像「这几段的入口」。
   if (!tabsWrap || !/max-width:\s*\d+px/.test(tabsWrap[0])) {
-    problems.push(".settings-tabs-wrap 没跟内容同宽（缺 max-width）：宽屏下条横贯整窗、卡片只到 1400");
+    problems.push(".settings-tabs-wrap 没跟内容同宽（缺 max-width）：宽屏下条横贯整窗、卡片只到限宽");
+  }
+  // 5.4.7：条和内容各写一次上限，只改一处就会「条 1800、卡片 1400」，页签条与卡片的右边缘错开。
+  const bodyRule = css.split("}").find((block) => /^\s*\.settings-body\s*\{/m.test(block + "}"));
+  const tabsCap = tabsWrap && tabsWrap[0].match(/max-width:\s*(\d+)px/);
+  const bodyCap = bodyRule && bodyRule.match(/max-width:\s*(\d+)px/);
+  if (!tabsCap || !bodyCap || tabsCap[1] !== bodyCap[1]) {
+    problems.push(
+      `页签条与内容的上限不是同一个数（条 ${tabsCap ? tabsCap[1] : "缺"} / 内容 ${bodyCap ? bodyCap[1] : "缺"}）：宽屏下页签条与卡片的右边缘会错开`,
+    );
+  }
+  // 段内列数跟着容器宽走、每列有下限：写死 2 列时 4K 下每列 892，字段名与控件之间空出一片没人读的空档。
+  const gridRule = css.split("}").find((block) => /^\s*\.settings-grid\s*\{/m.test(block + "}"));
+  const gridCols = gridRule && gridRule.match(/grid-template-columns:\s*repeat\(auto-fill,\s*minmax\((\d+)px/);
+  if (!gridCols) {
+    problems.push(".settings-grid 的列数没跟容器宽走（应为 repeat(auto-fill, minmax(Npx, 1fr))）：写死列数时宽屏只会把每卡拉宽");
+  } else if (Number(gridCols[1]) < 420) {
+    problems.push(`.settings-grid 每列下限 ${gridCols[1]}px 太小：设置项「字段名 + 控件」一行读不完，会自己折行`);
+  }
+  // 宽卡在三列下只占两列：整行 1800 会把「检查更新」这类按钮推到卡的最右端。
+  if (!/@media\s*\(min-width:\s*\d+px\)\s*\{\s*\.settings-card-wide\s*\{[^}]*grid-column:\s*span\s+2/.test(css)) {
+    problems.push(".settings-card-wide 没按列数收窄（缺 min-width 媒体里的 grid-column:span 2）：三列下宽卡整行，卡底按钮被推到最右");
   }
   // 英文段名比中文长一倍：横排允许滚、绝不换行，否则页签条自己摊成两行、吸顶时吃掉半个屏。
   const tabsRow = css.match(/\.settings-tabs\s*\{[^}]*\}/s);

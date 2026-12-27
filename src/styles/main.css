@@ -356,8 +356,9 @@
     /* 吸顶之后滚过去的内容要从底下消失：底色必须与本页同色、不留透明。 */
     padding-top: 8px;
     /* 与内容同宽：窄窗里没有差别，4K 全宽下条横贯整窗、卡片只到 1400 时，这一条
-       读起来像页眉，而不是「这几段的入口」（与 AGENTS 里的同一条口径）。 */
-    max-width: 1400px;
+       读起来像页眉，而不是「这几段的入口」（与 AGENTS 里的同一条口径）。
+       5.4.7 起内容上限提到 1800，这里必须跟着改同一个数，否则条 1800、卡片 1400。 */
+    max-width: 1800px;
     background: var(--color-bg);
     /* 吸顶停位在 app-main 的 padding 内沿，上方那 20 px 里会露出一条滚过去的卡片边：
        往上投一块同色实底盖住。未滚动时它与页面同色，看不出来。 */
@@ -413,16 +414,42 @@
   }
   .settings-body {
     min-width: 0;
-    /* 上限 1400：再宽下去，一段里两列每列都超过 700，字段名与控件之间
-       会拉开一条没人读的空档——空白不是靠留白留出来的，是靠这层上限收掉的。 */
-    max-width: 1400px;
+    /* 上限 1800：1400 是「两列各 700」时的口径，在 4K 200%（CSS 视口 3787）下
+       整块只占 37%，卡片挤在左边一条、右边两千多像素没人用。
+       1800 恰好够三列各 589 —— 比两列各 700 更窄、更好读，宽度不是靠把卡拉宽
+       填出来的，是靠多一列把同一屏能看的东西变多。 */
+    max-width: 1800px;
   }
 
   /* 段内按卡排：一段不再是一张长条卡，而是几张各答一件事的卡并排。
      2.10.0 之前段内是一张卡纵排字段行，窗口一宽右侧整片空着；现在
-     每个字段自己一张卡，两列把宽度用掉。
-     1600 以上不再加第三列：设置项一行读不完就成表格了，扫读反而更慢。 */
-  /* 四段常驻：左栏是「跳到哪一段」，不是「只显示哪一段」。切换式分段在
+     每个字段自己一张卡，多列把宽度用掉。
+     列数由容器宽决定：每列不小于 520（设置项「字段名 + 控件」一行读得完的下限），
+     容器到 1800 时正好三列 589。卡少时行尾留空，不靠把卡拉宽补齐——拉宽的卡
+     字段名与控件之间会开出一条没人读的空档，这跟补虚线占位卡是同一个错。 */
+  .settings-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(520px, 1fr));
+    gap: 16px;
+    align-items: start;
+  }
+  /* 内容是多行事实（单实例 / 更新）：跨两列，不跟旁边的卡抢高度。
+     三列起只占两列：整行 1800 会把「检查更新」这种按钮推到卡的最右端。 */
+  .settings-card-wide {
+    grid-column: 1 / -1;
+  }
+  @media (min-width: 1650px) {
+    .settings-card-wide {
+      grid-column: span 2;
+    }
+  }
+  /* 窄窗保底：minmax 的下限 520 在 620 以下比容器还宽，会顶出横向滚动条。 */
+  @media (max-width: 620px) {
+    .settings-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  /* 四段常驻：段入口只是「跳到哪一段」，不是「只显示哪一段」。切换式分段在
      1920×1080 上只剩两行设置项，剩下八百多像素全是空的。 */
   .settings-block + .settings-block {
     margin-top: 22px;
@@ -438,21 +465,6 @@
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--color-text-tertiary);
-  }
-  .settings-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    align-items: start;
-  }
-  /* 内容是多行事实（单实例 / 更新）：跨两列，不跟旁边的卡抢高度。 */
-  .settings-card-wide {
-    grid-column: 1 / -1;
-  }
-  @media (max-width: 1119px) {
-    .settings-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
   /* 段内字段行：左「这一项是什么」，右「能选什么 / 现在是什么」。
      一段只有一张卡，卡标题不再出现——左栏已经写着段名，卡标题只会把
