@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 101 · 进行中 4 · 待验收 0 · 已完成 95 · 挂账 1（Z4 托盘图标真机点击）· 待开工 0
+> 当前：待办 101 · 进行中 0 · 待验收 0 · 已完成 99 · 挂账 1（Z4 托盘图标真机点击）· 待开工 0
 
 ## 批 AL（5.4.2）· 图上直接拖点，磁贴换行不再挤成一坨
 
@@ -17,7 +17,7 @@
 | AL1 | 磁贴换行行距：`.fan-tile-grid` 的 `gap: 8px` 拆成 `column-gap: 8px` / `row-gap: 16px`，横向仍是卡间距、纵向换行时留出一倍呼吸 | 白盒探针（无头 Edge，造 6 个占位格、容器 1333）读到 `row-gap: 16px`、`column-gap: 8px`；两行卡片 `top` 差 − 卡高 = 16；4K 全宽仍 5 轨 | 已完成 · 5.4.2（机侧读数：`row-gap: 16px`、`column-gap: 8px`；临时容器 1333 宽 → 3 列 439px、两行 `top` 0/116（卡高 100 + 行距 16）；档位 1460→4 列 359、1920→5 列 377.6、3660→5 列 725.6） |
 | AL2 | 曲线图上直接拖点（承接 AH4）：`CurvePreview` 增 `draggable` 与 `onPointDrag`，命中圆 `pointerdown` 起拖、`setPointerCapture` 跟手、`pointerup` 落点；拖动中折点旁跟一个实时读数胶囊（`data-fan-drag-label`）；命中圆可 `Tab` 聚焦，方向键 ←/→ 改温度 ±1 °C、↑/↓ 改占比 ±1%；温度夹在 `[TEMP_MIN, TEMP_MAX=120]`、占比夹 0–100，拖出绘图区被夹回区内（`pointerdown` 时冻结轴域，避免拖动中扩轴让点自己跑） | CDP 合成拖拽把 `fc-gpu` 的 90→70 点拖到 100 °C / 100%：`[data-fan-point]` 对应行两个输入框值同步变 `100`/`100`，`points` 属性随之改；拖动中 `[data-fan-drag-label]` 出现且文字为 `<温度>°C · <占比>%`；↑ 键一次 +1%、← 键一次 −1 °C；拖到绘图区外（`x=-50`）时温度被夹到轴左沿而非负值；磁贴（`compact`，无 `draggable`）图上不出现拖拽光标与拖拽元素 | 已完成 · 5.4.2（CDP 合成指针，全程不动真实鼠标：`fc-gpu` 第 5 点 90/70 按住拖到 (1043,303) → `[data-fan-drag-label]` 读 `100°C · 100%`、`points` 变 `40/15,50/20,60/30,80/40,100/100,110/70,120/100`、表第 5 行两输入框同步 `100`/`100`；松手后 label 消失、值保留；拖出绘图区左侧 x=700 → `30°C · 40%`、右侧 x=1200 → `120°C · 40%`；聚焦第 6 点后 ↑ 与 ← 各一次 → 110/70 变 `109`/`71`；磁贴曲线 `data-fan-curve-draggable=0` 且 `[data-fan-curve-point]` 数量 0） |
 | AL3 | 温度上限对齐 sidecar：`FanProfileDialog` 的 `TEMP_MAX` 100 → 120；折点输入框、`addPoint`、拖点共用同一上限；图上轴域仍按方案自适应（末点 120 时轴到 120） | `fc-gpu`（末点 120）在弹窗里把 110 点改成 115 保存后档案仍为 115（不再被夹成 100）；`profile_get` 回读一致；轴 `data-fan-curve-span` 仍 `30-120` | 已完成 · 5.4.2（`TEMP_MAX` 100→120：拖点把第 4 点拖到轴右沿得 `120°C · 40%`、第 5 点拖到 100 均未被夹到 100；`data-fan-curve-span` 全程保持 `30-120`。保存路径未走：那会把用户 `fc-gpu` 档案改掉，只验到表单与图上） |
-| AL4 | 出包与取证：`set_version 5.4.2`、`gate`、`build-chain`（后台）、静默安装（比 sidecar 哈希）、离屏窗口 + CDP 合成指针事件与按键、两档宽度取证、双通道发布、交付 zip 与原图（GET 核验）、台账与清理 | 四段 EXIT=0；`foregroundIsTarget=false`、全程不动真实鼠标与键盘（指针事件走 CDP `Input.dispatchMouseEvent`）；原图覆盖「弹窗拖点后表与图同步」「拖动中的实时读数」「磁贴换行行距」三态 | 已完成 · 5.4.2（四段 EXIT=0、`ALL_ELAPSED=494`；包 28,494,076 B / sha256 `72F6F218…3E00`；静默安装 exit 0 → app 5.4.2、installed sidecar = dist = `C64C8B93…E6A5`；离屏 `foregroundIsTarget=false`、`fgRestored=true`、`rect L=-4000 W=1332 H=868`、折点表与图全程走 CDP 合成指针与按键） |
+| AL4 | 出包与取证：`set_version 5.4.2`、`gate`、`build-chain`（后台）、静默安装（比 sidecar 哈希）、离屏窗口 + CDP 合成指针事件与按键、两档宽度取证、双通道发布、交付 zip 与原图（GET 核验）、台账与清理 | 四段 EXIT=0；`foregroundIsTarget=false`、全程不动真实鼠标与键盘（指针事件走 CDP `Input.dispatchMouseEvent`）；原图覆盖「弹窗拖点后表与图同步」「拖动中的实时读数」「磁贴换行行距」三态 | 已完成 · 5.4.2（四段 EXIT=0、`ALL_ELAPSED=494`；包 28,494,076 B / sha256 `72F6F218…3E00`；静默安装 exit 0 → app 5.4.2、installed sidecar = dist = `C64C8B93…E6A5`；离屏 `foregroundIsTarget=false`、`fgRestored=true`、`rect L=-4000 W=1332 H=868`、折点表与图全程走 CDP 合成指针与按键；发布 stable+test 双通道均 5.4.2 并删旧 5.4.1 资产；zip 28,483,610 B / sha256 `3BEA6E06…3D28`、三张原图 485,856 / 484,725 / 807,709 B 四项 GET 200 且字节数一致；台账 **DT-2561**（前端上限窄于后端允许域）与 **WT-748**（相邻行当插入锚点吃掉守卫）入库 `947e499`、未推送 0，原报 DT-2557 / WT-746 因跨机撞号被顺延） |
 
 ## 批 AK（5.4.1）· 磁贴不跟着窗口塌成全宽
 
