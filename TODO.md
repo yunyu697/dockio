@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 57 · 进行中 1 · 待验收 0 · 已完成 55 · 挂账 1（Z4 托盘图标真机点击，取证条件不具备）
+> 当前：待办 57 · 进行中 0 · 待验收 0 · 已完成 56 · 挂账 1（Z4 托盘图标真机点击，取证条件不具备）
 
 ## 批 AA（4.7.0）· 风扇控制收成一张卡：状态只读 + 可增删启停的方案
 
@@ -45,7 +45,7 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 | --- | --- | --- | --- |
 | AB1 | 冷启动收敛：①Rust 侧 `service_status` 加毫秒级快路径（`WaitNamedPipeW(管道, 0)`：管道在＝服务在跑；`ERROR_FILE_NOT_FOUND` 才回落到拉起 sidecar 的慢路径问「装没装」）；②前端 `load()` 把状态探测与 `fanChannels`/`fanProfiles` 改并行，并按阶段改口（「正在连接控制服务…」→「正在读取通道…」）；③首屏先用 localStorage 里上次的真值渲染（标 `正在刷新`），1–2 秒内被真值覆盖 | 服务在跑时 `fan_service_status` < 20 ms；装完启动后首个可交互帧 ≤ 2 s；冷启动不再出现整块「正在读取…」；缓存态不得允许任何写操作 | 已完成（4.8.0）：进程启动→窗口 754 ms、卡片标题 293 ms、状态段首行 387 ms；`fan_service_status` 走 `WaitNamedPipeW(管道,0)` 快路径，只有管道不存在才回落到拉起 sidecar 的慢路径 |
 | AB2 | 温度源选择器：把 31 项原生 `<select>` 换成「当前值按钮 + 展开面板（输入即过滤 + 分组：CPU / 主板 / 显卡 / 硬盘 / 其他），Enter 选第一条」，记住上次用过的源并置顶 | 31 路里用键盘打出「core」两秒内可选到；分组标题不重复；512 窄窗面板不溢出；选定后按钮显示 `名称 · 温度°C` | 已完成（4.8.0）：31 路，输入 `radeon` 两字完成过滤、四项全落「显卡」组，512×667 窄窗面板与列表不溢出 |
-| AB3 | 通道与发版：门禁、4.8.0 出包、机侧取证（冷启动首帧 / 选择器展开与过滤 / 512 窄窗）、发布与交付、台账、当轮不可逆清理 | `build-chain` 全绿、`cargo test` 绿、原图、tag 与双通道发布、交付上传并 GET 核验、台账未推送 0 | 进行中 |
+| AB3 | 通道与发版：门禁、4.8.0 出包、机侧取证（冷启动首帧 / 选择器展开与过滤 / 512 窄窗）、发布与交付、台账、当轮不可逆清理 | `build-chain` 全绿、`cargo test` 绿、原图、tag 与双通道发布、交付上传并 GET 核验、台账未推送 0 | 已完成（`build-chain` 379 s 全绿、`gate` 七项绿；commit `d87ff4c`、tag `v4.8.0`；stable+test 双通道已发，`Dockio_4.8.0_x64-setup.exe` 28,480,351 B、sha `E7A503E5…1F28`；交付 zip 28,469,879 B、sha `6359BA41…0309`，7 个链接 GET 核验 206、字节一致、`application/zip` + `image/png`；机侧原图 6 张全部离屏抓取；台账 DP-251 入库、未推送 0） |
 | AB4 | 机侧暴露的分组错位（本轮当场修，并入同一包）：显卡的 `GPU Core / GPU Hot Spot / GPU VR VDDC` 名字里带 `core`，先判处理器会把它们归进「处理器」组；改成显卡优先判定（`gpu|radeon|geforce|nvidia|vddc|hot spot|vram`），顺带给硬盘词表补 `evo` | 搜索 `radeon` 时四项全落「显卡」组、`CPU Core`/`Core Max`/`Core Average` 仍落「处理器」；512 窄窗不溢出 | 已完成（4.8.0）：显卡先判（`gpu|radeon|geforce|nvidia|vddc|hot spot|vram`），`GPU Core/GPU Memory/GPU VR VDDC/GPU Hot Spot` 归显卡组，`CPU Core/Core Max/Core Average` 仍归处理器组；硬盘词表补 `evo` |
 
 
