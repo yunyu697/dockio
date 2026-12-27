@@ -21,6 +21,7 @@ import {
   type FanProfileState,
   type FanServiceStatus,
 } from "@/bridge/tauri";
+import { seedWarm, takeWarm } from "@/lib/monitorWarm";
 
 /**
  * 风扇控制卡（批 AA，收成一张卡）。
@@ -117,7 +118,14 @@ function writeFanCache(status: FanServiceStatus, snap: FanChannelSnapshot, state
 export function FanControlCard() {
   const { t } = useTranslation();
   // 首帧就带上上次的真值（如果有），别让用户对着空卡等管道往返。
-  const cached = useMemo(() => readFanCache(), []);
+  // 首帧就带上真值：应用启动时已经读过一份（monitorWarm），没有才回落到上次的本地缓存。
+  const cached = useMemo<FanCache | null>(() => {
+    const warm = takeWarm();
+    if (warm?.status && warm.channels && warm.profiles) {
+      return { at: warm.at, status: warm.status, snap: warm.channels, state: warm.profiles };
+    }
+    return readFanCache();
+  }, []);
   const [status, setStatus] = useState<FanServiceStatus | null>(() => cached?.status ?? null);
   const [snap, setSnap] = useState<FanChannelSnapshot | null>(() => cached?.snap ?? null);
   const [state, setState] = useState<FanProfileState | null>(() => cached?.state ?? null);
@@ -160,7 +168,10 @@ export function FanControlCard() {
           setSnap(s);
           setState(p);
           setFailed(s.ok ? (p.ok ? "" : p.loadReason ?? "") : s.reason ?? "");
-          if (s.ok && p.ok) writeFanCache(st, s, p);
+          if (s.ok && p.ok) {
+            writeFanCache(st, s, p);
+            seedWarm({ status: st, channels: s, profiles: p });
+          }
         } else {
           // 有一个没应答：旧值不动（缓存里那份还能看），只把原因说出来。
           setFailed(
@@ -876,11 +887,14 @@ export function FanControlCard() {
                         </button>
                       </div>
 
-                      {profile.type === "curve" ? (
-                        <CurvePreview points={profile.points ?? []} compact />
-                      ) : (
-                        <TrackPreview percent={profile.percent ?? 0} />
-                      )}
+                      {/* 预览撑满磁贴剩余高度：同排有曲线卡（更高）时，定速轨道落在中间而不是顶上去留一片空。 */}
+                      <div className="flex flex-1 flex-col justify-center">
+                        {profile.type === "curve" ? (
+                          <CurvePreview points={profile.points ?? []} compact />
+                        ) : (
+                          <TrackPreview percent={profile.percent ?? 0} />
+                        )}
+                      </div>
 
                       <div
                         className="mt-2 text-caption text-tertiary"
@@ -1312,7 +1326,7 @@ function uniqueChannels(rows: { channel: string }[]): string[] {
   return seen;
 }
 
-/** 定速预览：一条水平轨道 + 填充，只读。磁贴上不摆可拖的滑块，改值一律走编辑。 */
+/** 定速预览：一条水平轨道 + 刻度 + 当前值，只读。磁贴上不摆可拖的滑块，改值一律走编辑。 */
 function TrackPreview({ percent }: { percent: number }) {
   const raw = Number.isFinite(percent) ? percent : 0;
   const clamped = Math.max(0, Math.min(100, Math.round(raw)));
@@ -1329,30 +1343,127 @@ function TrackPreview({ percent }: { percent: number }) {
           style={{ left: `calc(${clamped}% - 0.375rem)` }}
         />
       </div>
-      <div className="mt-1 text-caption text-tertiary">{clamped}%</div>
+      {/* 有刻度的轨道才看得出「45%」在全程里偏哪边。 */}
+      <div className="mt-1 flex items-center justify-between text-caption text-tertiary">
+        <span>0%</span>
+        <span className="text-primary">{clamped}%</span>
+        <span>100%</span>
+      </div>
     </div>
   );
 }
 
-/** 折线预览：只画这条折线本身，不给假刻度——温度 30–100、百分比 0–100 固定范围。 */
+/**
+ * 曲线预览：带温度轴（30–100 °C）与占比轴（0–100 %），按卡片宽度等比铺满。
+ *
+ * 以前只画一根没有任何刻度的折线：看不出「多少度转多少」，也看不出这张图本该占满整张卡片——
+ * viewBox 比例和固定高度打架，实际只画在中间一小块。现在比例固定、宽度铺满、点值直接标在点上。
+ */
 function CurvePreview({ points, compact }: { points: [number, number][]; compact?: boolean }) {
   const sorted = [...points].sort((a, b) => a[0] - b[0]);
-  const x = (temp: number) => ((Math.min(100, Math.max(30, temp)) - 30) / 70) * 260;
-  const y = (percent: number) => 96 - (Math.min(100, Math.max(0, percent)) / 100) * 88;
-  const line = sorted.map(([temp, percent]) => `${x(temp).toFixed(1)},${y(percent).toFixed(1)}`).join(" ");
+  const W = 320;
+  const H = compact ? 142 : 196;
+  const padL = 30;
+  const padR = 10;
+  const padT = 16;
+  const padB = 20;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const clampTemp = (v: number) => Math.min(100, Math.max(30, v));
+  const clampPct = (v: number) => Math.min(100, Math.max(0, v));
+  const x = (temp: number) => padL + ((clampTemp(temp) - 30) / 70) * plotW;
+  const y = (percent: number) => padT + (1 - clampPct(percent) / 100) * plotH;
+  const line = sorted
+    .map(([temp, percent]) => `${x(temp).toFixed(1)},${y(percent).toFixed(1)}`)
+    .join(" ");
+  const xTicks = [30, 50, 70, 90, 100];
+  const yTicks = [0, 50, 100];
 
   return (
     <svg
-      viewBox="0 0 260 104"
-      className={compact ? "mt-2 h-16 w-full" : "mt-2 h-24 w-full max-w-[26rem]"}
+      viewBox={`0 0 ${W} ${H}`}
+      className="mt-2 w-full"
       role="img"
       data-fan-curve-preview="1"
       aria-label="curve preview"
     >
-      <rect x="0" y="0" width="260" height="104" rx="6" className="fill-inset" />
-      <polyline points={line} fill="none" stroke="currentColor" strokeWidth="2" className="text-accent" />
+      <rect x={padL} y={padT} width={plotW} height={plotH} rx="4" className="fill-inset" />
+
+      {yTicks.map((v) => (
+        <g key={`y${v}`}>
+          <line
+            x1={padL}
+            x2={padL + plotW}
+            y1={y(v)}
+            y2={y(v)}
+            stroke="currentColor"
+            strokeWidth="0.6"
+            strokeDasharray="2 3"
+            className="text-accent-line"
+            opacity="0.5"
+          />
+          <text
+            x={padL - 3}
+            y={y(v) + 3}
+            textAnchor="end"
+            fontSize="8"
+            fill="currentColor"
+            className="text-tertiary"
+          >
+            {v}%
+          </text>
+        </g>
+      ))}
+
+      {xTicks.map((v) => (
+        <g key={`x${v}`}>
+          <line
+            x1={x(v)}
+            x2={x(v)}
+            y1={padT}
+            y2={padT + plotH}
+            stroke="currentColor"
+            strokeWidth="0.6"
+            strokeDasharray="2 3"
+            className="text-accent-line"
+            opacity="0.3"
+          />
+          <text
+            x={x(v)}
+            y={padT + plotH + 11}
+            textAnchor="middle"
+            fontSize="8"
+            fill="currentColor"
+            className="text-tertiary"
+          >
+            {/* 单位只写在最右一档，省掉与末档重叠的独立 °C 标注。 */}
+            {v === 100 ? `${v}°C` : `${v}°`}
+          </text>
+        </g>
+      ))}
+
+      <polyline
+        points={line}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+        className="text-accent"
+      />
       {sorted.map(([temp, percent], index) => (
-        <circle key={index} cx={x(temp)} cy={y(percent)} r="2.5" className="fill-accent" />
+        <g key={index}>
+          <circle cx={x(temp)} cy={y(percent)} r="2.4" className="fill-accent" />
+          <text
+            x={x(temp)}
+            y={y(percent) - 6}
+            textAnchor="middle"
+            fontSize="8"
+            fill="currentColor"
+            className="text-secondary"
+          >
+            {Math.round(clampPct(percent))}%
+          </text>
+        </g>
       ))}
     </svg>
   );

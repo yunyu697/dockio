@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Thermometer } from "lucide-react";
 import { queryThermal, type ThermalReading, type ThermalSnapshot } from "@/bridge/tauri";
+import { seedWarm, takeWarm } from "@/lib/monitorWarm";
 
 /// 温度与风扇：先说清「现在读到什么」，再说清「为什么这条读不到」。
 /// 读全量读数只走常驻服务（LocalSystem），既不需要管理员也不弹 UAC；
@@ -30,7 +31,9 @@ function range(values: number[]) {
 
 export function ThermalCard() {
   const { t } = useTranslation();
-  const [snap, setSnap] = useState<ThermalSnapshot | null>(null);
+  // 启动预热里已经有这一份就先摆出来：硬件读数跟「点没点开这一页」无关，
+  // 开门先看到数字，再等这一轮真值覆盖。
+  const [snap, setSnap] = useState<ThermalSnapshot | null>(() => takeWarm()?.thermal ?? null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>("");
 
@@ -40,6 +43,7 @@ export function ThermalCard() {
     try {
       const next = await queryThermal(full);
       setSnap(next);
+      seedWarm({ thermal: next });
     } catch (e) {
       // 命令本身失败（IPC 断了 / 被系统拦下）与「读不到传感器」是两回事，分开说。
       setFailed(String(e));

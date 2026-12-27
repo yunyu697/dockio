@@ -7,6 +7,7 @@ import { Layout } from "@/components/Layout";
 import { useAppStore } from "@/stores/app.store";
 import { useEventsStore } from "@/stores/events.store";
 import { onRuleFired, RULE_TARGET_KEYS } from "@/bridge/tauri";
+import { primeMonitor } from "@/lib/monitorWarm";
 import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 
@@ -37,6 +38,15 @@ export default function App() {
   // Load persisted settings (preferences + rules) from the backend store once.
   useEffect(() => {
     void useAppStore.getState().hydrate();
+  }, []);
+
+  // 温度与风扇跟「有没有点开监控页」无关，硬件一直在，所以启动就读一份备着。
+  // 延后一拍，先让首屏图出来，别让管道往返抢走启动那一帧。
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void primeMonitor();
+    }, 200);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // Keep OS autostart registration in sync with the persisted preference.
