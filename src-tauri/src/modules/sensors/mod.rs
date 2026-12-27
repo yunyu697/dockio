@@ -543,6 +543,15 @@ pub struct FanChannel {
     /// 配对风扇的实时转速（RPM）
     #[serde(default, rename = "fanRpm")]
     pub fan_rpm: Option<f64>,
+    /// 有没有配到转速传感器：false = 硬件没回报这一项，不是读到 0
+    #[serde(default, rename = "fanRpmKnown")]
+    pub fan_rpm_known: Option<bool>,
+    /// 这块硬件上一共几个转速传感器
+    #[serde(default, rename = "fanSensorCount")]
+    pub fan_sensor_count: Option<i32>,
+    /// 这块硬件上转速传感器的原始清单（名 + 值），给「读不出来」提供可核对的底账
+    #[serde(default, rename = "fanSensors")]
+    pub fan_sensors: Vec<FanSensorReading>,
     /// 可写性：`yes` / `no` / `unknown` / `readback_mismatch`
     pub writable: String,
     /// 不可写或不确定时的原因码（`needs_elevation` / `write_failed:…`）
@@ -554,6 +563,17 @@ pub struct FanChannel {
     /// 这一路现在归谁：`static:<方案 id>` / `curve:<方案 id>` / null（= BIOS 控制）
     #[serde(default, rename = "heldBy")]
     pub held_by: Option<String>,
+}
+
+/// 硬件上报的一条转速读数（原样透传 sidecar，界面用它核对「读不出来」到底缺哪一项）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FanSensorReading {
+    /// 传感器名（`Fan #1` / `GPU Fan`）
+    #[serde(default)]
+    pub name: String,
+    /// 当下读数；传感器在但读不到值为 null
+    #[serde(default)]
+    pub value: Option<f64>,
 }
 
 /// 一次通道枚举的结果。

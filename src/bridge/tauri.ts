@@ -4171,6 +4171,11 @@ export interface FanChannel {
   percent: number | null;
   fanName: string | null;
   fanRpm: number | null;
+  /** 这一路到底有没有配到转速传感器：false 表示硬件没回报该项，不是读到 0。 */
+  fanRpmKnown?: boolean;
+  /** 这块硬件上一共有几个转速传感器（0 就是压根没有这一项）。 */
+  fanSensorCount?: number;
+  fanSensors?: Array<{ name: string; value: number | null }>;
   /** yes / no / unknown；unknown 表示还没做写探。 */
   writable: string;
   note: string | null;

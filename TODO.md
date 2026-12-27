@@ -4,7 +4,19 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 80 · 进行中 0 · 待验收 0 · 已完成 77 · 挂账 2 · 待开工 1（AH4 曲线拖点）（挂账：Z4 托盘图标真机点击；AG4 曲线末端点标签贴右边界，已由 AH1 收口但保留到真机点击一并复核）
+> 当前：待办 85 · 进行中 0 · 待验收 0 · 已完成 82 · 挂账 2 · 待开工 1（AH4 曲线拖点）（挂账：Z4 托盘图标真机点击；AG4 曲线末端点标签贴右边界，已由 AH1 收口但保留到真机点击一并复核）
+
+## 批 AI（5.3.0）· 曲线与方案的事实闭环
+
+用户看 5.2.0 之后点开「下一批」：曲线画对了、密度对了，但图与表、配置与实测之间还缺最后一层对账——表里的第 N 个点在图上是哪个？这条方案此刻到底写进去多少、卡上回到多少、扇叶转多少？
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| AI1 | 折点表 ↔ 图上点双向定位：点表某行 hover / focus 时，右栏预览图上对应折点放大并加描边环，其余不变（`data-fan-point` 与 `data-fan-point-active` 成对）；图上点 hover 时反向高亮对应表行（`[data-fan-point-row]`）。只做高亮，不做拖拽，不重画曲线（SVG 结构与几何一律不动，只切 class） | 点表第 3 行 hover → 图上第 3 个折点出现 `r` 放大的活动态，其它点几何不变；图上第 5 个点 hover → 表第 5 行带活动底；`data-fan-curve-preview` 的 `points` 属性在 hover 前后完全一致 | 已完成 · 5.3.0：表第 3 行（index=2，60→30）focus 后 `[data-fan-curve-preview] [data-fan-point-active]` 恰一个、`idx=2 r=4.6`、表行 `data-fan-point-active=1`；折线 `points` 与 `data-fan-curve-points` 前后一字不差（`55/20,60/30,70/40,75/60,80/70,90/80,99.66…/100`） |
+| AI2 | 方案卡加「目标 / 回读 / 实测」三列事实：取 `tick.written[]` 的 `target` 与 `readback`、`channels[].fanRpm`（多路取 min–max）；卡内一行三段，标签用 caption，数值用等宽数字；停用方案显示为「—」，不算数也不冒充 | `fc-cpu` 卡显示 目标 22% · 回读 22% · 实测 370–732 RPM；`fc-gpu` 卡 回读 15%（与目标不同即如实并列，不取整掩盖）；停用方案三段全「—」 | 已完成 · 5.3.0：`fc-cpu` = 写入 20% / 回读 20% / 实测 0–673 RPM，`fc-gpu` = 15% / 15% / 537 RPM，临时停用方案三格全「—」（取证后已 `profile_delete`） |
+| AI3 | 转速读不出要说清是哪一种：sidecar 配对规则补两条 fallback（名字归一相等 → 同硬件唯一 Fan），channel 增 `fanSensorCount` 与 `fanSensors`（该硬件全部 Fan 传感器名与值）；前端转速位三态——读到值显示 RPM、有传感器但值为空显示「—」、整卡没有 Fan 传感器显示「不回报」 | GPU Fan 若 LHM 确有 Fan 传感器则读出真实 RPM；若确实没有，界面写「此卡不回报转速」而不是空白；Fan #1/#2/#5/#6 读数与 5.2.0 一致（不回退） | 已完成 · 5.3.0：GPU Fan 由空白变 `538 RPM`（`fanRpmKnown=true`、`fanSensorCount=1`）；SuperIO 7 路转速照旧（Fan #1 674.7 / #2 429.7 / #5 271.7 / #6 0）；界面三态落地（读到 / 停转 / 无转速回报） |
+| AI4 | 出包与取证：`set_version 5.3.0`、`gate`、`build-chain`、静默安装、离屏 + CDP 抓图、双通道发布、交付 zip 与原图（GET 核验） | 四段 EXIT=0；`foregroundIsTarget=false`；原图覆盖「点表高亮 + 图上点活动态」「方案卡三列事实（启用/停用各一）」「转速三态」 | 已完成 · 5.3.0：SIDECAR/TEST/GATE/BUILD 四段 EXIT=0（362 s）；离屏 `foregroundIsTarget=false`、`rect L=-4000 W=3840 H=2800`、`dpi=192`；卡面读数 `fc-cpu 写入20%/回读20%/实测0–673 RPM`、`fc-gpu 15%/15%/537 RPM`、停用卡 `—/—/—`；通道行 `GPU Fan 537 RPM`、`Fan #6 停转` |
+| AI5 | 升级安装必须真正替换 sidecar：`nsis/hooks.nsh` 的 PREINSTALL 原来只发一条异步 `sc stop` 就往下走，5.3.0 首装实测盘上仍是 5.2.0 的 sidecar（大小同 78,095,566 B、哈希不同、`fanRpmKnown` 不存在），服务被旧 exe 重新装起来 | 重装后 `C:\Program Files\Dockio\sidecars\Dockio.Sensors.exe` 的 sha256 与仓库 `sidecar/dist` 一致；服务侧 `channels` 出现 `fanRpmKnown/fanSensorCount` 且 GPU Fan 有转速 | 已完成 · 改 PREINSTALL 为 `taskkill /F` → `sc stop` → 等 1.5 s；重装后 installed sha256 = dist sha256 = `5B9E34C2…A9EEC`；服务侧 8 路全部 `fanRpmKnown=true`（SuperIO 7 个转速传感器、GPU 1 个），GPU Fan 538 RPM |
 
 ## 批 AH（5.2.0）· 曲线按方案自己定轴，补齐 FanControl 的响应语义
 

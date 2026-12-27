@@ -52,6 +52,8 @@ export function CurvePreview({
   compact,
   flush,
   live,
+  activeIndex = null,
+  onHoverPoint,
 }: {
   points: [number, number][];
   compact?: boolean;
@@ -59,8 +61,19 @@ export function CurvePreview({
   flush?: boolean;
   /** 服务这一轮 tick 算出来的工作点（温度 + 占空比）。停用的方案不给，图上就没有光点。 */
   live?: { temp: number; percent: number } | null;
+  /**
+   * 与左栏折点表联动用：原始数组下标（不是排序后下标）。
+   * 只影响这一点的描边与半径，几何（折线、轴域、刻度）一律不动——
+   * 表里挪一行不该让图换一副样子。
+   */
+  activeIndex?: number | null;
+  /** 鼠标在图上某一点上时回报原始下标，离开报 null。 */
+  onHoverPoint?: (index: number | null) => void;
 }) {
-  const sorted = [...points].sort((a, b) => a[0] - b[0]);
+  // 排序只为连线与轴域，origin 记着它原来在表里的第几行，联动才不会串行。
+  const ordered = points
+    .map(([temp, percent], origin) => ({ temp, percent, origin }))
+    .sort((a, b) => a.temp - b.temp);
   const W = 320;
   const H = compact ? 142 : 196;
   const padL = 30;
@@ -70,8 +83,8 @@ export function CurvePreview({
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const tempLo = sorted[0]?.[0] ?? 30;
-  const tempHi = sorted[sorted.length - 1]?.[0] ?? 100;
+  const tempLo = ordered[0]?.temp ?? 30;
+  const tempHi = ordered[ordered.length - 1]?.temp ?? 100;
   const t0 = Math.min(30, Math.floor(tempLo / 10) * 10);
   const t1 = Math.max(100, Math.ceil(tempHi / 10) * 10);
   const span = Math.max(10, t1 - t0);
@@ -81,9 +94,14 @@ export function CurvePreview({
     padL + (Math.min(t1, Math.max(t0, temp)) - t0) / span * plotW;
   const y = (percent: number) => padT + (1 - clampPct(percent) / 100) * plotH;
 
-  const line = sorted
-    .map(([temp, percent]) => `${x(temp).toFixed(1)},${y(percent).toFixed(1)}`)
+  const line = ordered
+    .map((point) => `${x(point.temp).toFixed(1)},${y(point.percent).toFixed(1)}`)
     .join(" ");
+
+  // 几何指纹：表与图联动只改描边和半径，这串数字在 hover 前后必须一字不差。
+  const pointFingerprint = ordered
+    .map((point) => `${point.temp}/${point.percent}`)
+    .join(",");
 
   // 刻度：每 20 °C 一档、轴右沿再补一档（30–100 时正好是 30/50/70/90/100，与旧图一致）。
   const step = span > 110 ? 30 : 20;
@@ -92,7 +110,7 @@ export function CurvePreview({
   xTicks.push(t1);
   const yTicks = [0, 50, 100];
 
-  const tailFrom = sorted[sorted.length - 1];
+  const tailFrom = ordered[ordered.length - 1];
   const hasTail = !!tailFrom && tempHi < t1 - 0.001;
 
   return (
@@ -102,6 +120,7 @@ export function CurvePreview({
       role="img"
       data-fan-curve-preview="1"
       data-fan-curve-span={`${t0}-${t1}`}
+      data-fan-curve-points={pointFingerprint}
       aria-label="curve preview"
     >
       <rect x={padL} y={padT} width={plotW} height={plotH} rx="4" className="fill-inset" />
@@ -163,9 +182,9 @@ export function CurvePreview({
       {hasTail ? (
         <line
           x1={x(tempHi)}
-          y1={y(tailFrom[1])}
+          y1={y(tailFrom.percent)}
           x2={padL + plotW}
-          y2={y(tailFrom[1])}
+          y2={y(tailFrom.percent)}
           stroke="currentColor"
           strokeWidth="1.6"
           strokeDasharray="3 2.5"
@@ -183,23 +202,54 @@ export function CurvePreview({
         strokeLinejoin="round"
         className="text-accent"
       />
-      {sorted.map(([temp, percent], index) => {
+      {ordered.map((point) => {
         // 贴到右沿的点，标签改成右对齐并内缩，否则「100%」会顶出绘图区（AG4）。
-        const cx = x(temp);
+        const cx = x(point.temp);
         const nearRight = cx > padL + plotW - 18;
+        const active = activeIndex != null && point.origin === activeIndex;
         return (
-          <g key={index}>
-            <circle cx={cx} cy={y(percent)} r="2.4" className="fill-accent" />
+          <g key={point.origin}>
+            <circle cx={cx} cy={y(point.percent)} r="2.4" className="fill-accent" />
             <text
               x={nearRight ? padL + plotW - 2 : cx}
-              y={y(percent) - 6}
+              y={y(point.percent) - 6}
               textAnchor={nearRight ? "end" : "middle"}
               fontSize="8"
               fill="currentColor"
               className="text-secondary"
             >
-              {Math.round(clampPct(percent))}%
+              {Math.round(clampPct(point.percent))}%
             </text>
+            {/*
+              执行态：表里那一行被指着时，图上的点要看得见地「站起来」——
+              半径放大 + 一圈白底描边，别把折线挪位置。
+            */}
+            {active ? (
+              <circle
+                cx={cx}
+                cy={y(point.percent)}
+                r="4.6"
+                className="fill-accent stroke-surface"
+                strokeWidth="1.6"
+                data-fan-point-active={point.origin}
+              />
+            ) : null}
+            {/*
+              命中区比点大得多：R=2.4 的点用鼠标根本点不住。透明圆只负责指针，
+              触发的是「图上点 ↔ 表里行」的高亮，不做拖拽（拖点仍挂在 AH4）。
+            */}
+            {onHoverPoint ? (
+              <circle
+                cx={cx}
+                cy={y(point.percent)}
+                r="9"
+                fill="transparent"
+                style={{ cursor: "pointer" }}
+                data-fan-curve-point={point.origin}
+                onMouseEnter={() => onHoverPoint(point.origin)}
+                onMouseLeave={() => onHoverPoint(null)}
+              />
+            ) : null}
           </g>
         );
       })}
@@ -220,12 +270,12 @@ export function CurvePreview({
             const boxH = 13;
             // 折点标签先占位，读数胶囊再从「上 / 下 / 左 / 右」四向里挑一个既不压标签、也不出绘图区的落点。
             // 以前固定在一点的某一侧，点密的时候正好盖住旁边的百分比。
-            const labelBoxes = sorted.map(([temp, percent]) => {
-              const cx = x(temp);
+            const labelBoxes = ordered.map((point) => {
+              const cx = x(point.temp);
               const nearRight = cx > padL + plotW - 18;
-              const w = 4.5 * `${Math.round(clampPct(percent))}%`.length;
+              const w = 4.5 * `${Math.round(clampPct(point.percent))}%`.length;
               const left = nearRight ? padL + plotW - 2 - w : cx - w / 2;
-              return { x0: left, x1: left + w, y0: y(percent) - 13, y1: y(percent) - 2 };
+              return { x0: left, x1: left + w, y0: y(point.percent) - 13, y1: y(point.percent) - 2 };
             });
             const insidePlot = (bx: number, by: number) =>
               bx >= padL + 1 &&

@@ -10,10 +10,18 @@
 ; 升级时文件复制发生在 POSTINSTALL 之前：先停服务，否则运行中的进程锁着 exe，
 ; 复制要么失败、要么留下「新文件在盘上、旧进程还在跑」的假升级（批 Z / Z1）。
 ; 首次安装时服务不存在（sc 回 1060），这条什么也不做。
+;
+; 5.3.0 实测到这一条没真正防住：`sc stop` 是异步的，它返回时服务还在 STOP_PENDING，
+; 进程照旧映射着 exe，安装器复制失败却静默继续——盘上留下 5.2.0 的 sidecar，
+; 然后用旧 exe 重新装了一遍服务。所以这里改成「先硬结束进程、再让 SCM 记账、再等一等」，
+; 文件锁一定在复制之前释放。结束的只是 sidecar 服务进程，主程序只是管道客户端。
 !macro NSIS_HOOK_PREINSTALL
   DetailPrint "Stopping Dockio sensor service before upgrade..."
-  ExecWait '"$SYSDIR\sc.exe" stop Dockio.Sensors' $0
-  DetailPrint "Dockio sensor service stop exit: $0"
+  ExecWait '"$SYSDIR\taskkill.exe" /F /IM Dockio.Sensors.exe' $0
+  DetailPrint "Dockio sensor process kill exit: $0"
+  ExecWait '"$SYSDIR\sc.exe" stop Dockio.Sensors' $1
+  DetailPrint "Dockio sensor service stop exit: $1"
+  Sleep 1500
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL

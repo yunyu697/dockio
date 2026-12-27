@@ -124,6 +124,8 @@ export function FanProfileDialog({
   const [sourceOpen, setSourceOpen] = useState(false);
   const [sourceQuery, setSourceQuery] = useState("");
   const [confirmClose, setConfirmClose] = useState(false);
+  // 折点表与右栏预览的共同焦点：只记「第几行」，图与表各自照这个下标高亮，谁都不改几何。
+  const [activePoint, setActivePoint] = useState<number | null>(null);
   // 打开那一刻的 draft 就是「原样」。之后任何字段动了都算有改动。
   const baseline = useRef(JSON.stringify(draft));
   const dirty = JSON.stringify(draft) !== baseline.current;
@@ -357,7 +359,11 @@ export function FanProfileDialog({
                           </span>
                         </span>
                         <span className="shrink-0 tabular-nums text-caption text-secondary">
-                          {channel.fanRpm != null ? `${Math.round(channel.fanRpm)} RPM` : "—"}
+                          {channel.fanRpm != null
+                            ? `${Math.round(channel.fanRpm)} RPM`
+                            : channel.fanRpmKnown === false
+                              ? t("monitor.fan.rpmNoSensor")
+                              : t("monitor.fan.rpmDash")}
                         </span>
                       </label>
                     );
@@ -529,8 +535,17 @@ export function FanProfileDialog({
                   {draft.points.map(([temp, percent], index) => (
                     <div
                       key={index}
-                      className="flex items-center gap-2 border-b border-border px-3 py-1 last:border-b-0"
+                      className={`flex items-center gap-2 border-b border-border px-3 py-1 transition-colors last:border-b-0 ${
+                        activePoint === index ? "bg-accent/10" : ""
+                      }`}
                       data-fan-point={index}
+                      data-fan-point-row={index}
+                      data-fan-point-active={activePoint === index ? "1" : "0"}
+                      onMouseEnter={() => setActivePoint(index)}
+                      onMouseLeave={() => setActivePoint(null)}
+                      // 键盘走到这一行也算「指着它」：Tab 进温度格与鼠标悬停等价。
+                      onFocusCapture={() => setActivePoint(index)}
+                      onBlurCapture={() => setActivePoint(null)}
                     >
                       <span className="w-6 shrink-0 text-caption tabular-nums text-tertiary">
                         {String(index + 1).padStart(2, "0")}
@@ -674,7 +689,12 @@ export function FanProfileDialog({
                 </>
               ) : (
                 <>
-                  <CurvePreview points={draft.points} flush />
+                  <CurvePreview
+                    points={draft.points}
+                    flush
+                    activeIndex={activePoint}
+                    onHoverPoint={setActivePoint}
+                  />
                   <div className="mt-2 space-y-1 text-caption text-tertiary">
                     <div className="tabular-nums">
                       {t("monitor.fan.previewRange", { min: tempRange, lo: pctRange })}

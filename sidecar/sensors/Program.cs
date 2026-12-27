@@ -464,14 +464,39 @@ internal static class Program
             WalkChannels(sub, kind, path + " / " + sub.Name, probe, sink);
         }
 
-        // 同一硬件内的风扇与通道按索引配对（SuperIO 上 Fan #n ↔ Fan Control #n）。
+        // 同一硬件内的风扇与通道配对，三级：
+        //   1) 尾号（SuperIO 上 Fan #n ↔ Fan Control #n）；
+        //   2) 名字归一（显卡上控制项与转速项常常同名，如都是「GPU Fan」，但名字里没有尾号）；
+        //   3) 整块硬件只有一路控制 + 一路风扇——那时不存在歧义，配上就是。
+        // 以前只做了第 1 级，于是所有不带尾号的控制项（GPU Fan 就是）永远读不到转速，
+        // 界面上那句「风扇读不出来」其实是配对规则太窄，不是硬件不回报。
         var fans = new Dictionary<int, ISensor>();
+        var looseFans = new List<ISensor>();
         foreach (var s in hw.Sensors)
         {
-            if (s.SensorType == SensorType.Fan && TrailingIndex(s.Name) is int idx)
+            if (s.SensorType != SensorType.Fan)
+            {
+                continue;
+            }
+
+            looseFans.Add(s);
+            if (TrailingIndex(s.Name) is int idx)
             {
                 fans[idx] = s;
             }
+        }
+
+        var controlCount = hw.Sensors.Count(x => x.SensorType == SensorType.Control && x.Control is not null);
+        var fanSensorSink = new JsonArray();
+        foreach (var f in looseFans)
+        {
+            fanSensorSink.Add(new JsonObject
+            {
+                ["name"] = f.Name,
+                ["value"] = f.Value is float fvv && !float.IsNaN(fvv) && !float.IsInfinity(fvv)
+                    ? Math.Round((double)fvv, 1)
+                    : (double?)null,
+            });
         }
 
         foreach (var s in hw.Sensors)
@@ -485,13 +510,11 @@ internal static class Program
             Channels[id] = s.Control;
 
             var index = TrailingIndex(s.Name);
+            var fan = MatchFan(s.Name, index, fans, looseFans, controlCount);
             var rpm = (double?)null;
-            var fanName = (string)null;
-            if (index is int i && fans.TryGetValue(i, out var fan) && fan.Value is float fv
-                && !float.IsNaN(fv) && !float.IsInfinity(fv))
+            if (fan?.Value is float fv && !float.IsNaN(fv) && !float.IsInfinity(fv))
             {
                 rpm = Math.Round((double)fv, 1);
-                fanName = fan.Name;
             }
 
             var writable = "unknown";
@@ -512,8 +535,13 @@ internal static class Program
                 ["percent"] = s.Value is float cv && !float.IsNaN(cv) && !float.IsInfinity(cv)
                     ? Math.Round((double)cv, 1)
                     : (double?)null,
-                ["fanName"] = fanName,
+                ["fanName"] = fan?.Name,
                 ["fanRpm"] = rpm,
+                // 这块硬件到底有没有转速传感器，以及它们都叫什么、读成多少——
+                // 界面靠这三个字段把「读到 0」「值为空」「根本没这项」分开说，不再一律留白。
+                ["fanRpmKnown"] = fan is not null,
+                ["fanSensorCount"] = looseFans.Count,
+                ["fanSensors"] = fanSensorSink.DeepClone(),
                 ["writable"] = writable,
                 ["note"] = probeNote,
                 // 批 AA：名字与归属都由服务侧给，界面与托盘共用同一份事实。
@@ -1095,6 +1123,62 @@ internal static class Program
         }
 
         return int.TryParse(name.AsSpan(start, end - start), out var v) ? v : null;
+    }
+
+    /// <summary>给一路控制项找它的转速传感器；找不到就是这块硬件不回报转速，不是读成 0。</summary>
+    private static ISensor MatchFan(
+        string controlName,
+        int? index,
+        Dictionary<int, ISensor> byIndex,
+        List<ISensor> fans,
+        int controlCount)
+    {
+        if (index is int i && byIndex.TryGetValue(i, out var byIdx))
+        {
+            return byIdx;
+        }
+
+        if (fans.Count == 0)
+        {
+            return null;
+        }
+
+        var norm = NormalizeSensorName(controlName);
+        foreach (var f in fans)
+        {
+            if (norm.Length > 0 && NormalizeSensorName(f.Name) == norm)
+            {
+                return f;
+            }
+        }
+
+        if (controlCount == 1 && fans.Count == 1)
+        {
+            return fans[0];
+        }
+
+        return null;
+    }
+
+    /// <summary>去掉「Control」与一切非字母数字，小写化：`Fan Control #1` 与 `Fan #1` 归一后是同一串。</summary>
+    private static string NormalizeSensorName(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return string.Empty;
+        }
+
+        var stripped = name.Replace("Control", string.Empty, StringComparison.OrdinalIgnoreCase);
+        var sb = new StringBuilder(stripped.Length);
+        foreach (var ch in stripped)
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+            }
+        }
+
+        return sb.ToString();
     }
 
     private static bool IsElevated()

@@ -236,6 +236,89 @@ export function FanControlCard() {
   };
 
   /**
+   * 转速三态：读到 N RPM / 停转 / 无转速回报。
+   *
+   * 少一态就会替硬件说假话：GPU Fan 以前的配对规则只看名字尾号，显卡那路
+   * 「GPU Fan」没有尾号，配不到转速传感器 → 界面把「没回报」显示成「停转」。
+   * 没转和没报是两件事，用户据此判断显卡风扇坏没坏会直接判断错。
+   */
+  const rpmTextOf = (ch: FanChannel): string => {
+    if (typeof ch.fanRpm === "number" && ch.fanRpm > 0) {
+      return `${Math.round(ch.fanRpm)} RPM`;
+    }
+    if (ch.fanRpmKnown === false || (ch.fanSensorCount === 0 && ch.fanRpm == null)) {
+      return t("monitor.fan.rpmNoSensor");
+    }
+    if (typeof ch.fanRpm === "number") return t("monitor.fan.rpmStopped");
+    return t("monitor.fan.rpmDash");
+  };
+
+  /**
+   * 一张卡的三笔账：这一轮写进去的目标、硬件回读的占空比、扇叶实测转速。
+   *
+   * 三列各认自己的源（tick.written 与 channels），谁也不推算谁：目标 22% 而回读 15%
+   * 就是硬件没吃满，两列并排摆着才看得见；把回读取整成目标等于把问题抹掉。
+   * 多路方案取 min–max，明细进 title，卡面上只留一段范围。
+   */
+  const factsOf = (profile: FanProfile) => {
+    const spanOf = (values: number[]) => {
+      const list = values.filter((v) => Number.isFinite(v));
+      if (list.length === 0) return null;
+      return { min: Math.min(...list), max: Math.max(...list) };
+    };
+    const empty = {
+      written: null as { min: number; max: number } | null,
+      readback: null as { min: number; max: number } | null,
+      rpm: null as { min: number; max: number } | null,
+      detail: "",
+    };
+    if (!profile.enabled) return empty;
+
+    const written = (tickOf(profile.id)?.written ?? []).filter((row) =>
+      profile.targets.includes(row.channel),
+    );
+    const writtenSpan = spanOf(
+      written
+        .map((row) => row.target)
+        .filter((v): v is number => typeof v === "number")
+        .map((v) => Math.round(v)),
+    );
+    const readSpan = spanOf(
+      written
+        .map((row) => row.readback)
+        .filter((v): v is number => typeof v === "number")
+        .map((v) => Math.round(v)),
+    );
+    const rpmSpan = spanOf(
+      profile.targets
+        .map((id) => channels.find((c) => c.id === id)?.fanRpm)
+        .filter((v): v is number => typeof v === "number")
+        .map((v) => Math.round(v)),
+    );
+    const detail = profile.targets
+      .map((id) => {
+        const ch = channels.find((c) => c.id === id);
+        if (!ch) return null;
+        const rpm = typeof ch.fanRpm === "number" ? `${Math.round(ch.fanRpm)} RPM` : rpmTextOf(ch);
+        return `${nameOfChannel(id)} ${rpm}`;
+      })
+      .filter((line): line is string => line !== null)
+      .join(" · ");
+
+    return { written: writtenSpan, readback: readSpan, rpm: rpmSpan, detail };
+  };
+
+  const pctText = (span: { min: number; max: number } | null) => {
+    if (!span) return t("monitor.fan.rpmDash");
+    return span.min === span.max ? `${span.min}%` : `${span.min}–${span.max}%`;
+  };
+
+  const rpmText = (span: { min: number; max: number } | null) => {
+    if (!span) return t("monitor.fan.rpmDash");
+    return span.min === span.max ? `${span.min} RPM` : `${span.min}–${span.max} RPM`;
+  };
+
+  /**
    * 一路的「控制方式」：BIOS / 定速 x% / 曲线「名」· 目标 y%。只读。
    *
    * 硬件不给面子时不许骗人，但也不能反过来冤枉它：判据只认服务侧「写完立刻读回」
@@ -696,9 +779,7 @@ export function FanControlCard() {
                         {t("monitor.fan.aliasEdit")}
                       </button>
                       <span className="text-caption text-tertiary" data-fan-rpm={ch.id}>
-                        {ch.fanRpm != null && ch.fanRpm > 0
-                          ? `${Math.round(ch.fanRpm)} RPM`
-                          : t("monitor.fan.rpmStopped")}
+                        {rpmTextOf(ch)}
                       </span>
                       <span
                         className={`ml-auto text-caption ${control.warn ? "text-warning" : "text-secondary"}`}
@@ -798,6 +879,7 @@ export function FanControlCard() {
                 {profiles.map((profile) => {
                   const rowed = rowBusy === profile.id || locked;
                   const takenOwner = takenOwnerOf(profile);
+                  const facts = factsOf(profile);
                   return (
                     <div
                       key={profile.id}
@@ -866,6 +948,35 @@ export function FanControlCard() {
                         ) : (
                           <TrackPreview percent={profile.percent ?? 0} />
                         )}
+                      </div>
+
+                      {/* 三列事实：写进去的、硬件回读到多少、扇叶实际多少。停用就全「—」，不留上一轮的账。 */}
+                      <div
+                        className="mt-2 grid grid-cols-3 gap-1.5"
+                        data-fan-profile-facts={profile.id}
+                        title={facts.detail || undefined}
+                      >
+                        {[
+                          { key: "written", label: t("monitor.fan.factWritten"), value: pctText(facts.written) },
+                          { key: "readback", label: t("monitor.fan.factReadback"), value: pctText(facts.readback) },
+                          { key: "rpm", label: t("monitor.fan.factRpm"), value: rpmText(facts.rpm) },
+                        ].map((cell) => (
+                          <div
+                            key={cell.key}
+                            className="min-w-0 rounded-md bg-inset px-2 py-1"
+                            data-fan-fact={cell.key}
+                            data-fan-fact-value={cell.value}
+                          >
+                            <div className="truncate text-caption text-tertiary">{cell.label}</div>
+                            <div
+                              className={`truncate tabular-nums text-footnote ${
+                                profile.enabled ? "text-primary" : "text-tertiary"
+                              }`}
+                            >
+                              {cell.value}
+                            </div>
+                          </div>
+                        ))}
                       </div>
 
                       <div
