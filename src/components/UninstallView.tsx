@@ -10,10 +10,19 @@ import {
   programResidueScan,
   programUninstall,
   queryInstalledPrograms,
+  relaunchElevated,
   type InstalledProgram,
   type ResidueItem,
   type ResidueScan,
 } from "@/bridge/tauri";
+
+/** 一次卸载尝试的回执。贴在那一行下面，不再只往页顶塞。 */
+interface UninstallReceipt {
+  ok: boolean;
+  text: string;
+  /** MSI 卸载 + Dockio 未提权：给一个「以管理员重启」的出口。 */
+  needsAdmin: boolean;
+}
 
 /**
  * 已安装程序：卸载 + 残留清理。
@@ -30,6 +39,7 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
   const [scans, setScans] = useState<Record<string, ResidueScan>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [receipts, setReceipts] = useState<Record<string, UninstallReceipt>>({});
 
   const load = useCallback(async () => {
     setFailure(null);
@@ -58,22 +68,50 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
     );
   }, [programs, filter]);
 
+  /**
+   * 点卸载：后端会把「实际拉起的程序、有没有活着、退出码/输出」一并带回来。
+   *
+   * 之前这里只要 spawn 成功就写「已启动」，而 cmd 找不到路径也只是自己退出
+   * 9009 —— 于是界面永远说成功，用户看到的是一个点了没反应的假按钮。
+   * 现在成功/失败都贴在这一行下面，失败要能看见原因。
+   */
   const runUninstall = async (program: InstalledProgram) => {
     setBusy(`uninstall:${program.id}`);
     setMessage(null);
     setFailure(null);
     try {
       const started = await programUninstall(program.id);
-      setMessage(
-        t("tools.instUninstallLaunched", {
-          name: program.name,
-          command: started.command,
-        }),
-      );
+      const headline = started.exited
+        ? t("tools.instUninstExited", { code: started.exit_code ?? 0 })
+        : t("tools.instUninstRunning", { pid: started.pid ?? 0 });
+      setReceipts((prev) => ({
+        ...prev,
+        [program.id]: {
+          ok: true,
+          text: `${t("tools.instUninstallLaunched", {
+            name: program.name,
+            command: started.command,
+          })}\n${headline}`,
+          needsAdmin: started.needs_admin,
+        },
+      }));
     } catch (err) {
-      setFailure(String(err));
+      setReceipts((prev) => ({
+        ...prev,
+        [program.id]: { ok: false, text: String(err), needsAdmin: false },
+      }));
     } finally {
       setBusy(null);
+    }
+  };
+
+  const runElevate = async () => {
+    setFailure(null);
+    try {
+      const result = await relaunchElevated();
+      if (!result.elevated) setMessage(t("tools.instElevateDeclined"));
+    } catch (err) {
+      setFailure(String(err));
     }
   };
 
@@ -220,6 +258,7 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
           <div className="flex flex-col gap-2">
             {shown.map((program) => {
               const scan = scans[program.id];
+              const receipt = receipts[program.id];
               const rowBusy = busy?.endsWith(program.id) ?? false;
               const scanBusy = busy === `scan:${program.id}`;
               return (
@@ -280,6 +319,26 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
                       )}
                     </div>
                   </div>
+
+                  {receipt && (
+                    <div
+                      className={`whitespace-pre-wrap break-all border-t px-4 py-3 text-footnote ${
+                        receipt.ok
+                          ? "border-border text-secondary"
+                          : "border-danger/40 text-primary"
+                      }`}
+                    >
+                      {receipt.text}
+                      {receipt.needsAdmin && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <span className="text-tertiary">{t("tools.instUninstNeedsAdmin")}</span>
+                          <button className="btn btn-secondary" onClick={() => void runElevate()}>
+                            {t("tools.instElevate")}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {scan && (
                     <div className="border-t border-border px-4 py-3">

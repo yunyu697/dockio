@@ -829,6 +829,12 @@ export const zhCN = {
     instUninstallConfirm: "确认卸载",
     instUninstallLaunched:
       "已启动 {name} 的卸载程序：{command}。在它自己的窗口里完成后，回来点「检查残留」。",
+    instUninstRunning: "进程 {pid} 正在运行。",
+    instUninstExited: "卸载程序已经退出（退出码 {code}）。",
+    instUninstNeedsAdmin:
+      "这是 MSI 卸载，Dockio 当前不是管理员：系统会弹 UAC，或直接失败。",
+    instElevate: "以管理员重启",
+    instElevateDeclined: "UAC 被取消了，没有重试卸载。",
     instNoUninstaller: "没有登记卸载命令",
     instResidue: "检查残留",
     instResidueTotal: "残留 {count} 项，合计 {size}",

@@ -842,6 +842,12 @@ export const enUS: Messages = {
     instUninstallConfirm: "Confirm uninstall",
     instUninstallLaunched:
       "Started the uninstaller for {name}: {command}. When it finishes in its own window, come back and check for leftovers.",
+    instUninstRunning: "Process {pid} is running.",
+    instUninstExited: "The uninstaller already exited (code {code}).",
+    instUninstNeedsAdmin:
+      "This is an MSI uninstall and Dockio is not elevated: Windows will raise UAC or fail quietly.",
+    instElevate: "Restart as administrator",
+    instElevateDeclined: "UAC was dismissed; the uninstall was not retried.",
     instNoUninstaller: "No uninstall command registered",
     instResidue: "Check leftovers",
     instResidueTotal: "{count} leftovers, {size} total",

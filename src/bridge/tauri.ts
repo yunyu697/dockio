@@ -1006,6 +1006,18 @@ export function queryInstalledPrograms(): Promise<InstalledProgram[]> {
 export interface ProgramUninstall {
   command: string;
   msi: boolean;
+  /** 解析出来的卸载程序路径（已展开环境变量、已做 PATH 查找）。 */
+  exe: string;
+  /** 子进程 pid。 */
+  pid: number | null;
+  /** 观察窗口内就已退出 —— GUI 卸载器立刻退出基本等于失败。 */
+  exited: boolean;
+  exit_code: number | null;
+  /** 卸载器自己打印的内容（尾部若干行）。 */
+  output_tail: string;
+  /** MSI 卸载且 Dockio 未提权：会弹 UAC 或静默失败。 */
+  needs_admin: boolean;
+  elevated: boolean;
 }
 
 /** Launch the program's own uninstaller (interactive; returns as soon as it starts). */
