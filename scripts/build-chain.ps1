@@ -27,6 +27,9 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
+$repo = Split-Path -Parent $PSScriptRoot
+$sentinel = Join-Path $TmpDir 'sentinel.txt'
+
 # 这台机器上被 Agent 拉起的 shell，PATH 常常只含 sandbox runtime（没有 git / cargo），
 # 于是整条链在 prepare 阶段 14 秒就红，日志里只有一句 "program not found"。
 # 出包链不能假定 PATH 完整：缺谁就按绝对路径补谁，补不到才报错。
@@ -34,6 +37,8 @@ $needDirs = @(
   'C:\Windows\System32',
   'C:\Windows',
   'C:\Program Files\Git\cmd',
+  'C:\Program Files\nodejs',
+  'C:\Program Files\GitHub CLI',
   (Join-Path $env:USERPROFILE '.cargo\bin')
 )
 foreach ($d in $needDirs) {
@@ -49,8 +54,6 @@ foreach ($exe in 'git', 'cargo', 'node') {
   }
 }
 
-$repo = Split-Path -Parent $PSScriptRoot
-$sentinel = Join-Path $TmpDir 'sentinel.txt'
 Write-Output "build-chain: $PSCommandPath"
 Write-Output "repo: $repo"
 Write-Output "tmp : $TmpDir"

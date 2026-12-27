@@ -935,13 +935,14 @@
 
 /* 风扇方案磁贴的档位。
    5.4.3 起列数不再由 CSS 单独决定：FanControlCard 按「方案数 / 容器能放的档位」算出来后写
-   inline `grid-template-columns: repeat(cols, minmax(0, 720px))`，这里只留无 JS 时的回退
-   （首帧容器未量到宽度前会用到一次）。档宽下限 340 与内联口径一致，改一处必须同时改两处。 */
+   inline `grid-template-columns: repeat(cols, minmax(0, maxW px))`（maxW 是 min(900, 本行均分宽)），
+   这里只留无 JS 时的回退（首帧容器未量到宽度前会用到一次）。上下限 340 / 900 与内联口径一致，
+   改一处必须同时改两处。 */
 .fan-tile-grid {
   display: grid;
   /* 横向 8 是同一行里两张卡的距离；纵向必须更大，否则换行后两行贴成一片，
      看不出是两组方案（5 条方案在 1333 宽窗口里就是 3 + 2 两行）。 */
   column-gap: 8px;
   row-gap: 16px;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 720px));
+  grid-template-columns: repeat(auto-fill, minmax(340px, 900px));
 }

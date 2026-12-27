@@ -44,9 +44,17 @@ const PRESET_POINTS: [number, number][] = [
   [85, 100],
 ];
 
-/** 磁贴档宽与间距（批 AM）：列数由「方案数」决定时的三个常量，读宽也用它反推能放几档。 */
+/** 磁贴档宽与间距（批 AM / BN）：列数由「方案数」决定时的三个常量，读宽也用它反推能放几档。 */
 const TILE_MIN_W = 340;
-const TILE_MAX_W = 720;
+/**
+ * 单张磁贴的宽度上限（批 BN：720 → 900）。
+ *
+ * 720 当初是按「1319 窗口、两条方案」定的，那时两张卡刚好铺满。到 4K 200% 全宽（CSS 3623）
+ * 同两条方案只剩 1448，右边空 2175，控制区看起来像整块漏了。上限提到 900 后同一窗口是
+ * 1808，缺口收窄三分之二；同时方案数 ≥ 4 时本行均分宽自己就落回 900 以下（4 条 899、
+ * 5 条 718），整行仍是铺满的，不会因为抬上限把多方案行撑出容器。
+ */
+const TILE_MAX_W = 900;
 const TILE_GAP = 8;
 
 /**
@@ -660,12 +668,14 @@ export function FanControlCard() {
    * 必定空出整档；而靠「补一张占位卡」去填，要先算补几张——3 档补 1、4 档补 2、5 档补 3，
    * 只剩 1 条方案时要补 4 张，缺口没消掉，只是把缺口画成了占位块，还和「+ 新建方案」按钮重复。
    *
-   * 口径：`cols = min(方案数, 容器能放的档位, 5)`，档宽仍以 340 为下限；每档写成
-   * `minmax(0, 720px)` 让 grid 自己取 `min(720, 均分宽)`——于是：
-   *   1319 宽 · 2 条 → 2 列各 655.5（右侧不留空）
-   *   1920 宽 · 2 条 → 2 列，卡宽夹在 720，右侧留白（不把两张卡拉成 1900 的长条）
+   * 口径：`cols = min(方案数, 容器能放的档位, 5)`；每档上限取 `min(900, 本行均分宽)`，下限 340。
+   * 于是「方案数够多时整行铺满、方案数少时卡也不缩成一角」：
+   *   1319 宽 · 2 条 → 2 列各 573（均分宽小于上限，铺满）
    *   1319 宽 · 7 条 → 3 列 434，排 3+3+1
-   * 缺口只在「方案数 ≥ 档位」时出现，那才是网格常态。
+   *   3800 宽 · 2 条 → 2 列各 900（夹在上限，右侧留白；不把两张卡拉成 1800 的长条）
+   *   3800 宽 · 4 条 → 4 列各 899（铺满）
+   *   3800 宽 · 5 条 → 5 列各 718（铺满）
+   * 缺口只在「方案数少到均分宽超过上限」时出现，占位卡解决不了它。
    */
   const tileGridRef = useRef<HTMLDivElement | null>(null);
   const [tileW, setTileW] = useState(0);
@@ -687,9 +697,11 @@ export function FanControlCard() {
     if (n === 0 || tileW === 0) return { cols: 0, style: undefined };
     const room = Math.max(1, Math.floor((tileW + TILE_GAP) / (TILE_MIN_W + TILE_GAP)));
     const cols = Math.min(n, room, 5);
+    const span = Math.floor((tileW - TILE_GAP * (cols - 1)) / cols);
+    const maxW = Math.max(TILE_MIN_W, Math.min(TILE_MAX_W, span));
     return {
       cols,
-      style: { gridTemplateColumns: `repeat(${cols}, minmax(0, ${TILE_MAX_W}px))` },
+      style: { gridTemplateColumns: `repeat(${cols}, minmax(0, ${maxW}px))` },
     };
   }, [profiles.length, tileW]);
 
