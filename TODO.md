@@ -4,7 +4,18 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 64 · 进行中 0 · 待验收 0 · 已完成 63 · 挂账 1（Z4 托盘图标真机点击，取证条件不具备）
+> 当前：待办 67 · 进行中 0 · 待验收 0 · 已完成 66 · 挂账 1（Z4 托盘图标真机点击，取证条件不具备）
+
+## 批 AE · FanControl 设置搬进 Dockio 并退出 FanControl 的生效验证（运行时，无代码改动）
+
+用户要求：读 FanControl 现役设置 → 原样搬进 Dockio → 退出 FanControl → 确认设置生效。
+源数据 `C:\Program Files (x86)\FanControl\Configurations\MS-7B18.json`（`__VERSION__` 289，未修改）。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| AE1 | 把 FanControl 5 路启用控制搬成两条 Dockio 曲线方案：`fc-cpu`（FanControl·CPU，曲线 CPU 源 `Intel Core i9-9900K::Core Max`，点 55→20/60→30/70→40/75→60/80→70/90→80/99.66→100，目标 Fan#1/#2/#5/#6）、`fc-gpu`（FanControl·GPU，源 `AMD Radeon RX 5700 XT::GPU Hot Spot`，点 40→15/50→20.02/60→30/80→40/90→70/110→70/120→100，目标 GPU Fan）；FanControl 侧 `control/2,3,6`（Fan#3/#4/#7）本就 Enable=false，不搬 | 两条方案 `profile_save` 成功且 `targets` 全部 `HasChannel` 通过；启用回执 `released=0`、`displaced=[]` | 已完成（`fc-cpu` seq6、`fc-gpu` seq7，均 enabled=true；中途 `targets=@("$mb1",…)` 被 PowerShell 解析成未定义变量导致 `profile_missing_targets`，改 `"$($mb)1"` 后通过） |
+| AE2 | 退出 FanControl 后确认 Dockio 真的在写并在控：`Stop-Process -Name FanControl -Force`，启用两条方案，再用 8 线程 40 s CPU 负载做动态跟随 | ①FanControl 进程数 0；②`profile_get.tick[].written[].applied` 全 True；③温度升→duty 升、转速升，卸载后回落 | 已完成（进程 0；`fc-cpu sourceTemp=53→22%`、`fc-gpu sourceTemp=37→15%`，Fan#1/#2/#5/#6 与 GPU Fan 五路 target=readback、`applied=true`、`shadowed=0`；负载 CoreMax 56→70 °C 时 duty 20→34.9%、Fan#2 428→633 RPM、Fan#6 0→750 RPM，卸载后回 20%/428 RPM、0 RPM；Fan#3/#4/#7 仍 57.65% BIOS） |
+| AE3 | 迁移差异记账：FanControl 有而 Dockio 无对应的四项（命令步进 8%、每路 Start/Stop 起停阈值、2 °C 温度迟滞+1 s 响应、百分比→RPM 校准表），以及 CPU 源 Core Max 与 CPU Package 本机常同值不可区分 | 差异逐条写清并告知，不把「搬了」说成「一模一样」 | 已完成（Dockio 写连续值 33.725%，硬件 readback 精确一致；Fan#6 在 20% 下硬件自身停转、33% 起转到 750 RPM，起停由固件承担） |
 
 ## 批 AD（4.10.0）· 曲线要有轴有刻度，读数在启动时就该读
 
