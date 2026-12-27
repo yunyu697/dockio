@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 117 · 进行中 0 · 待验收 4 · 已完成 110 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2
+> 当前：待办 117 · 进行中 0 · 待验收 0 · 已完成 114 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2
 
 ## 批 BP（5.4.6）· 设置页的段入口挪到顶上，并且跟着滚
 
@@ -12,10 +12,10 @@
 
 | ID | 内容 | 出口判据 | 状态 |
 | --- | --- | --- | --- |
-| BP1 | 段入口改为顶部横排页签：删掉 `.settings-split` / `.settings-rail` / `.settings-rail-item` 与窄窗 `select` 分支，`Settings.tsx` 不再按 `narrow` 分两套渲染；四段容器 `data-settings-block` 与 URL `?tab=` 语义不变 | `Settings.tsx` 内不出现 `settings-rail` / `settings-split` / `settings-select`；四段 `data-settings-block` 齐全；`?tab=instance` 深链仍落到那一段 | 待验收 · 5.4.6 |
-| BP2 | 页签条吸顶常驻：`.settings-tabs-wrap` 用 `position: sticky; top: 0` + `background: var(--color-bg)` 实底 + `border-bottom`；`.settings-tabs` 允许横向滚（`overflow-x: auto`、隐藏滚动条），`.settings-tab` 不换行；选中态是压在分隔线上的 2 px accent 底线 | 宽窗滚到第二/第三段时页签条上沿仍在滚动容器顶部（不随内容滚走）；窄窗 4 个中文段名一行放得下、英文段名横滚不换行；页面无横向溢出；**点任一段页签跳过去后，亮着的那条就是该段**（吸顶前阈值写死 140 时会被滚动事件判回「外观」，机侧读数已抓到）；页签条与内容同宽（4K 下条横贯整窗等于页眉），吸顶时向上 20 px 不留残影 | 待验收 · 5.4.6 |
-| BP3 | 门禁换判据：`probe_receipt_blocked.cjs` 里钉左栏结构的三条（`.settings-rail-item-on` 单次定义 / 选中态 accent / 窄窗 `.settings-split` stretch）随结构失效，换成按新结构可验的四条 + 一条反向（旧类不许回来）；`.settings-block` 的 `scroll-margin-top` 8 → 56（页签 43 + 余量） | 四条判据逐一造红（去 `sticky`、去 `overflow-x`、`scroll-margin-top` 回 8、塞 `settings-rail`）各 exit 1 且报出对应那句；另加第五条「滚动点亮必须用 `querySelector(".settings-tabs-wrap")` 取阈值」，把阈值改回 140 也 exit 1；还原后 exit 0；`npm run gate` 全绿 | 待验收 · 5.4.6 |
-| BP4 | 出包与取证：`set_version 5.4.6`、`gate`、`build-chain`（后台）、离屏 + CDP 在 1319 与 3787 两档取「页签在顶 + 滚到第二段仍吸顶」原图、双通道发布、交付 zip 与原图（GET 核验）、台账与清理 | 四段 EXIT=0；`foregroundIsTarget=false`、全程不动真实鼠标键盘；两档原图各一张且 GET 200 字节数一致 | 待验收 · 5.4.6 |
+| BP1 | 段入口改为顶部横排页签：删掉 `.settings-split` / `.settings-rail` / `.settings-rail-item` 与窄窗 `select` 分支，`Settings.tsx` 不再按 `narrow` 分两套渲染；四段容器 `data-settings-block` 与 URL `?tab=` 语义不变 | `Settings.tsx` 内不出现 `settings-rail` / `settings-split` / `settings-select`；四段 `data-settings-block` 齐全；`?tab=instance` 深链仍落到那一段 | 已完成 · 5.4.6 · 三个旧类在 `Settings.tsx` 与 `main.css` 里均为 0 处；四段容器齐全；点「系统」后 `location.hash` 变 `#/settings?tab=system`、`active=system`；`useNarrowViewport` 连带从该页移除 |
+| BP2 | 页签条吸顶常驻：`.settings-tabs-wrap` 用 `position: sticky; top: 0` + `background: var(--color-bg)` 实底 + 与内容同宽 1400 + 向上 20 px 同色底盖残影；`.settings-tabs` 允许横向滚（`overflow-x: auto`、隐藏滚动条），`.settings-tab` 不换行；选中态是压在分隔线上的 2 px accent 底线；滚动点亮阈值跟着页签底边走（不再写死 140） | 宽窗滚到第二/第三段时页签条上沿仍在滚动容器顶部；窄窗 4 个中文段名一行放得下、英文段名横滚不换行；页面无横向溢出；点任一段页签跳过去后亮着的那条就是该段；页签条与内容同宽；吸顶时向上 20 px 不留残影 | 已完成 · 5.4.6 · 1319 档：`position=sticky` / `top=0px` / `background=rgb(238,242,249)`、条 1189 宽 43 高（滚前 top=148、滚后 top=76 不随内容走）、4 个页签 89/76/63/50 一行、`navScrollW=navW=1189`、`docScrollW=1319` 无横向溢出、`sysTop=titleTop=154`（页签底 119 + 35，标题未被压）、`active=system`；3787 档：`wrapW=bodyW=1400`、`active=system`、`sysTop=154`、`docScrollW=3787`；像素采样 CSS 60–86 全为 `(238,242,249)`，吸顶上方残影被同色底盖住 |
+| BP3 | 门禁换判据：`probe_receipt_blocked.cjs` 里钉左栏结构的三条随结构失效，换成吸顶 / 实底 / 同宽 / 不换行 / 段首留白五条 + 滚动点亮取阈值一条 + 反向一条（旧类不许回来）；`.settings-block` 的 `scroll-margin-top` 8 → 56（页签 43 + 余量） | 各条逐一造红（去 `sticky`、去 `overflow-x`、`scroll-margin-top` 回 8、塞 `settings-rail`、去 `max-width`、阈值回 140）各 exit 1 且报出对应那句；还原后 exit 0；`npm run gate` 全绿 | 已完成 · 5.4.6 · 六次造红全部 exit 1 并各报对应句（`没吸顶` / `没有 overflow-x` / `scroll-margin-top 小于吸顶页签高度` / `还留着 settings-rail` / `没跟内容同宽` / `缺 querySelector(".settings-tabs-wrap")`），逐次还原 exit 0；`npm run gate` 全绿：70 个源文件、R1–R7 通过、i18n 三向不报；其中「滚动点亮」那条第一版断言裸类名 `settings-tabs-wrap` 时照样绿（JSX 的 className 本来就有它），改断言整个 `querySelector(...)` 才红 |
+| BP4 | 出包与取证：`set_version 5.4.6`、`gate`、`build-chain`（后台）、离屏 + CDP 在 1319 与 3787 两档取「页签在顶 + 点页签跳段后高亮跟手 + 滚到第二段仍吸顶」原图、双通道发布、交付 zip 与原图（GET 核验）、台账与清理 | 四段 EXIT=0；`foregroundIsTarget=false`、全程不动真实鼠标键盘；两档原图各一张且 GET 200 字节数一致 | 已完成 · 5.4.6 · 定稿版 SIDECAR/TEST/GATE/BUILD 全 0、`ALL_ELAPSED=445`；包 28,487,698 B / sha256 `99240087…D491`、`.sig` `B2A1D372…7B60`；离屏 `foregroundIsTarget=false`、`fgRestored=true`，跳段走 `element.click()` 合成事件、宽档切换走 `SetWindowPos`，全程未动真实鼠标键盘；zip 28,477,237 B / `16A96468…F84F`，zip + 两张原图 GET 200 且字节数一致（781,263 / 506,214 B）；本批构建 3 次（首版暴露「跳段高亮判回上一段」、二版暴露「条横贯整窗 + 吸顶残影」、三版定稿），只发 5.4.6 一版 |
 ## 批 BN（5.4.4）· 磁贴宽度上限不再是一个固定数
 
 5.4.3 把列数改成跟方案数走，单张仍写死 720。这个数是在「1319 窗口、两条方案」下定的，那时两张刚好铺满；到 4K 200% 全宽（CSS 3623）同两条只占 1448、右边空 2175，控制区看起来像整块漏了。改法不是补占位卡（5.4.3 已否），也不是把卡无限拉宽（会成两张 1800 横幅、曲线平得看不出折点），而是让上限跟着本行均分宽走。
