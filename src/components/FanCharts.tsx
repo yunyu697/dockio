@@ -286,15 +286,38 @@ export function CurvePreview({
               !labelBoxes.some(
                 (r) => bx < r.x1 + 2 && bx + boxW > r.x0 - 2 && by < r.y1 + 2 && by + boxH > r.y0 - 2,
               );
-            const spots: Array<[number, number]> = [
-              [px - boxW / 2, py - 6 - boxH],
-              [px - boxW / 2, py + 6],
-              [px - 6 - boxW, py - boxH / 2],
-              [px + 6, py - boxH / 2],
-            ];
+            // 折线本身也算障碍：胶囊压在线上，一样看不清这一段曲线。
+            // 把每段按 4px 采样成点，判断是否落进胶囊矩形——点少，代价可以忽略。
+            const lineSamples: Array<{ x: number; y: number }> = [];
+            for (let i = 0; i < ordered.length - 1; i += 1) {
+              const ax = x(ordered[i].temp);
+              const ay = y(ordered[i].percent);
+              const bx = x(ordered[i + 1].temp);
+              const by = y(ordered[i + 1].percent);
+              const n = Math.max(2, Math.ceil(Math.hypot(bx - ax, by - ay) / 4));
+              for (let k = 0; k <= n; k += 1) {
+                lineSamples.push({ x: ax + ((bx - ax) * k) / n, y: ay + ((by - ay) * k) / n });
+              }
+            }
+            const hitsLine = (bx: number, by: number) =>
+              lineSamples.some(
+                (p) => p.x > bx && p.x < bx + boxW && p.y > by && p.y < by + boxH,
+              );
+            // 四向 × 两档距离：贴点一档放不下就退到更远一档。
+            // 5.4.0 之前只有贴点四向，曲线在左下角密起来时四个位置全压标签，
+            // 代码退回 spots[0]，于是 `40 °C · 17%` 正好盖掉 20% 与 15% 两个折点标签。
+            const spots: Array<[number, number]> = [];
+            [6, 6 + boxH + 4].forEach((gap) => {
+              spots.push([px - boxW / 2, py - gap - boxH]);
+              spots.push([px - boxW / 2, py + gap]);
+              spots.push([px - gap - boxW, py - boxH / 2]);
+              spots.push([px + gap, py - boxH / 2]);
+            });
+            const inside = spots.filter(([bx, by]) => insidePlot(bx, by));
             const spot =
-              spots.find(([bx, by]) => insidePlot(bx, by) && clearOfLabels(bx, by)) ??
-              spots.find(([bx, by]) => insidePlot(bx, by)) ??
+              inside.find(([bx, by]) => clearOfLabels(bx, by) && !hitsLine(bx, by)) ??
+              inside.find(([bx, by]) => clearOfLabels(bx, by)) ??
+              inside[0] ??
               spots[0];
             const boxX = Math.min(padL + plotW - 1 - boxW, Math.max(padL + 1, spot[0]));
             const boxY = Math.min(padT + plotH - 1 - boxH, Math.max(padT + 1, spot[1]));

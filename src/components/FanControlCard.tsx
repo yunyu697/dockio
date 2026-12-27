@@ -315,7 +315,10 @@ export function FanControlCard() {
 
   const rpmText = (span: { min: number; max: number } | null) => {
     if (!span) return t("monitor.fan.rpmDash");
-    return span.min === span.max ? `${span.min} RPM` : `${span.min}–${span.max} RPM`;
+    // 卡面只给结论：最快那一路。多路方案的 min–max 会被读成「有一路停着」——
+    // 实测 fc-cpu 四路里 Fan #6 没接（真读数 0），卡面成「0–673 RPM」，
+    // 一眼看去像故障。0 与未回报的路仍在状态区通道行与下面的 title 明细里，不隐瞒。
+    return `${span.max} RPM`;
   };
 
   /**
@@ -873,9 +876,11 @@ export function FanControlCard() {
             ) : null}
 
             {profiles.length > 0 ? (
-              // auto-fit 而不是固定列数：方案少时卡片自己长满一行（曲线跟着变宽），
-              // 方案多时按最小 680px 折算列数——4K@200% 下一个视口正好 5 张，不留空轨道。
-              <div className="mt-2 grid grid-cols-[repeat(auto-fit,minmax(680px,1fr))] gap-2">
+              // auto-fill 而不是 auto-fit：一行按 680px 折算出固定档位（4K@200% 下 5 档、
+              // 1920 下 2 档），方案少于档位就空着右边，卡片宽度不跟着方案数量膨胀。
+              // 5.4.0 之前是 auto-fit——两个方案时每张被拉到 1828px 宽，曲线跟着按比例撑成
+              // 800px 高，卡片里一半是空白，正是「都做成全宽、实际空着」那个毛病。
+              <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(680px,1fr))] gap-2">
                 {profiles.map((profile) => {
                   const rowed = rowBusy === profile.id || locked;
                   const takenOwner = takenOwnerOf(profile);
@@ -959,7 +964,15 @@ export function FanControlCard() {
                         {[
                           { key: "written", label: t("monitor.fan.factWritten"), value: pctText(facts.written) },
                           { key: "readback", label: t("monitor.fan.factReadback"), value: pctText(facts.readback) },
-                          { key: "rpm", label: t("monitor.fan.factRpm"), value: rpmText(facts.rpm) },
+                          {
+                            key: "rpm",
+                            // 多路方案的卡面只有一个数，标签要说清它是「最快」那一路，否则等于让用户自己猜。
+                            label:
+                              profile.targets.length > 1
+                                ? t("monitor.fan.factRpmFast")
+                                : t("monitor.fan.factRpm"),
+                            value: rpmText(facts.rpm),
+                          },
                         ].map((cell) => (
                           <div
                             key={cell.key}

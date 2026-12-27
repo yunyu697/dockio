@@ -427,6 +427,7 @@ export const zhCN = {
       factWritten: "写入",
       factReadback: "回读",
       factRpm: "实测",
+    factRpmFast: "实测·最快",
       writableYes: "可写",
       writableNo: "不可写",
       writableUnknown: "未探写",

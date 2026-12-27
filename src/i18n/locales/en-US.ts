@@ -438,6 +438,7 @@ export const enUS: Messages = {
       factWritten: "wrote",
       factReadback: "read back",
       factRpm: "measured",
+    factRpmFast: "measured · fastest",
       writableYes: "Writable",
       writableNo: "Read-only",
       writableUnknown: "Unprobed",
