@@ -14,8 +14,8 @@
 | --- | --- | --- | --- |
 | AK1 | 磁贴档位：`src/styles/main.css` 新增 `.fan-tile-grid`，档宽从固定 680 px 改为 `clamp(340px, 19%, 720px)`，仍是 `auto-fill`（方案少于档位空着右边，不铺满） | 无头 Edge 逐宽度实测列数与轨宽：1060→3×348、1333→3×439、1460→4×359、1920→5×377、3660→5×726（4K 全宽维持 5 张）；旧 680 口径同表对照，1060/1333 均为 1 列 | 已完成 · 白盒实测（无头 Edge 9568，六个占位格 gap 8）：见 `docs/release-notes/5.4.1.md` 对照表 |
 | AK2 | 曲线按容器实测宽重画：`CurvePreview` 用 `ResizeObserver` 量 svg 实际宽度当 viewBox 宽，高度固定 142/196 px，不再靠 `w-full` 把 320 宽的图等比拉伸 | 磁贴上图内刻度与折点标签为设计字号（不再放大 2.27 倍）；磁贴高度不随窗口宽度变化；窄卡 348 px 下曲线可读宽约 324 px，折点与胶囊避让仍成立 | 已完成 · 代码 + 门禁（R1–R7、i18n 全绿） |
-| AK3 | 出包与取证：`set_version 5.4.1`、build-chain、静默安装（比 sidecar 哈希）、离屏取证必须在**用户窗口真实宽度**与 4K 全宽两档各量一次 | 四段 EXIT=0；installed sidecar sha256 = 仓库 dist；`foregroundIsTarget=false`；1060/1333 宽容器下磁贴列数 = 3、`gridTemplateColumns` 不含单轨 1000 px 以上；4K 全宽仍 5 轨 | 进行中 |
-| AK4 | 发布、交付、台账与清理 | 双通道清单 5.4.1；交付 zip 与原图 GET 200 且字节数一致；台账录入「档位下限写死导致窄窗塌成全宽」一条；过程文件逐项 `exists=False` | 待开工 |
+| AK3 | 出包与取证：`set_version 5.4.1`、build-chain、静默安装（比 sidecar 哈希）、离屏取证必须在**用户窗口真实宽度**与 4K 全宽两档各量一次 | 四段 EXIT=0；installed sidecar sha256 = 仓库 dist；`foregroundIsTarget=false`；1060/1333 宽容器下磁贴列数 = 3、`gridTemplateColumns` 不含单轨 1000 px 以上；4K 全宽仍 5 轨 | 已完成 · 5.4.1：四段 EXIT=0；包 28,499,347 B / sha256 `EA4050E7…D7CA`；静默安装 exit 0，installed sidecar = dist = `22CD82CD…3B04`，app 5.4.1；离屏 `foregroundIsTarget=false`、`fgRestored=true`。用户窗口宽（物理 1332×868 / dpi 192 → `innerWidth=1319`、容器 1189）磁贴 **3 列 380×332**、曲线 svg **354×142 / viewBox `0 0 354 142`**、三列事实每格 114 宽无溢出、胶囊 `overlapped: []`；4K 全宽（`innerWidth=3827`、容器 3697）**5 轨 726.195px**、卡高 332 |
+| AK4 | 发布、交付、台账与清理 | 双通道清单 5.4.1；交付 zip 与原图 GET 200 且字节数一致；台账录入「档位下限写死导致窄窗塌成全宽」一条；过程文件逐项 `exists=False` | 已完成 · 5.4.1：`stable`/`test` 均 5.4.1（旧 5.4.0 资产已删）；zip 28,488,892 B / `application/zip`、两张原图 565,236 B 与 1,053,368 B 均 `image/png`，三项 GET 200；台账 **DT-2553**（验收加宽窗口先改前提）、**DT-2554**（固定 viewBox 拉伸放大图内文字）入库 `b00b6f7`、未推送 0；提交 `288e546` + tag `v5.4.1`；过程文件删除后逐项 `exists=False` |
 
 ## 批 AJ（5.4.0）· 卡面只说结论，启动即读
 
