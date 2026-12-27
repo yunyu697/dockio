@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 147 · 进行中 0 · 待验收 0 · 已完成 144 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
+> 当前：待办 151 · 进行中 0 · 待验收 0 · 已完成 148 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -528,3 +528,16 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 | CC5 | 探针按界面现状断键名 | `probe_receipt_blocked.cjs` 的 `instanceRecentTitle` → `singleInstanceMerged` | 已完成 5.5.5 |
 
 包 `Dockio_5.5.5_x64-setup.exe` 28,511,714 B（sha256 `78FEB90D…966D2`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=406`；stable/test 清单均 5.5.5（`notes` 是正文，test 只留 `latest-test.json`）、`check_channel` exit 0（两通道 GET 200 / 同字节 / signature 324 字符）、tag `v5.5.5` + Release、zip 28,501,250 B（sha256 `C925C571…61891`）GET 200 且字节/类型对上。
+## 批 CD（5.5.6）· 孤立键的白名单换成带出处的声明
+
+实测读数与判据落 `docs/release-notes/5.5.6.md`；本节只留计数与出口。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| CD1 | 68 条孤立键按产生方式归组并写出处 | 17 组、合计 68（与基线数吻合、无未归类）；`scripts/i18n-dynamic.txt` 每行「模式 条数 出处文件 — 怎么产生的键」 | 已完成 5.5.6 |
+| CD2 | 门禁改按声明判定，删掉白名单 | 删 `scripts/i18n-orphans.baseline.txt`；绿行「孤立 68 个（全部有声明覆盖，共 17 条声明）」，其余零残留引用 | 已完成 5.5.6 |
+| CD3 | 声明的前缀必须在它写的源码里出现 | 塞 `fake.prefix 1 src/pages/Settings.tsx` → exit 1「声明的前缀在源码里找不到」；还原 exit 0 | 已完成 5.5.6 |
+| CD4 | 覆盖条数必须等于声明条数（宽前缀藏不住新死键） | 两侧塞 `cleanup.__cdNew` → exit 1「声明 10 条、实际 11 条」；`cleanup` 改 11 → exit 1「声明条数过多」；还原 exit 0 | 已完成 5.5.6 |
+| CD5 | 每条孤立键必须被某条声明覆盖 | 两侧塞 `app.__cdProbe` → exit 1「未声明孤立键：1」；还原 exit 0 | 已完成 5.5.6 |
+
+包 `Dockio_5.5.6_x64-setup.exe` 28,510,578 B（sha256 `B1B412B5…4DC728`）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=392`；stable/test 清单均 5.5.6、`check_channel` exit 0（两通道 GET 200 / 同字节 / signature 324 字符）、tag `v5.5.6` + Release、zip 28,500,123 B（sha256 `B696E56B…26F468`）GET 200 且字节/类型对上。
