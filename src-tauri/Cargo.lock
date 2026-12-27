@@ -918,10 +918,12 @@ dependencies = [
 
 [[package]]
 name = "dockio"
-version = "5.5.1"
+version = "5.5.2"
 dependencies = [
  "base64 0.23.1",
  "png",
+ "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

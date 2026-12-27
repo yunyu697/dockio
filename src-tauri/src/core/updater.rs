@@ -109,6 +109,86 @@ fn classify_check_error(e: &tauri_plugin_updater::Error) -> String {
     }
 }
 
+/// 通道预检的时限：只发一次 GET 只为拿状态码，不解析正文。比检查超时短——
+/// 这一步只在检查失败之后才做，用户已经等过一轮了。调用方还要再按「检查还剩多少
+/// 预算」把它夹一次（见 `refine_code`）：`检查 20 s + 复核 8 s` 会让「20 秒内
+/// 收口」这条出口在数上不成立。
+const PROBE_TIMEOUT_SECS: u64 = 8;
+
+/// 复核至少给这么多时间：再短就只是把「超时」换个说法，拿不到状态码。
+const PROBE_MIN_SECS: u64 = 2;
+
+/// 非 2xx 的状态码 → 稳定码。插件对非 2xx 只写日志、不把状态码带出来，最后统一
+/// 报 `ReleaseNotFound`（tauri-plugin-updater 2.14 `updater.rs:641` 起那段），
+/// 所以「服务端 503」与「这个版本还没发」在插件层是同一种错误。分开它们：
+/// - 404 / 410：清单确实没有 → `update_manifest_missing`
+/// - 403 / 429 / 5xx：服务端拒绝或忙（GitHub 限额用尽是 403）→ `update_channel_busy:<status>`
+/// - 其它 4xx：地址配错一类 → `update_channel_status:<status>`
+fn channel_status_code(status: u16) -> String {
+    match status {
+        404 | 410 => "update_manifest_missing".to_string(),
+        403 | 429 | 500..=599 => format!("update_channel_busy:{status}"),
+        _ => format!("update_channel_status:{status}"),
+    }
+}
+
+/// 自己发请求要先有 TLS provider。插件在第一次 check 时才装（`updater.rs:579`），
+/// 而预检可能先跑（失败复核），所以这里也兜一次；装过就是无操作。
+///
+/// 用的是 ring——与插件同一个 provider。rustls 0.23 把 ring 标了 deprecated
+/// （理由是它不支持后量子算法），但一个进程只能装一套 provider：插件装的是 ring，
+/// 这里跟着装 aws-lc-rs 只会两边打架，取舍写在这里而不是把警告按掉当没看见。
+#[allow(deprecated)]
+fn ensure_crypto_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}
+
+/// 复核一次清单地址的状态码。只在插件报 `ReleaseNotFound` 之后调用，正常路径
+/// 不付这次往返。`budget` 是这次复核能用的秒数（由检查的剩余预算夹出来）。
+async fn probe_manifest_status(url: &str, budget: u64) -> Result<u16, String> {
+    ensure_crypto_provider();
+    let secs = budget.clamp(PROBE_MIN_SECS, PROBE_TIMEOUT_SECS);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(secs))
+        .build()
+        .map_err(|_| "update_offline".to_string())?;
+    let res = match client.get(url).send().await {
+        Ok(r) => r,
+        Err(e) if e.is_timeout() => return Err("update_timeout".into()),
+        Err(_) => return Err("update_offline".into()),
+    };
+    let status = res.status().as_u16();
+    if (200..300).contains(&status) {
+        Ok(status)
+    } else {
+        Err(channel_status_code(status))
+    }
+}
+
+/// 插件说「没清单」之后再问一次「到底为什么」：拿到的码比 missing 更具体就采信。
+/// 2xx 却没有清单，说明正文不是合法清单（CDN 的 HTML 错误页也可能给 200）。
+async fn refine_missing(url: &str, budget: u64) -> String {
+    match probe_manifest_status(url, budget).await {
+        Ok(204) => "update_manifest_missing".into(),
+        Ok(_) => "update_manifest_bad".into(),
+        Err(code) => code,
+    }
+}
+
+/// 只有「没清单」这一个码需要复核；其它码直接返回，不额外花一次往返。
+/// `budget` 是检查剩下的秒数：复核不能把「20 秒内收口」这条出口拖垮。
+async fn refine_code(channel: &str, code: String, budget: u64) -> String {
+    if code != "update_manifest_missing" {
+        return code;
+    }
+    match endpoint(channel) {
+        Ok(url) => refine_missing(&url, budget).await,
+        Err(_) => code,
+    }
+}
+
 /// 检查更新时的心跳：`phase` 只有 connecting / slow 两档，`done` 表示本轮收口。
 #[derive(Clone, Serialize)]
 pub struct CheckProgress {
@@ -209,7 +289,12 @@ pub async fn update_check(app: AppHandle, channel: String) -> Result<Option<Upda
 
     let found = match outcome {
         Err(_) => return Err("update_timeout".into()),
-        Ok(Err(e)) => return Err(classify_check_error(&e)),
+        // 插件把 404 与 5xx 压成同一句，所以「没清单」要去复核一次状态码，
+        // 免得把服务端 503 说成「还没发到这个版本」。复核的预算取检查剩余时间。
+        Ok(Err(e)) => {
+            let budget = CHECK_OUTER_SECS.saturating_sub(started.elapsed().as_secs());
+            return Err(refine_code(&channel, classify_check_error(&e), budget).await);
+        }
         Ok(Ok(found)) => found,
     };
     Ok(found.map(|u| UpdateInfo {
@@ -229,7 +314,12 @@ pub async fn update_install(app: AppHandle, channel: String) -> Result<(), Strin
     let updater = build(&app, &channel, INSTALL_TIMEOUT_SECS)?;
     // 连清单都读不到时，码要和「检查更新」是同一套——否则用户在两个按钮上看到
     // 两种说法，还以为是两条链路。
-    let Some(update) = updater.check().await.map_err(|e| classify_check_error(&e))? else {
+    let checked = match updater.check().await {
+        Ok(v) => v,
+        // 装机链路的检查没有「已等多久」可言，复核直接给满预算。
+        Err(e) => return Err(refine_code(&channel, classify_check_error(&e), PROBE_TIMEOUT_SECS).await),
+    };
+    let Some(update) = checked else {
         return Err("已是最新版本".into());
     };
 
@@ -357,6 +447,20 @@ mod tests {
         assert!(s.ends_with('Z') || s.ends_with("+00:00"), "{s}");
     }
 
+    /// 状态码要分得清「没发到这个版本」与「服务端忙」：插件把两者压成同一句，
+    /// 界面就会把 503 说成「还没发到这个版本」，指错方向。
+    #[test]
+    fn channel_status_splits_missing_from_busy() {
+        assert_eq!(channel_status_code(404), "update_manifest_missing");
+        assert_eq!(channel_status_code(410), "update_manifest_missing");
+        assert_eq!(channel_status_code(503), "update_channel_busy:503");
+        assert_eq!(channel_status_code(502), "update_channel_busy:502");
+        assert_eq!(channel_status_code(429), "update_channel_busy:429");
+        // GitHub 限额用尽是 403，不是 404。
+        assert_eq!(channel_status_code(403), "update_channel_busy:403");
+        assert_eq!(channel_status_code(401), "update_channel_status:401");
+    }
+
     /// 下载失败的码必须同时带出「断点」与「总量」：只给一句话，用户没法判断
     /// 是网慢还是包坏了，也不知道重试会不会从头再来。
     #[test]
@@ -381,5 +485,9 @@ mod tests {
         assert!(CHECK_OUTER_SECS > CHECK_TIMEOUT_SECS);
         assert!(SLOW_AFTER_MS < CHECK_TIMEOUT_SECS * 1000);
         assert!(INSTALL_TIMEOUT_SECS > CHECK_TIMEOUT_SECS * 10);
+        // 复核（拿状态码）不能把收口拖到检查时限之外：它要么被夹进剩余预算，
+        // 要么自己就比检查短。`PROBE_MIN_SECS` 是「再短就只等于换个说法」的下限。
+        assert!(PROBE_TIMEOUT_SECS <= CHECK_TIMEOUT_SECS);
+        assert!(PROBE_MIN_SECS <= PROBE_TIMEOUT_SECS);
     }
 }

@@ -271,6 +271,16 @@ export function Settings() {
     if (raw.includes("update_timeout")) return check(t("settings.updateTimeout"));
     if (raw.includes("update_offline")) return check(t("settings.updateOffline"));
     if (raw.includes("update_manifest_missing")) return check(t("settings.updateManifestMissing"));
+    // 通道自己出问题：update_channel_busy:<状态码> / update_channel_status:<状态码>。
+    // 这两条要和「还没发到这个版本」分开说，否则用户会去催发布，而真正该做的是等一会儿。
+    if (raw.startsWith("update_channel_busy:")) {
+      const status = raw.split(":", 2)[1];
+      return check(t("settings.updateChannelBusy", { status }));
+    }
+    if (raw.startsWith("update_channel_status:")) {
+      const status = raw.split(":", 2)[1];
+      return check(t("settings.updateChannelStatus", { status }));
+    }
     if (raw.includes("update_manifest_bad")) return check(t("settings.updateManifestBad"));
     // 下载断点：update_failed_download:<已下字节>:<总字节|0>:<插件原文>。
     // 三段定死、其余全归原文（原文自己带冒号），所以只切前三刀。

@@ -2506,6 +2506,8 @@ export const enUS: Messages = {
     updateOffline: "Can't reach the update channel (offline or blocked). Check the network and retry.",
     updateManifestMissing: "The channel has no manifest for this build yet — publishing hasn't reached this version.",
     updateManifestBad: "The channel manifest can't be read (malformed). Retry once; if it persists, the publisher has to fix it.",
+    updateChannelBusy: "The channel is busy: the server answered {status}. That is not “not published yet”. Try again in a bit.",
+    updateChannelStatus: "The channel answered {status}: not a 404, not a busy server either. The update address is probably wrong.",
     updateRetry: "Retry",
     updateManifestDate: "Manifest published {date}",
     updateDownloadBroken: "Download broke at {done} of {total} (~{percent}%). Downloading again starts over.",

@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 134 · 进行中 0 · 待验收 0 · 已完成 130 · 挂账 1（Z4 托盘图标真机点击）· 待开工 3（BX8、AN1、AN2）
+> 当前：待办 135 · 进行中 0 · 待验收 0 · 已完成 132 · 挂账 1（Z4 托盘图标真机点击）· 待开工 2（AN1、AN2）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -31,7 +31,8 @@
 | BX5 | 检查更新的等待没有底：`update_check` 走插件默认请求，无超时、无阶段反馈，本机实测点了要 12 秒才出结果，期间只有「正在检查…」 | 待开工：给检查加超时（>20 s 收口为「网络不稳，稍后再试」且可重试）+ 显示已耗时；出口判据是断网场景 20 s 内必须给出可重试的错误态，不是一直转 | 已完成 5.5.0（根因是 `UpdaterBuilder` 默认不设 `.timeout()`，插件注释原话「不设置就永不等」；改检查 20 s + 外层 22 s 双收口，装机下载单独 600 s，四码 `update_timeout`/`update_offline`/`update_manifest_missing`/`update_manifest_bad` 翻人话，`update://check` 500 ms 心跳给 `connecting`→`slow`→`done` 带 `elapsed_ms`；机侧三态：正常 2,257 ms 出「已是最新 v5.5.0」、黑洞 1.4 s「正在连…1 s」→ 9 s「网络慢（已 9 s，最多 20 s）」、收口 `closedAtMs=20059` 且 `closedIn20s=true` 只剩「重试」） |
 | BX6 | 装机包下载断了没有明细：28 MB 走 GitHub，国内中途断是常态；现在只有插件的 `update_failed:<原文>`，用户看不到「下到多少 MB 断的」，也没有明确说重试是从头下 | 断网中断后界面给出「下载在 n MB 处断了（共 28 MB）+ 重试」，并明说重试从头；出口判据是人为掐断一次下载能读到字节数与重试口径 | 已完成 5.5.1：后端 `download_failure_code(downloaded,total,msg)` → `update_failed_download:<已下>:<总长|0>:<插件原文>`，两个原子量取下载回调累计；机侧点下载（包地址 404）读到「下载在 0 B 处断了（服务端没给总长）。重新下载会从头再来。」+ 按钮「重新下载」，点后错误码仍是 `update_failed_download:` 前缀（走下载链路而非回检查）；非零断点同一码同一模板，真机未造出，已在 release notes 写明 |
 | BX7 | 检查更新成功态看不到清单时间：只显示「发现新版本 vX」，看不出通道清单是新的还是几天前推的（发布只做一半那类事故，界面无从判断） | 成功态补一行「清单发布 <日期>」；出口判据是与通道 Release 的 `published_at` 对得上 | 已完成 5.5.1：后端 `iso_date()` 走 RFC3339，`UpdateInfo.date` 不再是 `OffsetDateTime` 的 Display；机侧探针 `data-update-manifest-date=2026-12-28T00:12:00Z`、界面「清单发布 2026-12-28 08:12」，与假清单 `pub_date` 同一时刻（UTC+8）；`cargo test updater` 6 passed（含 `manifest_date_is_rfc3339`） |
-| BX8 | 通道失败只分四码，5xx/限流/HTML 错误页全归 `update_manifest_missing`，界面说成「发布侧还没发到这个版本」——本轮造阱时 raw.githubusercontent 502/503 与真 404 得到同一句话，指错方向 | 造一个 5xx 通道（或让 CDN 返 503 页），界面必须说「通道忙 / 服务端出错，稍后再试」，不能说出「还没发到这个版本」；只有 404 才允许叫 missing | 待开工 |
+| BX8 | 通道失败只分四码，5xx/限流/HTML 错误页全归 `update_manifest_missing`，界面说成「发布侧还没发到这个版本」——本轮造阱时 raw.githubusercontent 502/503 与真 404 得到同一句话，指错方向 | 造一个 5xx 通道（或让 CDN 返 503 页），界面必须说「通道忙 / 服务端出错，稍后再试」，不能说出「还没发到这个版本」；只有 404 才允许叫 missing | 已完成 5.5.2：根因在插件——`tauri-plugin-updater` 2.14 的 `check` 对非 2xx 只 `log::error!`、把状态码丢掉，最后统一 `Error::ReleaseNotFound`。改为「失败后复核」：只在得到 `update_manifest_missing` 时自己发一次 GET 取状态码，`channel_status_code()` 分出 404/410 → missing、403/429/5xx → `update_channel_busy:<status>`、其它 → `update_channel_status:<status>`，2xx 无清单 → `update_manifest_bad`；`update_check` 与 `update_install` 的 check 失败走同一个 `refine_code`，两个按钮不各说一套。机侧：`DOCKIO_UPDATE_BASE=https://httpbin.org/status/503` 读到 `data-update-error-raw=update_channel_busy:503` + 「通道忙：服务端回了 503，不是「没发到这个版本」。等一会儿重试。」；换 `/status/404` 读到 `update_manifest_missing` + 「通道里没有这份清单：发布侧还没发到这个版本。」；两次均 `foregroundIsTarget=false`、`fgRestored=true`；`cargo test updater` 7 passed（新增 `channel_status_splits_missing_from_busy`） |
+| BX9 | 本轮自查出的判据冲突：复核 probe 自带 8 s 超时，独立于「检查 20 s 内收口」，最坏 20+8=28 s，把 BX5 定的出口在数上打穿 | 复核的时间必须来自检查的剩余预算，不能另起一份；出口判据是常量关系可断言（`PROBE_TIMEOUT_SECS <= CHECK_TIMEOUT_SECS`、`PROBE_MIN_SECS <= PROBE_TIMEOUT_SECS`），且检查端传 `CHECK_OUTER_SECS - started.elapsed()` | 已完成 5.5.2：`probe_manifest_status(url, budget)` 内部 `budget.clamp(PROBE_MIN_SECS=2, PROBE_TIMEOUT_SECS=8)`；`refine_missing`/`refine_code` 接 `budget`，`update_check` 传剩余预算、`update_install` 给满 8 s；`check_deadline_beats_the_slow_notice` 补两条断言；`cargo test updater` 7 passed |
 
 ## 批 BQ（5.4.7）· 设置页在 4K 下别只占四成宽
 
@@ -478,4 +479,15 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 
 提交 `b46374b` 之后：包第二遍 28,507,705 B（首遍 28,503,458 B 因界面照抄 `OffsetDateTime` 显示串整批重出）、stable/test 清单均 5.5.1（`notes` 是正文，不是文件路径 —— 首发误把路径传进 `-Notes`，重发并 `--clobber` 修好 test 镜像）、`check_channel` exit 0、tag `v5.5.1` + Release、zip 28,497,247 B（sha256 e4b4eb37…bae30d）GET 200 核验、两张机侧原图裁切后 GET 200 核验。
 
-本轮造「发现新版本」的通道探针是临时的：GitHub release tag `probe` 已删、仓库 `docs/probe/` 已撤（提交 `d47dc35`）。验法是 jsDelivr 指 `docs/probe`，因为插件对 github.com 域名走 release 解析、自建 tag 不给清单，raw.githubusercontent 又 404 缓存约 5 分钟且抖动到 503。
+本轮造「发现新版本」的通道探针是临时的：GitHub release tag `probe` 已删、仓库 `docs/probe/` 已撤（提交 `d47dc35`）。验法是 jsDelivr 指 `docs/probe`，因为 GitHub release 的**资产名不能含目录分隔符**，表达不了 `{base}/{channel}/latest-{channel}.json` 这种两级路径，指过去必然 404；raw.githubusercontent 又 404 缓存约 5 分钟且抖动到 503。
+
+## 批 BZ（5.5.2）· 通道自己出毛病时别指着发布
+
+实测读数与判据落 `docs/release-notes/5.5.2.md`；本节只留计数与出口。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| BX8 | 503/403/HTML 错误页与真 404 分开 | 503 → `update_channel_busy:503`、404 → `update_manifest_missing`，两句界面语不同 | 已完成 5.5.2 |
+| BX9 | 复核的时间夹进检查剩余预算 | 常量关系可断言，最坏仍 20 s 收口 | 已完成 5.5.2 |
+
+包 `Dockio_5.5.2_x64-setup.exe` 28,509,343 B（首遍 28,512,591 B 因 BX9 的预算改造整批重出）、`build-chain` 哨兵 `SIDECAR/TEST/GATE/BUILD` 全 0、`ALL_ELAPSED=374`；stable/test 清单均 5.5.2（`notes` 是正文）、test 只留 `latest-test.json`（包不重复托管）、`check_channel` exit 0（两通道包 GET 200 / 28,509,343 B / signature 324 字符）、tag `v5.5.2` + Release、zip 与两张机侧原图均 GET 200 核验。

@@ -1,6 +1,6 @@
 [package]
 name = "dockio"
-version = "5.5.1"
+version = "5.5.2"
 description = "Dockio — Windows system utility suite"
 edition = "2021"
 rust-version = "1.82"
@@ -23,6 +23,12 @@ serde_json = "1"
 # 清单里的 pub_date 是 time::OffsetDateTime，Display 给的是「2026-12-28 0:12:00.0 +00:00:00」
 # 这种形态，前端 Date 解析不了。要按契约给 RFC3339，就用它的格式化器。
 time = { version = "0.3", features = ["formatting"] }
+# 插件对非 2xx 只写日志、把状态码丢掉，最后统一报「没清单」（tauri-plugin-updater
+# 2.14 updater.rs:641），于是 503 与真 404 在界面上是同一句话。复核要自己发一次
+# GET 拿状态码，所以这里直接依赖 reqwest；TLS 后端与插件同款（rustls + ring，
+# provider 由 ensure_crypto_provider 兜一次）。
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 png = "0.18"

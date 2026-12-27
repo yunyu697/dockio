@@ -2446,6 +2446,8 @@ export const zhCN = {
     updateOffline: "连不上更新通道（网络不通或被拦）。检查网络后重试。",
     updateManifestMissing: "通道里没有这份清单：发布侧还没发到这个版本。",
     updateManifestBad: "通道清单读不懂（格式坏了）。重试一次；仍然这样就等发布侧修。",
+    updateChannelBusy: "通道忙：服务端回了 {status}，不是「没发到这个版本」。等一会儿重试。",
+    updateChannelStatus: "通道回了 {status}：既不是 404 也不算忙。多半是更新地址配错了。",
     updateRetry: "重试",
     updateManifestDate: "清单发布 {date}",
     updateDownloadBroken: "下载在 {done} 处断了（共 {total}，约 {percent}%）。重新下载会从头再来。",
