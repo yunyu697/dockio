@@ -728,7 +728,7 @@ export function Cleanup() {
                           {t(item.scopeKey)}
                         </span>
                         <button
-                          className="shrink-0 text-caption text-tertiary underline-offset-2 hover:text-secondary hover:underline"
+                          className="shrink-0 text-caption text-accent underline-offset-2 hover:underline"
                           onClick={() => navigate("/tools", { state: { view: item.view } })}
                         >
                           {t("cleanup.goTools")} ›

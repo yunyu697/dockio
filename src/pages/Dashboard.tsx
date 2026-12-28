@@ -363,7 +363,20 @@ export function Dashboard() {
   const diskUsed = sys ? Math.max(0, sys.disk_total_bytes - sys.disk_free_bytes) : 0;
   const diskPct =
     sys && sys.disk_total_bytes > 0 ? Math.round((diskUsed / sys.disk_total_bytes) * 100) : null;
-  const cpuPercent = sys && sys.cpu_percent >= 0 ? Math.round(sys.cpu_percent) : null;
+  // CPU 低于 1% 不能四舍五入成 0%：桌面空闲常态就是 0.1–0.4%，显示 0% 会被读成
+  // 「没采到」（真正的失败态是后端 -1.0 哨兵 → 显示 —）。两次 tick 差值也可能
+  // 恰好落在 0.0，但「CPU 完全没用过」不是一个能声称的读数，所以 <1 一律说 <1%。
+  const cpuLabel =
+    sys && sys.cpu_percent >= 0
+      ? sys.cpu_percent < 1
+        ? "<1%"
+        : `${Math.round(sys.cpu_percent)}%`
+      : "—";
+  // 同理：不足 1% 时点亮第一格，别让进度条空着冒充失败。
+  const cpuFilled = (() => {
+    if (sys === null || sys.cpu_percent < 0) return 0;
+    return Math.max(1, Math.round((sys.cpu_percent / 100) * 24));
+  })();
   const diskScope = t("dashboard.diskScope", { root: sys?.disk_root ?? "C:" });
 
   // 回收站卡片的三条推导：空、含旧读数、能不能点「马上清空」。
@@ -445,7 +458,7 @@ export function Dashboard() {
                   ? `${formatBytes(diskUsed)} / ${formatBytes(sys.disk_total_bytes)}`
                   : t("common.loading")}
               </div>
-              <div className="mt-3 h-1.5 w-full overflow-hidden rounded-pill bg-white/10">
+              <div className="mt-3 h-1.5 w-full overflow-hidden rounded-pill bg-[color:var(--color-inset)]">
                 <div
                   className="h-full rounded-pill bg-gradient-to-r from-[#38bdf8] to-[#22d3ee] transition-all duration-500"
                   style={{ width: `${diskPct ?? 0}%` }}
@@ -475,7 +488,7 @@ export function Dashboard() {
               </div>
               <span className="text-subhead text-primary">{memPct !== null ? `${memPct}%` : "—"}</span>
             </div>
-            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-pill bg-white/10">
+            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-pill bg-[color:var(--color-inset)]">
               <div
                 className="h-full rounded-pill bg-gradient-to-r from-[#2dd4bf] to-[#22d3ee] transition-all duration-500"
                 style={{ width: `${memPct ?? 0}%` }}
@@ -501,19 +514,19 @@ export function Dashboard() {
           <CardHead icon={<Cpu className="h-4 w-4" />} title={t("dashboard.cpu")} tone="orange" />
           <div className="mt-4">
             <div className="flex items-end justify-between">
-              <div className="kpi-value">{cpuPercent !== null ? `${cpuPercent}%` : "—"}</div>
+              <div className="kpi-value">{cpuLabel}</div>
               <span className="text-caption text-tertiary">{t("dashboard.cpuNow")}</span>
             </div>
             <div className="mt-3 flex gap-1">
               {Array.from({ length: 24 }).map((_, i) => {
-                const filled = cpuPercent !== null && i < Math.round((cpuPercent / 100) * 24);
+                const filled = i < cpuFilled;
                 return (
                   <span
                     key={i}
                     className={`h-6 flex-1 rounded-sm ${
                       filled
                         ? "bg-gradient-to-t from-[#3f7cf6] to-[#22d3ee]"
-                        : "bg-white/[0.06]"
+                        : "bg-[color:var(--color-inset)]"
                     }`}
                   />
                 );

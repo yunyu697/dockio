@@ -1190,7 +1190,7 @@ export function Rules() {
                     </div>
                   ) : (
                     <button
-                      className="btn-danger !px-2.5"
+                      className="btn-quiet-danger !px-2.5"
                       onClick={() => setConfirmDeleteId(rule.id)}
                       disabled={busy}
                       title={t("rules.delete")}

@@ -621,6 +621,23 @@
     filter: brightness(1.06);
   }
 
+  /* 行内常驻的危险图标按钮：默认与普通行内操作同档（text-tertiary），
+     指针落到它上面或键盘聚焦时才转 danger 色 + 淡红底。
+     常驻实心 danger 块会让「删除」成为整页最重的元素，而它是低频动作；
+     列表里三行同屏就是三块高饱和红，压过内容本身。
+     破坏性的「确认」仍用 .btn-danger 实心——一处语义：这一下按下去就删。 */
+  .btn-quiet-danger {
+    @apply btn text-tertiary;
+    border: 1px solid transparent;
+  }
+  .btn-quiet-danger:hover:not(:disabled) {
+    @apply text-danger;
+    background: color-mix(in srgb, var(--color-danger) 12%, transparent);
+  }
+  .btn-quiet-danger:focus-visible {
+    @apply text-danger;
+  }
+
   .icon-btn {
     @apply btn h-9 w-9 px-0;
   }

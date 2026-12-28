@@ -26,6 +26,9 @@ export const enUS: Messages = {
     checkedAt: "Checked at {time}",
     readAt: "Read at {time}",
     goFix: "Open",
+    // Second and later "under 15% free" drives don't repeat the whole cause+next-step:
+    // three rows side by side repeat the same explanation; the reader wants which drive, how much.
+    diskLowRepeat: "Same cause: under 15% free — see what takes the most space on this drive.",
     kpi: {
       issues: "Issues",
       reclaim: "Reclaimable",

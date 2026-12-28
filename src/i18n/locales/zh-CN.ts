@@ -24,6 +24,9 @@ export const zhCN = {
     checkedAt: "检查于 {time}",
     readAt: "读数时间 {time}",
     goFix: "去处理",
+    // 同一屏上第二、三个「可用低于 15%」的盘不再重复整句原因与下一步：
+    // 三条同类问题并排时，重复的是同一句解释，读者要找的是「哪个盘、剩多少」。
+    diskLowRepeat: "同一个原因：可用低于 15%，先看这个盘里谁最占地方。",
     kpi: {
       issues: "问题",
       reclaim: "可释放",

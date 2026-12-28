@@ -64,7 +64,14 @@ function clockOf(unixSeconds: number): string {
   });
 }
 
-function IssueRow({ issue }: { issue: HealthIssue }) {
+function IssueRow({
+  issue,
+  repeatCause = false,
+}: {
+  issue: HealthIssue;
+  /** 同一个原因在这一屏前面已经完整说过一次（多盘同时低余量），只留一句短的。 */
+  repeatCause?: boolean;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const Icon = KIND_ICON[issue.kind] ?? Activity;
@@ -98,7 +105,7 @@ function IssueRow({ issue }: { issue: HealthIssue }) {
           ) : null}
         </div>
         <p className="mt-1 text-callout text-secondary">
-          {t(detailKey, issue.params)}
+          {repeatCause ? t("health.diskLowRepeat") : t(detailKey, issue.params)}
         </p>
         {/* 已处置几项单起一行：结论里的秒数是那次开机的事实，处置情况是另一件事。 */}
         {issue.kind === "boot_slow" && issue.params.handled ? (
@@ -540,8 +547,16 @@ export function Health() {
               </span>
             ) : null}
           </div>
-          {issues.map((issue) => (
-            <IssueRow key={issue.id} issue={issue} />
+          {issues.map((issue, i) => (
+            <IssueRow
+              key={issue.id}
+              issue={issue}
+              // 只有「多盘低余量」会在一屏里连着出现同因结论；第 2 条起不再复述整句。
+              repeatCause={
+                issue.kind === "disk_low" &&
+                issues.slice(0, i).some((prev) => prev.kind === "disk_low")
+              }
+            />
           ))}
         </div>
       ) : null}
