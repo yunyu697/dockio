@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 176 · 进行中 0 · 待验收 0 · 已完成 167 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 7（AN1、AN2、CG3、CG5、CI3、CI4、CI8 发版）
+> 当前：待办 177 · 进行中 0 · 待验收 0 · 已完成 168 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 6（AN1、AN2、CG3、CG5、CI3、CI9）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -623,11 +623,12 @@ AN3（挂账，5.5.9 残留）：CG2 出口要求「空闲态 `<1%`」与「失�
 | CI1 | `residue` 态：清了一部分不再算「清干净」，带上还剩几项 | 单测 `residue_when_only_part_cleared`；老用例 `verdict_needs_the_bin_to_actually_shrink` 就地改口（清后不为零不许判 cleared）；bridge 逐卷文案多一档「释放 X B，还剩 N 项…」 | 已完成 5.6.0 |
 | CI2 | 进程级互斥：`EmptyRun` + `RecycleBinError::Busy`，四入口（仪表盘、清理页、清理计划、调度器）共用 | 单测 `one_empty_at_a_time`：第二次拿 `Busy`，放掉后可再取 | 已完成 5.5.10 |
 | CI3 | 前端：结果条补「还剩 N 项 · 多半被占用或无权限」，被 `resolve_roots` 丢掉的盘列名字说「不是本机固定盘，没清」 | 残留一档已随 CI1 的 note 上屏；丢盘提示未做，三态机侧图各一张、1024×700 不切边 | 待开工 |
-| CI4 | 门禁与发版：判据进 `cargo test` 与 `gate`，出包走 build-chain → publish → check_channel → Release → 台账 → 清理 | 全绿；包大小、sha256、两通道读数与 tag 落回本节 | 待开工 |
+| CI4 | 门禁与发版：判据进 `cargo test` 与 `gate`，出包走 build-chain → publish → check_channel → Release → 台账 → 清理 | 全绿；包大小、sha256、两通道读数与 tag 落回本节。发版链已随 CI8 跑通一遍，余下的是把回收站这几条 CI 判据接进 `gate` | 待开工 |
 | CI5 | 预算按项数给：120 s + 20 ms/项、封顶 900 s；量「清前」的预算 15 s → 60 s；`EMPTY_PENDING` 计数挡住「超时线程还在后台删、用户再点一次又并发」 | 真机 C 约 200 s、E 195 s（固定 120 s 必超时，账上「没清成」而盘上已空）；单测 `budget_grows_with_items_and_caps`、`pending_blocks_new_run` | 已完成 5.6.1（`dd86c40`） |
 | CI6 | 空卷不算失败：清前读数为零的卷，系统回 `0x8000ffff`（`E_UNEXPECTED`）一律判 cleared 并写明「这卷本来就是空的」；bridge 的 cleared 文案带上这句 | 装机 5.6.1 对空回收站再点一次：五卷 0.2 s 全 cleared「这卷本来就是空的」、`partial=false`；单测 `empty_bin_is_not_a_failure` | 已完成 5.6.1（`dd86c40`） |
 | CI7 | 读数不许冒充「现在」：卡片在数字旁写「统计于 {时刻}」；进页面先上缓存再后台真量一次（一分钟内量过则跳过）；「扫描」按钮改为真量（原先按了仍读缓存，回收站最高六小时不刷新） | 装机 5.6.1：塞 2 个探针 750 B + 1500 B，切走再切回后卡片读 2.2 KB / 2 项 /「统计于 今天 11:42」，与直调 `SHQueryRecycleBinW`（2 项 2250 B）一致；界面点「一键清理」→「确认清理」得回执「已删除 5 个」，盘上归零 | 已完成 5.6.1（`dd86c40`） |
-| CI8 | 发版 5.6.1：push `dd86c40` → tag `v5.6.1` → `publish.ps1` → `check_channel.ps1` → Release 双资产 | 包 `Dockio_5.6.1_x64-setup.exe` 28,513,294 B、sha256 `A5433944…2FF4`、已装机 FileVersion 5.6.1；push 与 Release **卡在本机到 GitHub 的连接被重置**（`Recv failure: Connection was reset`，`api.github.com` SSL 握手同样失败），网络恢复后接着做 | 待开工 |
+| CI8 | 发版 5.6.1：push `dd86c40` → tag `v5.6.1` → `publish.ps1` → `check_channel.ps1` → Release 双资产 | 全部落地：push `f6d5ba4..dff3a5a`；stable 清单 `latest-stable.json` 与 test 镜像都是 5.6.1（旧 5.5.9 双资产已删）；`check_channel` exit 0（两通道 GET 200 · 28,513,294 B · signature 324 字符）；tag `v5.6.1` 已推；Release `v5.6.1` 非草稿非预发布，资产 exe 28,513,294 B + sig 436 B。原先记的「到 GitHub 连接被重置」是我误判：本机直连确实被 RST，但根子在本机 clash-verge 2.6.0 启动失败（Windows 26H2 上私有 DACL 校验过不去，上游 issue #8823、修复 PR #9100 未合并），内核没起、代理没接管；内核起来后走 7897 一切正常 | 已完成 5.6.1（`dff3a5a`） |
+| CI9 | `check_channel` 的包探测只有一次 GET：`curl -sL -o NUL -w` 在代理下偶发只读回 81,920 B 就结束（同一个 URL 下一次 28,513,294 B），于是判「包与本地不一致」，把一次成功的发布报成不达标 | 探测加 `--retry 3 --retry-all-errors --max-time 300`，并改成下载到临时文件比 sha256（字节数相等但内容截断也能拦住）；出口判据是连跑 5 次全绿，且人为把 `--max-filesize` 压到 100000 时仍报「不一致」而不是崩 | 待开工 |
 
 真机过程里冒出来的一层，是新一批的起因：5.5.10 串行之后四卷不再互相卡，但 C 一万八千项要两百秒，固定 120 s 预算照样到点——**调用报 timeout，后台那条线程还在删，最后盘上确实空了**。这是最难查的一类假账：界面说没清成，回收站是空的。所以预算必须跟项数走（CI5），「清了一部分」也必须单独成一档（CI1）。
 
