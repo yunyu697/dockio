@@ -11,7 +11,7 @@
 | 后端 | Rust 1.82+（`windows` crate 直调 Win32 / COM） |
 | 前端 | React 18 + TypeScript + Vite + Tailwind CSS |
 | 状态 / 路由 / 国际化 | Zustand · React Router · react-i18next（zh-CN / en-US） |
-| 图表 / 图标 | Recharts（待接入）· Lucide React |
+| 图表 / 图标 | Recharts · Lucide React |
 
 ## 环境要求 / Prerequisites
 
@@ -114,9 +114,9 @@ dockio/
 - [x] 规则事件前端闭环：全局订阅 `dockio://rule-fired`，事件写入最近事件流（保留最近 20 条，Dashboard「最近维护记录」展示真实触发记录与自动执行/仅通知状态），并经通知插件弹系统 toast
 - [x] **此电脑图标防护**：枚举 Explorer `MyComputer\NameSpace` 下 HKCU / HKLM / WOW6432Node 三个根的 CLSID，跳过 `DelegateFolders` 等非 CLSID 容器；标准用户文件夹按注册表 RegFolder 默认值识别为桌面 / 文档 / 下载 / 图片 / 音乐 / 视频等友好名称，其余项取 `HKCR\CLSID` 显示名，归属仅从服务器 EXE 路径推断（系统 DLL 记为系统组件，不暴露 DLL 文件名）；按应用（CLSID）提供「允许显示 / 阻止」开关，阻止项写入持久化黑名单，后台每轮巡检自动移除对应的当前用户（HKCU）项；本机系统项只读展示并标注需管理员权限；工具页内展开面板，支持刷新与逐项切换
 - [x] 安装器双模式：NSIS `installMode: both`，安装时可选「仅当前用户 / 为所有用户（全系统）」，选择页用自定义语言文件备注两种模式差别；全系统安装（可执行文件位于 Program Files）在用户未显式选择权限策略时，默认以管理员身份常驻，设置页展示当前安装范围与默认权限提示
-- [x] 监控中心趋势图表：调度器每轮巡检把回收站 / 搜索索引 / 缩略图缓存体积写入内存环形缓冲（最近 60 个采样点），监控页经 Recharts 折线图展示三类指标体积趋势，30s 轮询刷新；CPU / 内存趋势待 system 模块接入
+- [x] 监控中心趋势图表：调度器每轮巡检把回收站 / 搜索索引 / 缩略图缓存体积写入内存环形缓冲（最近 60 个采样点），监控页经 Recharts 折线图展示体积趋势，30s 轮询刷新；CPU 与磁盘读数同区展示
 - [x] 启动稳定性修复：所有涉及 Win32 / COM / 注册表 / 文件遍历的命令改为 async 并经阻塞线程池执行，不再占用主线程卡死 WebView；搜索索引 COM 调用线程先 `CoInitializeEx(MTA)` 并配对反初始化；调度器首轮采集延迟 5s，避免启动瞬间与前端抢占句柄
-- [ ] system 模块：进程 / 服务 / 启动项 / 磁盘与 CPU 内存占用采集
+- [x] **system 模块**：进程 / 服务 / 启动项 / 磁盘与 CPU 内存采集，仪表盘出磁盘余量、内存与 CPU 占用，监控中心按轮采样出趋势
 
 ## 版本号规则 / Versioning
 
@@ -154,5 +154,6 @@ python scripts/test_version.py                         # 规则单测
 
 ## 发布方式 / Releases
 
-本仓库**只打 Git 标签、不发 GitHub Release**：安装包仅在本地构建，且本地只保留最近两个版本的安装包（`python scripts/cleanup_bundles.py`）。克隆源码后按上文「构建 / Build」自行出包。
+每一版走同一条链：
+pm run gate → scripts/build-chain.ps1 出 NSIS 包 → scripts/publish.ps1 推到更新通道（`stable` / `test` 两个固定 tag 的 Release，客户端只读 `latest-<channel>.json`，旧包资产滚动删除）→ `scripts/check_channel.ps1` 核一遍清单与资产 → 打版本 tag 并建同版本 Release，附安装包与签名。版本号规则见上。
 
