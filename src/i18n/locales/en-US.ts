@@ -161,7 +161,7 @@ export const enUS: Messages = {
     binOutcomeOk: "Freed {size} · {count} items removed",
     binOutcomePartial: "Only freed {size} · {count} items; some drives did not clear",
     binBlockedHint:
-      "{detail}. Security software (HIPS) blocks programmatic emptying; right-click the Recycle Bin in Explorer to bypass it.",
+      "{detail}. Emptying it from Explorer's right-click menu is another route; restart Dockio if the call hangs.",
     binRecount: "Recount",
     indexStatus: "Index status",
     indexClean: "Index is up to date",

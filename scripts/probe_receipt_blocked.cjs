@@ -1179,7 +1179,10 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   need("recycle_bin/mod.rs", recy, "pub fn empty_drives(");
   need("recycle_bin/mod.rs", recy, "fn normalize_root(");
   need("recycle_bin/mod.rs", recy, "fn resolve_roots(");
-  need("recycle_bin/mod.rs", recy, "const EMPTY_BUDGET");
+  // 预算按卷给：并发调 SHEmptyRecycleBinW 会互相卡死（2026-12-29 三条对照：单线程 0 s
+  // 返回、四线程只回一条），所以清空改逐卷串行、每卷一份预算；这个常量消失就等于
+  // 「限时」被人摘掉了。
+  need("recycle_bin/mod.rs", recy, "const EMPTY_DRIVE_BUDGET");
   need("recycle_bin/mod.rs", recy, "const HR_ACCESS_DENIED");
   need("recycle_bin/mod.rs", recy, "fn verdict(");
   // 真机事实：装了 HIPS（火绒）的机器上只能走系统接口，删文件一律 Access denied。

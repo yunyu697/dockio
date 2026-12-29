@@ -163,15 +163,15 @@ pub async fn empty_recycle_bin(
                 return Err(err.to_string());
             }
         };
+        // 一句话说清每卷的结局：清掉的说释放量，卡住的说没返回，没轮到的直接说
+        // 没轮到——三种结局混成「没清成（…）」会让人以为这些卷自己有毛病。
         let note = outcome
             .drives
             .iter()
-            .map(|drive| {
-                if drive.outcome == "cleared" {
-                    format!("{} 释放 {} B", drive.root, drive.freed_bytes())
-                } else {
-                    format!("{} 没清成（{}）", drive.root, drive.note)
-                }
+            .map(|drive| match drive.outcome.as_str() {
+                "cleared" => format!("{} 释放 {} B", drive.root, drive.freed_bytes()),
+                "skipped" => format!("{} 没轮到：{}", drive.root, drive.note),
+                _ => format!("{} 没清成（{}）", drive.root, drive.note),
             })
             .collect::<Vec<_>>()
             .join("；");

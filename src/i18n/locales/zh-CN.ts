@@ -157,7 +157,7 @@ export const zhCN = {
     binDrivePick: "清空时是否连 {root} 一起清",
     binOutcomeOk: "已释放 {size} · 清掉 {count} 项",
     binOutcomePartial: "只清掉 {size} · {count} 项，有盘没清成",
-    binBlockedHint: "{detail}。安全软件（HIPS）会拦程序化清空：在资源管理器里右键回收站清空可以绕过它。",
+    binBlockedHint: "{detail}。在资源管理器里右键回收站清空是另一条路；调用卡住时重启 Dockio 再试。",
     binRecount: "重新统计",
     indexStatus: "索引状态",
     indexClean: "索引已是最新",

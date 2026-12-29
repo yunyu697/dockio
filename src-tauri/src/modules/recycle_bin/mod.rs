@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -78,6 +79,8 @@ pub enum RecycleBinError {
     Win32(String),
     #[error("没有可统计的固定卷")]
     NoDrive,
+    #[error("另一个入口正在清空回收站，这次没有开始")]
+    Busy,
 }
 
 fn check(hr: windows::core::Result<()>) -> Result<(), RecycleBinError> {
@@ -391,13 +394,19 @@ pub fn warm_up() {
 
 // ---------------------------------------------------------------- 真清
 
-/// 单卷清空的等待预算。
+/// 单卷清空的等待预算——**每卷各自一份**，不再是一次调用共用一个。
 ///
-/// 真机 2026-12-25 实测：装了火绒的机器上，程序化清空会被 HIPS 静默拒掉——
-/// `SHEmptyRecycleBinW` 要么直接回 `E_ACCESSDENIED`，要么**根本不返回**（一次
-/// 调用挂了两分多钟还拿不到 HRESULT）。界面不能陪它一起挂住，所以清空放线程里，
-/// 主线程只等这么久。
-const EMPTY_BUDGET: Duration = Duration::from_secs(90);
+/// 2026-12-29 真机取证把病因换了：以前记的是「火绒 HIPS 拦程序化清空」，实际是
+/// **多条线程同时调 `SHEmptyRecycleBinW` 会互相卡死**（shell 内部对回收站操作是
+/// 全局串行的）。同一份代码在本机量的三组：
+/// - 一条线程 + STA + CoInit 清 D: → 0 s 返回 S_OK；
+/// - 一条线程**不初始化 COM** 清 D: → 0 s 返回 S_OK（COM 不是病因）；
+/// - 四条线程同时清 D: → 1 条 S_OK，**3 条 20 s 仍不返回**。
+///
+/// 台账里三次失败正是第三组的形状：C/D/E 三卷同时 timeout，而当时 D: 只有 2 个
+/// 0 字节文件（与体量无关），G: 那条先拿到锁的 23 MB 清掉了。所以清空改成逐卷
+/// 串行，预算按卷给；单卷 120 s 是留给 E: 这种几万项的大卷的。
+const EMPTY_DRIVE_BUDGET: Duration = Duration::from_secs(120);
 
 /// 清完那一卷的复查预算。清空之后通常是空的，问一次很快；慢卷（E: 三分钟）
 /// 仍可能慢，量不到就如实说「没量到」，不要拿清前的数字冒充清后。
@@ -505,14 +514,38 @@ fn measure_within(root: &str, budget: Duration) -> Option<(i64, i64)> {
     rx.recv_timeout(budget).ok().flatten()
 }
 
-/// 清一卷：量清前 → 调系统清空 → 量清后 → 判词。全部在一条专属线程里跑，
-/// 因为它随时可能不返回。
-fn empty_one(root: &str) -> EmptyDrive {
+/// 调一次系统清空，带超时。
+///
+/// 超时回 `None`：那条线程还卡在 shell 里（真机上并发时见过 20 秒都不回），
+/// 不能陪它一起等，也不能假装量到了清后的数。
+fn empty_call_within(root: &str, budget: Duration) -> Option<Result<(), (i32, String)>> {
+    let (tx, rx) = mpsc::channel::<Result<(), (i32, String)>>();
+    let owned = root.to_string();
+    std::thread::spawn(move || {
+        let flags: u32 = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
+        let buf = wide(&owned);
+        let hr = unsafe { SHEmptyRecycleBinW(None, PCWSTR(buf.as_ptr()), flags) }
+            .map_err(|e| (e.code().0, e.message()));
+        let _ = tx.send(hr);
+    });
+    rx.recv_timeout(budget).ok()
+}
+
+/// 清一卷：量清前 → 调系统清空（限时）→ 量清后 → 判词。
+fn empty_one(root: &str, budget: Duration) -> EmptyDrive {
     let before = measure_within(root, DRIVE_BUDGET);
-    let flags: u32 = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
-    let buf = wide(root);
-    let hr = unsafe { SHEmptyRecycleBinW(None, PCWSTR(buf.as_ptr()), flags) }
-        .map_err(|e| (e.code().0, e.message()));
+    let Some(hr) = empty_call_within(root, budget) else {
+        return EmptyDrive {
+            root: root.to_string(),
+            before_bytes: before.map(|b| b.0).unwrap_or(0),
+            before_items: before.map(|b| b.1).unwrap_or(0),
+            after_bytes: 0,
+            after_items: 0,
+            measured: false,
+            outcome: "timeout".into(),
+            note: format!("系统 {} 秒没有返回", budget.as_secs()),
+        };
+    };
     let after = measure_within(root, RECHECK_BUDGET);
     if let Some((bytes, items)) = after {
         // 清后的读数直接落进快照：慢卷下次查询立刻看到新数，不必再等三分钟。
@@ -570,19 +603,59 @@ fn resolve_roots(roots: &[String]) -> Vec<String> {
 ///
 /// 和「一次清全部」的老做法比，这里有三处必须的差别：
 /// 1. **按卷**：真机上 D: 是 1.6 GB、E: 是 19.7 GB，用户往往只想清前者；
-/// 2. **限时**：被 HIPS 拦住时系统调用不返回，不能让界面跟着挂住；
+/// 2. **逐卷串行 + 每卷限时**：并发调 `SHEmptyRecycleBinW` 会互相卡死（读数见
+///    `EMPTY_DRIVE_BUDGET` 的注释），卡住那一卷之后的卷这次不再往下发；
 /// 3. **清前清后对账**：`freed_bytes` 是两次读数的差，不是「清前有多少」——
-///    老实现把清前的体积当成释放量记账，一旦被拦住就是一条假账。
+///    老实现把清前的体积当成释放量记账，清不掉的时候就是一条假账。
 pub fn empty_drives(roots: &[String]) -> Result<EmptyOutcome, RecycleBinError> {
     empty_drives_with_progress(roots, |_, _, _| {})
 }
 
+/// 全进程只许有一次清空在跑。
+///
+/// 四个入口（仪表盘按钮、清理页三项、清理计划到点、调度器规则）都直调 `empty()`，
+/// 以前只在各自的界面层挡重入。两条同时进来时，两条都去调 shell，就又回到「并发
+/// 即卡死」。锁放在这一层，四处自动共用。
+static EMPTY_RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct EmptyRun;
+
+impl EmptyRun {
+    fn acquire() -> Result<Self, RecycleBinError> {
+        if EMPTY_RUNNING.swap(true, Ordering::SeqCst) {
+            Err(RecycleBinError::Busy)
+        } else {
+            Ok(EmptyRun)
+        }
+    }
+}
+
+impl Drop for EmptyRun {
+    fn drop(&mut self) {
+        EMPTY_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 前一卷的调用卡住时，后面那些卷不再发：锁还在那条卡住的线程手里，再发一次
+/// 只会把预算耗光，而且得让人知道「这次不是这些卷自己的问题」。
+fn skipped_drive(root: &str, blocked_by: &str) -> EmptyDrive {
+    EmptyDrive {
+        root: root.to_string(),
+        before_bytes: 0,
+        before_items: 0,
+        after_bytes: 0,
+        after_items: 0,
+        measured: false,
+        outcome: "skipped".into(),
+        note: format!("{blocked_by} 的清空调用卡住了，这个卷没轮到（重启 Dockio 再清）"),
+    }
+}
+
 /// 同上，但每清完一块盘回一次进度：`(已清完的卷数, 总卷数, 刚清完的盘)`。
 ///
-/// 回收站是**按盘并发**清的，一块盘在系统里可能耗几十秒（几十万个条目就靠
-/// `SHEmptyRecycleBin` 走），期间界面原先既没有数也没有名字，只能看着按钮灰着。
-/// 卷级是这里能给出的最细粒度：盘内进度在 shell API 里拿不到，编一个百分比
-/// 反而是在骗人。
+/// 卷级是这里能给出的最细粒度：盘内进度在 shell API 里拿不到，编一个百分比反而
+/// 是在骗人。以前这里给每卷各开一条线程并行清，2026-12-29 真机证明那正是失败
+/// 的原因（并发即卡死），现在逐卷串行，进度仍按卷回报。
 pub fn empty_drives_with_progress<F>(
     roots: &[String],
     mut tick: F,
@@ -594,52 +667,26 @@ where
     if targets.is_empty() {
         return Err(RecycleBinError::NoDrive);
     }
+    // 两个入口同时进来时，第二条直接说「另一处在清」：并发正是卡死的原因。
+    let _running = EmptyRun::acquire()?;
 
     let total = targets.len();
-    let (tx, rx) = mpsc::channel::<(String, EmptyDrive)>();
-    for root in &targets {
-        let tx = tx.clone();
-        let owned = root.clone();
-        std::thread::spawn(move || {
-            let drive = empty_one(&owned);
-            let _ = tx.send((owned, drive));
-        });
-    }
-    drop(tx);
-
-    let deadline = Instant::now() + EMPTY_BUDGET;
     let mut done: Vec<EmptyDrive> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    for _ in 0..targets.len() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
-            Ok((root, drive)) => {
-                seen.push(root);
-                done.push(drive);
-                let finished = seen.last().map(|s| s.as_str()).unwrap_or("");
-                tick(seen.len(), total, finished);
+    let mut blocked_by: Option<String> = None;
+
+    for (index, root) in targets.iter().enumerate() {
+        let drive = match &blocked_by {
+            Some(prev) => skipped_drive(root, prev),
+            None => {
+                let drive = empty_one(root, EMPTY_DRIVE_BUDGET);
+                if drive.outcome == "timeout" {
+                    blocked_by = Some(root.clone());
+                }
+                drive
             }
-            Err(_) => break,
-        }
-    }
-    // 没答完的卷：线程可能还卡在系统调用里。如实报「超时」，别装作清完了。
-    for root in &targets {
-        if seen.iter().any(|s| s == root) {
-            continue;
-        }
-        done.push(EmptyDrive {
-            root: root.clone(),
-            before_bytes: 0,
-            before_items: 0,
-            after_bytes: 0,
-            after_items: 0,
-            measured: false,
-            outcome: "timeout".into(),
-            note: format!(
-                "系统 {} 秒没有返回：多半被安全软件拦住了",
-                EMPTY_BUDGET.as_secs()
-            ),
-        });
+        };
+        done.push(drive);
+        tick(index + 1, total, root);
     }
     done.sort_by(|a, b| a.root.cmp(&b.root));
 
@@ -687,6 +734,25 @@ fn reset_for_tests() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_empty_at_a_time() {
+        // 并发正是真机卡死的原因：第二次进来必须直接说「另一处在清」，不许排队。
+        let first = EmptyRun::acquire().expect("第一次应当拿到锁");
+        assert!(matches!(EmptyRun::acquire(), Err(RecycleBinError::Busy)));
+        drop(first);
+        assert!(EmptyRun::acquire().is_ok(), "放掉之后还能再取");
+    }
+
+    #[test]
+    fn skipped_says_who_blocked_it() {
+        // 前一卷卡住时，后面的卷不能记成「自己超时」：要说出是被谁连累的，
+        // 释放量也不能凭空给。
+        let drive = skipped_drive("D:\\", "C:\\");
+        assert_eq!(drive.outcome, "skipped");
+        assert!(drive.note.contains("C:\\"));
+        assert_eq!((drive.freed_bytes(), drive.freed_items()), (0, 0));
+    }
 
     #[test]
     fn wide_ends_with_nul() {
