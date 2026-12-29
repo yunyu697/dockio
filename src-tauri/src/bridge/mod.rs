@@ -169,7 +169,22 @@ pub async fn empty_recycle_bin(
             .drives
             .iter()
             .map(|drive| match drive.outcome.as_str() {
-                "cleared" => format!("{} 释放 {} B", drive.root, drive.freed_bytes()),
+                "cleared" if drive.note.is_empty() => {
+                    format!("{} 释放 {} B", drive.root, drive.freed_bytes())
+                }
+                // 空卷也会走 cleared，但要说出「本来就是空的」，不然「释放 0 B」像没干活。
+                "cleared" => format!(
+                    "{} {}（释放 {} B）",
+                    drive.root,
+                    drive.note,
+                    drive.freed_bytes()
+                ),
+                "residue" => format!(
+                    "{} 释放 {} B，{}",
+                    drive.root,
+                    drive.freed_bytes(),
+                    drive.note
+                ),
                 "skipped" => format!("{} 没轮到：{}", drive.root, drive.note),
                 _ => format!("{} 没清成（{}）", drive.root, drive.note),
             })

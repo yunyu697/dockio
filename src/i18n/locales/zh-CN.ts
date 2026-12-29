@@ -252,6 +252,7 @@ export const zhCN = {
     partialFailHint: "没清成：{names}（多半是权限或被安全软件拦住，可重试一次）",
     receiptTitle: "上次清理",
     share: "占 {pct}%",
+    statAt: "统计于 {ago}",
     ledgerTag: "台账",
     neverCleared: "从未清理",
     notDone: "没做成",

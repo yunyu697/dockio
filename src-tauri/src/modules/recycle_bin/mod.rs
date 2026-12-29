@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -408,6 +408,27 @@ pub fn warm_up() {
 /// 串行，预算按卷给；单卷 120 s 是留给 E: 这种几万项的大卷的。
 const EMPTY_DRIVE_BUDGET: Duration = Duration::from_secs(120);
 
+/// 每多一项追加的预算。2026-12-29 真机：C: 18246 项从「开始清」到「真的清完」
+/// 约 200 s，按项摊下来约 11 ms/项；给它 20 ms 留一倍余量。
+///
+/// 固定 120 s 对 C: 这种一万八千项的卷就是不够——超时后线程仍在 shell 里继续删，
+/// 调用方却已经报 timeout，账面上「没清成」而盘上已经空了，这是最难查的一类假账。
+const EMPTY_DRIVE_PER_ITEM: Duration = Duration::from_millis(20);
+
+/// 单卷预算上限。再大的卷也不让一次调用无限期挂着：到点报 timeout，
+/// 后台那条线程会自己删完，锁和计数都留在后台线程手里（见 `EMPTY_PENDING`）。
+const EMPTY_DRIVE_CAP: Duration = Duration::from_secs(900);
+
+/// 量「清前」的预算。15 s 只够空卷和几百项的卷；C: 一万八千项量一次要二十秒上下，
+/// 给 15 s 会让清前的数恒为 0，于是清完之后「释放了多少」永远算成 0。
+const EMPTY_BEFORE_BUDGET: Duration = Duration::from_secs(60);
+
+/// 这一卷该给多久：基础 120 s + 每项 20 ms，封顶 900 s。
+fn drive_budget(items: i64) -> Duration {
+    let extra = EMPTY_DRIVE_PER_ITEM.saturating_mul(items.clamp(0, 60_000) as u32);
+    (EMPTY_DRIVE_BUDGET + extra).min(EMPTY_DRIVE_CAP)
+}
+
 /// 清完那一卷的复查预算。清空之后通常是空的，问一次很快；慢卷（E: 三分钟）
 /// 仍可能慢，量不到就如实说「没量到」，不要拿清前的数字冒充清后。
 const RECHECK_BUDGET: Duration = Duration::from_secs(30);
@@ -425,7 +446,7 @@ pub struct EmptyDrive {
     pub after_bytes: i64,
     pub after_items: i64,
     pub measured: bool,
-    /// `cleared` / `blocked` / `timeout` / `error`。
+    /// `cleared` / `residue` / `blocked` / `timeout` / `error` / `skipped`。
     pub outcome: String,
     /// 给人看的一句：失败时说清为什么，成功时为空。
     pub note: String,
@@ -472,6 +493,11 @@ fn verdict(
     before: Option<(i64, i64)>,
     after: Option<(i64, i64)>,
 ) -> (String, String) {
+    // 清前就是空的：系统对空卷常回 0x8000ffff（E_UNEXPECTED「灾难性故障」）。
+    // 空卷没有可清的东西，这不算失败——台账里 G: 那两次「灾难性故障」就是它。
+    if matches!(before, Some((0, 0))) {
+        return ("cleared".into(), "这卷本来就是空的".into());
+    }
     if let Err((code, msg)) = hr {
         if code == HR_ACCESS_DENIED {
             return (
@@ -482,12 +508,17 @@ fn verdict(
         return ("error".into(), format!("系统返回 {code:#010x}：{msg}"));
     }
     match (before, after) {
-        // 清后比清前少：这是唯一能算「清掉了」的证据。
-        (Some((bb, bi)), Some((ab, ai))) if ab < bb || ai < bi => ("cleared".into(), String::new()),
+        // 清后是零：这是唯一能算「清干净了」的证据。
+        (Some(_), Some((0, 0))) => ("cleared".into(), String::new()),
+        // 少了一些但不是零：清了大半，剩下的是被占用或没权限的那些。
+        (Some((bb, bi)), Some((ab, ai))) if ab < bb || ai < bi => (
+            "residue".into(),
+            format!("清掉了大部分，还剩 {ai} 项（多半有文件正被占用或没有权限）"),
+        ),
         // 清后一点没少：系统说成功也不算数。
         (Some((bb, bi)), Some(_)) if bb > 0 || bi > 0 => (
             "blocked".into(),
-            "系统回了成功，但回收站里的东西一个没少（多半被拦了）".into(),
+            "系统回了成功，但回收站里的东西没见少（多半被拦了）".into(),
         ),
         (Some(_), Some(_)) => ("cleared".into(), String::new()),
         // 清前的数没量到（进不去那个 SID 目录）：系统说成就算清掉，但释放量只能是 0。
@@ -521,19 +552,25 @@ fn measure_within(root: &str, budget: Duration) -> Option<(i64, i64)> {
 fn empty_call_within(root: &str, budget: Duration) -> Option<Result<(), (i32, String)>> {
     let (tx, rx) = mpsc::channel::<Result<(), (i32, String)>>();
     let owned = root.to_string();
+    // 这条线程一出生就记进「后台还有人在删」：它超预算之后调用方走了，它还在
+    // shell 里删几分钟。这期间如果再发一次清空，就又回到并发卡死。
+    EMPTY_PENDING.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         let flags: u32 = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
         let buf = wide(&owned);
         let hr = unsafe { SHEmptyRecycleBinW(None, PCWSTR(buf.as_ptr()), flags) }
             .map_err(|e| (e.code().0, e.message()));
         let _ = tx.send(hr);
+        EMPTY_PENDING.fetch_sub(1, Ordering::SeqCst);
     });
     rx.recv_timeout(budget).ok()
 }
 
 /// 清一卷：量清前 → 调系统清空（限时）→ 量清后 → 判词。
-fn empty_one(root: &str, budget: Duration) -> EmptyDrive {
-    let before = measure_within(root, DRIVE_BUDGET);
+fn empty_one(root: &str, budget: Option<Duration>) -> EmptyDrive {
+    let before = measure_within(root, EMPTY_BEFORE_BUDGET);
+    // 预算按这一卷的实际项数给：一万八千项和三项不该共用一个 120 s。
+    let budget = budget.unwrap_or_else(|| drive_budget(before.map(|b| b.1).unwrap_or(0)));
     let Some(hr) = empty_call_within(root, budget) else {
         return EmptyDrive {
             root: root.to_string(),
@@ -543,7 +580,10 @@ fn empty_one(root: &str, budget: Duration) -> EmptyDrive {
             after_items: 0,
             measured: false,
             outcome: "timeout".into(),
-            note: format!("系统 {} 秒没有返回", budget.as_secs()),
+            note: format!(
+                "等了 {} 秒系统还没返回，这卷可能还在后台删，稍后再看一次",
+                budget.as_secs()
+            ),
         };
     };
     let after = measure_within(root, RECHECK_BUDGET);
@@ -618,10 +658,20 @@ pub fn empty_drives(roots: &[String]) -> Result<EmptyOutcome, RecycleBinError> {
 /// 即卡死」。锁放在这一层，四处自动共用。
 static EMPTY_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// 超预算之后仍在 shell 里删的线程数。
+///
+/// 一次清空返回「超时」并不代表那条线程停了：它还在 shell 里按项删，C: 一万八千
+/// 项要三分多钟。旧实现这时锁已经放掉，用户再点一次就又起一条线程去清同一个
+/// 回收站——正是真机卡死的老形状。所以只要还有线程在后台删，新的清空一律不进。
+static EMPTY_PENDING: AtomicUsize = AtomicUsize::new(0);
+
 struct EmptyRun;
 
 impl EmptyRun {
     fn acquire() -> Result<Self, RecycleBinError> {
+        if EMPTY_PENDING.load(Ordering::SeqCst) > 0 {
+            return Err(RecycleBinError::Busy);
+        }
         if EMPTY_RUNNING.swap(true, Ordering::SeqCst) {
             Err(RecycleBinError::Busy)
         } else {
@@ -678,7 +728,7 @@ where
         let drive = match &blocked_by {
             Some(prev) => skipped_drive(root, prev),
             None => {
-                let drive = empty_one(root, EMPTY_DRIVE_BUDGET);
+                let drive = empty_one(root, None);
                 if drive.outcome == "timeout" {
                     blocked_by = Some(root.clone());
                 }
@@ -742,6 +792,60 @@ mod tests {
         assert!(matches!(EmptyRun::acquire(), Err(RecycleBinError::Busy)));
         drop(first);
         assert!(EmptyRun::acquire().is_ok(), "放掉之后还能再取");
+    }
+
+    #[test]
+    fn pending_blocks_new_run() {
+        // 超预算之后那条线程还在 shell 里删几分钟；这期间锁已经放掉，新的清空
+        // 必须被挡住，否则又与那条线程并发——正是真机卡死的老形状。
+        let first = EmptyRun::acquire().expect("先拿到锁");
+        EMPTY_PENDING.fetch_add(1, Ordering::SeqCst);
+        drop(first);
+        assert!(matches!(EmptyRun::acquire(), Err(RecycleBinError::Busy)));
+        EMPTY_PENDING.fetch_sub(1, Ordering::SeqCst);
+        assert!(EmptyRun::acquire().is_ok(), "后台线程退了才能再进");
+    }
+
+    #[test]
+    fn budget_grows_with_items_and_caps() {
+        // 一万八千项的 C: 用固定 120 s 就是必然超时：预算要跟项数走。
+        assert_eq!(drive_budget(0), EMPTY_DRIVE_BUDGET);
+        assert_eq!(
+            drive_budget(10),
+            EMPTY_DRIVE_BUDGET + Duration::from_millis(200)
+        );
+        assert!(
+            drive_budget(18_246) >= Duration::from_secs(400),
+            "C: 这种一万八千项要给它四百秒以上"
+        );
+        assert_eq!(drive_budget(10_000_000), EMPTY_DRIVE_CAP);
+    }
+
+    #[test]
+    fn empty_bin_is_not_a_failure() {
+        // 空卷上系统回 0x8000ffff（灾难性故障）：没东西可清，不许记成失败。
+        let (outcome, note) = verdict(
+            Err((0x8000_ffffu32 as i32, "灾难性故障".into())),
+            Some((0, 0)),
+            Some((0, 0)),
+        );
+        assert_eq!(outcome, "cleared");
+        assert!(note.contains("空"), "要说清本来就空：{note}");
+    }
+
+    #[test]
+    fn residue_when_only_part_cleared() {
+        // 清了一部分不是「清干净了」：要说出还剩多少。
+        let (outcome, note) = verdict(Ok(()), Some((1000, 10)), Some((400, 4)));
+        assert_eq!(outcome, "residue");
+        assert!(note.contains('4'), "要说出还剩几项：{note}");
+        // 清后是零才算 cleared。
+        assert_eq!(verdict(Ok(()), Some((1000, 10)), Some((0, 0))).0, "cleared");
+        // 一点没少、或反而变多，都不许算成功。
+        assert_eq!(
+            verdict(Ok(()), Some((1000, 10)), Some((1000, 10))).0,
+            "blocked"
+        );
     }
 
     #[test]
@@ -926,13 +1030,20 @@ mod tests {
     fn verdict_needs_the_bin_to_actually_shrink() {
         // 真机最容易骗过人的一种：系统回成功、回收站里一个没少（HIPS 静默放过）。
         // 只有清前清后两次读数摆在一起才认得出来，所以判词必须看差值。
-        let cleared = verdict(Ok(()), Some((1_000, 10)), Some((400, 4)));
+        // 清后是零才算清干净。
+        let cleared = verdict(Ok(()), Some((1_000, 10)), Some((0, 0)));
         assert_eq!(cleared.0, "cleared");
         assert!(cleared.1.is_empty());
 
+        // 只清掉一部分：不是「清干净了」，要说出还剩多少。老版本这里判 cleared，
+        // 于是「还剩一万项」也会显示成绿的清空成功。
+        let part = verdict(Ok(()), Some((1_000, 10)), Some((400, 4)));
+        assert_eq!(part.0, "residue");
+        assert!(part.1.contains('4'), "要说出还剩几项：{}", part.1);
+
         let not_moved = verdict(Ok(()), Some((1_000, 10)), Some((1_000, 10)));
         assert_eq!(not_moved.0, "blocked");
-        assert!(not_moved.1.contains("一个没少"));
+        assert!(not_moved.1.contains("没见少"));
 
         // 拒绝访问是最常见的一种：安全软件拦住了程序化清空。
         let denied = verdict(Err((HR_ACCESS_DENIED, "Access is denied.".into())), Some((9, 1)), None);

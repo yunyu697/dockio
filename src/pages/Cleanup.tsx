@@ -140,12 +140,25 @@ export function Cleanup() {
   /** 上一次把数字量进来的时刻：用它判断「回执比读数新」，决定要不要补一次刷新。 */
   const numbersAt = useRef(0);
 
-  const refresh = useCallback(async () => {
+  /** 最近一次拿到的回收站读数：effect 里靠它判断「这数是不是刚量过」。 */
+  const binRef = useRef<RecycleBinInfo | null>(null);
+
+  /**
+   * `force = false` 读的是缓存（后端按卷缓存五分钟、按快照缓存六小时）。
+   * 缓存本身没错——真机上 E: 有八千项时全盘问一遍要几十秒——错的是拿旧数字
+   * 冒充「现在就是这么多」：六小时前量到 0，用户自己删了文件进回收站，卡片
+   * 仍然写 0 项。所以进页面先用缓存把数字摆出来，再在后台真量一次覆盖它，
+   * 并且把「统计于什么时候」写在数字旁边。
+   */
+  const refresh = useCallback(async (force = false) => {
     setError(null);
     // Load each target on its own so one blocked probe cannot freeze the page.
     await Promise.allSettled([
-      queryRecycleBin()
-        .then(setBin)
+      queryRecycleBin(force)
+        .then((info) => {
+          binRef.current = info;
+          setBin(info);
+        })
         .catch((e) => setError(String(e))),
       queryThumbnailCache()
         .then(setThumb)
@@ -177,7 +190,20 @@ export function Cleanup() {
   const visible = useWindowVisible();
   useEffect(() => {
     let cancelled = false;
-    void refresh();
+
+    /**
+     * 先把缓存里的数字摆上屏（快，但可能是六小时前的），确认它不是刚量的，
+     * 再在后台真量一次把它顶掉。中途离开页面就不再覆盖。
+     */
+    const seedThenMeasure = async () => {
+      await refresh();
+      if (cancelled) return;
+      const at = binRef.current?.measured_at ?? 0;
+      if (Date.now() / 1000 - at < 60) return;
+      await refresh(true);
+    };
+    void seedThenMeasure();
+
     void loadLedger();
     queryTempFiles()
       .then((cached) => {
@@ -234,7 +260,9 @@ export function Cleanup() {
     setScanning(true);
     setError(null);
     try {
-      await refresh();
+      // 按钮叫「重新统计」就得真量：回收站也要跳过缓存问一次系统，
+      // 否则用户按了按钮，看到的还是六小时前的快照。
+      await refresh(true);
       await loadLedger();
       const info = await scanTempFiles(true);
       if (info) setTemp(info);
@@ -383,6 +411,16 @@ export function Cleanup() {
                 <div className="min-w-0 flex-1">
                   <div className="text-subhead font-medium text-primary">{t(titleKey)}</div>
                   <div className="mt-1 text-footnote text-secondary">{t(descKey)}</div>
+                  {/* 数字是何时的，和数字同一张卡：缓存能到六小时，不说时刻，
+                      「0 项」看起来就像「现在没有东西」，而不是「六小时前量到零」。 */}
+                  {key === "recycleBin" && bin && bin.measured_at > 0 && (
+                    <div
+                      className="mt-1 text-caption text-tertiary"
+                      data-bin-measured-at={bin.measured_at}
+                    >
+                      {t("cleanup.statAt", { ago: agoText(bin.measured_at) })}
+                    </div>
+                  )}
                   {!cleanable && (
                     <div className="mt-1 text-caption text-tertiary">
                       {t("cleanup.notSupported")}

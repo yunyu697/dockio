@@ -256,6 +256,7 @@ export const enUS: Messages = {
     partialFailHint: "Failed: {names} (usually permissions or security software — you can retry)",
     receiptTitle: "Last cleanup",
     share: "{pct}% of total",
+    statAt: "measured {ago}",
     ledgerTag: "ledger",
     neverCleared: "Never cleaned",
     notDone: "failed",
