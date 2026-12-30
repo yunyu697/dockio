@@ -13,15 +13,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use windows::core::{BSTR, PCWSTR};
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
-};
+use super::wmi;
+use windows::core::PCWSTR;
 use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_BSTR, VT_I4, VT_R8, VT_UI4};
-use windows::Win32::System::Wmi::{
-    IEnumWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
-    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
-};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -105,23 +99,6 @@ fn now_iso8601() -> String {
     format!("unix:{secs}")
 }
 
-struct ComGuard;
-
-impl ComGuard {
-    fn init() -> Result<Self, SensorError> {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
-            .ok()
-            .map_err(|e| SensorError::Com(e.message()))?;
-        Ok(Self)
-    }
-}
-
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        unsafe { CoUninitialize() };
-    }
-}
-
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0u16]).collect()
 }
@@ -156,27 +133,6 @@ unsafe fn read_number(
     value
 }
 
-unsafe fn read_string(
-    obj: &windows::Win32::System::Wmi::IWbemClassObject,
-    name: &str,
-) -> String {
-    let mut var = VARIANT::default();
-    let name_w = wide(name);
-    let hr = obj.Get(PCWSTR::from_raw(name_w.as_ptr()), 0, &mut var, None, None);
-    if hr.is_err() {
-        return String::new();
-    }
-    let inner = &*var.Anonymous.Anonymous;
-    let text = if inner.vt == VT_BSTR {
-        let b = &*inner.Anonymous.bstrVal;
-        String::from_utf16_lossy(b)
-    } else {
-        String::new()
-    };
-    let _ = VariantClear(&mut var);
-    text
-}
-
 /// 开尔文（性能计数器以 K 记）转摄氏度。
 fn kelvin_to_celsius(k: f64) -> f64 {
     ((k - 273.15) * 10.0).round() / 10.0
@@ -184,53 +140,32 @@ fn kelvin_to_celsius(k: f64) -> f64 {
 
 /// 免提权：读 ACPI 热区温度。读不到返回 Err，由调用方决定怎么说。
 pub fn acpi_zone() -> Result<Vec<Reading>, SensorError> {
-    let _guard = ComGuard::init()?;
-
-    let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_ALL) }
-        .map_err(|e| SensorError::Com(e.message()))?;
-
-    let namespace = BSTR::from("ROOT\\CIMV2");
-    let empty = BSTR::new();
-    let services: IWbemServices = unsafe {
-        locator.ConnectServer(&namespace, &empty, &empty, &empty, 0, &empty, None)
-    }
-    .map_err(|e| SensorError::Wmi(e.message()))?;
-
-    let wql = BSTR::from("WQL");
-    let query = BSTR::from(
+    // 走公共 WMI 入口（设代理安全毯 + 先读批次再判 hr），不在这里再抄一份循环。
+    let rows = wmi::query(
         "SELECT Name, Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation",
-    );
-    let flags = WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY;
-    let enumerator: IEnumWbemClassObject = unsafe { services.ExecQuery(&wql, &query, flags, None) }
-        .map_err(|e| SensorError::Wmi(e.message()))?;
+    )
+    .map_err(|e| match e {
+        wmi::WmiError::Com(m) => SensorError::Com(m),
+        wmi::WmiError::Wmi(m) => SensorError::Wmi(m),
+    })?;
 
     let mut out = Vec::new();
-    let mut batch = [const { None }; 8];
-    loop {
-        let mut returned: u32 = 0;
-        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut batch, &mut returned) };
-        if hr.0 != 0 || returned == 0 {
-            break;
+    for obj in rows.iter() {
+        let name = unsafe { wmi::read_property(obj, "Name") };
+        let Some(kelvin) = (unsafe { read_number(obj, "Temperature") }) else {
+            continue;
+        };
+        if !(200.0..=400.0).contains(&kelvin) {
+            continue; // 明显不是开尔文的值，宁缺不假
         }
-        for i in 0..returned as usize {
-            let Some(obj) = &batch[i] else { continue };
-            let name = unsafe { read_string(obj, "Name") };
-            let Some(kelvin) = (unsafe { read_number(obj, "Temperature") }) else {
-                continue;
-            };
-            if !(200.0..=400.0).contains(&kelvin) {
-                continue; // 明显不是开尔文的值，宁缺不假
-            }
-            out.push(Reading {
-                hardware: "ACPI 热区".to_string(),
-                kind: "ThermalZone".to_string(),
-                sensor_type: "Temperature".to_string(),
-                name: if name.is_empty() { "TZ".to_string() } else { name },
-                value: kelvin_to_celsius(kelvin),
-                unit: "°C".to_string(),
-            });
-        }
-        batch.iter_mut().for_each(|slot| *slot = None);
+        out.push(Reading {
+            hardware: "ACPI 热区".to_string(),
+            kind: "ThermalZone".to_string(),
+            sensor_type: "Temperature".to_string(),
+            name: if name.is_empty() { "TZ".to_string() } else { name },
+            value: kelvin_to_celsius(kelvin),
+            unit: "°C".to_string(),
+        });
     }
 
     Ok(out)
