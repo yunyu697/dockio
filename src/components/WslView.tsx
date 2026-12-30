@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, HardDriveDownload, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { HardDriveDownload, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { PageHeader } from "@/components/PageHeader";
+import { DetailHeader } from "@/components/DetailHeader";
+import { groupOfView } from "@/lib/toolsCatalog";
 import { Switch } from "@/components/Switch";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import {
@@ -198,15 +199,13 @@ export function WslView({ onBack }: { onBack: () => void }) {
 
   return (
     <div>
-      <PageHeader
+      <DetailHeader
         title={t("tools.wsl")}
         subtitle={t("tools.wslSubtitle")}
+        group={groupOfView("wsl")}
+        onBack={onBack}
         action={
           <div className="flex items-center gap-2">
-            <button className="btn btn-ghost" onClick={onBack}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.back")}
-            </button>
             <button className="btn btn-secondary" onClick={() => void load()} disabled={loading}>
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
               {t("tools.wslRefresh")}

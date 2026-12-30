@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Loader2, RefreshCw, ScanSearch, Square } from "lucide-react";
+import { ChevronRight, Loader2, RefreshCw, ScanSearch, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { PageHeader } from "@/components/PageHeader";
+import { DetailHeader } from "@/components/DetailHeader";
+import { groupOfView } from "@/lib/toolsCatalog";
 import {
   diskUsageCancel,
   diskUsageDrives,
@@ -420,15 +421,13 @@ export function DiskUsageView({ onBack }: Props) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <PageHeader
+      <DetailHeader
         title={t("tools.diskUsage")}
         subtitle={t("tools.duSubtitle")}
+        group={groupOfView("diskUsage")}
+        onBack={onBack}
         action={
           <div className="flex items-center gap-2">
-            <button className="btn btn-ghost" onClick={onBack}>
-              <ArrowLeft className="h-4 w-4" />
-              {t("tools.back")}
-            </button>
             {drives.length > 0 && (
               <select
                 className="input"

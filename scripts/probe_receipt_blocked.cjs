@@ -1487,13 +1487,20 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
   const toolCatalog = read("src/lib/toolsCatalog.ts");
   need("toolsCatalog.ts", toolCatalog, "export function groupOfView(");
 
-  // 从 Tools.tsx 里拆出去的子视图（卸载 / 清理计划 / 清理日志）曾各自留着
-  // PageHeader + action 里的「返回工具列表」，28 个视图统一了、这三个没统一。
-  const subViews = [
-    "UninstallView.tsx",
-    "CleanupPlanView.tsx",
-    "CleanupLogView.tsx",
-  ];
+  // 从 Tools.tsx 里拆出去的子视图（卸载 / 清理计划 / 清理日志 / 磁盘占用分析 / WSL）
+  // 曾各自留着 PageHeader + action 里的「返回工具列表」，28 个视图统一了、这几个没统一。
+  // 批 CJ 的 A8 就漏在名单外的那两个（DiskUsageView / WslView）：这里原先只列了「拆出去的
+  // 三个」，名单要人手补，新拆出去的自写头部就没人盯。现在改成扫 src/components 下所有
+  // 带 onBack 的 .tsx（除 DetailHeader 自己），拆出去一个就自动纳入。
+  const componentsDir = path.join(root, "src/components");
+  const subViews = fs
+    .readdirSync(componentsDir)
+    .filter((f) => f.endsWith(".tsx") && f !== "DetailHeader.tsx")
+    .filter((f) => /\bonBack\b/.test(fs.readFileSync(path.join(componentsDir, f), "utf8")))
+    .sort();
+  if (subViews.length < 5) {
+    problems.push(`带 onBack 的工具子视图只扫到 ${subViews.length} 个（应为 5 个）：扫描名单不该缩水`);
+  }
   for (const name of subViews) {
     const body = read(`src/components/${name}`);
     need(`components/${name}`, body, "<DetailHeader");

@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 188 · 进行中 0 · 待验收 0 · 已完成 177 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 9（AN1、AN2、CG3、CG5、CI3、CI4、CI9、CJ9、CJ10）
+> 当前：待办 188 · 进行中 0 · 待验收 0 · 已完成 178 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 8（AN1、AN2、CG3、CG5、CI3、CI4、CI9、CJ10）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -651,5 +651,5 @@ AN3（挂账，5.5.9 残留）：CG2 出口要求「空闲态 `<1%`」与「失�
 | CJ6 | 前端：磁盘水位守卫 `pickable` 比对前归一根格式（「C:」对「C:\」） | 守卫卡不再出现「C:（现在读不到）」幽灵行。**已做**：`DiskGuardCard.tsx` 新增 `rootKey`（去尾斜杠 + 大写，与后端 `disk_guard::normalize_root` 同口径），`pickable` 比对、勾选态、勾/取消、`dirty` 判定全按归一键，草稿里的盘符统一存归一值。dev 版真机读数：守卫卡勾选项 C:\~G:\ 五项、C 已勾（`data-dg-roots="C:"`），无幽灵行；勾 D 盘 → `data-dg-roots="C:,D:"`、保存按钮亮；取消 → 回 `C:`、保存按钮灭；`npm run typecheck` 绿、`npm run gate` exit 0 | 已完成（待发版） |
 | CJ7 | 后端/前端：搜索索引 edb 大小读不到时给「读不到（需管理员）」状态，不落 0；规则评估按没量到处理 | 非提权仪表盘不再出现「Windows.edb 0 B」；规则不再按 0 判。**已做**：`search_index/mod.rs` 的 `edb_size_bytes` 改 `Option<i64>`（`edb_path()` 抽出，读不到回 `None`），新增单测 `edb_size_is_none_when_unreadable_never_zero`；`core/scheduler.rs::collect_metrics` 改 `.ok().and_then(\|i\| i.edb_size_bytes).unwrap_or(-1)`，走既有「metric<0 = 量不到」分支（`rule_state.rs:69`）；`tauri.ts` 类型改 `number \| null`；`Dashboard.tsx` 搜索索引卡 `null` 时显示 `—` + 「读不到（需管理员）」（中英词条 `dashboard.indexSizeUnreadable`）。dev 版真机（离屏 1440×900）仪表盘卡读数：`data-index-size="unreadable"`，卡面「Windows.edb · — · 读不到（需管理员）」+「已索引 1013643 项」；`cargo test` 578 passed / 0 failed、`npm run gate` exit 0 | 已完成（待发版） |
 | CJ8 | 前端：剪贴板空内容时中文界面不再显示英文原文 `no text on clipboard` | 中文显示本地化文案，英文界面不变。**已做**：`clipboard/mod.rs` 的 `ClipboardText.error` 改 `code`（`no_text` / `cannot_open` / `cannot_lock`），不再回英文原文；`tauri.ts` 类型同步改 `code`；`Tools.tsx` 新增 `CLIP_READ_FAIL_CODES` + `clipFailureText()` 按码查 `tools.clipErr.*`（与 `svcFail` 同套路），删旧 `clipNoText`；中英新增 `tools.clipErr` 四条。dev 版真机读数：清空剪贴板 → 点「读取剪贴板」→ `[data-clip-fail="no_text"]` 显示「剪贴板中没有文本（图片或文件不会列入）」；有文本时显示原文并进历史（本次会话历史 1 条）、无失败节点；`cargo test` 578 passed / 0 failed、`npm run gate` exit 0 | 已完成（待发版） |
-| CJ9 | 前端：磁盘占用分析换统一 DetailHeader（返回 + 分类徽标），去掉「返回工具列表」 | 与其它 27 个详情页同一头部 | 待开工 |
+| CJ9 | 前端：磁盘占用分析换统一 DetailHeader（返回 + 分类徽标），去掉「返回工具列表」 | 与其它 27 个详情页同一头部。**已做**：`DiskUsageView.tsx` 与同病根的 `WslView.tsx`（审计漏列，同是 `PageHeader` + `tools.back` 自写头部）一起换 `DetailHeader`（`groupOfView("diskUsage")` / `groupOfView("wsl")`），返回收进面包屑，盘符选择/扫描、刷新留在 action；删双语死键 `tools.back`；`probe_receipt_blocked.cjs` 的子视图名单从手写 3 个改为扫 `src/components/*.tsx` 里所有带 `onBack` 的视图（5 个），旧版 `DiskUsageView.tsx` 回放探针报 4 条红（exit 1），新版绿。dev 版真机读数：磁盘占用分析 `.detail-head` 在、`.detail-back`=「实用工具」、徽标「清理与空间」、标题「磁盘占用分析」、无「返回工具列表」，点返回回网格；WSL 页同样 `.detail-head`、徽标「清理与空间」、标题「WSL 空间与备份」、action 仅「重新读取」；`npm run gate` exit 0 | 已完成（待发版） |
 | CJ10 | 后端：删掉注册了但前端无调用的 `query_fan_channels`（现行是 `fan_channels`） | 命令表减一，主程序可编译可测 | 待开工 |

@@ -578,7 +578,6 @@ export const zhCN = {
     bannerSubtitle: "更多实用工具，持续更新中",
     bannerQuote1: "工欲善其事",
     bannerQuote2: "必先利其器",
-    back: "返回工具列表",
     hardware: "硬件与系统概览",
     group: {
       cleanup: "清理与空间",

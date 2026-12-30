@@ -589,7 +589,6 @@ export const enUS: Messages = {
     bannerSubtitle: "More utilities are on the way",
     bannerQuote1: "Sharp tools",
     bannerQuote2: "make light work",
-    back: "Back to tools",
     hardware: "Hardware & System Overview",
     group: {
       cleanup: "Cleanup & Space",
