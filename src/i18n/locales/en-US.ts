@@ -1842,7 +1842,12 @@ export const enUS: Messages = {
     clipRead: "Read clipboard",
     clipCurrent: "Current",
     clipNotRead: "Clipboard not read yet",
-    clipNoText: "No text on the clipboard",
+    clipErr: {
+      no_text: "No text on the clipboard (images and copied files are not listed)",
+      cannot_open: "Cannot open the clipboard — another program may be holding it. Try again shortly.",
+      cannot_lock: "Cannot read the clipboard contents. Try again shortly.",
+      failed: "Could not read the clipboard",
+    },
     clipHistory: "Session history ({count})",
     clipRestore: "Restore",
     clipRestored: "Restored",

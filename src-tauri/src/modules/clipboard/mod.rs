@@ -18,19 +18,25 @@ const CF_UNICODETEXT: u32 = 13;
 pub struct ClipboardText {
     pub text: String,
     pub has_text: bool,
-    pub error: String,
+    /// 失败时给界面翻译的码：`no_text` / `cannot_open` / `cannot_lock`；
+    /// 读到了就是空串。界面按码查双语词条，不再把英文原文端给用户。
+    pub code: String,
+}
+
+fn failed(code: &str) -> ClipboardText {
+    ClipboardText {
+        text: String::new(),
+        has_text: false,
+        code: code.into(),
+    }
 }
 
 /// Read the current Unicode text on the clipboard. Non-text content (images,
-/// files) reports `has_text = false` with a descriptive error.
+/// files) reports `has_text = false` with code `no_text`.
 pub fn read_text() -> ClipboardText {
     unsafe {
         if OpenClipboard(None).is_err() {
-            return ClipboardText {
-                text: String::new(),
-                has_text: false,
-                error: "cannot open clipboard".into(),
-            };
+            return failed("cannot_open");
         }
 
         let result = match GetClipboardData(CF_UNICODETEXT) {
@@ -38,11 +44,7 @@ pub fn read_text() -> ClipboardText {
                 let global = HGLOBAL(handle.0);
                 let ptr = GlobalLock(global) as *const u16;
                 if ptr.is_null() {
-                    ClipboardText {
-                        text: String::new(),
-                        has_text: false,
-                        error: "cannot lock clipboard data".into(),
-                    }
+                    failed("cannot_lock")
                 } else {
                     let mut len = 0;
                     while !ptr.add(len).is_null() && *ptr.add(len) != 0 {
@@ -54,15 +56,11 @@ pub fn read_text() -> ClipboardText {
                     ClipboardText {
                         text,
                         has_text: true,
-                        error: String::new(),
+                        code: String::new(),
                     }
                 }
             }
-            _ => ClipboardText {
-                text: String::new(),
-                has_text: false,
-                error: "no text on clipboard".into(),
-            },
+            _ => failed("no_text"),
         };
 
         let _ = CloseClipboard();

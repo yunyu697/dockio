@@ -1750,7 +1750,8 @@ export function findDuplicates(thresholdBytes: number): Promise<DuplicatesResult
 export interface ClipboardText {
   text: string;
   has_text: boolean;
-  error: string;
+  /** 失败码：`no_text` / `cannot_open` / `cannot_lock`；读到了是空串。界面按码查词条。 */
+  code: string;
 }
 
 /** Read the current Unicode text on the system clipboard. */

@@ -1782,7 +1782,12 @@ export const zhCN = {
     clipRead: "读取剪贴板",
     clipCurrent: "当前内容",
     clipNotRead: "尚未读取剪贴板",
-    clipNoText: "剪贴板中没有文本",
+    clipErr: {
+      no_text: "剪贴板中没有文本（图片或文件不会列入）",
+      cannot_open: "打不开剪贴板，可能正被别的程序占用，请稍后再试",
+      cannot_lock: "读不出剪贴板里的内容，请稍后再试",
+      failed: "读取剪贴板失败",
+    },
     clipHistory: "本次会话历史（{count}）",
     clipRestore: "恢复",
     clipRestored: "已恢复",

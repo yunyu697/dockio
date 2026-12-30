@@ -1544,6 +1544,16 @@ export function Tools() {
     }
   }
 
+  // 读剪贴板失败的原因由后端给码、界面查词条：以前是把 `no text on clipboard`
+  // 原文直接端到中文界面上。
+  const CLIP_READ_FAIL_CODES = ["no_text", "cannot_open", "cannot_lock"] as const;
+
+  function clipFailureText(cur: ClipboardText): string {
+    const code = typeof cur.code === "string" ? cur.code : "";
+    const known = (CLIP_READ_FAIL_CODES as readonly string[]).includes(code);
+    return t(known ? `tools.clipErr.${code}` : "tools.clipErr.failed");
+  }
+
   async function readClipboard() {
     setClipBusy(true);
     setError(null);
@@ -5705,8 +5715,8 @@ export function Tools() {
                   {clipCurrent.text}
                 </div>
               ) : (
-                <div className="text-body text-secondary">
-                  {clipCurrent.error || t("tools.clipNoText")}
+                <div className="text-body text-secondary" data-clip-fail={clipCurrent.code || "failed"}>
+                  {clipFailureText(clipCurrent)}
                 </div>
               )}
             </div>
