@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 178 · 进行中 0 · 待验收 0 · 已完成 169 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 7（AN1、AN2、CG3、CG5、CI3、CI4、CI9）
+> 当前：待办 188 · 进行中 0 · 待验收 0 · 已完成 170 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 16（AN1、AN2、CG3、CG5、CI3、CI4、CI9、CJ2–CJ10）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -636,3 +636,20 @@ AN3（挂账，5.5.9 残留）：CG2 出口要求「空闲态 `<1%`」与「失�
 同时改掉两句把病因说死的话：`binBlockedHint` 不再写「安全软件会拦程序化清空」，改成「在资源管理器里右键清空是另一条路；调用卡住时重启 Dockio 再试」；台账 note 里 `skipped` 单独一句「没轮到：…」，不再混进「没清成（…）」。
 
 包 `Dockio_5.5.10_x64-setup.exe` 28,506,773 B（sha256 `D4C9204D…8FDAB9`）、`build-chain` 哨兵四行全 0、`ALL_ELAPSED=391`。
+
+## 批 CJ（5.6.x）· 全功能对账：看着有、其实是空的
+
+起因：功能加得快，不少页面只做过单页截图，没做过「目的 → 后端 → 入口 → 状态」的逐项对账。这一轮把已装 5.6.1 的 6 个页面、28 张工具卡、5 个硬件页签逐一打开读实际文字，空读数用系统命令与直调后端命令复核，确认 9 处真问题：6 个界面因 WMI 认证缺失整块空手却写成「未检测到」；2 个工具前端参数名传成 snake_case 一点就报错；服务列表启动类型与路径字段全空；磁盘水位守卫多出幽灵盘；搜索索引 edb 0 B 冒充读数。报告见 `docs/audit/feature-audit-2026-12-31.md`。
+
+| ID | 内容 | 出口 | 状态 |
+| --- | --- | --- | --- |
+| CJ1 | 全功能对账：39 个界面逐项表 + 9 条缺陷明细 | 报告 `docs/audit/feature-audit-2026-12-31.md`；机侧收到 0 条未捕获异常 | 已完成 5.6.1（本轮） |
+| CJ2 | 后端：WMI 六件套（installed_updates / network_shares / monitors / memory_modules / disk_drives / graphics_adapters）+ sensors ACPI 回退——ConnectServer 后补 CoSetProxyBlanket（RPC_C_AUTHN_WINNT + RPC_C_IMP_LEVEL_IMPERSONATE）；循环先处理 returned 条再判 hr，WBEM_S_FALSE 收尾、其它错误上抛不再吞成空列表 | 六条命令真机返回条数与系统一致（9 共享、4 条 KB、显卡、内存条、显示器、物理磁盘）；`Next` 返回 S_FALSE 且 returned>0 时结果仍在 | 待开工 |
+| CJ3 | 前端：`largeFilesScan` 参数名改 `minBytes` / `olderDays` | 点「扫描」不再报 invalid args，能出进度与结果 | 待开工 |
+| CJ4 | 前端：`findDuplicates` 参数名改 `thresholdBytes`；并加静态探针拦 invoke 参数键 snake_case（200 处只此两处） | 点「扫描」能出结果；探针能红 | 待开工 |
+| CJ5 | 后端：`service::query` 的 QueryServiceConfigW 改成先取 needed 再开缓冲（缓冲只给结构体大小时 err=122、needed=326 实测） | 服务页签启动类型与路径不再全「未知」；「禁用自启」只在可改的行亮 | 待开工 |
+| CJ6 | 前端：磁盘水位守卫 `pickable` 比对前归一根格式（「C:」对「C:\」） | 守卫卡不再出现「C:（现在读不到）」幽灵行 | 待开工 |
+| CJ7 | 后端/前端：搜索索引 edb 大小读不到时给「读不到（需管理员）」状态，不落 0；规则评估按没量到处理 | 非提权仪表盘不再出现「Windows.edb 0 B」；规则不再按 0 判 | 待开工 |
+| CJ8 | 前端：剪贴板空内容时中文界面不再显示英文原文 `no text on clipboard` | 中文显示本地化文案，英文界面不变 | 待开工 |
+| CJ9 | 前端：磁盘占用分析换统一 DetailHeader（返回 + 分类徽标），去掉「返回工具列表」 | 与其它 27 个详情页同一头部 | 待开工 |
+| CJ10 | 后端：删掉注册了但前端无调用的 `query_fan_channels`（现行是 `fan_channels`） | 命令表减一，主程序可编译可测 | 待开工 |
