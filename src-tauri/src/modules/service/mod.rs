@@ -101,6 +101,51 @@ fn state_label(state: windows::Win32::System::Services::SERVICE_STATUS_CURRENT_S
     }
 }
 
+/// 读一条服务的配置（启动类型档位 + 二进制路径）。
+///
+/// `QueryServiceConfigW` 的缓冲装的不只是 `QUERY_SERVICE_CONFIGW` 结构体本身，后面还紧跟
+/// 着它的字符串（路径、账户、显示名等）。只给 `size_of::<QUERY_SERVICE_CONFIGW>()` 时
+/// 调用回 122（ERROR_INSUFFICIENT_BUFFER，实测 needed=326），旧实现对每一条服务都静默
+/// 落到 `unknown` + 空路径——服务页签整列「未知」就是这么来的。所以先问 needed，再按它
+/// 开对齐缓冲重取；两次调用之间配置若被改长，按新 needed 重试。
+pub fn read_config(svc: windows::Win32::System::Services::SC_HANDLE) -> Option<(u32, String)> {
+    let mut needed: u32 = 0;
+    // 第一次只问大小：空缓冲必然回 122，同时把 needed 写回来。
+    let _ = unsafe { QueryServiceConfigW(svc, None, 0, &mut needed) };
+    if needed == 0 {
+        return None;
+    }
+    for _ in 0..3 {
+        // QUERY_SERVICE_CONFIGW 里有指针，缓冲要按指针宽度对齐，不能用 Vec<u8>。
+        let words = (needed as usize).div_ceil(size_of::<usize>());
+        let mut buf = vec![0usize; words];
+        let bytes = (buf.len() * size_of::<usize>()) as u32;
+        let mut got: u32 = 0;
+        match unsafe {
+            QueryServiceConfigW(
+                svc,
+                Some(buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW),
+                bytes,
+                &mut got,
+            )
+        } {
+            Ok(()) => {
+                let cfg = unsafe { &*(buf.as_ptr() as *const QUERY_SERVICE_CONFIGW) };
+                let path = unsafe { pwstr_to_string(cfg.lpBinaryPathName) };
+                return Some((cfg.dwStartType.0, path));
+            }
+            Err(e) if win32_code(&e) == 122 => {
+                if got == 0 || got <= bytes {
+                    return None;
+                }
+                needed = got;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 fn start_type_label(code: u32) -> &'static str {
     match code {
         0 => "boot",
@@ -185,12 +230,9 @@ pub fn query() -> Result<Vec<ServiceInfo>, String> {
                     windows::core::PCWSTR::from_raw(name_wide.as_ptr()),
                     SERVICE_QUERY_CONFIG,
                 ) {
-                    let mut config = QUERY_SERVICE_CONFIGW::default();
-                    let mut needed: u32 = 0;
-                    if QueryServiceConfigW(svc, Some(&mut config), size_of::<QUERY_SERVICE_CONFIGW>() as u32, &mut needed).is_ok()
-                    {
-                        start_type = start_type_label(config.dwStartType.0).to_string();
-                        binary_path = pwstr_to_string(config.lpBinaryPathName);
+                    if let Some((code, path)) = read_config(svc) {
+                        start_type = start_type_label(code).to_string();
+                        binary_path = path;
                     }
                     let _ = CloseServiceHandle(svc);
                 }
@@ -643,6 +685,29 @@ mod tests {
         assert_eq!(refuse_start_type(ST_DISABLED, &svc_row(ST_AUTO, false)), None);
         assert_eq!(refuse_start_type(ST_DEMAND, &svc_row(ST_AUTO, false)), None);
         assert_eq!(refuse_start_type(ST_AUTO, &svc_row(ST_DISABLED, false)), None);
+    }
+
+    /// 真机：配置读取要给出档位与路径（缓冲只给结构体大小时每条都是 unknown + 空路径）。
+    /// 对照真值来自 `sc.exe qc`：RpcSs = AUTO_START / svchost.exe -k rpcss -p，Spooler = AUTO_START / spoolsv.exe。
+    #[test]
+    fn query_reads_real_service_config() {
+        let rows = query().expect("enumeration failed");
+        let unknown = rows.iter().filter(|s| s.start_type == "unknown").count();
+        let empty_path = rows.iter().filter(|s| s.binary_path.is_empty()).count();
+        println!("rows={} unknown={} empty_path={}", rows.len(), unknown, empty_path);
+        assert!(rows.len() > 100, "services: {}", rows.len());
+
+        let rpc = rows.iter().find(|s| s.name.eq_ignore_ascii_case("RpcSs")).expect("RpcSs row");
+        assert_eq!(rpc.start_type, "auto");
+        assert!(rpc.binary_path.to_lowercase().contains("svchost.exe"), "path: {}", rpc.binary_path);
+
+        let spooler = rows.iter().find(|s| s.name.eq_ignore_ascii_case("Spooler")).expect("Spooler row");
+        assert_eq!(spooler.start_type, "auto");
+        assert!(spooler.binary_path.to_lowercase().contains("spoolsv.exe"), "path: {}", spooler.binary_path);
+
+        // 少数受保护的服务（SYSTEM 专属 ACL）读不到配置是预期内的，但不能成片落到 unknown。
+        assert!(unknown * 10 <= rows.len(), "unknown {} / {}", unknown, rows.len());
+        assert!(empty_path * 10 <= rows.len(), "empty_path {} / {}", empty_path, rows.len());
     }
 
     /// Real SCM smoke, run by hand: `cargo test real_scm_smoke -- --ignored --nocapture`.
