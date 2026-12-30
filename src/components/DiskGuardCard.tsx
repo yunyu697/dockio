@@ -25,6 +25,22 @@ import {
  * 盯的盘是多选：一块盘一条线，D 盘写满一样会卡住整机。谁先见底谁先动，
  * 两块同时见底先救余量最少的那块。
  */
+
+/**
+ * 盘符比较口径与后端 `disk_guard::normalize_root` 一致：`C:\`、`c:/`、` C: ` 都是同一块盘。
+ *
+ * 后端回给前端的 `roots` 是归一后的 `C:`，而 `query_disk_volumes` 给的是 `C:\`。
+ * 不归一就按原串比，等于每块已选的盘都对不上号：勾选项全变未勾，还凭空多出一行
+ * 「（现在读不到）」的幽灵盘。
+ */
+function rootKey(root: string): string {
+  return root.trim().replace(/[\\/]+$/, "").toUpperCase();
+}
+
+function rootKeys(list: string[]): string {
+  return list.map(rootKey).join(",");
+}
+
 export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<DiskGuardStatus | null>(null);
@@ -44,7 +60,8 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
     setStatus(next);
     setDraft({
       enabled: next.enabled,
-      roots: next.roots.length > 0 ? next.roots : [next.root],
+      // 草稿里的盘符一律存归一值（`C:`），勾选、比较、保存都用同一口径。
+      roots: (next.roots.length > 0 ? next.roots : [next.root]).map(rootKey),
       freeGb: String(next.free_gb),
       planId: next.plan_id,
       cooldownHours: String(Math.round((next.cooldown_min / 60) * 10) / 10),
@@ -72,7 +89,7 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
       (volume) => ({ root: volume.root, free: volume.free_bytes, total: volume.total_bytes }),
     );
     for (const root of draft?.roots ?? []) {
-      if (!listed.some((item) => item.root === root)) {
+      if (!listed.some((item) => rootKey(item.root) === rootKey(root))) {
         listed.push({ root, free: 0, total: 0 });
       }
     }
@@ -100,7 +117,7 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
     const saved = status.roots.length > 0 ? status.roots : [status.root];
     return (
       draft.enabled !== status.enabled ||
-      draft.roots.join(",") !== saved.join(",") ||
+      rootKeys(draft.roots) !== rootKeys(saved) ||
       draft.freeGb !== String(status.free_gb) ||
       draft.planId !== status.plan_id ||
       draft.cooldownHours !== String(Math.round((status.cooldown_min / 60) * 10) / 10)
@@ -111,9 +128,12 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
     if (!draft) {
       return;
     }
+    const key = rootKey(root);
     const roots = on
-      ? [...draft.roots, root].filter((value, index, all) => all.indexOf(value) === index)
-      : draft.roots.filter((value) => value !== root);
+      ? draft.roots.includes(key)
+        ? draft.roots
+        : [...draft.roots, key]
+      : draft.roots.filter((value) => value !== key);
     setDraft({ ...draft, roots });
   };
 
@@ -220,7 +240,7 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
                   <label key={volume.root} className="flex items-center gap-2 text-body text-primary">
                     <input
                       type="checkbox"
-                      checked={draft.roots.includes(volume.root)}
+                      checked={draft.roots.some((value) => rootKey(value) === rootKey(volume.root))}
                       onChange={(e) => toggleRoot(volume.root, e.target.checked)}
                       data-dg-root={volume.root}
                     />
