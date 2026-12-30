@@ -200,6 +200,7 @@ export const zhCN = {
     clearThumb: "清理缓存",
     clearConfirm: "确认清理",
     indexItems: "已索引 {count} 项",
+    indexSizeUnreadable: "读不到（需管理员）",
     indexPending: "待索引 {count} 项",
     status: {
       Idle: "空闲",

@@ -156,7 +156,11 @@ fn collect_metrics() -> Metrics {
     let recycle_bin = recycle_bin::query_cached(false)
         .map(|i| i.size_bytes)
         .unwrap_or(-1);
-    let search_index = search_index::query().map(|i| i.edb_size_bytes).unwrap_or(-1);
+    // edb 读不到（非提权被拒）是 `None`：按「量不到」给 -1，不能当成 0 字节去比门槛。
+    let search_index = search_index::query()
+        .ok()
+        .and_then(|i| i.edb_size_bytes)
+        .unwrap_or(-1);
     let thumbnail_cache = thumbnail_cache::scan().map(|i| i.size_bytes).unwrap_or(-1);
     let temp_files = temp_files::cached().map(|i| i.size_bytes).unwrap_or(-1);
     // 系统占用**不在这里算**：它是唯一要真扫盘（CBS 日志几百 MB）的读数，而这份

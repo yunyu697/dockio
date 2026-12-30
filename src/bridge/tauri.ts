@@ -55,7 +55,8 @@ export interface RecycleBinLast {
 }
 
 export interface SearchIndexInfo {
-  edb_size_bytes: number;
+  /** Windows.edb 的字节数；读不到（非提权被拒）时是 `null`，不是 0。 */
+  edb_size_bytes: number | null;
   item_count: number;
   items_to_index: number;
   status: string;

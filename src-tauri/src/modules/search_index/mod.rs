@@ -22,8 +22,9 @@ use windows::Win32::System::Search::{
 /// Search index status snapshot returned to the frontend.
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchIndexInfo {
-    /// Size of Windows.edb in bytes (0 if unavailable).
-    pub edb_size_bytes: i64,
+    /// Size of Windows.edb in bytes; `None` when it could not be read
+    /// (typically Access denied for a non-elevated process).
+    pub edb_size_bytes: Option<i64>,
     /// Number of indexed items.
     pub item_count: i32,
     /// Items still queued to index (incremental + notification + high priority).
@@ -119,17 +120,25 @@ fn open_catalog() -> Result<ISearchCatalogManager, SearchIndexError> {
     Ok(catalog)
 }
 
-/// Size of Windows.edb; returns 0 when the file is missing or locked.
-fn edb_size_bytes() -> i64 {
+/// Path of the search index database.
+fn edb_path() -> std::path::PathBuf {
     let program_data = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
-    let path = std::path::Path::new(&program_data)
+    std::path::Path::new(&program_data)
         .join("Microsoft")
         .join("Search")
         .join("Data")
         .join("Applications")
         .join("Windows")
-        .join("Windows.edb");
-    std::fs::metadata(path).map(|m| m.len() as i64).unwrap_or(0)
+        .join("Windows.edb")
+}
+
+/// Size of Windows.edb. `None` when the file cannot be read.
+///
+/// A standard user is denied on `ProgramData\Microsoft\Search\Data`; the old
+/// `unwrap_or(0)` turned that into "0 B" next to "1,011,263 items indexed" and
+/// let rules treat an unmeasured index as a genuinely empty one.
+fn edb_size_bytes() -> Option<i64> {
+    std::fs::metadata(edb_path()).ok().map(|m| m.len() as i64)
 }
 
 /// Query current index size, item counts and catalog status.
@@ -174,4 +183,23 @@ pub fn rebuild(mode: RebuildMode) -> Result<(), SearchIndexError> {
             .map_err(|e| SearchIndexError::Win32(e.message()))?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 读不到就是 `None`，不能落成 0：非提权读 `ProgramData\Microsoft\Search\Data`
+    /// 会被拒，旧实现回 0，界面就成了「Windows.edb 0 B / 已索引 101 万项」。
+    /// 真机对照：文件能读时给出 metadata 的长度，读不到时是 `None`。
+    #[test]
+    fn edb_size_is_none_when_unreadable_never_zero() {
+        let path = edb_path();
+        match std::fs::metadata(&path) {
+            Ok(meta) => assert_eq!(edb_size_bytes(), Some(meta.len() as i64)),
+            Err(err) => {
+                assert_eq!(edb_size_bytes(), None, "unreadable stat must not turn into 0 ({err})");
+            }
+        }
+    }
 }

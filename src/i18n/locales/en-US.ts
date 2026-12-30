@@ -204,6 +204,7 @@ export const enUS: Messages = {
     clearThumb: "Clear",
     clearConfirm: "Confirm clear",
     indexItems: "{count} indexed",
+    indexSizeUnreadable: "Unreadable (needs admin)",
     indexPending: "{count} pending",
     status: {
       Idle: "Idle",

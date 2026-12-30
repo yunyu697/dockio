@@ -977,9 +977,14 @@ export function Dashboard() {
           <div className="mt-5 flex items-end justify-between gap-4">
             <div>
               <div className="text-footnote text-secondary">Windows.edb</div>
-              <div className="kpi-value mt-0.5">
-                {index ? formatBytes(index.edb_size_bytes) : "—"}
+              <div className="kpi-value mt-0.5" data-index-size={index ? (index.edb_size_bytes === null ? "unreadable" : "ok") : undefined}>
+                {index && index.edb_size_bytes !== null ? formatBytes(index.edb_size_bytes) : "—"}
               </div>
+              {index && index.edb_size_bytes === null && (
+                <div className="text-caption text-secondary" data-index-size-unreadable="">
+                  {t("dashboard.indexSizeUnreadable")}
+                </div>
+              )}
             </div>
             <div className="rounded-lg border border-border px-3 py-2 text-right">
               <div className="text-caption text-tertiary">{t("dashboard.indexStatus")}</div>
