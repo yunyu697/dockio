@@ -30,11 +30,12 @@ function walk(dir, out) {
   }
 }
 
-// 解析单个源码文本，返回 { problems, calls, skipped }
+// 解析单个源码文本，返回 { problems, calls, skipped, cmds }
 function scanSource(ts, fileName, text) {
   const sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, /\.tsx$/.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const problems = [];
   const skipped = [];
+  const cmds = [];
   let calls = 0;
 
   function keyText(name) {
@@ -47,6 +48,7 @@ function scanSource(ts, fileName, text) {
       calls++;
       const cmdArg = node.arguments[0];
       const cmd = cmdArg && (ts.isStringLiteral(cmdArg) || ts.isNoSubstitutionTemplateLiteral(cmdArg)) ? cmdArg.text : null;
+      if (cmd) cmds.push(cmd);
       const argsArg = node.arguments[1];
       if (argsArg) {
         if (ts.isObjectLiteralExpression(argsArg)) {
@@ -69,7 +71,7 @@ function scanSource(ts, fileName, text) {
     ts.forEachChild(node, visit);
   }
   visit(sf);
-  return { problems, calls, skipped };
+  return { problems, calls, skipped, cmds };
 }
 
 const arg = process.argv[2] || '.';
@@ -101,17 +103,39 @@ walk(path.join(repo, 'src'), files);
 let calls = 0;
 const problems = [];
 const skipped = [];
+const invoked = new Set();
 for (const f of files) {
   const r = scanSource(ts, path.relative(repo, f).replace(/\\/g, '/'), fs.readFileSync(f, 'utf8'));
   calls += r.calls;
   problems.push(...r.problems);
   skipped.push(...r.skipped);
+  for (const c of r.cmds) invoked.add(c);
 }
 
-console.log(`扫描 ${files.length} 个文件，invoke 调用 ${calls} 处，实参对象字面量里 snake_case 键 ${problems.length} 处，非字面量实参 ${skipped.length} 处。`);
+// 命令表对账：main.rs 里注册的每一条都得有前端 invoke 调用，反过来前端 invoke 的每一条都得注册。
+// 批 CJ 的 A9（query_fan_channels 注册了却没人调）就是靠人眼对出来的——放进 gate 就不会再漏。
+// 注册表里可能写 `modules::xxx::cmd`，只取末段命令名。
+const mainRs = fs.readFileSync(path.join(repo, 'src-tauri/src/main.rs'), 'utf8');
+const handler = mainRs.match(/generate_handler!\[([\s\S]*?)\]/);
+const registered = new Set();
+if (!handler) {
+  problems.push('main.rs 里找不到 generate_handler![...]：命令表对账无从谈起');
+} else {
+  for (const raw of handler[1].split(',').map((s) => s.trim()).filter(Boolean)) {
+    registered.add(raw.split('::').pop());
+  }
+}
+const deadCommands = [...registered].filter((c) => !invoked.has(c)).sort();
+const unregisteredCommands = [...invoked].filter((c) => !registered.has(c)).sort();
+const snakeCount = problems.length;
+for (const c of deadCommands) problems.push(`命令 ${c} 在 main.rs 注册了，但前端没有任何 invoke 调用（死命令）`);
+for (const c of unregisteredCommands) problems.push(`命令 ${c} 前端 invoke 了，但 main.rs 没注册（调用必失败）`);
+
+console.log(`扫描 ${files.length} 个文件，invoke 调用 ${calls} 处，实参对象字面量里 snake_case 键 ${snakeCount} 处，非字面量实参 ${skipped.length} 处。`);
+console.log(`命令表对账：注册 ${registered.size} 条 / 前端调用 ${invoked.size} 条，注册未调用 ${deadCommands.length} 条，调用未注册 ${unregisteredCommands.length} 条。`);
 if (skipped.length) console.log(skipped.map((s) => ' · ' + s).join('\n'));
 if (problems.length) {
   console.error('\n探针失败：\n' + problems.map((p) => ' - ' + p).join('\n'));
   process.exit(1);
 }
-console.log('探针绿：invoke 实参键没有 snake_case。');
+console.log('探针绿：invoke 实参键没有 snake_case，命令表前后端一一对应。');

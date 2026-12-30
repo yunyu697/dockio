@@ -229,7 +229,6 @@ fn main() {
             bridge::get_install_scope,
             bridge::is_elevated,
             bridge::query_thermal,
-            bridge::query_fan_channels,
             bridge::fan_service_status,
             bridge::fan_service_install,
             bridge::fan_service_uninstall,

@@ -549,21 +549,6 @@ pub fn parse_channels(text: &str) -> Result<ChannelSnapshot, SensorError> {
     Ok(snap)
 }
 
-/// 提权枚举一次控制通道。`probe=true` 时 sidecar 会写入「当前值」再交回自动，只为判可写性。
-pub fn run_sidecar_channels(
-    exe: &Path,
-    out: &Path,
-    probe: bool,
-) -> Result<ChannelSnapshot, SensorError> {
-    let text = run_elevated(
-        exe,
-        out,
-        if probe { "--channels --probe" } else { "--channels" },
-        Duration::from_secs(45),
-    )?;
-    parse_channels(&text)
-}
-
 /// 通用提权一次、等文件落盘、读回来的小工具（不常驻）。
 fn run_elevated(
     exe: &Path,
@@ -835,7 +820,7 @@ pub fn service_snapshot() -> Result<Snapshot, SensorError> {
     parse_snapshot_with(&pipe_request(r#"{"cmd":"read"}"#)?, "service")
 }
 
-/// 通过服务枚举控制通道（服务在跑就走管道；不在跑由调用方改用一次性 `--channels`）。
+/// 通过服务枚举控制通道；服务不在跑就如实失败，不再有「一次性提权 `--channels`」的旁路。
 pub fn service_channels(probe: bool) -> Result<ChannelSnapshot, SensorError> {
     let line = if probe {
         r#"{"cmd":"channels","probe":true}"#
