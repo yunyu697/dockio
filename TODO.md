@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 188 · 进行中 0 · 待验收 0 · 已完成 171 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 15（AN1、AN2、CG3、CG5、CI3、CI4、CI9、CJ3–CJ10）
+> 当前：待办 188 · 进行中 0 · 待验收 0 · 已完成 172 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 14（AN1、AN2、CG3、CG5、CI3、CI4、CI9、CJ4–CJ10）
 
 ## 批 BH（5.4.8）· 卸载按钮是个假按钮
 
@@ -645,7 +645,7 @@ AN3（挂账，5.5.9 残留）：CG2 出口要求「空闲态 `<1%`」与「失�
 | --- | --- | --- | --- |
 | CJ1 | 全功能对账：39 个界面逐项表 + 9 条缺陷明细 | 报告 `docs/audit/feature-audit-2026-12-31.md`；机侧收到 0 条未捕获异常 | 已完成 5.6.1（本轮） |
 | CJ2 | 后端：WMI 六件套（installed_updates / network_shares / monitors / memory_modules / disk_drives / graphics_adapters）+ sensors ACPI 回退——ConnectServer 后补 CoSetProxyBlanket（RPC_C_AUTHN_WINNT + RPC_C_IMP_LEVEL_IMPERSONATE）；循环先处理 returned 条再判 hr，WBEM_S_FALSE 收尾、其它错误上抛不再吞成空列表 | 六条命令真机返回条数与系统一致（9 共享、4 条 KB、显卡、内存条、显示器、物理磁盘）；`Next` 返回 S_FALSE 且 returned>0 时结果仍在。**已做**：七处收口为一个 `modules::wmi::query`（设毯 + 先读后判 + WmiRows 保住 COM 房间，行先于 CoUninitialize 释放——反过来真机 0xC0000005）；真机读数 共享 9 / 更新 4（KB5143899 等）/ 显示器 3 / 内存条 4 / 物理盘 6 / 显卡 3（RX 5700 XT + 2 虚拟）/ ACPI 热区 1（27.9°C）；`cargo test` 576 passed（新增 2 条真机 WMI 用例）、`npm run gate` 绿 | 已完成（待发版） |
-| CJ3 | 前端：`largeFilesScan` 参数名改 `minBytes` / `olderDays` | 点「扫描」不再报 invalid args，能出进度与结果 | 待开工 |
+| CJ3 | 前端：`largeFilesScan` 参数名改 `minBytes` / `olderDays` | 点「扫描」不再报 invalid args，能出进度与结果。**已做**：`src/bridge/tauri.ts` 传 `{ roots, minBytes, olderDays }`；`npm run typecheck` 绿；dev 版真机（离屏 1440×900）点工具卡 → 大文件扫描 → 点「扫描」：界面出「命中 0 个 · 合计 0 B · 扫过 9286 个文件 · 410 ms」与卷内目录条形图，无报错 | 已完成（待发版） |
 | CJ4 | 前端：`findDuplicates` 参数名改 `thresholdBytes`；并加静态探针拦 invoke 参数键 snake_case（200 处只此两处） | 点「扫描」能出结果；探针能红 | 待开工 |
 | CJ5 | 后端：`service::query` 的 QueryServiceConfigW 改成先取 needed 再开缓冲（缓冲只给结构体大小时 err=122、needed=326 实测） | 服务页签启动类型与路径不再全「未知」；「禁用自启」只在可改的行亮 | 待开工 |
 | CJ6 | 前端：磁盘水位守卫 `pickable` 比对前归一根格式（「C:」对「C:\」） | 守卫卡不再出现「C:（现在读不到）」幽灵行 | 待开工 |

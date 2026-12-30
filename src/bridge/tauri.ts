@@ -1647,8 +1647,8 @@ export function largeFilesScan(
 ): Promise<void> {
   return invoke<void>("large_files_scan", {
     roots,
-    min_bytes: minBytes,
-    older_days: olderDays,
+    minBytes,
+    olderDays,
   });
 }
 
