@@ -1742,7 +1742,7 @@ export interface DuplicatesResult {
 
 /** Find duplicate files above a size threshold, matched by size then SHA-256. Read-only. */
 export function findDuplicates(thresholdBytes: number): Promise<DuplicatesResult> {
-  return invoke<DuplicatesResult>("find_duplicates", { threshold_bytes: thresholdBytes });
+  return invoke<DuplicatesResult>("find_duplicates", { thresholdBytes });
 }
 
 /** Current Unicode text on the system clipboard. */
