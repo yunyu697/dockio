@@ -1256,6 +1256,65 @@ if (!/filter\(\|entry\| newest\.saturating_sub\(entry\.wall_ms\) <= RUN_ENTRY_KE
     need("en-US.ts", en, key + ":");
   }
 
+  // 批 CI（5.6.x）：清空回收站从没成功过以后定下的判据。每一条对应一次真机翻车，
+  // 少了哪一条，界面/账上就会重新把「没清成」说成「清掉了」。
+  //   CI0 逐卷串行 + 卡住后其余卷报「没轮到」；CI2 进程级互斥；
+  //   CI1 只清一部分报「还剩 N 项」；CI3 非本机固定盘列名「没清」；
+  //   CI5 预算按项数给；CI6 空卷不算失败；CI7 读数带统计时刻、force 透传。
+  {
+    const ciRecy = read("src-tauri/src/modules/recycle_bin/mod.rs");
+    const serialBody = (ciRecy.match(/pub fn empty_drives_with_progress[\s\S]*?\n\}\n/) || [""])[0];
+    if (!serialBody) {
+      problems.push("找不到 empty_drives_with_progress：回收站清空的逐卷入口被改了名字，判据没处落");
+    } else if (/thread::spawn/.test(serialBody)) {
+      problems.push("回收站清空又开了并发线程：真机四条线程同时调 shell 接口只回一条，其余全卡死");
+    }
+    for (const sym of ["fn skipped_drive(", "fn drive_budget(", "fn split_roots(", "struct EmptyRun", "static EMPTY_RUNNING", "static EMPTY_PENDING"]) {
+      need("recycle_bin/mod.rs", ciRecy, sym);
+    }
+    if (!/blocked_by = Some\(root\.clone\(\)\)/.test(ciRecy)) {
+      problems.push("某卷卡住后没记住是谁卡的：后面那些卷会被当成自己的毛病去清");
+    }
+    for (const t of [
+      "fn one_empty_at_a_time",
+      "fn pending_blocks_new_run",
+      "fn residue_when_only_part_cleared",
+      "fn budget_grows_with_items_and_caps",
+      "fn empty_bin_is_not_a_failure",
+      "fn rejected_roots_are_named_not_dropped",
+    ]) {
+      need("recycle_bin/mod.rs", ciRecy, t);
+    }
+    need("recycle_bin/mod.rs", ciRecy, '"residue".into()');
+    if (!/还剩 \{ai\} 项（多半有文件正被占用或没有权限）/.test(ciRecy)) {
+      problems.push("只清掉一部分的判词不再说还剩几项、为什么：用户会以为清干净了");
+    }
+    if (!/这卷本来就是空的/.test(ciRecy)) {
+      problems.push("空回收站又会被当成「灾难性故障」：再点一次清空就是一次假失败");
+    }
+    if (!/if matches!\(before, Some\(\(0, 0\)\)\) \{\s*return \("cleared"\.into\(\), "这卷本来就是空的"\.into\(\)\);/.test(ciRecy)) {
+      problems.push("空卷那档不再直接判 cleared：空卷再清会被记成清空失败");
+    }
+    if (!/if rejected\.is_empty\(\)[\s\S]{0,260}?return Err\(RecycleBinError::NoDrive\)/.test(ciRecy)) {
+      problems.push("全是非本机固定盘时又回 NoDrive：盘名丢了，界面只能说「没有可统计的固定卷」");
+    }
+    need("bridge/mod.rs", bridgeRs, "pub rejected_drives: Vec<String>");
+    need("bridge/mod.rs", bridgeRs, "不是本机固定盘，没清");
+    need("bridge/mod.rs", bridgeRs, '"residue" => format!(');
+    if (!/"cleared" => format!\(/.test(bridgeRs)) {
+      problems.push("空卷那档的记账文案没带原因：账上只剩「释放 0 B」像没干活");
+    }
+    need("Dashboard.tsx", dash, "data-bin-rejected=");
+    need("Dashboard.tsx", dash, "drive.note");
+    need("Dashboard.tsx", dash, "binBlockedDetail");
+    need("Dashboard.tsx", dash, "queryRecycleBin(force)");
+    need("Dashboard.tsx", dash, "binMeasuredAt");
+    for (const key of ["binRejected", "binMeasuredAt"]) {
+      need("zh-CN.ts", zh, key + ":");
+      need("en-US.ts", en, key + ":");
+    }
+  }
+
   // ⑬ 两条固定动作路径必须读同一份规则快照，且目录级命中要先于递归。
   need("temp_files/mod.rs", tempRs, "skips: &SkipSet");
   need("temp_files/mod.rs", tempRs, "pub skipped_rule: usize");
