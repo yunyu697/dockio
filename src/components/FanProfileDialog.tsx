@@ -591,8 +591,8 @@ export function FanProfileDialog({
           {/*
             右栏：曲线工作区（批 AM）。
             改之前折点表在左栏、图在右栏 336 宽里只占 303，改一个点要横跨两栏看结果。
-            现在图、点、响应在同一列自上而下：图铺满容器宽 → 点条横向排（4 点一排，12 点三排）
-            → 响应六格一行 → 写到吸底。左栏只留「谁来管、管什么」。
+            现在图、点、响应在同一列自上而下：图铺满容器宽 → 点条三列（每点单行，最多露出两行）
+            → 响应五格一行 → 写到吸底。左栏只留「谁来管、管什么」。
           */}
           <div className="flex min-h-0 flex-col overflow-y-auto border-l border-border bg-surface px-5 py-2.5">
             {single ? (
@@ -634,9 +634,9 @@ export function FanProfileDialog({
                   </button>
                 </div>
 
-                {/* 图吃满右栏剩余高度（批 CG7）：4 个点时它长高成主视区，7 个点以上回落到 188 下限，
+                {/* 图吃满右栏剩余高度（批 CG7/CG9）：点条压成两行后，余高全部交给图，
                     不再把余高留给「响应」和底部摘要之间的一片空底板。 */}
-                <div className="mt-1.5 min-h-[188px] flex-1" data-fan-curve-stage="1">
+                <div className="mt-1 min-h-[188px] flex-1" data-fan-curve-stage="1">
                   <CurvePreview
                     points={draft.points}
                     flush
@@ -655,22 +655,22 @@ export function FanProfileDialog({
                     图上明明能拖却没有任何一处说出来。只在真能拖时出现——服务没起来 / 正在
                     保存时给这行等于骗人。 */}
                 {!locked && !busy ? (
-                  <p className="mt-1 shrink-0 text-callout text-secondary" data-fan-drag-hint="1">
+                  <p className="mt-0.5 shrink-0 text-callout text-secondary" data-fan-drag-hint="1">
                     {t("monitor.fan.curveDragHint")}
                   </p>
                 ) : null}
 
-                {/* 点条：四列两行（每格内容：序号 + 温度 / 箭头 + 占空比）。输入框按桌面控件档
-                    32px 高、正文 14px，删除钮同步放大到 32×32 命中区；shrink-0 必须保留，否则
-                    flex 子项默认会把它压成 0 高。 */}
+                {/* 点条（批 CG9）：每个点压成一行，三列排布，区域最多露两行（36×2 + 6 = 78px），
+                    超出内部滚动。省下的高度交给上方曲线图。每个点内按固定列宽对齐：
+                    序号 14 / 温度输入 / 箭头 12 / 占比输入 / 删除 32，两个输入同宽、数字同右缘。 */}
                 <div
-                  className="mt-1.5 grid max-h-[150px] shrink-0 grid-cols-4 content-start gap-1.5 overflow-y-auto pr-0.5"
+                  className="mt-1 grid max-h-[78px] shrink-0 grid-cols-3 content-start gap-1.5 overflow-y-auto pr-0.5"
                   data-fan-points-strip="1"
                 >
                   {draft.points.map(([temp, percent], index) => (
                     <div
                       key={index}
-                      className={`min-w-0 rounded-lg border px-1.5 py-0.5 transition-colors ${
+                      className={`grid min-w-0 grid-cols-[14px_minmax(0,1fr)_12px_minmax(0,1fr)_32px] items-center gap-1 rounded-lg border px-1 py-px transition-colors ${
                         activePoint === index ? "border-accent bg-accent/10" : "border-border bg-surface"
                       }`}
                       data-fan-point={index}
@@ -682,58 +682,54 @@ export function FanProfileDialog({
                       onFocusCapture={() => setActivePoint(index)}
                       onBlurCapture={() => setActivePoint(null)}
                     >
-                      <div className="flex items-center gap-1">
-                        <span className="w-4 shrink-0 text-footnote font-medium tabular-nums text-secondary">
-                          {index + 1}
+                      <span className="text-center text-footnote font-medium tabular-nums text-secondary">
+                        {index + 1}
+                      </span>
+                      <div className="relative min-w-0">
+                        <input
+                          className="input h-8 w-full pl-0.5 pr-5 text-right text-body font-medium tabular-nums"
+                          inputMode="numeric"
+                          value={temp}
+                          disabled={locked || busy}
+                          onFocus={(event) => event.currentTarget.select()}
+                          onChange={(event) => setPoint(index, 0, event.target.value)}
+                          aria-label={t("monitor.fan.pointTemp")}
+                        />
+                        <span className="pointer-events-none absolute right-1 top-1/2 w-3.5 -translate-y-1/2 text-center text-footnote text-secondary">
+                          °C
                         </span>
-                        <div className="relative min-w-0 flex-1">
-                          <input
-                            className="input h-8 w-full pl-1.5 pr-5 text-right text-body font-medium tabular-nums"
-                            inputMode="numeric"
-                            value={temp}
-                            disabled={locked || busy}
-                            onFocus={(event) => event.currentTarget.select()}
-                            onChange={(event) => setPoint(index, 0, event.target.value)}
-                            aria-label={t("monitor.fan.pointTemp")}
-                          />
-                          <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-footnote text-secondary">
-                            °C
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          className="grid h-8 w-8 shrink-0 place-items-center rounded text-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
-                          disabled={locked || busy || draft.points.length <= POINT_MIN}
-                          onClick={() => removePoint(index)}
-                          aria-label={t("monitor.fan.delete")}
-                          data-fan-removepoint={index}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1">
-                        <ArrowRight className="h-4 w-4 shrink-0 text-secondary" />
-                        <div className="relative min-w-0 flex-1">
-                          <input
-                            className="input h-8 w-full pl-1.5 pr-4 text-right text-body font-medium tabular-nums"
-                            inputMode="numeric"
-                            value={percent}
-                            disabled={locked || busy}
-                            onFocus={(event) => event.currentTarget.select()}
-                            onChange={(event) => setPoint(index, 1, event.target.value)}
-                            aria-label={t("monitor.fan.pointPercent")}
-                          />
-                          <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-footnote text-secondary">
-                            %
-                          </span>
-                        </div>
+                      <ArrowRight className="h-3 w-3 shrink-0 text-secondary" />
+                      <div className="relative min-w-0">
+                        <input
+                          className="input h-8 w-full pl-0.5 pr-5 text-right text-body font-medium tabular-nums"
+                          inputMode="numeric"
+                          value={percent}
+                          disabled={locked || busy}
+                          onFocus={(event) => event.currentTarget.select()}
+                          onChange={(event) => setPoint(index, 1, event.target.value)}
+                          aria-label={t("monitor.fan.pointPercent")}
+                        />
+                        <span className="pointer-events-none absolute right-1 top-1/2 w-3.5 -translate-y-1/2 text-center text-footnote text-secondary">
+                          %
+                        </span>
                       </div>
+                      <button
+                        type="button"
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded text-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
+                        disabled={locked || busy || draft.points.length <= POINT_MIN}
+                        onClick={() => removePoint(index)}
+                        aria-label={t("monitor.fan.delete")}
+                        data-fan-removepoint={index}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </div>
                   ))}
                 </div>
 
                 {/* 响应：标题行左侧「响应」、右侧整句说明；下面五格等宽，标签 13px、输入 36px。 */}
-                <div className="mt-1.5 shrink-0" data-fan-response="1">
+                <div className="mt-1 shrink-0" data-fan-response="1">
                   <div className="mb-1 flex items-baseline justify-between gap-3">
                     <span className="shrink-0 text-body font-semibold text-primary">
                       {t("monitor.fan.fieldResponse")}
@@ -805,7 +801,7 @@ export function FanProfileDialog({
               const targetSummary = targetNames.join("、");
               return (
                 <div
-                  className="mt-2 shrink-0 border-t border-border pt-1.5 text-callout"
+                  className="mt-1.5 shrink-0 border-t border-border pt-1.5 text-callout"
                   data-fan-targets-summary="1"
                 >
                   <div className="flex items-baseline gap-2">

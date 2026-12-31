@@ -356,7 +356,7 @@ export function CurvePreview({
         width={plotW}
         height={plotH}
         rx="4"
-        className={compact ? "fill-inset" : "fill-inset stroke-border"}
+        className={compact ? "fill-inset" : "fill-inset stroke-border-strong"}
         strokeWidth={compact ? undefined : "1"}
       />
 
