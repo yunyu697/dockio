@@ -594,7 +594,7 @@ export function FanProfileDialog({
             现在图、点、响应在同一列自上而下：图铺满容器宽 → 点条横向排（4 点一排，12 点三排）
             → 响应六格一行 → 写到吸底。左栏只留「谁来管、管什么」。
           */}
-          <div className="flex min-h-0 flex-col overflow-y-auto border-l border-border bg-inset px-5 py-2.5">
+          <div className="flex min-h-0 flex-col overflow-y-auto border-l border-border bg-surface px-5 py-2.5">
             {single ? (
               <>
                 <div className="flex shrink-0 items-baseline justify-between gap-2">
@@ -702,7 +702,7 @@ export function FanProfileDialog({
                         </div>
                         <button
                           type="button"
-                          className="grid h-8 w-8 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded text-secondary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
                           disabled={locked || busy || draft.points.length <= POINT_MIN}
                           onClick={() => removePoint(index)}
                           aria-label={t("monitor.fan.delete")}
@@ -712,7 +712,7 @@ export function FanProfileDialog({
                         </button>
                       </div>
                       <div className="mt-0.5 flex items-center gap-1">
-                        <ArrowRight className="h-4 w-4 shrink-0 text-tertiary" />
+                        <ArrowRight className="h-4 w-4 shrink-0 text-secondary" />
                         <div className="relative min-w-0 flex-1">
                           <input
                             className="input h-8 w-full pl-1.5 pr-4 text-right text-body font-medium tabular-nums"
