@@ -1278,6 +1278,286 @@ var wantTab = (params.get("tab") || "").trim();
     services: ["HTTPS"],
     programs: ["chrome.exe"],
   };
+  var trafficGeneralMock = {
+    countryMmdb: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\country.mmdb",
+    asnMmdb: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\asn.mmdb",
+    blacklistPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\blacklist.txt",
+  };
+  var trafficNotifyMock = {
+    volume: 70,
+    thresholdEnabled: true,
+    thresholdUnit: "bytes",
+    thresholdValue: 1048576,
+    favoritesEnabled: true,
+    blacklistEnabled: true,
+    soundThreshold: "gulp",
+    soundFavorites: "pop",
+    soundBlacklist: "swish",
+    channelSystem: true,
+    channelTrayBadge: true,
+    channelCenter: true,
+    channelSound: true,
+  };
+  var trafficNotifyEventsMock = null;
+  var trafficNotifySeqMock = 5;
+  function trafficNotifySeed() {
+    if (params.get("notify") === "rules-off") {
+      trafficNotifyMock.thresholdEnabled = false;
+      trafficNotifyMock.favoritesEnabled = false;
+      trafficNotifyMock.blacklistEnabled = false;
+      trafficNotifyMock.thresholdUnit = "bytes";
+      trafficNotifyMock.thresholdValue = 0;
+      trafficNotifyMock.volume = 0;
+      trafficNotifyMock.channelSound = false;
+      trafficNotifyMock.soundThreshold = "none";
+      trafficNotifyMock.soundFavorites = "none";
+      trafficNotifyMock.soundBlacklist = "none";
+    }
+    var scenario = params.get("notify") || "events";
+    if (scenario === "rules-off" || scenario === "waiting") return [];
+    var anchor = Date.now();
+    var hosts = [
+      { name: "142.250.72.14", bytes: 73400320, share: 48 },
+      { name: "111.30.185.34", bytes: 41943040, share: 27 },
+      { name: "140.82.113.4", bytes: 23068672, share: 15 },
+      { name: "88.198.24.11", bytes: 15728640, share: 10 },
+    ];
+    var services = [
+      { name: "HTTPS", bytes: 83886080, share: 54 },
+      { name: "QUIC", bytes: 39845888, share: 26 },
+      { name: "DNS", bytes: 18874368, share: 12 },
+      { name: "SSH", bytes: 12582912, share: 8 },
+    ];
+    var baseEvent = function (seq, kind, over) {
+      var ev = {
+        id: "n" + seq,
+        seq: seq,
+        kind: kind,
+        enhanced: false,
+        timestampMs: anchor - 4000,
+        read: true,
+        thresholdValue: 0,
+        observedValue: 0,
+        thresholdUnit: "bytes",
+        direction: "",
+        hosts: [],
+        services: [],
+        favoriteKind: "",
+        favoriteName: "",
+        connectionId: "",
+        bytes: 0,
+        remoteIp: "",
+        remotePort: 0,
+        service: "",
+        program: "",
+      };
+      for (var k in over) ev[k] = over[k];
+      return ev;
+    };
+    var seed = [
+      baseEvent(5, "threshold", {
+        enhanced: true,
+        timestampMs: anchor - 5000,
+        read: false,
+        thresholdValue: 1048576,
+        observedValue: 1216348,
+        thresholdUnit: "bytes",
+        hosts: hosts,
+        services: services,
+      }),
+      baseEvent(4, "blacklist", {
+        timestampMs: anchor - 18000,
+        read: false,
+        connectionId: "TCP|3",
+        bytes: 5242880,
+        remoteIp: "140.82.113.4",
+        remotePort: 443,
+        service: "HTTPS",
+        program: "chrome.exe",
+      }),
+      baseEvent(3, "favorite", {
+        timestampMs: anchor - 42000,
+        read: true,
+        favoriteKind: "host",
+        favoriteName: "142.250.72.14",
+        connectionId: "TCP|1",
+        bytes: 96468992,
+        remoteIp: "142.250.72.14",
+        remotePort: 443,
+        service: "HTTPS",
+        program: "chrome.exe",
+      }),
+      baseEvent(2, "newProtocol", {
+        enhanced: true,
+        timestampMs: anchor - 65000,
+        read: true,
+        connectionId: "UDP|2",
+        bytes: 6291456,
+        remoteIp: "111.30.185.34",
+        remotePort: 443,
+        service: "QUIC",
+        program: "msedge.exe",
+      }),
+      baseEvent(1, "nearThreshold", {
+        enhanced: true,
+        timestampMs: anchor - 90000,
+        read: true,
+        thresholdValue: 1048576,
+        observedValue: 880000,
+        thresholdUnit: "bytes",
+        direction: "out",
+      }),
+    ];
+    if (scenario !== "full") return seed;
+    var full = [];
+    for (var fi = 0; fi < 30; fi += 1) {
+      var seq = 30 - fi;
+      var mod = fi % 5;
+      if (mod === 1) {
+        full.push(
+          baseEvent(seq, "blacklist", {
+            timestampMs: anchor - fi * 3200 - 500,
+            read: fi > 8,
+            connectionId: "TCP|3",
+            bytes: 5242880 + fi * 4096,
+            remoteIp: "140.82.113.4",
+            remotePort: 443,
+            service: "HTTPS",
+            program: "chrome.exe",
+          })
+        );
+      } else if (mod === 2) {
+        full.push(
+          baseEvent(seq, "favorite", {
+            timestampMs: anchor - fi * 3200 - 500,
+            read: true,
+            favoriteKind: "host",
+            favoriteName: "142.250.72.14",
+            connectionId: "TCP|1",
+            bytes: 96468992,
+            remoteIp: "142.250.72.14",
+            remotePort: 443,
+            service: "HTTPS",
+            program: "chrome.exe",
+          })
+        );
+      } else if (mod === 3) {
+        full.push(
+          baseEvent(seq, "newProtocol", {
+            enhanced: true,
+            timestampMs: anchor - fi * 3200 - 500,
+            read: true,
+            connectionId: "UDP|2",
+            bytes: 6291456,
+            remoteIp: "111.30.185.34",
+            remotePort: 443,
+            service: "QUIC",
+            program: "msedge.exe",
+          })
+        );
+      } else if (mod === 4) {
+        full.push(
+          baseEvent(seq, "nearThreshold", {
+            enhanced: true,
+            timestampMs: anchor - fi * 3200 - 500,
+            read: true,
+            thresholdValue: 1048576,
+            observedValue: 880000,
+            thresholdUnit: "bytes",
+            direction: fi % 10 === 4 ? "in" : "out",
+          })
+        );
+      } else {
+        full.push(
+          baseEvent(seq, "threshold", {
+            enhanced: true,
+            timestampMs: anchor - fi * 3200 - 500,
+            read: fi > 8,
+            thresholdValue: 1048576,
+            observedValue: 1216348,
+            thresholdUnit: "bytes",
+            hosts: hosts,
+            services: services,
+          })
+        );
+      }
+    }
+    return full;
+  }
+  function trafficNotifyListMock() {
+    if (trafficNotifyEventsMock === null) trafficNotifyEventsMock = trafficNotifySeed();
+    return trafficNotifyEventsMock.map(function (ev) {
+      var copy = {};
+      for (var k in ev) copy[k] = ev[k];
+      copy.hosts = (ev.hosts || []).map(function (r) {
+        return { name: r.name, bytes: r.bytes, share: r.share };
+      });
+      copy.services = (ev.services || []).map(function (r) {
+        return { name: r.name, bytes: r.bytes, share: r.share };
+      });
+      return copy;
+    });
+  }
+  function trafficDataStatus(kind, path) {
+    if (!path) {
+      return { path: "", loaded: false, error: "", updatedDate: "", count: 0 };
+    }
+    if (kind === "country" || kind === "asn") {
+      var geoOk = params.get("noGeoDb") !== "1";
+      return {
+        path: path,
+        loaded: geoOk,
+        error: "",
+        updatedDate: geoOk ? "2026-12-01" : "",
+        count: geoOk ? (kind === "country" ? 123456 : 54321) : 0,
+      };
+    }
+    if (params.get("blacklistError") === "1") {
+      return {
+        path: path,
+        loaded: false,
+        error: "第 3 行格式无效：期望 IP 或 CIDR",
+        updatedDate: "",
+        count: 0,
+      };
+    }
+    return { path: path, loaded: true, error: "", updatedDate: "", count: 128 };
+  }
+  function trafficSettingsViewMock() {
+    if (trafficNotifyEventsMock === null) trafficNotifyListMock();
+    var running =
+      wantTraffic === "running" || wantTraffic === "running-paused" || wantTraffic === "waiting";
+    var readOnly = params.get("settingsEditable") === "1" ? false : running;
+    return {
+      countryMmdb: trafficGeneralMock.countryMmdb,
+      asnMmdb: trafficGeneralMock.asnMmdb,
+      blacklistPath: trafficGeneralMock.blacklistPath,
+      notify: {
+        volume: trafficNotifyMock.volume,
+        thresholdEnabled: trafficNotifyMock.thresholdEnabled,
+        thresholdUnit: trafficNotifyMock.thresholdUnit,
+        thresholdValue: trafficNotifyMock.thresholdValue,
+        favoritesEnabled: trafficNotifyMock.favoritesEnabled,
+        blacklistEnabled: trafficNotifyMock.blacklistEnabled,
+        soundThreshold: trafficNotifyMock.soundThreshold,
+        soundFavorites: trafficNotifyMock.soundFavorites,
+        soundBlacklist: trafficNotifyMock.soundBlacklist,
+        channelSystem: trafficNotifyMock.channelSystem,
+        channelTrayBadge: trafficNotifyMock.channelTrayBadge,
+        channelCenter: trafficNotifyMock.channelCenter,
+        channelSound: trafficNotifyMock.channelSound,
+      },
+      favorites: {
+        hosts: trafficFavoritesMock.hosts.slice(),
+        services: trafficFavoritesMock.services.slice(),
+        programs: trafficFavoritesMock.programs.slice(),
+      },
+      readOnly: readOnly,
+      countryStatus: trafficDataStatus("country", trafficGeneralMock.countryMmdb),
+      asnStatus: trafficDataStatus("asn", trafficGeneralMock.asnMmdb),
+      blacklistStatus: trafficDataStatus("blacklist", trafficGeneralMock.blacklistPath),
+    };
+  }
   var trafficInMB = [0.55, 0.7, 0.65, 0.9, 1.25, 1.0, 1.2, 1.65, 1.4, 1.8, 2.1, 1.9, 1.6, 1.75, 2.3, 2.05, 1.75, 2.1, 2.45, 2.15, 2.25, 2.4];
   var trafficOutMB = [0.2, 0.28, 0.24, 0.32, 0.46, 0.38, 0.42, 0.56, 0.48, 0.65, 0.76, 0.62, 0.52, 0.58, 0.82, 0.68, 0.58, 0.72, 0.86, 0.7, 0.64, 0.66];
   function trafficCurve(arr, i, total) {
@@ -1573,53 +1853,94 @@ var wantTab = (params.get("tab") || "").trim();
         return Promise.resolve(snapRanked);
       }
       if (cmd === "traffic_settings_get") {
-        return Promise.resolve({
-          countryMmdb: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\country.mmdb",
-          asnMmdb: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\asn.mmdb",
-          blacklistPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\blacklist.txt",
-          notify: {
-            volume: 70,
-            thresholdEnabled: true,
-            thresholdUnit: "bytes",
-            thresholdValue: 1048576,
-            favoritesEnabled: true,
-            blacklistEnabled: true,
-            soundThreshold: "default",
-            soundFavorites: "default",
-            soundBlacklist: "default",
-            channelSystem: true,
-            channelTrayBadge: true,
-            channelCenter: true,
-            channelSound: true,
-          },
-          favorites: {
-            hosts: trafficFavoritesMock.hosts.slice(),
-            services: trafficFavoritesMock.services.slice(),
-            programs: trafficFavoritesMock.programs.slice(),
-          },
-          readOnly: wantTraffic === "running" || wantTraffic === "running-paused" || wantTraffic === "waiting",
-          countryStatus: {
-            path: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\country.mmdb",
-            loaded: params.get("noGeoDb") !== "1",
-            error: "",
-            updatedDate: "2026-12-01",
-            count: 123456,
-          },
-          asnStatus: {
-            path: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\asn.mmdb",
-            loaded: params.get("noGeoDb") !== "1",
-            error: "",
-            updatedDate: "2026-12-01",
-            count: 54321,
-          },
-          blacklistStatus: {
-            path: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\blacklist.txt",
-            loaded: true,
-            error: "",
-            updatedDate: "",
-            count: 128,
-          },
+        if (params.get("settingsErr") === "1") {
+          return Promise.reject(new Error("读取流量监控设置失败：设置文件不可读"));
+        }
+        return Promise.resolve(trafficSettingsViewMock());
+      }
+      if (cmd === "traffic_settings_set_general") {
+        var runningGeneral =
+          wantTraffic === "running" || wantTraffic === "running-paused" || wantTraffic === "waiting";
+        if (params.get("settingsEditable") !== "1" && runningGeneral) {
+          return Promise.reject(new Error("抓包进行中，常规设置只读；停止监控后可修改并重新开始"));
+        }
+        var nextGeneral = {
+          countryMmdb: String((payload && payload.countryMmdb) || "").trim(),
+          asnMmdb: String((payload && payload.asnMmdb) || "").trim(),
+          blacklistPath: String((payload && payload.blacklistPath) || "").trim(),
+        };
+        trafficGeneralMock = nextGeneral;
+        return Promise.resolve(trafficSettingsViewMock());
+      }
+      if (cmd === "traffic_notify_settings_set") {
+        var nextNotify = (payload && payload.settings) || {};
+        var nVolume = Number(nextNotify.volume);
+        if (!Number.isFinite(nVolume)) nVolume = 0;
+        nVolume = Math.max(0, Math.min(100, Math.round(nVolume)));
+        var nUnit = String(nextNotify.thresholdUnit || "bytes").trim().toLowerCase();
+        if (nUnit !== "bits" && nUnit !== "bytes" && nUnit !== "packets") {
+          return Promise.reject(new Error("数据阈值单位仅支持 bits / bytes / packets"));
+        }
+        var nValue = Number(nextNotify.thresholdValue);
+        if (!Number.isFinite(nValue) || nValue < 0) {
+          return Promise.reject(new Error("数据阈值必须是非负有限数值"));
+        }
+        if (nextNotify.thresholdEnabled && nValue <= 0) {
+          return Promise.reject(new Error("数据阈值必须大于 0"));
+        }
+        var nSoundOk = function (s) {
+          return s === "gulp" || s === "pop" || s === "swish" || s === "none";
+        };
+        var nSoundThreshold = String(nextNotify.soundThreshold || "gulp").trim().toLowerCase();
+        var nSoundFavorites = String(nextNotify.soundFavorites || "pop").trim().toLowerCase();
+        var nSoundBlacklist = String(nextNotify.soundBlacklist || "swish").trim().toLowerCase();
+        if (!nSoundOk(nSoundThreshold) || !nSoundOk(nSoundFavorites) || !nSoundOk(nSoundBlacklist)) {
+          return Promise.reject(new Error("提示音仅支持 gulp / pop / swish / none"));
+        }
+        trafficNotifyMock = {
+          volume: nVolume,
+          thresholdEnabled: !!nextNotify.thresholdEnabled,
+          thresholdUnit: nUnit,
+          thresholdValue: nValue,
+          favoritesEnabled: !!nextNotify.favoritesEnabled,
+          blacklistEnabled: !!nextNotify.blacklistEnabled,
+          soundThreshold: nSoundThreshold,
+          soundFavorites: nSoundFavorites,
+          soundBlacklist: nSoundBlacklist,
+          channelSystem: !!nextNotify.channelSystem,
+          channelTrayBadge: !!nextNotify.channelTrayBadge,
+          channelCenter: !!nextNotify.channelCenter,
+          channelSound: !!nextNotify.channelSound,
+        };
+        return Promise.resolve(trafficSettingsViewMock().notify);
+      }
+      if (cmd === "traffic_notify_list") {
+        return Promise.resolve(trafficNotifyListMock());
+      }
+      if (cmd === "traffic_notify_mark_read") {
+        var markId = payload && payload.id;
+        trafficNotifyListMock();
+        trafficNotifyEventsMock = trafficNotifyEventsMock.map(function (ev) {
+          if (!markId || ev.id === markId) {
+            var readCopy = {};
+            for (var mk in ev) readCopy[mk] = ev[mk];
+            readCopy.read = true;
+            return readCopy;
+          }
+          return ev;
         });
+        return Promise.resolve(trafficNotifyListMock());
+      }
+      if (cmd === "traffic_notify_clear") {
+        trafficNotifyEventsMock = [];
+        return Promise.resolve([]);
+      }
+      if (cmd === "traffic_pick_data_file") {
+        var pickKind = String((payload && payload.kind) || "");
+        if (pickKind === "country") return Promise.resolve("D:\\GeoIP\\GeoLite2-Country.mmdb");
+        if (pickKind === "asn") return Promise.resolve("D:\\GeoIP\\GeoLite2-ASN.mmdb");
+        if (pickKind === "blacklist") return Promise.resolve("D:\\GeoIP\\blacklist.txt");
+        return Promise.reject(new Error("未知的数据文件类型"));
       }
       if (cmd === "traffic_favorites_set") {
         var nextFav = (payload && payload.favorites) || {};
@@ -2020,7 +2341,12 @@ var wantTab = (params.get("tab") || "").trim();
       }
       var trWaitCard = document.querySelector(".tm-wait-card");
       var trOverview = document.querySelector(".tm-ov");
-      if (trOverview || (trWaitCard && wantTrafficTab !== "connections")) {
+      var trNotify = document.querySelector(".tm-notify-grid, .tm-notify-events");
+      if (
+        trOverview ||
+        (trWaitCard && wantTrafficTab !== "connections" && wantTrafficTab !== "notifications") ||
+        (wantTrafficTab === "notifications" && trNotify)
+      ) {
         if (wantTrafficTab === "connections" && trOverview) {
           var connTabBtn = document.querySelector('[data-run-tab="connections"]');
           if (connTabBtn && !document.querySelector(".tm-table-card")) {
@@ -2141,6 +2467,156 @@ var wantTab = (params.get("tab") || "").trim();
               return;
             }
           }
+        } else if (wantTrafficTab === "notifications" && trOverview) {
+          var trNotifyTabBtn = document.querySelector('[data-run-tab="notifications"]');
+          if (trNotifyTabBtn && !trNotify) {
+            trNotifyTabBtn.click();
+            return;
+          }
+        }
+        if (wantTrafficTab === "notifications" && trNotify) {
+          if (params.get("notifyExpand") === "1") {
+            var trThrEv = document.querySelector('.tm-ev[data-ev-kind="threshold"]');
+            if (trThrEv && !trThrEv.querySelector(".tm-exp-panel")) {
+              var trThrHit = trThrEv.querySelector(".tm-ev-hit");
+              if (trThrHit) {
+                trThrHit.click();
+                return;
+              }
+            }
+            if (trThrEv && !trThrEv.querySelector(".tm-exp-panel")) return;
+          }
+          if (params.get("notifyMarkAll") === "1") {
+            var trMarkBtn = document.querySelector("[data-notify-markall]");
+            if (trMarkBtn && !trMarkBtn.disabled && !trMarkBtn.dataset.mockClicked) {
+              trMarkBtn.dataset.mockClicked = "1";
+              trMarkBtn.click();
+              return;
+            }
+            if (trMarkBtn && !trMarkBtn.disabled && trMarkBtn.dataset.mockClicked) return;
+          }
+          if (params.get("notifyConfirm") === "1") {
+            if (!document.querySelector(".tm-confirm")) {
+              var trClearBtn = document.querySelector("[data-notify-clear]");
+              if (trClearBtn && !trClearBtn.disabled) {
+                trClearBtn.click();
+                return;
+              }
+            }
+            clearInterval(trTick);
+            return;
+          }
+          var trWantSettings =
+            params.get("settingsModal") === "1" ||
+            params.get("settingsViaNotify") === "1" ||
+            !!params.get("settingsTab") ||
+            params.get("settingsBrowse") === "1" ||
+            params.get("settingsClear") === "1" ||
+            params.get("settingsApply") === "1" ||
+            params.get("settingsToggle");
+          if (trWantSettings) {
+            var trSettingsModal = document.querySelector(".tm-settings-modal");
+            if (!trSettingsModal) {
+              var trGear = document.querySelector("[data-run-settings]");
+              var trSideSet = document.querySelector(
+                "[data-notify-settings], [data-notify-open-settings]"
+              );
+              var trSetTrigger =
+                params.get("settingsViaNotify") === "1" && trSideSet ? trSideSet : trGear;
+              if (trSetTrigger && !trSetTrigger.disabled) {
+                trSetTrigger.click();
+                return;
+              }
+              return;
+            }
+            var trTabWant = params.get("settingsTab");
+            if (trTabWant) {
+              var trTabOn = document.querySelector(".tm-settings-tab.on");
+              if (trTabOn && trTabOn.getAttribute("data-settings-tab") !== trTabWant) {
+                var trTabBtn = document.querySelector(
+                  '[data-settings-tab="' + trTabWant + '"]'
+                );
+                if (trTabBtn) {
+                  trTabBtn.click();
+                  return;
+                }
+              }
+              if (!trTabOn) return;
+            }
+            if (params.get("settingsToggle")) {
+              var trToggleWant = params.get("settingsToggle");
+              var trToggleScope = document.querySelector(".tm-settings-modal") || document;
+              var trToggleBtn = trToggleScope.querySelector(
+                '[data-set-toggle="' + trToggleWant + '"]'
+              );
+              if (trToggleBtn && !trToggleBtn.disabled) {
+                if (!trToggleBtn.dataset.mockClicked) {
+                  trToggleBtn.dataset.mockClicked = "1";
+                  trToggleBtn.dataset.mockBefore =
+                    trToggleBtn.getAttribute("aria-checked") || "";
+                  trToggleBtn.click();
+                  return;
+                }
+                if (
+                  (trToggleBtn.getAttribute("aria-checked") || "") ===
+                  trToggleBtn.dataset.mockBefore
+                ) {
+                  return;
+                }
+              } else if (trToggleBtn) {
+                return;
+              }
+            }
+            if (params.get("settingsBrowse") === "1") {
+              var trBrowseBtn = document.querySelector('[data-general-browse="country"]');
+              var trCountryInput = document.querySelector('[data-general-path="country"]');
+              if (
+                trBrowseBtn &&
+                trCountryInput &&
+                trCountryInput.value.indexOf("GeoLite2-Country") === -1
+              ) {
+                if (!trBrowseBtn.disabled) {
+                  trBrowseBtn.click();
+                  return;
+                }
+                if (!trBrowseBtn.disabled) return;
+              }
+              if (
+                trCountryInput &&
+                trCountryInput.value.indexOf("GeoLite2-Country") === -1
+              ) {
+                return;
+              }
+            }
+            if (params.get("settingsClear") === "1") {
+              var trFieldClear = document.querySelector('[data-general-clear="country"]');
+              if (trFieldClear && !trFieldClear.disabled) {
+                trFieldClear.click();
+                return;
+              }
+              if (trFieldClear && document.querySelector('[data-general-path="country"]').value) {
+                return;
+              }
+            }
+            if (params.get("settingsApply") === "1") {
+              var trApplyBtn = document.querySelector("[data-settings-apply]");
+              if (trApplyBtn) {
+                if (!trApplyBtn.disabled && !trApplyBtn.dataset.mockClicked) {
+                  trApplyBtn.dataset.mockClicked = "1";
+                  trApplyBtn.click();
+                  return;
+                }
+                if (
+                  trApplyBtn.dataset.mockClicked &&
+                  !document.querySelector(".tm-settings-applied")
+                ) {
+                  return;
+                }
+              }
+            }
+          }
+          clearInterval(trTick);
+          return;
         }
         clearInterval(trTick);
         return;

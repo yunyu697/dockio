@@ -26,22 +26,36 @@ import { TrafficOverview, type DataMode, type DataUnit } from "@/pages/TrafficOv
 import { TrafficConnections } from "@/pages/TrafficConnections";
 import { TrafficConnectionDetail } from "@/pages/TrafficConnectionDetail";
 import { TrafficRunBar, type TrafficRunTab } from "@/pages/TrafficRunBar";
+import { TrafficNotify } from "@/pages/TrafficNotify";
+import {
+  TrafficSettingsModal,
+  type TrafficSettingsTab,
+} from "@/pages/TrafficSettingsModal";
 import { groupOfView } from "@/lib/toolsCatalog";
 import {
   formatBytes,
+  trafficNotifyClear,
+  trafficNotifyList,
+  trafficNotifyMarkRead,
+  trafficNotifySettingsSet,
   trafficOpenNpcapDownload,
   trafficPause,
   trafficPickDirectory,
   trafficPickPcapFile,
   trafficProbePcap,
+  trafficSettingsGet,
+  trafficSettingsSetGeneral,
   trafficSnapshot,
   trafficStart,
   trafficStartPcap,
   trafficStatus,
   trafficStop,
   type TrafficAdapter,
+  type TrafficNotifyEvent,
+  type TrafficNotifySettings,
   type TrafficPcapInfo,
   type TrafficRankSort,
+  type TrafficSettingsView,
   type TrafficSnapshot,
   type TrafficStatus,
 } from "@/bridge/tauri";
@@ -73,6 +87,82 @@ function defaultPcapName(): string {
 function baseName(path: string): string {
   const parts = path.split(/[\\/]/);
   return parts[parts.length - 1] || path;
+}
+
+let alertAudioCtx: AudioContext | null = null;
+
+/** Plays the configured local alert tone through WebAudio. Best-effort only. */
+function playNotifyAlert(kind: string, notify: TrafficNotifySettings | null | undefined) {
+  if (!notify || !notify.channelSound || notify.volume <= 0) return;
+  let sound = "none";
+  if (kind === "favorite") sound = notify.soundFavorites;
+  else if (kind === "blacklist") sound = notify.soundBlacklist;
+  else if (kind === "threshold" || kind === "nearThreshold" || kind === "newProtocol") {
+    sound = notify.soundThreshold;
+  }
+  if (!sound || sound === "none") return;
+  try {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return;
+    if (!alertAudioCtx) alertAudioCtx = new Ctor();
+    const ctx = alertAudioCtx;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    const now = ctx.currentTime;
+    const level = (Math.max(0, Math.min(100, notify.volume)) / 100) * 0.22;
+    if (sound === "swish") {
+      const len = Math.max(1, Math.floor(ctx.sampleRate * 0.18));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i += 1) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(2200, now);
+      filter.frequency.exponentialRampToValueAtTime(700, now + 0.18);
+      filter.Q.value = 0.8;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(level, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.19);
+    } else if (sound === "pop") {
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(240, now + 0.08);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(level, now + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.1);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    } else {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(300, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.16);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(level, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.2);
+    }
+  } catch {
+    // Audio is a best-effort enhancement; never break event handling for it.
+  }
 }
 
 function defaultDevice(adapters: TrafficAdapter[]): string {
@@ -132,8 +222,19 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
   const [snapshot, setSnapshot] = useState<TrafficSnapshot | null>(null);
   const [runTab, setRunTab] = useState<TrafficRunTab>("overview");
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
+  const [connServicePreset, setConnServicePreset] = useState("");
   const [dataUnit, setDataUnit] = useState<DataUnit>("bytes");
   const [dataMode, setDataMode] = useState<DataMode>("rate");
+
+  const [notifyEvents, setNotifyEvents] = useState<TrafficNotifyEvent[]>([]);
+  const [settings, setSettings] = useState<TrafficSettingsView | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<TrafficSettingsTab>("general");
+  const settingsRef = useRef<TrafficSettingsView | null>(null);
+  const notifyPrimedRef = useRef(false);
+  const notifySeenRef = useRef<Set<string>>(new Set());
 
   const [selectedDevice, setSelectedDevice] = useState("");
   const [bpfEnabled, setBpfEnabled] = useState(false);
@@ -159,6 +260,38 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const reloadSettings = useCallback(async () => {
+    setSettingsLoading(true);
+    try {
+      const view = await trafficSettingsGet();
+      if (!mountedRef.current) return;
+      setSettings(view);
+      setSettingsError(null);
+    } catch (e) {
+      if (!mountedRef.current) return;
+      setSettingsError(errText(e));
+    } finally {
+      if (mountedRef.current) setSettingsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadSettings();
+  }, [reloadSettings]);
+
+  const openSettings = useCallback(
+    (tab?: TrafficSettingsTab) => {
+      if (tab) setSettingsTab(tab);
+      setSettingsOpen(true);
+      void reloadSettings();
+    },
+    [reloadSettings]
+  );
 
   const applyStatus = useCallback((st: TrafficStatus) => {
     setStatus(st);
@@ -284,6 +417,100 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [stage, t, rankBy]);
+
+  // 通知日志轮询：仅在会话进行中拉取；新出现的事件按设置播放本地提示音。
+  useEffect(() => {
+    if (stage === "setup") {
+      setNotifyEvents([]);
+      notifyPrimedRef.current = false;
+      notifySeenRef.current = new Set();
+      return;
+    }
+    let cancelled = false;
+    let timer: number | undefined;
+    const pollNotify = async () => {
+      try {
+        const list = await trafficNotifyList();
+        if (cancelled) return;
+        if (!notifyPrimedRef.current) {
+          notifyPrimedRef.current = true;
+        } else {
+          const seen = notifySeenRef.current;
+          for (const ev of list) {
+            if (!seen.has(ev.id)) {
+              if (!ev.read) playNotifyAlert(ev.kind, settingsRef.current?.notify);
+            }
+          }
+        }
+        notifySeenRef.current = new Set(list.map((ev) => ev.id));
+        setNotifyEvents(list);
+      } catch {
+        // 单次通知轮询失败不打断界面，下一拍再试。
+      }
+      if (!cancelled) timer = window.setTimeout(pollNotify, 1000);
+    };
+    void pollNotify();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [stage]);
+
+  // 进入会话时重读设置（readOnly 与收藏项计数随会话状态变化）。
+  useEffect(() => {
+    if (stage !== "setup") {
+      void reloadSettings();
+      return;
+    }
+    setSettingsOpen(false);
+  }, [stage, reloadSettings]);
+
+  // Ctrl+, 打开设置弹窗；连接详情打开时不抢焦点。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey || e.key !== ",") return;
+      if (stage === "setup" || settingsOpen) return;
+      if (runTab === "connections" && selectedConnId) return;
+      e.preventDefault();
+      openSettings();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [stage, settingsOpen, runTab, selectedConnId, openSettings]);
+
+  const saveNotifySettings = async (next: TrafficNotifySettings) => {
+    const saved = await trafficNotifySettingsSet(next);
+    if (mountedRef.current) {
+      setSettings((prev) => (prev ? { ...prev, notify: saved } : prev));
+    }
+    return saved;
+  };
+
+  const saveGeneralSettings = async (
+    countryMmdb: string,
+    asnMmdb: string,
+    blacklistPath: string
+  ) => {
+    const view = await trafficSettingsSetGeneral(countryMmdb, asnMmdb, blacklistPath);
+    if (mountedRef.current) {
+      setSettings(view);
+      setSettingsError(null);
+    }
+    return view;
+  };
+
+  const markNotifyRead = async (id?: string) => {
+    const list = await trafficNotifyMarkRead(id);
+    if (mountedRef.current) setNotifyEvents(list);
+  };
+
+  const clearNotifyEvents = async () => {
+    const list = await trafficNotifyClear();
+    if (mountedRef.current) {
+      notifySeenRef.current = new Set(list.map((ev) => ev.id));
+      setNotifyEvents(list);
+    }
+  };
 
   const driverReady = !!status?.npcapReady;
   const adapterList = status?.adapters ?? [];
@@ -415,6 +642,11 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       setSnapshot(null);
       setRunTab("overview");
       setSelectedConnId(null);
+      setConnServicePreset("");
+      setSettingsOpen(false);
+      setNotifyEvents([]);
+      notifyPrimedRef.current = false;
+      notifySeenRef.current = new Set();
       after?.();
     } catch (e) {
       if (mountedRef.current) setCaptureError(t("traffic.stopFailed", { error: errText(e) }));
@@ -449,6 +681,13 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
     }
     setStage("setup");
     setSnapshot(null);
+    setRunTab("overview");
+    setSelectedConnId(null);
+    setConnServicePreset("");
+    setSettingsOpen(false);
+    setNotifyEvents([]);
+    notifyPrimedRef.current = false;
+    notifySeenRef.current = new Set();
     onBack();
   };
 
@@ -1105,6 +1344,7 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       );
     }
     const showDetail = runTab === "connections" && !!selectedConnId;
+    const unreadCount = notifyEvents.filter((ev) => !ev.read).length;
     return (
       <>
         <div
@@ -1116,10 +1356,13 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
             snapshot={snapshot}
             busy={busy}
             tab={runTab}
+            unreadCount={unreadCount}
             onTabChange={(tab) => {
               setRunTab(tab);
+              setConnServicePreset("");
               if (tab !== "connections") setSelectedConnId(null);
             }}
+            onOpenSettings={() => openSettings()}
             onTogglePause={togglePause}
             onStop={() => {
               if (snapshot.running) {
@@ -1129,6 +1372,11 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
                 setSnapshot(null);
                 setRunTab("overview");
                 setSelectedConnId(null);
+                setConnServicePreset("");
+                setSettingsOpen(false);
+                setNotifyEvents([]);
+                notifyPrimedRef.current = false;
+                notifySeenRef.current = new Set();
               }
             }}
           />
@@ -1140,12 +1388,44 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
               onDataUnitChange={setDataUnit}
               onDataModeChange={setDataMode}
             />
-          ) : (
+          ) : runTab === "connections" ? (
             <TrafficConnections
               snapshot={snapshot}
               dataUnit={dataUnit}
               dataMode={dataMode}
               onSelect={(id) => setSelectedConnId(id)}
+              initialService={connServicePreset || undefined}
+            />
+          ) : (
+            <TrafficNotify
+              events={notifyEvents}
+              settings={settings}
+              settingsLoading={settingsLoading}
+              settingsError={settingsError}
+              onReloadSettings={() => void reloadSettings()}
+              onSaveNotifySettings={saveNotifySettings}
+              onOpenSettings={(tab) => openSettings(tab)}
+              onMarkRead={markNotifyRead}
+              onClear={clearNotifyEvents}
+              onOpenConnection={(id) => {
+                setConnServicePreset("");
+                setSelectedConnId(id);
+                setRunTab("connections");
+              }}
+              onOpenConnections={() => {
+                setConnServicePreset("");
+                setSelectedConnId(null);
+                setRunTab("connections");
+              }}
+              onFilterService={(service) => {
+                setConnServicePreset(service);
+                setSelectedConnId(null);
+                setRunTab("connections");
+              }}
+              onShowOverview={() => {
+                setSelectedConnId(null);
+                setRunTab("overview");
+              }}
             />
           )}
         </div>
@@ -1296,6 +1576,20 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
 
       {stage === "waiting" && renderWaiting()}
       {stage === "running" && renderRunning()}
+
+      {settingsOpen && stage !== "setup" && (
+        <TrafficSettingsModal
+          tab={settingsTab}
+          onTabChange={setSettingsTab}
+          onClose={() => setSettingsOpen(false)}
+          settings={settings}
+          loading={settingsLoading}
+          error={settingsError}
+          onReload={() => void reloadSettings()}
+          onSaveNotifySettings={saveNotifySettings}
+          onSaveGeneral={saveGeneralSettings}
+        />
+      )}
     </div>
   );
 }

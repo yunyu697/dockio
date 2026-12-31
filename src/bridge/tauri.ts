@@ -4729,6 +4729,12 @@ export function trafficPickPcapFile(): Promise<string | null> {
   return invoke<string | null>("traffic_pick_pcap_file");
 }
 
+export function trafficPickDataFile(
+  kind: "country" | "asn" | "blacklist"
+): Promise<string | null> {
+  return invoke<string | null>("traffic_pick_data_file", { kind });
+}
+
 export function trafficPickDirectory(): Promise<string | null> {
   return invoke<string | null>("traffic_pick_directory");
 }

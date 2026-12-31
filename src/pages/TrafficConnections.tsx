@@ -36,6 +36,7 @@ type Props = {
   dataUnit: DataUnit;
   dataMode: DataMode;
   onSelect?: (connectionId: string) => void;
+  initialService?: string;
 };
 
 type SortDir = "default" | "desc" | "asc";
@@ -202,7 +203,13 @@ function pageItems(current: number, total: number): Array<number | "gap"> {
   return out;
 }
 
-export function TrafficConnections({ snapshot, dataUnit, dataMode, onSelect }: Props) {
+export function TrafficConnections({
+  snapshot,
+  dataUnit,
+  dataMode,
+  onSelect,
+  initialService,
+}: Props) {
   const { t } = useTranslation();
   const isFile = snapshot.source === "file";
   const mode: DataMode = isFile ? "total" : dataMode;
@@ -213,7 +220,10 @@ export function TrafficConnections({ snapshot, dataUnit, dataMode, onSelect }: P
   const [favError, setFavError] = useState<string | null>(null);
   const [favSaving, setFavSaving] = useState<string | null>(null);
 
-  const [colFilters, setColFilters] = useState<Record<ColKey, string>>(EMPTY_COL_FILTERS);
+  const [colFilters, setColFilters] = useState<Record<ColKey, string>>(() => ({
+    ...EMPTY_COL_FILTERS,
+    service: initialService ?? "",
+  }));
   const [onlyFav, setOnlyFav] = useState(false);
   const [onlyBlacklist, setOnlyBlacklist] = useState(false);
   const [country, setCountry] = useState("");

@@ -2757,6 +2757,46 @@ pub async fn traffic_pick_pcap_file(app: tauri::AppHandle) -> Result<Option<Stri
     }
 }
 
+/// Native open dialog for an attribution database or blacklist file.
+/// `kind` is restricted to the three files editable in the general settings tab.
+#[tauri::command]
+pub async fn traffic_pick_data_file(
+    app: tauri::AppHandle,
+    kind: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (title, filter_name, exts): (&str, &str, Vec<&str>) = match kind.as_str() {
+        "country" => (
+            "选择国家/地区 MMDB",
+            "MMDB 数据库",
+            vec!["mmdb"],
+        ),
+        "asn" => ("选择 ASN MMDB", "MMDB 数据库", vec!["mmdb"]),
+        "blacklist" => (
+            "选择 IP 黑名单文件",
+            "黑名单文件",
+            vec!["txt", "list"],
+        ),
+        other => return Err(format!("未知的数据文件类型：{other}")),
+    };
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(title)
+            .add_filter(filter_name, &exts)
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|err| format!("打开文件选择框失败：{err}"))?;
+    match picked {
+        None => Ok(None),
+        Some(file) => {
+            let path = file.into_path().map_err(|err| err.to_string())?;
+            Ok(Some(path.display().to_string()))
+        }
+    }
+}
+
 /// Native folder picker for the PCAP export directory.
 #[tauri::command]
 pub async fn traffic_pick_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
