@@ -4477,18 +4477,46 @@ export interface TrafficConnection {
   bytesOut: number;
   packets: number;
   rateBps: number;
+  ratePps: number;
+  avgBps: number;
   firstSeenMs: number;
   lastSeenMs: number;
   messages: string[];
 }
 
+export interface TrafficConnectionDetail extends TrafficConnection {
+  history: TrafficRatePoint[];
+  peakInBps: number;
+  peakOutBps: number;
+}
+
+export interface TrafficPingResult {
+  host: string;
+  ip: string;
+  rttMs: number;
+  timeoutMs: number;
+}
+
+export interface TrafficReportResult {
+  path: string;
+  format: "csv" | "json" | "html" | string;
+  bytes: number;
+  rows: number;
+}
+
+export type TrafficRankSort = "rate" | "packetRate" | "total" | "packets";
+
 export interface TrafficRankRow {
   name: string;
   rateBps: number;
+  ratePps: number;
   totalBytes: number;
   packets: number;
   connections: number;
-  share: number;
+  rateShare: number;
+  packetRateShare: number;
+  byteShare: number;
+  packetShare: number;
 }
 
 export interface TrafficSnapshot {
@@ -4518,6 +4546,7 @@ export interface TrafficSnapshot {
   topHosts: TrafficRankRow[];
   topServices: TrafficRankRow[];
   topPrograms: TrafficRankRow[];
+  rankBy: TrafficRankSort | string;
   programSupported: boolean;
 }
 
@@ -4547,6 +4576,26 @@ export function trafficStop(): Promise<TrafficSnapshot> {
   return invoke<TrafficSnapshot>("traffic_stop");
 }
 
-export function trafficSnapshot(): Promise<TrafficSnapshot> {
-  return invoke<TrafficSnapshot>("traffic_snapshot");
+export function trafficSnapshot(rankBy: TrafficRankSort = "rate"): Promise<TrafficSnapshot> {
+  return invoke<TrafficSnapshot>("traffic_snapshot", { rankBy });
+}
+
+export function trafficConnectionDetail(connectionId: string): Promise<TrafficConnectionDetail> {
+  return invoke<TrafficConnectionDetail>("traffic_connection_detail", { connectionId });
+}
+
+export function trafficPing(host: string, timeoutMs?: number): Promise<TrafficPingResult> {
+  return invoke<TrafficPingResult>("traffic_ping", { host, timeoutMs: timeoutMs ?? 1000 });
+}
+
+export function trafficExportReport(
+  format: "csv" | "json" | "html",
+  path: string,
+  connectionIds?: string[]
+): Promise<TrafficReportResult> {
+  return invoke<TrafficReportResult>("traffic_export_report", {
+    format,
+    path,
+    connectionIds: connectionIds ?? null,
+  });
 }

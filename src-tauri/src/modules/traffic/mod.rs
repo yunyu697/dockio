@@ -10,7 +10,7 @@
 // flow aggregation, per-second rates and 60-second history, and process
 // attribution through the existing port ownership snapshot.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libloading::Library;
 use serde::Serialize;
+use windows::core::PWSTR;
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::NetworkManagement::IpHelper::{
+    IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY, IP_SUCCESS,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::modules::network_adapters;
 use crate::modules::port_usage::{self, PortEntry};
@@ -242,9 +250,69 @@ pub struct ConnectionRow {
     pub bytes_out: u64,
     pub packets: u64,
     pub rate_bps: u64,
+    pub rate_pps: u64,
+    pub avg_bps: u64,
     pub first_seen_ms: u64,
     pub last_seen_ms: u64,
     pub messages: Vec<String>,
+}
+
+/// Single-connection payload for the detail screen: the row plus its
+/// 60-second per-connection trend and peak values.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionDetail {
+    #[serde(flatten)]
+    pub connection: ConnectionRow,
+    pub history: Vec<RatePoint>,
+    pub peak_in_bps: u64,
+    pub peak_out_bps: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PingResult {
+    pub host: String,
+    pub ip: String,
+    pub rtt_ms: u32,
+    pub timeout_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportResult {
+    pub path: String,
+    pub format: String,
+    pub bytes: u64,
+    pub rows: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RankSort {
+    Rate,
+    PacketRate,
+    Total,
+    Packets,
+}
+
+impl RankSort {
+    fn parse(raw: Option<&str>) -> Self {
+        match raw.unwrap_or("rate").trim().to_ascii_lowercase().as_str() {
+            "packetrate" | "packet_rate" | "pps" => RankSort::PacketRate,
+            "total" | "bytes" | "totalbytes" => RankSort::Total,
+            "packets" | "packet" => RankSort::Packets,
+            _ => RankSort::Rate,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            RankSort::Rate => "rate",
+            RankSort::PacketRate => "packetRate",
+            RankSort::Total => "total",
+            RankSort::Packets => "packets",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,10 +320,14 @@ pub struct ConnectionRow {
 pub struct RankRow {
     pub name: String,
     pub rate_bps: u64,
+    pub rate_pps: u64,
     pub total_bytes: u64,
     pub packets: u64,
     pub connections: u32,
-    pub share: f64,
+    pub rate_share: f64,
+    pub packet_rate_share: f64,
+    pub byte_share: f64,
+    pub packet_share: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -287,6 +359,7 @@ pub struct TrafficSnapshot {
     pub top_hosts: Vec<RankRow>,
     pub top_services: Vec<RankRow>,
     pub top_programs: Vec<RankRow>,
+    pub rank_by: String,
     pub program_supported: bool,
 }
 
@@ -295,20 +368,21 @@ pub struct TrafficSnapshot {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ParsedPacket {
+struct ParsedPacket<'a> {
     src_ip: String,
     dst_ip: String,
     src_port: u16,
     dst_port: u16,
     proto: &'static str,
     tcp_flags: u8,
+    payload: &'a [u8],
 }
 
 fn be16(b: &[u8], off: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*b.get(off)?, *b.get(off + 1)?]))
 }
 
-fn ipv4(data: &[u8], off: usize) -> Option<ParsedPacket> {
+fn ipv4<'a>(data: &'a [u8], off: usize) -> Option<ParsedPacket<'a>> {
     let first = *data.get(off)?;
     if first >> 4 != 4 {
         return None;
@@ -335,7 +409,7 @@ fn ipv4(data: &[u8], off: usize) -> Option<ParsedPacket> {
     l4(&data[off + ihl..], proto_num, src, dst)
 }
 
-fn ipv6(data: &[u8], off: usize) -> Option<ParsedPacket> {
+fn ipv6<'a>(data: &'a [u8], off: usize) -> Option<ParsedPacket<'a>> {
     if data.len() < off + 40 || (data[off] >> 4) != 6 {
         return None;
     }
@@ -365,12 +439,18 @@ fn ipv6(data: &[u8], off: usize) -> Option<ParsedPacket> {
     l4(data.get(cursor..)?, next, src, dst)
 }
 
-fn l4(seg: &[u8], proto_num: u8, src_ip: String, dst_ip: String) -> Option<ParsedPacket> {
+fn l4<'a>(seg: &'a [u8], proto_num: u8, src_ip: String, dst_ip: String) -> Option<ParsedPacket<'a>> {
     match proto_num {
         6 => {
             let sp = be16(seg, 0)?;
             let dp = be16(seg, 2)?;
             let flags = *seg.get(13)?;
+            let hdr_len = ((*seg.get(12)? >> 4) as usize) * 4;
+            let payload = if hdr_len >= 20 {
+                seg.get(hdr_len..).unwrap_or(&[])
+            } else {
+                &[]
+            };
             Some(ParsedPacket {
                 src_ip,
                 dst_ip,
@@ -378,6 +458,7 @@ fn l4(seg: &[u8], proto_num: u8, src_ip: String, dst_ip: String) -> Option<Parse
                 dst_port: dp,
                 proto: "TCP",
                 tcp_flags: flags,
+                payload,
             })
         }
         17 => {
@@ -390,6 +471,7 @@ fn l4(seg: &[u8], proto_num: u8, src_ip: String, dst_ip: String) -> Option<Parse
                 dst_port: dp,
                 proto: "UDP",
                 tcp_flags: 0,
+                payload: seg.get(8..).unwrap_or(&[]),
             })
         }
         1 => Some(ParsedPacket {
@@ -399,6 +481,7 @@ fn l4(seg: &[u8], proto_num: u8, src_ip: String, dst_ip: String) -> Option<Parse
             dst_port: 0,
             proto: "ICMP",
             tcp_flags: 0,
+            payload: &[],
         }),
         58 => Some(ParsedPacket {
             src_ip,
@@ -407,6 +490,7 @@ fn l4(seg: &[u8], proto_num: u8, src_ip: String, dst_ip: String) -> Option<Parse
             dst_port: 0,
             proto: "ICMPv6",
             tcp_flags: 0,
+            payload: &[],
         }),
         other => Some(ParsedPacket {
             src_ip,
@@ -420,11 +504,12 @@ fn l4(seg: &[u8], proto_num: u8, src_ip: String, dst_ip: String) -> Option<Parse
                 _ => "IP",
             },
             tcp_flags: 0,
+            payload: &[],
         }),
     }
 }
 
-fn parse_ethernet(data: &[u8]) -> Option<ParsedPacket> {
+fn parse_ethernet(data: &[u8]) -> Option<ParsedPacket<'_>> {
     if data.len() < 14 {
         return None;
     }
@@ -441,7 +526,7 @@ fn parse_ethernet(data: &[u8]) -> Option<ParsedPacket> {
     }
 }
 
-fn parse_dlt(data: &[u8], dlt: i32) -> Option<ParsedPacket> {
+fn parse_dlt(data: &[u8], dlt: i32) -> Option<ParsedPacket<'_>> {
     match dlt {
         1 => parse_ethernet(data),
         0 => {
@@ -551,6 +636,137 @@ fn tcp_message(flags: u8) -> Option<&'static str> {
     }
 }
 
+fn be32(b: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_be_bytes([
+        *b.get(off)?,
+        *b.get(off + 1)?,
+        *b.get(off + 2)?,
+        *b.get(off + 3)?,
+    ]))
+}
+
+/// Application-layer message labels that can be read directly from the
+/// first bytes of the payload (no guesswork beyond the well-known port).
+fn http_message(payload: &[u8]) -> Option<&'static str> {
+    const METHODS: [(&[u8], &str); 9] = [
+        (b"GET ", "HTTP GET"),
+        (b"POST ", "HTTP POST"),
+        (b"HEAD ", "HTTP HEAD"),
+        (b"PUT ", "HTTP PUT"),
+        (b"DELETE ", "HTTP DELETE"),
+        (b"OPTIONS ", "HTTP OPTIONS"),
+        (b"PATCH ", "HTTP PATCH"),
+        (b"CONNECT ", "HTTP CONNECT"),
+        (b"TRACE ", "HTTP TRACE"),
+    ];
+    for (prefix, label) in METHODS {
+        if payload.starts_with(prefix) {
+            return Some(label);
+        }
+    }
+    if payload.starts_with(b"HTTP/") {
+        return Some("HTTP Response");
+    }
+    None
+}
+
+fn dns_message(payload: &[u8]) -> Option<&'static str> {
+    if payload.len() < 12 {
+        return None;
+    }
+    let flags = be16(payload, 2)?;
+    Some(if flags & 0x8000 != 0 {
+        "DNS Response"
+    } else {
+        "DNS Query"
+    })
+}
+
+fn tls_message(payload: &[u8]) -> Option<&'static str> {
+    if payload.len() < 6 {
+        return None;
+    }
+    match payload[0] {
+        0x16 => match payload[5] {
+            1 => Some("TLS ClientHello"),
+            2 => Some("TLS ServerHello"),
+            11 => Some("TLS Certificate"),
+            14 => Some("TLS ServerHelloDone"),
+            _ => None,
+        },
+        0x15 => Some("TLS Alert"),
+        _ => None,
+    }
+}
+
+fn quic_message(payload: &[u8]) -> Option<&'static str> {
+    let first = *payload.first()?;
+    if first & 0x80 != 0 {
+        // Long header: fixed bit must be set and a 4-byte version follows.
+        if first & 0x40 == 0 || payload.len() < 5 {
+            return None;
+        }
+        let version = be32(payload, 1)?;
+        let kind = (first >> 4) & 0x03;
+        match version {
+            0x0000_0001 => Some(match kind {
+                0 => "QUIC Initial",
+                1 => "QUIC 0-RTT",
+                2 => "QUIC Handshake",
+                _ => "QUIC Retry",
+            }),
+            0x6b33_43cf => Some(match kind {
+                0 => "QUIC Retry",
+                1 => "QUIC Initial",
+                2 => "QUIC 0-RTT",
+                _ => "QUIC Handshake",
+            }),
+            _ => None,
+        }
+    } else if first & 0x40 != 0 && payload.len() >= 5 {
+        Some("QUIC 1-RTT")
+    } else {
+        None
+    }
+}
+
+fn protocol_messages(pkt: &ParsedPacket, local_port: u16, remote_port: u16) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    match pkt.proto {
+        "TCP" => {
+            if let Some(m) = tcp_message(pkt.tcp_flags) {
+                out.push(m);
+            }
+            let web_port = [80u16, 8080, 8000, 3128];
+            let tls_port = [443u16, 8443, 993, 995, 465];
+            if web_port.contains(&local_port) || web_port.contains(&remote_port) {
+                if let Some(m) = http_message(pkt.payload) {
+                    out.push(m);
+                }
+            }
+            if tls_port.contains(&local_port) || tls_port.contains(&remote_port) {
+                if let Some(m) = tls_message(pkt.payload) {
+                    out.push(m);
+                }
+            }
+        }
+        "UDP" => {
+            if [53u16, 5353, 5355].contains(&local_port) || [53u16, 5353, 5355].contains(&remote_port) {
+                if let Some(m) = dns_message(pkt.payload) {
+                    out.push(m);
+                }
+            }
+            if [443u16, 4433, 8443].contains(&local_port) || [443u16, 4433, 8443].contains(&remote_port) {
+                if let Some(m) = quic_message(pkt.payload) {
+                    out.push(m);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Flow aggregation
 // ---------------------------------------------------------------------------
@@ -574,10 +790,13 @@ struct Flow {
     packets: u64,
     sec_in: u64,
     sec_out: u64,
+    sec_packets: u64,
     rate_bps: u64,
+    rate_pps: u64,
     first_seen_ms: u64,
     last_seen_ms: u64,
     messages: Vec<String>,
+    history: VecDeque<RatePoint>,
 }
 
 impl Flow {
@@ -608,6 +827,34 @@ fn norm_ip(s: &str) -> String {
         .unwrap_or_else(|_| s.to_string())
 }
 
+/// Full image path for a PID. Returns an empty string when the process has
+/// exited or cannot be opened; callers surface that as "no path" and never
+/// invent one.
+fn query_process_path(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return String::new();
+        };
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(handle);
+        if ok.is_ok() && len > 0 {
+            String::from_utf16_lossy(&buf[..len as usize])
+        } else {
+            String::new()
+        }
+    }
+}
+
 struct CaptureData {
     meta: Meta,
     running: bool,
@@ -628,6 +875,7 @@ struct CaptureData {
     history: VecDeque<RatePoint>,
     flows: HashMap<String, Flow>,
     port_map: HashMap<String, PortOwner>,
+    process_paths: HashMap<u32, String>,
     last_port_refresh: Instant,
 }
 
@@ -654,6 +902,7 @@ impl CaptureData {
             history: VecDeque::with_capacity(MAX_HISTORY),
             flows: HashMap::new(),
             port_map: HashMap::new(),
+            process_paths: HashMap::new(),
             last_port_refresh: now,
         }
     }
@@ -663,6 +912,22 @@ impl CaptureData {
     /// attribution already learned for its flow.
     fn merge_port_map(&mut self, map: HashMap<String, PortOwner>) {
         self.port_map.extend(map);
+        self.ensure_process_paths();
+    }
+
+    fn ensure_process_paths(&mut self) {
+        let mut missing: HashSet<u32> = HashSet::new();
+        for flow in self.flows.values() {
+            if let Some(owner) = self.owner_for(flow) {
+                if owner.pid != 0 && !self.process_paths.contains_key(&owner.pid) {
+                    missing.insert(owner.pid);
+                }
+            }
+        }
+        for pid in missing {
+            let path = query_process_path(pid);
+            self.process_paths.insert(pid, path);
+        }
     }
 
     fn tick(&mut self, now: Instant) {
@@ -681,10 +946,21 @@ impl CaptureData {
             self.history.pop_front();
         }
         for flow in self.flows.values_mut() {
-            flow.rate_bps =
-                ((flow.sec_in.saturating_add(flow.sec_out) as f64) * 8.0 / elapsed) as u64;
+            let flow_in = ((flow.sec_in as f64) * 8.0 / elapsed) as u64;
+            let flow_out = ((flow.sec_out as f64) * 8.0 / elapsed) as u64;
+            flow.rate_bps = flow_in.saturating_add(flow_out);
+            flow.rate_pps = ((flow.sec_packets as f64) / elapsed) as u64;
+            flow.history.push_back(RatePoint {
+                t_ms,
+                in_bps: flow_in,
+                out_bps: flow_out,
+            });
+            while flow.history.len() > MAX_HISTORY {
+                flow.history.pop_front();
+            }
             flow.sec_in = 0;
             flow.sec_out = 0;
+            flow.sec_packets = 0;
         }
         self.sec_in = 0;
         self.sec_out = 0;
@@ -778,12 +1054,17 @@ impl CaptureData {
             packets: 0,
             sec_in: 0,
             sec_out: 0,
+            sec_packets: 0,
             rate_bps: 0,
+            rate_pps: 0,
             first_seen_ms: ts_ms,
             last_seen_ms: ts_ms,
             messages: Vec::new(),
+            history: VecDeque::with_capacity(MAX_HISTORY),
         });
+        let new_messages = protocol_messages(&pkt, local_port, remote_port);
         entry.packets = entry.packets.saturating_add(1);
+        entry.sec_packets = entry.sec_packets.saturating_add(1);
         entry.last_seen_ms = ts_ms;
         if outbound {
             entry.bytes_out = entry.bytes_out.saturating_add(wire);
@@ -792,12 +1073,13 @@ impl CaptureData {
             entry.bytes_in = entry.bytes_in.saturating_add(wire);
             entry.sec_in = entry.sec_in.saturating_add(wire);
         }
-        if pkt.proto == "TCP" {
-            if let Some(msg) = tcp_message(pkt.tcp_flags) {
-                if !entry.messages.iter().any(|m| m == msg) && entry.messages.len() < 8 {
-                    entry.messages.push(msg.to_string());
-                }
+        for msg in new_messages {
+            if !entry.messages.iter().any(|m| m == msg) && entry.messages.len() < 12 {
+                entry.messages.push(msg.to_string());
             }
+        }
+        if is_new {
+            self.ensure_process_paths();
         }
         is_new
     }
@@ -815,75 +1097,110 @@ impl CaptureData {
             .cloned()
     }
 
-    fn snapshot(&self) -> TrafficSnapshot {
+    fn row_for(&self, f: &Flow) -> ConnectionRow {
+        let owner = self.owner_for(f);
+        let program = match &owner {
+            Some(o) if !o.process.is_empty() => o.process.clone(),
+            _ if f.local_port == 0 && f.remote_port == 0 => "-".to_string(),
+            _ => "?".to_string(),
+        };
+        let service = if f.service.is_empty() {
+            "-".to_string()
+        } else {
+            f.service.clone()
+        };
+        let program_path = owner
+            .as_ref()
+            .and_then(|o| self.process_paths.get(&o.pid))
+            .cloned()
+            .unwrap_or_default();
+        let total = f.bytes_in.saturating_add(f.bytes_out);
+        let duration_ms = f.last_seen_ms.saturating_sub(f.first_seen_ms).max(1);
+        let avg_bps = if total == 0 {
+            0
+        } else {
+            ((total as f64) * 8000.0 / (duration_ms as f64)) as u64
+        };
+        ConnectionRow {
+            id: f.key(),
+            direction: if f.bytes_out >= f.bytes_in { "out" } else { "in" }.to_string(),
+            local_ip: f.local_ip.clone(),
+            local_port: f.local_port,
+            remote_ip: f.remote_ip.clone(),
+            remote_port: f.remote_port,
+            protocol: f.protocol.clone(),
+            service,
+            program,
+            program_path,
+            pid: owner.as_ref().map(|o| o.pid).unwrap_or(0),
+            bytes_in: f.bytes_in,
+            bytes_out: f.bytes_out,
+            packets: f.packets,
+            rate_bps: f.rate_bps,
+            rate_pps: f.rate_pps,
+            avg_bps,
+            first_seen_ms: f.first_seen_ms,
+            last_seen_ms: f.last_seen_ms,
+            messages: f.messages.clone(),
+        }
+    }
+
+    fn snapshot(&self, rank: RankSort) -> TrafficSnapshot {
         let now = Instant::now();
         let elapsed_ms = now.duration_since(self.meta.started).as_millis() as u64;
-        let mut connections: Vec<ConnectionRow> = self
-            .flows
-            .values()
-            .map(|f| {
-                let owner = self.owner_for(f);
-                let program = match &owner {
-                    Some(o) if !o.process.is_empty() => o.process.clone(),
-                    _ if f.local_port == 0 && f.remote_port == 0 => "-".to_string(),
-                    _ => "?".to_string(),
-                };
-                let service = if f.service.is_empty() {
-                    "-".to_string()
-                } else {
-                    f.service.clone()
-                };
-                ConnectionRow {
-                    id: f.key(),
-                    direction: if f.bytes_out >= f.bytes_in { "out" } else { "in" }.to_string(),
-                    local_ip: f.local_ip.clone(),
-                    local_port: f.local_port,
-                    remote_ip: f.remote_ip.clone(),
-                    remote_port: f.remote_port,
-                    protocol: f.protocol.clone(),
-                    service,
-                    program,
-                    program_path: String::new(),
-                    pid: owner.as_ref().map(|o| o.pid).unwrap_or(0),
-                    bytes_in: f.bytes_in,
-                    bytes_out: f.bytes_out,
-                    packets: f.packets,
-                    rate_bps: f.rate_bps,
-                    first_seen_ms: f.first_seen_ms,
-                    last_seen_ms: f.last_seen_ms,
-                    messages: f.messages.clone(),
-                }
-            })
-            .collect();
-        connections.sort_by(|a, b| {
+        let mut all_connections: Vec<ConnectionRow> =
+            self.flows.values().map(|f| self.row_for(f)).collect();
+        all_connections.sort_by(|a, b| {
             b.rate_bps
                 .cmp(&a.rate_bps)
                 .then((b.bytes_in + b.bytes_out).cmp(&(a.bytes_in + a.bytes_out)))
         });
-        connections.truncate(MAX_CONNECTIONS_OUT);
-        let total_rate: u64 = self.rate_in_bps + self.rate_out_bps;
 
         let top_hosts = rank_rows(
-            connections
-                .iter()
-                .map(|c| (c.remote_ip.clone(), c.rate_bps, c.bytes_in + c.bytes_out, c.packets)),
-            total_rate,
+            all_connections.iter().map(|c| {
+                (
+                    c.remote_ip.clone(),
+                    c.rate_bps,
+                    c.rate_pps,
+                    c.bytes_in + c.bytes_out,
+                    c.packets,
+                )
+            }),
+            rank,
         );
         let top_services = rank_rows(
-            connections
+            all_connections
                 .iter()
                 .filter(|c| c.service != "-")
-                .map(|c| (c.service.clone(), c.rate_bps, c.bytes_in + c.bytes_out, c.packets)),
-            total_rate,
+                .map(|c| {
+                    (
+                        c.service.clone(),
+                        c.rate_bps,
+                        c.rate_pps,
+                        c.bytes_in + c.bytes_out,
+                        c.packets,
+                    )
+                }),
+            rank,
         );
         let top_programs = rank_rows(
-            connections
+            all_connections
                 .iter()
                 .filter(|c| c.program != "-")
-                .map(|c| (c.program.clone(), c.rate_bps, c.bytes_in + c.bytes_out, c.packets)),
-            total_rate,
+                .map(|c| {
+                    (
+                        c.program.clone(),
+                        c.rate_bps,
+                        c.rate_pps,
+                        c.bytes_in + c.bytes_out,
+                        c.packets,
+                    )
+                }),
+            rank,
         );
 
+        let mut connections = all_connections;
+        connections.truncate(MAX_CONNECTIONS_OUT);
         TrafficSnapshot {
             running: self.running,
             paused: self.paused,
@@ -911,42 +1228,94 @@ impl CaptureData {
             top_hosts,
             top_services,
             top_programs,
+            rank_by: rank.as_str().to_string(),
             program_supported: true,
         }
     }
+
+    fn connection_detail(&self, id: &str) -> Option<ConnectionDetail> {
+        let flow = self.flows.get(id)?;
+        let connection = self.row_for(flow);
+        let peak_in_bps = flow.history.iter().map(|p| p.in_bps).max().unwrap_or(0);
+        let peak_out_bps = flow.history.iter().map(|p| p.out_bps).max().unwrap_or(0);
+        Some(ConnectionDetail {
+            connection,
+            history: flow.history.iter().cloned().collect(),
+            peak_in_bps,
+            peak_out_bps,
+        })
+    }
 }
 
-fn rank_rows<I: Iterator<Item = (String, u64, u64, u64)>>(items: I, total_rate: u64) -> Vec<RankRow> {
-    let mut map: HashMap<String, (u64, u64, u64, u32)> = HashMap::new();
-    for (name, rate, bytes, packets) in items {
-        let e = map.entry(name).or_insert((0, 0, 0, 0));
+fn rank_rows<I: Iterator<Item = (String, u64, u64, u64, u64)>>(items: I, sort: RankSort) -> Vec<RankRow> {
+    // name -> (rate_bps, rate_pps, bytes, packets, connections)
+    let mut map: HashMap<String, (u64, u64, u64, u64, u32)> = HashMap::new();
+    for (name, rate, rate_pps, bytes, packets) in items {
+        let e = map.entry(name).or_insert((0, 0, 0, 0, 0));
         e.0 = e.0.saturating_add(rate);
-        e.1 = e.1.saturating_add(bytes);
-        e.2 = e.2.saturating_add(packets);
-        e.3 = e.3.saturating_add(1);
+        e.1 = e.1.saturating_add(rate_pps);
+        e.2 = e.2.saturating_add(bytes);
+        e.3 = e.3.saturating_add(packets);
+        e.4 = e.4.saturating_add(1);
     }
+    let total_rate: u64 = map.values().map(|v| v.0).sum();
+    let total_pps: u64 = map.values().map(|v| v.1).sum();
+    let total_bytes: u64 = map.values().map(|v| v.2).sum();
+    let total_packets: u64 = map.values().map(|v| v.3).sum();
+    let pct = |part: u64, total: u64| -> f64 {
+        if total == 0 {
+            0.0
+        } else {
+            (part as f64) * 100.0 / (total as f64)
+        }
+    };
     let mut rows: Vec<RankRow> = map
         .into_iter()
-        .map(|(name, (rate, bytes, packets, connections))| RankRow {
+        .map(|(name, (rate, rate_pps, bytes, packets, connections))| RankRow {
             name,
             rate_bps: rate,
+            rate_pps,
             total_bytes: bytes,
             packets,
             connections,
-            share: if total_rate == 0 {
-                0.0
-            } else {
-                (rate as f64) * 100.0 / (total_rate as f64)
-            },
+            rate_share: pct(rate, total_rate),
+            packet_rate_share: pct(rate_pps, total_pps),
+            byte_share: pct(bytes, total_bytes),
+            packet_share: pct(packets, total_packets),
         })
         .collect();
-    rows.sort_by(|a, b| {
-        b.rate_bps
-            .cmp(&a.rate_bps)
-            .then(b.total_bytes.cmp(&a.total_bytes))
-    });
+    sort_rank_rows(&mut rows, sort);
     rows.truncate(TOP_N);
     rows
+}
+
+fn sort_rank_rows(rows: &mut [RankRow], sort: RankSort) {
+    match sort {
+        RankSort::Rate => rows.sort_by(|a, b| {
+            b.rate_bps
+                .cmp(&a.rate_bps)
+                .then(b.total_bytes.cmp(&a.total_bytes))
+                .then(b.name.cmp(&a.name))
+        }),
+        RankSort::PacketRate => rows.sort_by(|a, b| {
+            b.rate_pps
+                .cmp(&a.rate_pps)
+                .then(b.packets.cmp(&a.packets))
+                .then(b.name.cmp(&a.name))
+        }),
+        RankSort::Total => rows.sort_by(|a, b| {
+            b.total_bytes
+                .cmp(&a.total_bytes)
+                .then(b.rate_bps.cmp(&a.rate_bps))
+                .then(b.name.cmp(&a.name))
+        }),
+        RankSort::Packets => rows.sort_by(|a, b| {
+            b.packets
+                .cmp(&a.packets)
+                .then(b.total_bytes.cmp(&a.total_bytes))
+                .then(b.name.cmp(&a.name))
+        }),
+    }
 }
 
 fn build_port_map(rows: &[PortEntry]) -> HashMap<String, PortOwner> {
@@ -1265,7 +1634,7 @@ pub fn traffic_start(
             format!("启动抓包线程失败：{e}")
         })?;
 
-    let snap = lock(&data).snapshot();
+    let snap = lock(&data).snapshot(RankSort::Rate);
     let mut active = lock(&mgr.active);
     *active = Some(ActiveSession {
         stop,
@@ -1361,7 +1730,7 @@ pub fn traffic_pause(paused: bool) -> Result<TrafficSnapshot, String> {
         return Err("当前没有正在运行的抓包会话".to_string());
     };
     session.paused.store(paused, Ordering::SeqCst);
-    let mut snap = lock(&session.data).snapshot();
+    let mut snap = lock(&session.data).snapshot(RankSort::Rate);
     snap.paused = paused;
     Ok(snap)
 }
@@ -1375,7 +1744,7 @@ pub fn traffic_stop() -> Result<TrafficSnapshot, String> {
         if let Some(j) = s.join.take() {
             let _ = j.join();
         }
-        let snap = lock(&s.data).snapshot();
+        let snap = lock(&s.data).snapshot(RankSort::Rate);
         *lock(&mgr.last) = Some(snap.clone());
         Ok(snap)
     } else {
@@ -1384,13 +1753,297 @@ pub fn traffic_stop() -> Result<TrafficSnapshot, String> {
 }
 
 #[tauri::command]
-pub fn traffic_snapshot() -> Result<TrafficSnapshot, String> {
+pub fn traffic_snapshot(rank_by: Option<String>) -> Result<TrafficSnapshot, String> {
+    let sort = RankSort::parse(rank_by.as_deref());
     let mgr = manager();
     let active = lock(&mgr.active);
     if let Some(s) = active.as_ref() {
-        return Ok(lock(&s.data).snapshot());
+        return Ok(lock(&s.data).snapshot(sort));
     }
-    Ok(lock(&mgr.last).clone().unwrap_or_default())
+    let mut snap = lock(&mgr.last).clone().unwrap_or_default();
+    sort_snapshot_ranks(&mut snap, sort);
+    Ok(snap)
+}
+
+fn sort_snapshot_ranks(snap: &mut TrafficSnapshot, sort: RankSort) {
+    for rows in [
+        &mut snap.top_hosts,
+        &mut snap.top_services,
+        &mut snap.top_programs,
+    ] {
+        sort_rank_rows(rows, sort);
+    }
+    snap.rank_by = sort.as_str().to_string();
+}
+
+#[tauri::command]
+pub fn traffic_connection_detail(connection_id: String) -> Result<ConnectionDetail, String> {
+    let mgr = manager();
+    let active = lock(&mgr.active);
+    if let Some(s) = active.as_ref() {
+        let data = lock(&s.data);
+        if let Some(detail) = data.connection_detail(&connection_id) {
+            return Ok(detail);
+        }
+    }
+    let last = lock(&mgr.last);
+    if let Some(snap) = last.as_ref() {
+        if let Some(connection) = snap.connections.iter().find(|c| c.id == connection_id) {
+            return Ok(ConnectionDetail {
+                connection: connection.clone(),
+                history: Vec::new(),
+                peak_in_bps: 0,
+                peak_out_bps: 0,
+            });
+        }
+    }
+    Err("连接已不在当前会话中".to_string())
+}
+
+fn ping_ipv4(host: &str, timeout_ms: u32) -> Result<PingResult, String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Err("目标主机为空".to_string());
+    }
+    let ipv4 = if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        ip
+    } else if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        return Err("延迟测量仅支持 IPv4 单播地址".to_string());
+    } else {
+        use std::net::ToSocketAddrs;
+        let addrs = (host, 0)
+            .to_socket_addrs()
+            .map_err(|e| format!("无法解析主机：{e}"))?;
+        addrs
+            .filter_map(|addr| match addr.ip() {
+                std::net::IpAddr::V4(v4) => Some(v4),
+                std::net::IpAddr::V6(_) => None,
+            })
+            .next()
+            .ok_or_else(|| "目标没有 IPv4 地址，延迟测量仅支持 IPv4 单播".to_string())?
+    };
+    let timeout = timeout_ms.clamp(100, 5000);
+    unsafe {
+        let handle = IcmpCreateFile().map_err(|e| format!("无法创建 ICMP 句柄：{e}"))?;
+        let payload = b"DockioPing";
+        let dest = u32::from_ne_bytes(ipv4.octets());
+        let mut reply_buf = vec![0u64; 16];
+        let reply_size = (reply_buf.len() * 8) as u32;
+        let ret = IcmpSendEcho(
+            handle,
+            dest,
+            payload.as_ptr() as *const c_void,
+            payload.len() as u16,
+            None,
+            reply_buf.as_mut_ptr() as *mut c_void,
+            reply_size,
+            timeout,
+        );
+        let os_err = std::io::Error::last_os_error();
+        let result = if ret == 0 {
+            Err(format!("目标无响应或不可达（{os_err}）"))
+        } else {
+            let reply = &*(reply_buf.as_ptr() as *const ICMP_ECHO_REPLY);
+            if reply.Status == IP_SUCCESS {
+                Ok(PingResult {
+                    host: host.to_string(),
+                    ip: ipv4.to_string(),
+                    rtt_ms: reply.RoundTripTime,
+                    timeout_ms: timeout,
+                })
+            } else {
+                Err(format!("目标无响应或不可达（ICMP 状态 {}）", reply.Status))
+            }
+        };
+        let _ = IcmpCloseHandle(handle);
+        result
+    }
+}
+
+#[tauri::command]
+pub fn traffic_ping(host: String, timeout_ms: Option<u32>) -> Result<PingResult, String> {
+    ping_ipv4(&host, timeout_ms.unwrap_or(1000))
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn render_csv(rows: &[ConnectionRow]) -> String {
+    let mut out = String::from(
+        "id,direction,local_ip,local_port,remote_ip,remote_port,protocol,service,program,program_path,pid,bytes_in,bytes_out,packets,rate_bps,rate_pps,avg_bps,first_seen_ms,last_seen_ms,messages\n",
+    );
+    for c in rows {
+        let fields = [
+            c.id.clone(),
+            c.direction.clone(),
+            c.local_ip.clone(),
+            c.local_port.to_string(),
+            c.remote_ip.clone(),
+            c.remote_port.to_string(),
+            c.protocol.clone(),
+            c.service.clone(),
+            c.program.clone(),
+            c.program_path.clone(),
+            c.pid.to_string(),
+            c.bytes_in.to_string(),
+            c.bytes_out.to_string(),
+            c.packets.to_string(),
+            c.rate_bps.to_string(),
+            c.rate_pps.to_string(),
+            c.avg_bps.to_string(),
+            c.first_seen_ms.to_string(),
+            c.last_seen_ms.to_string(),
+            c.messages.join("; "),
+        ];
+        let line: Vec<String> = fields.iter().map(|f| csv_escape(f)).collect();
+        out.push_str(&line.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+fn render_json(snapshot: &TrafficSnapshot, rows: &[ConnectionRow]) -> Result<String, String> {
+    let payload = serde_json::json!({
+        "generatedAtMs": now_ms(),
+        "adapter": snapshot.adapter_name,
+        "adapterDesc": snapshot.adapter_desc,
+        "device": snapshot.device,
+        "bpf": snapshot.bpf,
+        "pcapPath": snapshot.pcap_path,
+        "elapsedMs": snapshot.elapsed_ms,
+        "totals": {
+            "totalBytes": snapshot.total_bytes,
+            "inboundBytes": snapshot.inbound_bytes,
+            "outboundBytes": snapshot.outbound_bytes,
+            "totalPackets": snapshot.total_packets,
+            "inboundPackets": snapshot.inbound_packets,
+            "outboundPackets": snapshot.outbound_packets,
+            "droppedPackets": snapshot.dropped_packets,
+        },
+        "rows": rows,
+    });
+    serde_json::to_string_pretty(&payload).map_err(|e| format!("生成 JSON 报告失败：{e}"))
+}
+
+fn render_html(snapshot: &TrafficSnapshot, rows: &[ConnectionRow]) -> String {
+    let generated = now_ms();
+    let mut html = String::new();
+    html.push_str("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>Dockio 流量监控连接报告</title><style>");
+    html.push_str("body{font-family:'Segoe UI','Microsoft YaHei',sans-serif;margin:24px;color:#1f2937;background:#fff}h1{font-size:20px;margin:0 0 8px}h2{font-size:14px;margin:20px 0 8px}.meta{font-size:12px;color:#6b7280;line-height:1.8}table{border-collapse:collapse;width:100%;font-size:12px}th,td{border:1px solid #d1d5db;padding:6px 8px;text-align:left;vertical-align:top}th{background:#f3f4f6;font-weight:600}td.mono{font-family:Consolas,monospace}.dir-in{color:#2563eb}.dir-out{color:#b45309}");
+    html.push_str("</style></head><body>");
+    html.push_str("<h1>Dockio 流量监控连接报告</h1>");
+    html.push_str(&format!(
+        "<div class=\"meta\">生成时间（Unix ms）：{} · 网卡：{} · 链路：{} · 用时（ms）：{}<br>BPF：{} · PCAP：{}<br>累计：{} 字节 / {} 包（入 {} 字节 / 出 {} 字节，丢弃 {} 包）</div>",
+        generated,
+        html_escape(&snapshot.adapter_name),
+        html_escape(&snapshot.link_type),
+        snapshot.elapsed_ms,
+        html_escape(if snapshot.bpf.is_empty() { "无过滤" } else { &snapshot.bpf }),
+        html_escape(if snapshot.pcap_path.is_empty() { "未开启" } else { &snapshot.pcap_path }),
+        snapshot.total_bytes,
+        snapshot.total_packets,
+        snapshot.inbound_bytes,
+        snapshot.outbound_bytes,
+        snapshot.dropped_packets,
+    ));
+    html.push_str(&format!("<h2>连接（{} 条）</h2>", rows.len()));
+    html.push_str("<table><thead><tr><th>方向</th><th>本地</th><th>远程</th><th>协议</th><th>服务</th><th>程序</th><th>PID</th><th>入站字节</th><th>出站字节</th><th>包</th><th>当前速率 bps</th><th>平均 bps</th><th>消息</th></tr></thead><tbody>");
+    for c in rows {
+        let dir_cls = if c.direction == "in" { "dir-in" } else { "dir-out" };
+        html.push_str(&format!(
+            "<tr><td class=\"{}\">{}</td><td class=\"mono\">{}:{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td title=\"{}\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            dir_cls,
+            html_escape(&c.direction),
+            html_escape(&c.local_ip),
+            c.local_port,
+            html_escape(&c.remote_ip),
+            c.remote_port,
+            html_escape(&c.protocol),
+            html_escape(&c.service),
+            html_escape(&c.program_path),
+            html_escape(&c.program),
+            c.pid,
+            c.bytes_in,
+            c.bytes_out,
+            c.packets,
+            c.rate_bps,
+            c.avg_bps,
+            html_escape(&c.messages.join(" · ")),
+        ));
+    }
+    html.push_str("</tbody></table></body></html>");
+    html
+}
+
+#[tauri::command]
+pub fn traffic_export_report(
+    format: String,
+    path: String,
+    connection_ids: Option<Vec<String>>,
+) -> Result<ReportResult, String> {
+    let fmt = format.trim().to_ascii_lowercase();
+    if !matches!(fmt.as_str(), "csv" | "json" | "html") {
+        return Err("报告格式仅支持 CSV / JSON / HTML".to_string());
+    }
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("导出路径为空".to_string());
+    }
+    let mut snapshot = traffic_snapshot(Some("rate".to_string()))?;
+    if snapshot.device.is_empty() && snapshot.total_packets == 0 && snapshot.connections.is_empty() {
+        return Err("当前没有可导出的流量数据".to_string());
+    }
+    let rows: Vec<ConnectionRow> = match connection_ids {
+        Some(ids) => {
+            let mut selected = Vec::new();
+            for id in ids {
+                if let Some(c) = snapshot.connections.iter().find(|c| c.id == id) {
+                    selected.push(c.clone());
+                } else {
+                    match traffic_connection_detail(id.clone()) {
+                        Ok(detail) => selected.push(detail.connection),
+                        Err(_) => return Err(format!("连接已不在当前会话中：{id}")),
+                    }
+                }
+            }
+            selected
+        }
+        None => snapshot.connections.clone(),
+    };
+    let content = match fmt.as_str() {
+        "csv" => render_csv(&rows),
+        "json" => render_json(&snapshot, &rows)?,
+        _ => render_html(&snapshot, &rows),
+    };
+    let target = Path::new(path);
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建导出目录：{e}"))?;
+        }
+    }
+    std::fs::write(target, content.as_bytes()).map_err(|e| format!("写入报告失败：{e}"))?;
+    // Keep the snapshot metadata in the report consistent with the rows.
+    snapshot.rank_by = RankSort::Rate.as_str().to_string();
+    Ok(ReportResult {
+        path: path.to_string(),
+        format: fmt,
+        bytes: content.len() as u64,
+        rows: rows.len(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1400,6 +2053,9 @@ pub fn traffic_snapshot() -> Result<TrafficSnapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live tests share the process-wide capture manager; run them one at a time.
+    static LIVE_LOCK: Mutex<()> = Mutex::new(());
 
     fn eth_ipv4_tcp(src: [u8; 4], dst: [u8; 4], sp: u16, dp: u16, flags: u8, payload: usize) -> Vec<u8> {
         let mut p = vec![0u8; 14 + 20 + 20 + payload];
@@ -1497,7 +2153,7 @@ mod tests {
         )]));
         let pkt = eth_ipv4_tcp([192, 168, 1, 2], [142, 250, 72, 14], 52344, 443, 0x10, 8);
         d.ingest(&pkt, pkt.len() as u32, 10, 1);
-        let snap = d.snapshot();
+        let snap = d.snapshot(RankSort::Rate);
         assert_eq!(snap.connections.len(), 1);
         assert_eq!(snap.connections[0].program, "chrome.exe");
         assert_eq!(snap.connections[0].pid, 4242);
@@ -1511,7 +2167,7 @@ mod tests {
         let mut icmp = eth_ipv4_tcp([192, 168, 1, 2], [1, 1, 1, 1], 0, 0, 0, 0);
         icmp[14 + 9] = 1;
         d.ingest(&icmp, icmp.len() as u32, 10, 1);
-        let snap = d.snapshot();
+        let snap = d.snapshot(RankSort::Rate);
         assert_eq!(snap.connections[0].program, "-");
         assert_eq!(snap.connections[0].service, "-");
     }
@@ -1563,11 +2219,184 @@ mod tests {
         }
     }
 
+    #[test]
+    fn http_tls_dns_quic_messages_are_read_from_payload() {
+        assert_eq!(http_message(b"GET / HTTP/1.1\r\nHost: x"), Some("HTTP GET"));
+        assert_eq!(http_message(b"POST /api HTTP/1.1"), Some("HTTP POST"));
+        assert_eq!(http_message(b"HTTP/1.1 200 OK"), Some("HTTP Response"));
+        assert_eq!(http_message(b"\x16\x03\x01"), None);
+
+        let mut tls = vec![0u8; 8];
+        tls[0] = 0x16;
+        tls[5] = 1;
+        assert_eq!(tls_message(&tls), Some("TLS ClientHello"));
+        tls[5] = 2;
+        assert_eq!(tls_message(&tls), Some("TLS ServerHello"));
+        tls[0] = 0x15;
+        assert_eq!(tls_message(&tls), Some("TLS Alert"));
+
+        let mut dns_query = vec![0u8; 12];
+        dns_query[2] = 0x01;
+        assert_eq!(dns_message(&dns_query), Some("DNS Query"));
+        dns_query[2] = 0x81;
+        assert_eq!(dns_message(&dns_query), Some("DNS Response"));
+
+        let quic_initial = [0xc0u8, 0x00, 0x00, 0x00, 0x01, 0, 0, 0];
+        assert_eq!(quic_message(&quic_initial), Some("QUIC Initial"));
+        let quic_handshake = [0xe0u8, 0x00, 0x00, 0x00, 0x01, 0, 0, 0];
+        assert_eq!(quic_message(&quic_handshake), Some("QUIC Handshake"));
+        let quic_v2_initial = [0xd0u8, 0x6b, 0x33, 0x43, 0xcf, 0, 0, 0];
+        assert_eq!(quic_message(&quic_v2_initial), Some("QUIC Initial"));
+        let quic_short = [0x41u8, 0, 0, 0, 0];
+        assert_eq!(quic_message(&quic_short), Some("QUIC 1-RTT"));
+    }
+
+    fn eth_ipv4_udp(src: [u8; 4], dst: [u8; 4], sp: u16, dp: u16, payload: &[u8]) -> Vec<u8> {
+        let mut p = vec![0u8; 14 + 20 + 8 + payload.len()];
+        p[12] = 0x08;
+        p[13] = 0x00;
+        let ip = 14;
+        p[ip] = 0x45;
+        p[ip + 9] = 17;
+        p[ip + 12..ip + 16].copy_from_slice(&src);
+        p[ip + 16..ip + 20].copy_from_slice(&dst);
+        let udp = ip + 20;
+        p[udp..udp + 2].copy_from_slice(&sp.to_be_bytes());
+        p[udp + 2..udp + 4].copy_from_slice(&dp.to_be_bytes());
+        p[udp + 8..].copy_from_slice(payload);
+        p
+    }
+
+    #[test]
+    fn ingest_records_application_messages_for_web_and_dns() {
+        let mut d = CaptureData::new(meta("192.168.1.2", false));
+        let mut http = eth_ipv4_tcp([192, 168, 1, 2], [93, 184, 216, 34], 52344, 80, 0x18, 17);
+        http[14 + 20 + 20..].copy_from_slice(b"GET /index.html!!");
+        d.ingest(&http, http.len() as u32, 10, 1);
+
+        let mut dns_payload = vec![0u8; 12];
+        dns_payload[2] = 0x01;
+        let dns = eth_ipv4_udp([192, 168, 1, 2], [223, 5, 5, 5], 51914, 53, &dns_payload);
+        d.ingest(&dns, dns.len() as u32, 20, 1);
+
+        let snap = d.snapshot(RankSort::Rate);
+        let http_row = snap.connections.iter().find(|c| c.protocol == "TCP").unwrap();
+        assert!(http_row.messages.contains(&"TCP PSH".to_string()));
+        assert!(http_row.messages.contains(&"HTTP GET".to_string()));
+        let dns_row = snap.connections.iter().find(|c| c.protocol == "UDP").unwrap();
+        assert_eq!(dns_row.service, "DNS");
+        assert!(dns_row.messages.contains(&"DNS Query".to_string()));
+    }
+
+    #[test]
+    fn connection_trend_peak_and_average_are_real() {
+        let mut d = CaptureData::new(meta("192.168.1.2", false));
+        let pkt = eth_ipv4_tcp([192, 168, 1, 2], [142, 250, 72, 14], 52344, 443, 0x10, 100);
+        d.ingest(&pkt, 200, 1000, 1);
+        d.ingest(&pkt, 100, 1100, 1);
+        d.tick(Instant::now() + Duration::from_secs(1));
+        let id = d.flows.keys().next().unwrap().clone();
+        let first = d.connection_detail(&id).expect("detail after first tick");
+        assert!(first.connection.rate_pps > 0);
+        assert!(first.connection.avg_bps > 0);
+        d.tick(Instant::now() + Duration::from_secs(2));
+        let detail = d.connection_detail(&id).expect("detail");
+        assert_eq!(detail.history.len(), 2);
+        assert!(detail.history[0].in_bps > 0 || detail.history[0].out_bps > 0);
+        assert_eq!(detail.history[1].in_bps, 0);
+        assert_eq!(detail.history[1].out_bps, 0);
+        assert!(detail.peak_in_bps > 0 || detail.peak_out_bps > 0);
+        assert_eq!(detail.connection.rate_pps, 0);
+        assert!(d.connection_detail("missing").is_none());
+    }
+
+    #[test]
+    fn rank_sort_follows_selected_metric_with_consistent_shares() {
+        let items = vec![
+            ("fast".to_string(), 1000u64, 5u64, 100u64, 10u64),
+            ("bulky".to_string(), 500u64, 1u64, 10_000u64, 20u64),
+            ("chatty".to_string(), 100u64, 50u64, 500u64, 200u64),
+        ];
+        let by_rate = rank_rows(items.clone().into_iter(), RankSort::Rate);
+        assert_eq!(by_rate[0].name, "fast");
+        let by_pps = rank_rows(items.clone().into_iter(), RankSort::PacketRate);
+        assert_eq!(by_pps[0].name, "chatty");
+        let by_total = rank_rows(items.clone().into_iter(), RankSort::Total);
+        assert_eq!(by_total[0].name, "bulky");
+        let by_packets = rank_rows(items.into_iter(), RankSort::Packets);
+        assert_eq!(by_packets[0].name, "chatty");
+
+        let total_rate: f64 = by_rate.iter().map(|r| r.rate_share).sum();
+        let total_bytes: f64 = by_rate.iter().map(|r| r.byte_share).sum();
+        let total_packets: f64 = by_rate.iter().map(|r| r.packet_share).sum();
+        let total_pps: f64 = by_rate.iter().map(|r| r.packet_rate_share).sum();
+        assert!((total_rate - 100.0).abs() < 0.01);
+        assert!((total_bytes - 100.0).abs() < 0.01);
+        assert!((total_packets - 100.0).abs() < 0.01);
+        assert!((total_pps - 100.0).abs() < 0.01);
+        let fast = by_rate.iter().find(|r| r.name == "fast").unwrap();
+        assert!((fast.rate_share - 1000.0 * 100.0 / 1600.0).abs() < 0.01);
+        assert_eq!(RankSort::parse(Some("packetRate")), RankSort::PacketRate);
+        assert_eq!(RankSort::parse(Some("TOTAL")), RankSort::Total);
+        assert_eq!(RankSort::parse(None), RankSort::Rate);
+    }
+
+    #[test]
+    fn csv_escaping_and_report_renderers_include_rows() {
+        assert_eq!(csv_escape("plain"), "plain");
+        assert_eq!(csv_escape("a,b"), "\"a,b\"");
+        assert_eq!(csv_escape("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(html_escape("<a>&\"'"), "&lt;a&gt;&amp;&quot;&#39;");
+
+        let mut d = CaptureData::new(meta("192.168.1.2", false));
+        d.merge_port_map(HashMap::from([(
+            "TCP:52344".to_string(),
+            PortOwner { process: "chrome, \"beta\".exe".to_string(), pid: 4242 },
+        )]));
+        let pkt = eth_ipv4_tcp([192, 168, 1, 2], [142, 250, 72, 14], 52344, 443, 0x18, 4);
+        d.ingest(&pkt, pkt.len() as u32, 1234, 1);
+        let snap = d.snapshot(RankSort::Rate);
+        let csv = render_csv(&snap.connections);
+        assert!(csv.contains("\"chrome, \"\"beta\"\".exe\""));
+        assert!(csv.lines().count() == 2);
+        let json = render_json(&snap, &snap.connections).unwrap();
+        assert!(json.contains("\"rows\""));
+        assert!(json.contains("142.250.72.14"));
+        let html = render_html(&snap, &snap.connections);
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("chrome, &quot;beta&quot;.exe"));
+        assert!(!html.contains("<script"));
+    }
+
+    #[test]
+    fn current_process_path_is_resolved() {
+        let path = query_process_path(std::process::id());
+        let exe = std::env::current_exe().expect("current exe");
+        assert_eq!(
+            path.to_ascii_lowercase(),
+            exe.to_string_lossy().to_ascii_lowercase()
+        );
+        assert!(path.to_ascii_lowercase().ends_with(".exe"));
+        assert!(query_process_path(0).is_empty());
+        assert!(query_process_path(0xffff_fff0).is_empty());
+    }
+
+    #[test]
+    fn ping_loopback_returns_rtt_and_rejects_ipv6_or_empty() {
+        let result = ping_ipv4("127.0.0.1", 1000).expect("loopback ping");
+        assert_eq!(result.ip, "127.0.0.1");
+        assert!(result.rtt_ms < 1000);
+        assert!(ping_ipv4("", 1000).is_err());
+        assert!(ping_ipv4("::1", 1000).is_err());
+        assert!(ping_ipv4("this-host-does-not-exist.invalid", 500).is_err());
+    }
+
     /// Live smoke test: needs a real Npcap install. Run explicitly with
     /// `cargo test modules::traffic::tests::live_capture_smoke -- --ignored --nocapture`.
     #[test]
     #[ignore = "needs Npcap + live loopback"]
     fn live_capture_smoke() {
+        let _live = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let status = load_status();
         assert!(status.npcap_ready, "Npcap must be ready: {}", status.error);
         println!("npcap version: {}", status.version);
@@ -1633,7 +2462,7 @@ mod tests {
         drop(client);
 
         thread::sleep(Duration::from_millis(1300));
-        let snap = traffic_snapshot().expect("snapshot");
+        let snap = traffic_snapshot(None).expect("snapshot");
         println!(
             "snapshot: packets={} in={} out={} rate_in={} rate_out={} history={} flows={} pcap={}",
             snap.total_packets,
@@ -1688,6 +2517,21 @@ mod tests {
             snap.connections[0].program
         );
         assert!(snap.connections[0].pid > 0, "resolved process should carry a pid");
+        let exe = std::env::current_exe().expect("current exe");
+        assert_eq!(
+            snap.connections[0].program_path.to_ascii_lowercase(),
+            exe.to_string_lossy().to_ascii_lowercase(),
+            "program path should be the full image path"
+        );
+        let ranked = traffic_snapshot(Some("packets".to_string())).expect("ranked snapshot");
+        assert_eq!(ranked.rank_by, "packets");
+        assert_eq!(ranked.top_programs[0].name, snap.connections[0].program);
+        assert!(ranked.top_programs[0].packet_share > 0.0);
+        let detail = traffic_connection_detail(snap.connections[0].id.clone()).expect("detail");
+        assert!(!detail.history.is_empty(), "detail should carry per-connection trend");
+        assert!(detail.peak_in_bps > 0 || detail.peak_out_bps > 0);
+        assert!(detail.connection.avg_bps > 0);
+        assert!(detail.connection.rate_pps > 0);
 
         let paused = traffic_pause(true).expect("pause");
         assert!(paused.paused);
@@ -1697,8 +2541,39 @@ mod tests {
         let stopped = traffic_stop().expect("stop");
         assert!(!stopped.running);
         assert_eq!(stopped.total_packets, snap.total_packets);
-        let retained = traffic_snapshot().expect("retained snapshot");
+        let retained = traffic_snapshot(None).expect("retained snapshot");
         assert!(!retained.running);
+
+        let report_dir = r"E:\cargo-target\dockio\tmp\traffic-ck6";
+        let conn_id = stopped.connections[0].id.clone();
+        for fmt in ["csv", "json", "html"] {
+            let report_path = format!("{}\\live-report.{}", report_dir, fmt);
+            let result = traffic_export_report(
+                fmt.to_string(),
+                report_path.clone(),
+                Some(vec![conn_id.clone()]),
+            )
+            .unwrap_or_else(|e| panic!("export {fmt}: {e}"));
+            assert_eq!(result.format, fmt);
+            assert_eq!(result.rows, 1);
+            assert!(result.bytes > 0);
+            let text = std::fs::read_to_string(&report_path).expect("report file");
+            match fmt {
+                "csv" => assert!(text.contains("TCP") && text.contains("dockio")),
+                "json" => {
+                    let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+                    assert_eq!(value["rows"].as_array().expect("rows").len(), 1);
+                    assert_eq!(value["rows"][0]["id"], conn_id);
+                }
+                _ => {
+                    assert!(text.contains("<!doctype html>"));
+                    assert!(text.contains("dockio-"));
+                }
+            }
+            println!("report {fmt}: {} bytes -> {}", result.bytes, result.path);
+        }
+        assert!(traffic_export_report("xml".to_string(), format!("{}\\x.xml", report_dir), None).is_err());
+        assert!(traffic_export_report("csv".to_string(), "".to_string(), None).is_err());
 
         let pcap = std::fs::read(Path::new(tmp_dir).join(pcap_name)).expect("pcap written");
         println!("pcap bytes: {}", pcap.len());
@@ -1718,6 +2593,7 @@ mod tests {
     #[test]
     #[ignore = "needs Npcap + live network"]
     fn live_physical_capture_smoke() {
+        let _live = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let status = load_status();
         assert!(status.npcap_ready, "Npcap must be ready: {}", status.error);
         let sys = network_adapters::query().unwrap_or_default();
@@ -1740,7 +2616,7 @@ mod tests {
         );
         let mut tried = Vec::new();
         for (adapter, gw) in &candidates {
-            if traffic_snapshot().map(|s| s.running).unwrap_or(false) {
+            if traffic_snapshot(None).map(|s| s.running).unwrap_or(false) {
                 let _ = traffic_stop();
             }
             if let Err(e) = traffic_start(adapter.device.clone(), None, None, None) {
@@ -1752,7 +2628,7 @@ mod tests {
                 .args(["-n", "4", "-w", "500", gw])
                 .output();
             thread::sleep(Duration::from_millis(1100));
-            let snap = traffic_snapshot().unwrap_or_default();
+            let snap = traffic_snapshot(None).unwrap_or_default();
             let stopped = traffic_stop().unwrap_or_default();
             println!(
                 "adapter {} gw {}: packets={} bytes={} flows={} history={} program_supported={}",
