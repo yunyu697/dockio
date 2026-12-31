@@ -54,6 +54,41 @@ const CPU_MEM_SERIES = [
 
 const orNull = (v: number) => (v < 0 ? null : v);
 
+// 每条磁盘序列按自身量级定域：同轴时回收站 10 GB 级会把 11 MB 级的缩略图缓存压成
+// 一条贴着 0 的直线，三条线的形状全看不出来。上下留 15% 余量、恒定值给 ±5%，
+// 下限夹在 0 以上（体积没有负值）。
+function seriesDomain(
+  points: TrendPoint[],
+  key: (typeof SERIES)[number]["key"],
+): [number, number] {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of points) {
+    const v = p[key];
+    if (typeof v !== "number" || !Number.isFinite(v)) continue;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+  }
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [0, 1];
+  if (hi === lo) {
+    const pad = Math.max(Math.abs(hi) * 0.05, 1);
+    return [Math.max(0, lo - pad), hi + pad];
+  }
+  const pad = (hi - lo) * 0.15;
+  return [Math.max(0, lo - pad), hi + pad];
+}
+
+function latestValue(
+  points: TrendPoint[],
+  key: (typeof SERIES)[number]["key"],
+): number | null {
+  for (let i = points.length - 1; i >= 0; i--) {
+    const v = points[i][key];
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
 function toPoint(sample: MetricSample): TrendPoint {
   const time = new Date(sample.timestamp * 1000).toLocaleTimeString([], {
     hour: "2-digit",
@@ -192,41 +227,82 @@ export function Monitor() {
               <span className="text-caption text-tertiary">{t("monitor.noDataHint")}</span>
             </div>
           ) : (
-            <div className="min-h-0 flex-1">
-              <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={points} margin={{ top: 8, right: 16, bottom: 8, left: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--color-border)" />
-                <XAxis dataKey="time" tick={{ fontSize: 11 }} stroke="var(--color-text-secondary)" />
-                <YAxis
-                  tickFormatter={(v) => formatBytes(Number(v))}
-                  tick={{ fontSize: 11 }}
-                  stroke="var(--color-text-secondary)"
-                  width={72}
-                />
-                <Tooltip
-                  formatter={(value) => [formatBytes(Number(value)), ""]}
-                  contentStyle={{
-                    background: "var(--color-surface)",
-                    border: "1px solid var(--color-border)",
-                    borderRadius: 10,
-                    fontSize: 12,
-                  }}
-                />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                {SERIES.map(({ key, color, labelKey }) => (
-                  <Line
+            <div className="grid min-h-0 flex-1 grid-cols-3 gap-3" data-disk-grid="1">
+              {SERIES.map(({ key, color, labelKey }) => {
+                const domain = seriesDomain(points, key);
+                const latest = latestValue(points, key);
+                return (
+                  <div
                     key={key}
-                    type="monotone"
-                    dataKey={key}
-                    name={t(labelKey)}
-                    stroke={color}
-                    strokeWidth={2}
-                    dot={false}
-                    connectNulls
-                  />
-                ))}
-              </LineChart>
-              </ResponsiveContainer>
+                    className="flex min-h-0 min-w-0 flex-col rounded-xl border border-[var(--color-border)] px-2 pb-1 pt-2"
+                    data-disk-chart={key}
+                    data-disk-domain={`${Math.round(domain[0])}-${Math.round(domain[1])}`}
+                  >
+                    <div className="mb-1 flex items-baseline justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-1.5 text-caption text-secondary">
+                        <span
+                          className="inline-block h-2 w-2 shrink-0 rounded-full"
+                          style={{ background: color }}
+                        />
+                        <span className="truncate">{t(labelKey)}</span>
+                      </span>
+                      <span
+                        className="shrink-0 text-caption text-tertiary"
+                        data-disk-latest={latest ?? ""}
+                      >
+                        {latest === null ? "—" : formatBytes(latest)}
+                      </span>
+                    </div>
+                    <div className="min-h-0 flex-1">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <LineChart
+                          data={points}
+                          margin={{ top: 4, right: 10, bottom: 0, left: 0 }}
+                        >
+                          <CartesianGrid
+                            strokeDasharray="3 3"
+                            stroke="var(--color-border)"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="time"
+                            tick={{ fontSize: 10 }}
+                            stroke="var(--color-text-secondary)"
+                            interval="preserveStartEnd"
+                            minTickGap={24}
+                          />
+                          <YAxis
+                            domain={domain}
+                            tickFormatter={(v) => formatBytes(Number(v))}
+                            tick={{ fontSize: 10 }}
+                            stroke="var(--color-text-secondary)"
+                            width={56}
+                            tickCount={3}
+                          />
+                          <Tooltip
+                            formatter={(value) => [formatBytes(Number(value)), t(labelKey)]}
+                            contentStyle={{
+                              background: "var(--color-surface)",
+                              border: "1px solid var(--color-border)",
+                              borderRadius: 10,
+                              fontSize: 12,
+                            }}
+                          />
+                          <Line
+                            type="monotone"
+                            dataKey={key}
+                            name={t(labelKey)}
+                            stroke={color}
+                            strokeWidth={2}
+                            dot={false}
+                            connectNulls
+                          />
+                        </LineChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
