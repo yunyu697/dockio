@@ -29,6 +29,7 @@ import { DiskUsageView } from "@/components/DiskUsageView";
 import { LargeFilesView } from "@/components/LargeFilesView";
 import { UninstallView } from "@/components/UninstallView";
 import { WslView } from "@/components/WslView";
+import { TrafficView } from "@/pages/TrafficView";
 import { CleanupPlanView } from "@/components/CleanupPlanView";
 import { CleanupLogView } from "@/components/CleanupLogView";
 import { SystemJunkView } from "@/components/SystemJunkView";
@@ -6122,6 +6123,10 @@ export function Tools() {
 
   if (view === "wsl") {
     return <WslView onBack={() => setView("grid")} />;
+  }
+
+  if (view === "traffic") {
+    return <TrafficView onBack={() => setView("grid")} />;
   }
 
   if (view === "cleanupPlan") {

@@ -4720,3 +4720,24 @@ export function trafficNotifyMarkRead(id?: string): Promise<TrafficNotifyEvent[]
 export function trafficNotifyClear(): Promise<TrafficNotifyEvent[]> {
   return invoke<TrafficNotifyEvent[]>("traffic_notify_clear");
 }
+
+export function trafficPickPcapFile(): Promise<string | null> {
+  return invoke<string | null>("traffic_pick_pcap_file");
+}
+
+export function trafficPickDirectory(): Promise<string | null> {
+  return invoke<string | null>("traffic_pick_directory");
+}
+
+export function trafficOpenNpcapDownload(): Promise<void> {
+  return invoke<void>("traffic_open_npcap_download");
+}
+
+export interface TrafficPcapInfo {
+  fileSize: number;
+  linkType: string;
+}
+
+export function trafficProbePcap(path: string): Promise<TrafficPcapInfo> {
+  return invoke<TrafficPcapInfo>("traffic_probe_pcap", { path });
+}

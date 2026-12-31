@@ -939,6 +939,7 @@ struct CaptureData {
 }
 
 impl CaptureData {
+    #[cfg(test)]
     fn new(meta: Meta) -> Self {
         Self::with_geo(meta, GeoStore::default())
     }
@@ -2662,6 +2663,110 @@ pub fn traffic_notify_clear() -> Result<Vec<NotifyEvent>, String> {
     Ok(state.events())
 }
 
+/// Header-level facts about a selected PCAP file (no packet scan). `link_type`
+/// is empty when Npcap is unavailable; the file size is still reported.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PcapInfo {
+    pub file_size: u64,
+    pub link_type: String,
+}
+
+#[tauri::command]
+pub fn traffic_probe_pcap(path: String) -> Result<PcapInfo, String> {
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return Err("请选择 PCAP 文件".to_string());
+    }
+    let fs_meta = std::fs::metadata(&path).map_err(|e| format!("无法读取 PCAP 文件：{e}"))?;
+    if !fs_meta.is_file() {
+        return Err("所选路径不是文件".to_string());
+    }
+    let file_size = fs_meta.len();
+    let Ok((w, _)) = load_npcap() else {
+        return Ok(PcapInfo {
+            file_size,
+            link_type: String::new(),
+        });
+    };
+    let c_path = CString::new(path.as_str()).map_err(|_| "PCAP 文件路径非法".to_string())?;
+    let mut errbuf = [0 as c_char; 256];
+    let pcap = unsafe { (w.open_offline)(c_path.as_ptr(), errbuf.as_mut_ptr()) };
+    if pcap.is_null() {
+        let msg = errbuf_string(&errbuf);
+        return Err(format!(
+            "打开 PCAP 文件失败：{}",
+            if msg.is_empty() {
+                "文件格式不受支持或已损坏".to_string()
+            } else {
+                msg
+            }
+        ));
+    }
+    let datalink = unsafe { (w.datalink)(pcap) };
+    unsafe { (w.close)(pcap) };
+    Ok(PcapInfo {
+        file_size,
+        link_type: link_type_name(datalink),
+    })
+}
+
+const NPCAP_DOWNLOAD_URL: &str = "https://npcap.com/#download";
+
+/// Native open dialog for one PCAP file. Returns `None` when the user cancels.
+#[tauri::command]
+pub async fn traffic_pick_pcap_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("选择 PCAP 文件")
+            .add_filter("PCAP 抓包文件", &["pcap", "cap"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|err| format!("打开文件选择框失败：{err}"))?;
+    match picked {
+        None => Ok(None),
+        Some(file) => {
+            let path = file.into_path().map_err(|err| err.to_string())?;
+            Ok(Some(path.display().to_string()))
+        }
+    }
+}
+
+/// Native folder picker for the PCAP export directory.
+#[tauri::command]
+pub async fn traffic_pick_directory(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("选择 PCAP 保存目录")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|err| format!("打开目录选择框失败：{err}"))?;
+    match picked {
+        None => Ok(None),
+        Some(folder) => {
+            let path = folder.into_path().map_err(|err| err.to_string())?;
+            Ok(Some(path.display().to_string()))
+        }
+    }
+}
+
+/// Opens the fixed Npcap download page in the default browser; no arbitrary
+/// URL is accepted from the frontend.
+#[tauri::command]
+pub fn traffic_open_npcap_download() -> Result<(), String> {
+    std::process::Command::new("rundll32.exe")
+        .args(["url.dll,FileProtocolHandler", NPCAP_DOWNLOAD_URL])
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("无法打开 Npcap 下载页：{err}"))
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -3385,6 +3490,15 @@ mod tests {
             events.len(),
             kinds
         );
+
+        // Probe reports the header facts before analysis starts.
+        let info = traffic_probe_pcap(pcap_path.to_string_lossy().into_owned()).expect("probe pcap");
+        assert_eq!(info.file_size, std::fs::metadata(&pcap_path).unwrap().len());
+        assert_eq!(info.link_type, "Ethernet");
+        assert!(traffic_probe_pcap(String::new()).is_err());
+        assert!(traffic_probe_pcap(dir.join("missing.pcap").to_string_lossy().into_owned()).is_err());
+        let junk_info = traffic_probe_pcap(junk.to_string_lossy().into_owned());
+        assert!(junk_info.is_err(), "junk file must be rejected by probe");
 
         let _ = traffic_stop();
         reset_manager_test();

@@ -21,6 +21,9 @@
 var wantTab = (params.get("tab") || "").trim();
   // ?cleanup=1 时把「一键清理进行中」这一态摊出来（运行态与进度条只能点出来，没有深链）。
   var wantCleanup = params.get("cleanup") === "1";
+  // ?traffic=nodriver|file|file-picked|waiting|waiting-file|running|running-paused|file-done
+  // 流量监控准备态/等待态/完成态的造态开关（view=traffic 时生效）。
+  var wantTraffic = (params.get("traffic") || "").trim();
 
   // 真实数据里这几类最长：用户起的计划名、目录路径、文件名、域名、进程名。
   var LONG_NAME = wantLong
@@ -1208,6 +1211,162 @@ var wantTab = (params.get("tab") || "").trim();
     return host;
   }
 
+  // ---- 流量监控（CK8 准备态 / 等待态 / 离线完成态）----
+  var trafficPcapPath = wantLong
+    ? "D:\\Captures\\2026-12-30-evening-long-capture-session-with-nested-directory\\Quarterly-Business-Review-Archive-2019-2024-consolidated-master-copy-final-approved-v12.pcap"
+    : "D:\\Captures\\office-evening.pcap";
+  var trafficAdapters = [
+    {
+      device: "\\Device\\NPF_{7E2B5C1A-1111-4A2B-9C3D-000000000001}",
+      guid: "{7E2B5C1A-1111-4A2B-9C3D-000000000001}",
+      name: "WLAN",
+      description: wantLong
+        ? "Intel(R) Wi-Fi 6E AX211 160MHz Wireless Network Adapter (with an unusually long vendor description string for overflow checks)"
+        : "Intel(R) Wi-Fi 6E AX211 160MHz",
+      mac: "AA:BB:CC:DD:EE:01",
+      addresses: ["192.168.31.84", "fe80::a1b2:c3d4:e5f6:7081"],
+      isLoopback: false,
+      isUp: true,
+    },
+    {
+      device: "\\Device\\NPF_{7E2B5C1A-1111-4A2B-9C3D-000000000002}",
+      guid: "{7E2B5C1A-1111-4A2B-9C3D-000000000002}",
+      name: "以太网",
+      description: "Realtek PCIe 2.5GbE Family Controller",
+      mac: "AA:BB:CC:DD:EE:02",
+      addresses: wantLong
+        ? ["169.254.201.177", "fe80::b2c3:d4e5:f6a7:8092"]
+        : ["169.254.201.177"],
+      isLoopback: false,
+      isUp: false,
+    },
+    {
+      device: "\\Device\\NPF_Loopback",
+      guid: "",
+      name: "回环",
+      description: "Microsoft KM-TEST Loopback Adapter",
+      mac: "02:00:4C:4F:4F:50",
+      addresses: ["127.0.0.1", "::1"],
+      isLoopback: true,
+      isUp: true,
+    },
+  ];
+  function trafficStatusMock() {
+    if (wantTraffic === "nodriver" || wantTraffic === "file-nodriver") {
+      return {
+        npcapReady: false,
+        version: "",
+        dllPath: "C:\\Windows\\System32\\Npcap\\wpcap.dll",
+        error: "未找到 wpcap.dll，系统可能尚未安装 Npcap",
+        adapters: [],
+      };
+    }
+    return {
+      npcapReady: true,
+      version: "1.79",
+      dllPath: "C:\\Windows\\System32\\Npcap\\wpcap.dll",
+      error: "",
+      adapters: trafficAdapters,
+    };
+  }
+  function trafficBase(over) {
+    var base = {
+      running: false,
+      paused: false,
+      error: "",
+      device: "",
+      adapterName: "",
+      adapterDesc: "",
+      localAddresses: [],
+      linkType: "",
+      bpf: "",
+      pcapPath: "",
+      startedAtMs: Date.now() - 125000,
+      elapsedMs: 125000,
+      totalBytes: 0,
+      inboundBytes: 0,
+      outboundBytes: 0,
+      totalPackets: 0,
+      inboundPackets: 0,
+      outboundPackets: 0,
+      droppedPackets: 0,
+      currentInBps: 0,
+      currentOutBps: 0,
+      history: [],
+      connections: [],
+      topHosts: [],
+      topServices: [],
+      topPrograms: [],
+      rankBy: "rate",
+      programSupported: true,
+      source: "device",
+      filePath: "",
+      fileSize: 0,
+    };
+    for (var k in over) base[k] = over[k];
+    return base;
+  }
+  function trafficSnap(scenario) {
+    var wlan = trafficAdapters[0];
+    if (scenario === "waiting") {
+      return trafficBase({
+        running: true,
+        device: wlan.device,
+        adapterName: wlan.name,
+        adapterDesc: wlan.description,
+        localAddresses: wlan.addresses,
+      });
+    }
+    if (scenario === "waiting-file") {
+      return trafficBase({
+        running: true,
+        source: "file",
+        filePath: trafficPcapPath,
+        fileSize: 73400320,
+        linkType: "",
+      });
+    }
+    if (scenario === "file-done") {
+      return trafficBase({
+        running: false,
+        source: "file",
+        filePath: trafficPcapPath,
+        fileSize: 73400320,
+        linkType: "Ethernet",
+        totalBytes: 104857600,
+        inboundBytes: 80000000,
+        outboundBytes: 24857600,
+        totalPackets: 92140,
+        inboundPackets: 70000,
+        outboundPackets: 22140,
+        connections: new Array(18).fill({}),
+      });
+    }
+    if (scenario === "running" || scenario === "running-paused") {
+      return trafficBase({
+        running: true,
+        paused: scenario === "running-paused",
+        device: wlan.device,
+        adapterName: wlan.name,
+        adapterDesc: wlan.description,
+        localAddresses: wlan.addresses,
+        linkType: "Ethernet",
+        bpf: "tcp port 443 or udp port 53",
+        totalBytes: 18432119,
+        inboundBytes: 12111000,
+        outboundBytes: 6321119,
+        totalPackets: 41230,
+        inboundPackets: 28912,
+        outboundPackets: 12318,
+        droppedPackets: 2,
+        currentInBps: 182000,
+        currentOutBps: 54000,
+        connections: new Array(12).fill({}),
+      });
+    }
+    return trafficBase({});
+  }
+
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWebview: { windowLabel: "main", label: "main" } },
     transformCallback: function (cb) {
@@ -1221,6 +1380,45 @@ var wantTab = (params.get("tab") || "").trim();
         return Promise.resolve(Math.floor(Math.random() * 1e9));
       }
       if (cmd === "plugin:event|unlisten") return Promise.resolve();
+
+      if (cmd === "traffic_status") return Promise.resolve(trafficStatusMock());
+      if (cmd === "traffic_snapshot") {
+        var snapScenario =
+          wantTraffic === "waiting" ||
+          wantTraffic === "waiting-file" ||
+          wantTraffic === "running" ||
+          wantTraffic === "running-paused" ||
+          wantTraffic === "file-done"
+            ? wantTraffic
+            : "";
+        return Promise.resolve(trafficSnap(snapScenario));
+      }
+      if (cmd === "traffic_start") {
+        return Promise.resolve(
+          trafficSnap(
+            wantTraffic === "waiting"
+              ? "waiting"
+              : wantTraffic === "running-paused"
+                ? "running-paused"
+                : "running"
+          )
+        );
+      }
+      if (cmd === "traffic_start_pcap") {
+        return Promise.resolve(trafficSnap(wantTraffic === "file-done" ? "file-done" : "waiting-file"));
+      }
+      if (cmd === "traffic_pause") {
+        return Promise.resolve(
+          trafficSnap(payload && payload.paused ? "running-paused" : "running")
+        );
+      }
+      if (cmd === "traffic_stop") return Promise.resolve(trafficSnap(""));
+      if (cmd === "traffic_probe_pcap") {
+        return Promise.resolve({ fileSize: 73400320, linkType: "Ethernet" });
+      }
+      if (cmd === "traffic_pick_pcap_file") return Promise.resolve(trafficPcapPath);
+      if (cmd === "traffic_pick_directory") return Promise.resolve("D:\\Captures");
+      if (cmd === "traffic_open_npcap_download") return Promise.resolve(null);
 
       // 清理三项回执：回收站与缩略图秒回（真实产品里它们本来就短），
       // 临时文件在 ?cleanup=1 下永不 resolve，并定时发进度——「进行中」才能停在图上。
@@ -1469,6 +1667,45 @@ var wantTab = (params.get("tab") || "").trim();
   // 卡片带 data-tool=<view>，比按中文标题匹配稳。
   if (wantView) {
     clickWhenReady('[data-tool="' + wantView + '"]', null);
+  }
+
+  // 流量监控的二级动作（切到 PCAP 文件 / 选文件 / 点开始）也是组件 state，
+  // ?traffic=... 只在同时给了 ?view=traffic 时用；缺失驱动两态不需要点击。
+  if (wantTraffic && wantTraffic !== "nodriver") {
+    var trSteps = 0;
+    var trTick = setInterval(function () {
+      trSteps += 1;
+      if (trSteps > 90) {
+        clearInterval(trTick);
+        return;
+      }
+      var trIsFile = /^(file|file-picked|file-done|waiting-file|file-nodriver)$/.test(wantTraffic);
+      if (trIsFile) {
+        var trTabs = document.querySelectorAll(".tm-source");
+        if (trTabs.length >= 2 && !trTabs[1].classList.contains("on")) {
+          trTabs[1].click();
+          return;
+        }
+      }
+      if (
+        /^(file-picked|file-done|waiting-file)$/.test(wantTraffic) &&
+        !document.querySelector(".tm-filedrop")
+      ) {
+        var trChoose = document.querySelector(".tm-filepick .btn");
+        if (trChoose && !trChoose.disabled) trChoose.click();
+        return;
+      }
+      if (document.querySelector(".tm-wait-card") || document.querySelector(".tm-run-strip")) {
+        clearInterval(trTick);
+        return;
+      }
+      if (
+        /^(waiting|running|running-paused|waiting-file|file-done)$/.test(wantTraffic)
+      ) {
+        var trStart = document.querySelector(".tm-info-foot .btn-accent");
+        if (trStart && !trStart.disabled) trStart.click();
+      }
+    }, 150);
   }
 
   // 工具页内部还有第二级页签（网络页 连接/探测/端口）：同样是组件 state，只能点。

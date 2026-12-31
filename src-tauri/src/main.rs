@@ -432,6 +432,10 @@ fn main() {
             modules::traffic::traffic_notify_list,
             modules::traffic::traffic_notify_mark_read,
             modules::traffic::traffic_notify_clear,
+            modules::traffic::traffic_pick_pcap_file,
+            modules::traffic::traffic_pick_directory,
+            modules::traffic::traffic_open_npcap_download,
+            modules::traffic::traffic_probe_pcap,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Dockio")

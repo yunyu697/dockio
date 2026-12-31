@@ -73,6 +73,7 @@ export type ToolView =
   | "monitors"
   | "wsl"
   | "netdiag"
+  | "traffic"
   | "cleanupPlan"
   | "cleanupLog"
   | "systemJunk";
@@ -158,6 +159,7 @@ export const TOOLS: readonly ToolEntry[] = [
   // 网络
   { key: "network", view: "network", icon: Globe, group: "network" },
   { key: "netdiag", view: "netdiag", icon: Radar, group: "network" },
+  { key: "traffic", view: "traffic", icon: Activity, group: "network" },
   { key: "networkShares", view: "networkShares", icon: Share2, group: "network" },
   { key: "firewall", view: "firewall", icon: Shield, group: "network" },
 
