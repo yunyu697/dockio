@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -31,6 +31,14 @@ use windows::Win32::System::Threading::{
 
 use crate::modules::network_adapters;
 use crate::modules::port_usage::{self, PortEntry};
+
+use geo::{GeoDbStatus, GeoInfo, GeoStore};
+use notify::{DistributionRow, NotifyEvent, NotifyFlow, NotifyInput, NotifyState};
+use settings::{Favorites, GeneralSettings, NotifySettings, TrafficSettingsFile};
+
+mod geo;
+mod notify;
+mod settings;
 
 const MAX_FLOWS: usize = 4096;
 const MAX_HISTORY: usize = 60;
@@ -76,6 +84,8 @@ type FnFindAllDevs = unsafe extern "system" fn(*mut *mut PcapIf, *mut c_char) ->
 type FnFreeAllDevs = unsafe extern "system" fn(*mut PcapIf);
 type FnOpenLive =
     unsafe extern "system" fn(*const c_char, c_int, c_int, c_int, *mut c_char) -> *mut c_void;
+type FnOpenOffline =
+    unsafe extern "system" fn(*const c_char, *mut c_char) -> *mut c_void;
 type FnClose = unsafe extern "system" fn(*mut c_void);
 type FnNextEx =
     unsafe extern "system" fn(*mut c_void, *mut *mut PcapPkthdr, *mut *const u8) -> c_int;
@@ -101,6 +111,7 @@ struct Wpcap {
     findalldevs: FnFindAllDevs,
     freealldevs: FnFreeAllDevs,
     open_live: FnOpenLive,
+    open_offline: FnOpenOffline,
     close: FnClose,
     next_ex: FnNextEx,
     compile: FnCompile,
@@ -149,6 +160,7 @@ fn load_npcap() -> Result<(Wpcap, String), String> {
                     findalldevs: sym(&lib, b"pcap_findalldevs\0")?,
                     freealldevs: sym(&lib, b"pcap_freealldevs\0")?,
                     open_live: sym(&lib, b"pcap_open_live\0")?,
+                    open_offline: sym(&lib, b"pcap_open_offline\0")?,
                     close: sym(&lib, b"pcap_close\0")?,
                     next_ex: sym(&lib, b"pcap_next_ex\0")?,
                     compile: sym(&lib, b"pcap_compile\0")?,
@@ -255,6 +267,11 @@ pub struct ConnectionRow {
     pub first_seen_ms: u64,
     pub last_seen_ms: u64,
     pub messages: Vec<String>,
+    pub country_code: String,
+    pub country_name: String,
+    pub asn: u32,
+    pub asn_org: String,
+    pub blacklisted: bool,
 }
 
 /// Single-connection payload for the detail screen: the row plus its
@@ -285,6 +302,24 @@ pub struct ReportResult {
     pub format: String,
     pub bytes: u64,
     pub rows: usize,
+}
+
+/// Settings modal payload: persisted paths, notification rules, favorites and
+/// live status (and parse errors) of the local files.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficSettingsView {
+    pub country_mmdb: String,
+    pub asn_mmdb: String,
+    pub blacklist_path: String,
+    pub notify: NotifySettings,
+    pub favorites: Favorites,
+    /// True while a capture / offline analysis is in progress: general
+    /// settings cannot be edited until it stops.
+    pub read_only: bool,
+    pub country_status: GeoDbStatus,
+    pub asn_status: GeoDbStatus,
+    pub blacklist_status: GeoDbStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,6 +396,10 @@ pub struct TrafficSnapshot {
     pub top_programs: Vec<RankRow>,
     pub rank_by: String,
     pub program_supported: bool,
+    /// "device" for live capture, "file" for offline PCAP analysis.
+    pub source: String,
+    pub file_path: String,
+    pub file_size: u64,
 }
 
 // ---------------------------------------------------------------------------
@@ -797,6 +836,7 @@ struct Flow {
     last_seen_ms: u64,
     messages: Vec<String>,
     history: VecDeque<RatePoint>,
+    geo: GeoInfo,
 }
 
 impl Flow {
@@ -819,6 +859,21 @@ struct Meta {
     started_at_ms: u64,
     started: Instant,
     is_loopback: bool,
+    source: String,
+    file_path: String,
+    file_size: u64,
+    program_supported: bool,
+}
+
+/// Counters accumulated since the previous tick / offline bucket.
+#[derive(Debug, Clone, Copy, Default)]
+struct TickSample {
+    elapsed_ms: u64,
+    in_bytes: u64,
+    out_bytes: u64,
+    packets: u64,
+    in_packets: u64,
+    out_packets: u64,
 }
 
 fn norm_ip(s: &str) -> String {
@@ -869,6 +924,9 @@ struct CaptureData {
     dropped_packets: u64,
     sec_in: u64,
     sec_out: u64,
+    sec_packets: u64,
+    sec_in_packets: u64,
+    sec_out_packets: u64,
     rate_in_bps: u64,
     rate_out_bps: u64,
     last_tick: Instant,
@@ -877,10 +935,15 @@ struct CaptureData {
     port_map: HashMap<String, PortOwner>,
     process_paths: HashMap<u32, String>,
     last_port_refresh: Instant,
+    geo: GeoStore,
 }
 
 impl CaptureData {
     fn new(meta: Meta) -> Self {
+        Self::with_geo(meta, GeoStore::default())
+    }
+
+    fn with_geo(meta: Meta, geo: GeoStore) -> Self {
         let now = Instant::now();
         Self {
             meta,
@@ -896,6 +959,9 @@ impl CaptureData {
             dropped_packets: 0,
             sec_in: 0,
             sec_out: 0,
+            sec_packets: 0,
+            sec_in_packets: 0,
+            sec_out_packets: 0,
             rate_in_bps: 0,
             rate_out_bps: 0,
             last_tick: now,
@@ -904,6 +970,7 @@ impl CaptureData {
             port_map: HashMap::new(),
             process_paths: HashMap::new(),
             last_port_refresh: now,
+            geo,
         }
     }
 
@@ -930,7 +997,7 @@ impl CaptureData {
         }
     }
 
-    fn tick(&mut self, now: Instant) {
+    fn tick(&mut self, now: Instant) -> TickSample {
         let elapsed = now.duration_since(self.last_tick).as_secs_f64().max(0.001);
         let in_bps = ((self.sec_in as f64) * 8.0 / elapsed) as u64;
         let out_bps = ((self.sec_out as f64) * 8.0 / elapsed) as u64;
@@ -962,9 +1029,40 @@ impl CaptureData {
             flow.sec_out = 0;
             flow.sec_packets = 0;
         }
+        let sample = TickSample {
+            elapsed_ms: (elapsed * 1000.0).max(1.0) as u64,
+            in_bytes: self.sec_in,
+            out_bytes: self.sec_out,
+            packets: self.sec_packets,
+            in_packets: self.sec_in_packets,
+            out_packets: self.sec_out_packets,
+        };
         self.sec_in = 0;
         self.sec_out = 0;
+        self.sec_packets = 0;
+        self.sec_in_packets = 0;
+        self.sec_out_packets = 0;
         self.last_tick = now;
+        sample
+    }
+
+    /// Offline bucket flush: takes the counters accumulated since the last
+    /// flush without touching the live history or per-flow rates.
+    fn flush_offline_bucket(&mut self, elapsed_ms: u64) -> TickSample {
+        let sample = TickSample {
+            elapsed_ms: elapsed_ms.max(1),
+            in_bytes: self.sec_in,
+            out_bytes: self.sec_out,
+            packets: self.sec_packets,
+            in_packets: self.sec_in_packets,
+            out_packets: self.sec_out_packets,
+        };
+        self.sec_in = 0;
+        self.sec_out = 0;
+        self.sec_packets = 0;
+        self.sec_in_packets = 0;
+        self.sec_out_packets = 0;
+        sample
     }
 
     /// Returns `true` when this packet created a new flow.
@@ -978,11 +1076,36 @@ impl CaptureData {
         let src_local = self.meta.is_loopback
             || self.meta.local_ips.iter().any(|ip| ip == &pkt.src_ip);
         let loopback = self.meta.is_loopback;
+        let offline = self.meta.source == "file";
         // On loopback both endpoints live on this machine. Fold both packet
         // directions into one flow keyed by the lower (listener) port so the
         // connection list does not show each local socket pair twice.
+        // Offline PCAP files carry no local-interface metadata: fold both
+        // directions by treating the higher-port side as the client (local)
+        // and the lower-port side as the server (remote), so host / country /
+        // ASN / blacklist lookups target the server endpoint.
         let (local_ip, local_port, remote_ip, remote_port, outbound) = if loopback {
             if pkt.src_port <= pkt.dst_port {
+                (
+                    pkt.src_ip.clone(),
+                    pkt.src_port,
+                    pkt.dst_ip.clone(),
+                    pkt.dst_port,
+                    true,
+                )
+            } else {
+                (
+                    pkt.dst_ip.clone(),
+                    pkt.dst_port,
+                    pkt.src_ip.clone(),
+                    pkt.src_port,
+                    false,
+                )
+            }
+        } else if offline {
+            let src_is_client =
+                (pkt.src_port, pkt.src_ip.as_str()) >= (pkt.dst_port, pkt.dst_ip.as_str());
+            if src_is_client {
                 (
                     pkt.src_ip.clone(),
                     pkt.src_port,
@@ -1020,11 +1143,14 @@ impl CaptureData {
             self.outbound_bytes = self.outbound_bytes.saturating_add(wire);
             self.outbound_packets = self.outbound_packets.saturating_add(1);
             self.sec_out = self.sec_out.saturating_add(wire);
+            self.sec_out_packets = self.sec_out_packets.saturating_add(1);
         } else {
             self.inbound_bytes = self.inbound_bytes.saturating_add(wire);
             self.inbound_packets = self.inbound_packets.saturating_add(1);
             self.sec_in = self.sec_in.saturating_add(wire);
+            self.sec_in_packets = self.sec_in_packets.saturating_add(1);
         }
+        self.sec_packets = self.sec_packets.saturating_add(1);
 
         let key = format!(
             "{}|{}|{}|{}|{}",
@@ -1042,6 +1168,11 @@ impl CaptureData {
             }
         }
         let service = service_for(pkt.proto, remote_port).to_string();
+        let geo = if is_new {
+            self.geo.lookup(&remote_ip)
+        } else {
+            GeoInfo::default()
+        };
         let entry = self.flows.entry(key).or_insert_with(|| Flow {
             local_ip,
             local_port,
@@ -1061,6 +1192,7 @@ impl CaptureData {
             last_seen_ms: ts_ms,
             messages: Vec::new(),
             history: VecDeque::with_capacity(MAX_HISTORY),
+            geo,
         });
         let new_messages = protocol_messages(&pkt, local_port, remote_port);
         entry.packets = entry.packets.saturating_add(1);
@@ -1098,22 +1230,34 @@ impl CaptureData {
     }
 
     fn row_for(&self, f: &Flow) -> ConnectionRow {
-        let owner = self.owner_for(f);
-        let program = match &owner {
-            Some(o) if !o.process.is_empty() => o.process.clone(),
-            _ if f.local_port == 0 && f.remote_port == 0 => "-".to_string(),
-            _ => "?".to_string(),
+        let owner = if self.meta.program_supported {
+            self.owner_for(f)
+        } else {
+            None
+        };
+        let program = if !self.meta.program_supported {
+            "-".to_string()
+        } else {
+            match &owner {
+                Some(o) if !o.process.is_empty() => o.process.clone(),
+                _ if f.local_port == 0 && f.remote_port == 0 => "-".to_string(),
+                _ => "?".to_string(),
+            }
         };
         let service = if f.service.is_empty() {
             "-".to_string()
         } else {
             f.service.clone()
         };
-        let program_path = owner
-            .as_ref()
-            .and_then(|o| self.process_paths.get(&o.pid))
-            .cloned()
-            .unwrap_or_default();
+        let program_path = if self.meta.program_supported {
+            owner
+                .as_ref()
+                .and_then(|o| self.process_paths.get(&o.pid))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let total = f.bytes_in.saturating_add(f.bytes_out);
         let duration_ms = f.last_seen_ms.saturating_sub(f.first_seen_ms).max(1);
         let avg_bps = if total == 0 {
@@ -1142,6 +1286,11 @@ impl CaptureData {
             first_seen_ms: f.first_seen_ms,
             last_seen_ms: f.last_seen_ms,
             messages: f.messages.clone(),
+            country_code: f.geo.country_code.clone(),
+            country_name: f.geo.country_name.clone(),
+            asn: f.geo.asn,
+            asn_org: f.geo.asn_org.clone(),
+            blacklisted: f.geo.blacklisted,
         }
     }
 
@@ -1229,7 +1378,10 @@ impl CaptureData {
             top_services,
             top_programs,
             rank_by: rank.as_str().to_string(),
-            program_supported: true,
+            program_supported: self.meta.program_supported,
+            source: self.meta.source.clone(),
+            file_path: self.meta.file_path.clone(),
+            file_size: self.meta.file_size,
         }
     }
 
@@ -1245,6 +1397,93 @@ impl CaptureData {
             peak_out_bps,
         })
     }
+
+    /// Facts handed to the notification engine for one tick: the rate
+    /// counters since the previous sample, every flow seen so far and the
+    /// host/service byte distribution at this moment.
+    fn notify_input(&self, sample: TickSample, timestamp_ms: u64) -> NotifyInput {
+        let mut flows: Vec<NotifyFlow> = Vec::new();
+        for f in self.flows.values() {
+            let bytes = f.bytes_in.saturating_add(f.bytes_out);
+            if bytes == 0 {
+                continue;
+            }
+            let program = if self.meta.program_supported {
+                match self.owner_for(f) {
+                    Some(o) if !o.process.is_empty() => o.process.clone(),
+                    _ if f.local_port == 0 && f.remote_port == 0 => "-".to_string(),
+                    _ => "?".to_string(),
+                }
+            } else {
+                "-".to_string()
+            };
+            let service = if f.service.is_empty() {
+                "-".to_string()
+            } else {
+                f.service.clone()
+            };
+            flows.push(NotifyFlow {
+                id: f.key(),
+                host: f.remote_ip.clone(),
+                service,
+                program,
+                remote_ip: f.remote_ip.clone(),
+                remote_port: f.remote_port,
+                bytes,
+                blacklisted: f.geo.blacklisted,
+            });
+        }
+        flows.sort_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then_with(|| a.remote_ip.cmp(&b.remote_ip))
+                .then_with(|| a.remote_port.cmp(&b.remote_port))
+                .then_with(|| a.service.cmp(&b.service))
+        });
+        let hosts = distribution(flows.iter().map(|f| (f.host.as_str(), f.bytes)));
+        let services = distribution(
+            flows
+                .iter()
+                .filter(|f| f.service != "-" && !f.service.is_empty())
+                .map(|f| (f.service.as_str(), f.bytes)),
+        );
+        NotifyInput {
+            timestamp_ms,
+            elapsed_ms: sample.elapsed_ms,
+            in_bytes: sample.in_bytes,
+            out_bytes: sample.out_bytes,
+            in_packets: sample.in_packets,
+            out_packets: sample.out_packets,
+            flows,
+            hosts,
+            services,
+        }
+    }
+}
+
+/// Top-5 byte distribution used by the threshold notification expansion.
+fn distribution<'a, I: Iterator<Item = (&'a str, u64)>>(items: I) -> Vec<DistributionRow> {
+    let mut map: HashMap<&'a str, u64> = HashMap::new();
+    for (name, bytes) in items {
+        let entry = map.entry(name).or_insert(0);
+        *entry = entry.saturating_add(bytes);
+    }
+    let total: u64 = map.values().copied().fold(0u64, |a, b| a.saturating_add(b));
+    let mut rows: Vec<DistributionRow> = map
+        .into_iter()
+        .map(|(name, bytes)| DistributionRow {
+            name: name.to_string(),
+            bytes,
+            share: if total == 0 {
+                0.0
+            } else {
+                (bytes as f64) * 100.0 / (total as f64)
+            },
+        })
+        .collect();
+    rows.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    rows.truncate(5);
+    rows
 }
 
 fn rank_rows<I: Iterator<Item = (String, u64, u64, u64, u64)>>(items: I, sort: RankSort) -> Vec<RankRow> {
@@ -1367,14 +1606,97 @@ struct ActiveSession {
 struct TrafficManager {
     active: Mutex<Option<ActiveSession>>,
     last: Mutex<Option<TrafficSnapshot>>,
+    settings: Mutex<Option<TrafficSettingsFile>>,
+    notify: Arc<Mutex<NotifyState>>,
 }
+
+#[cfg(test)]
+static TEST_SETTINGS_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 fn manager() -> &'static TrafficManager {
     static M: OnceLock<TrafficManager> = OnceLock::new();
     M.get_or_init(|| TrafficManager {
         active: Mutex::new(None),
         last: Mutex::new(None),
+        settings: Mutex::new(None),
+        notify: Arc::new(Mutex::new(NotifyState::default())),
     })
+}
+
+fn settings_store_path() -> Result<PathBuf, String> {
+    #[cfg(test)]
+    {
+        if let Some(p) = lock(&TEST_SETTINGS_PATH).clone() {
+            return Ok(p);
+        }
+    }
+    settings::default_settings_path()
+}
+
+fn current_settings(mgr: &TrafficManager) -> TrafficSettingsFile {
+    let mut guard = lock(&mgr.settings);
+    if guard.is_none() {
+        let loaded = match settings_store_path() {
+            Ok(p) => settings::load_settings_file(&p),
+            Err(_) => TrafficSettingsFile::default(),
+        };
+        *guard = Some(loaded);
+    }
+    guard.clone().unwrap_or_default()
+}
+
+fn persist_settings(mgr: &TrafficManager, cfg: TrafficSettingsFile) -> Result<(), String> {
+    let path = settings_store_path()?;
+    settings::save_settings_file(&path, &cfg)?;
+    *lock(&mgr.settings) = Some(cfg);
+    Ok(())
+}
+
+fn session_is_running(mgr: &TrafficManager) -> bool {
+    let active = lock(&mgr.active);
+    active
+        .as_ref()
+        .map(|s| lock(&s.data).running)
+        .unwrap_or(false)
+}
+
+/// Rejects a start while a session is running; a finished offline session is
+/// discarded so the next start replaces it cleanly.
+fn ensure_no_running_session(mgr: &TrafficManager) -> Result<(), String> {
+    let mut active = lock(&mgr.active);
+    if let Some(sess) = active.as_ref() {
+        if lock(&sess.data).running {
+            return Err("已有抓包会话在运行，请先停止".to_string());
+        }
+        if let Some(mut old) = active.take() {
+            old.stop.store(true, Ordering::SeqCst);
+            if let Some(j) = old.join.take() {
+                let _ = j.join();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn settings_view(cfg: &TrafficSettingsFile, read_only: bool) -> TrafficSettingsView {
+    TrafficSettingsView {
+        country_mmdb: cfg.general.country_mmdb.clone(),
+        asn_mmdb: cfg.general.asn_mmdb.clone(),
+        blacklist_path: cfg.general.blacklist_path.clone(),
+        notify: cfg.notify.clone(),
+        favorites: cfg.favorites.clone(),
+        read_only,
+        country_status: geo::country_status(&cfg.general.country_mmdb),
+        asn_status: geo::asn_status(&cfg.general.asn_mmdb),
+        blacklist_status: geo::blacklist_status(&cfg.general.blacklist_path),
+    }
+}
+
+fn evaluate_manager_notify(input: NotifyInput) {
+    let mgr = manager();
+    let cfg = current_settings(mgr);
+    let mut state = lock(&mgr.notify);
+    state.evaluate(&cfg.notify, &cfg.favorites, &input);
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1528,9 +1850,7 @@ pub fn traffic_start(
     pcap_file: Option<String>,
 ) -> Result<TrafficSnapshot, String> {
     let mgr = manager();
-    if lock(&mgr.active).is_some() {
-        return Err("已有抓包会话在运行，请先停止".to_string());
-    }
+    ensure_no_running_session(mgr)?;
     let (w, _path) = load_npcap().map_err(|e| format!("抓包驱动未就绪：{e}"))?;
     let w = Arc::new(w);
     let adapters = enumerate_adapters(&w)?;
@@ -1611,14 +1931,21 @@ pub fn traffic_start(
         started_at_ms: now_ms(),
         started: Instant::now(),
         is_loopback: adapter.is_loopback,
+        source: "device".to_string(),
+        file_path: String::new(),
+        file_size: 0,
+        program_supported: true,
     };
-    let mut data = CaptureData::new(meta);
+    let cfg = current_settings(mgr);
+    let geo = GeoStore::load_lenient(&cfg.general);
+    let mut data = CaptureData::with_geo(meta, geo);
     if let Ok(rows) = port_usage::query() {
         data.merge_port_map(build_port_map(&rows));
     }
     let data = Arc::new(Mutex::new(data));
     let stop = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
+    lock(&mgr.notify).reset_session();
 
     let th_w = Arc::clone(&w);
     let th_data = Arc::clone(&data);
@@ -1689,21 +2016,27 @@ fn capture_loop(
                 }
             }
             if now.duration_since(guard.last_tick) >= Duration::from_millis(1000) {
-                guard.tick(now);
+                let sample = guard.tick(now);
                 let mut stat = PcapStat::default();
                 if unsafe { (w.stats)(pcap.0, &mut stat) } == 0 {
                     guard.dropped_packets = stat.ps_drop as u64;
                 }
+                let input = guard.notify_input(sample, now_ms());
+                drop(guard);
+                evaluate_manager_notify(input);
             }
         } else if rc == 0 {
             let now = Instant::now();
             let mut guard = lock(&data);
             if now.duration_since(guard.last_tick) >= Duration::from_millis(1000) {
-                guard.tick(now);
+                let sample = guard.tick(now);
                 let mut stat = PcapStat::default();
                 if unsafe { (w.stats)(pcap.0, &mut stat) } == 0 {
                     guard.dropped_packets = stat.ps_drop as u64;
                 }
+                let input = guard.notify_input(sample, now_ms());
+                drop(guard);
+                evaluate_manager_notify(input);
             }
         } else if rc == -1 {
             let msg = npcap_error(&w, pcap.0);
@@ -1722,6 +2055,190 @@ fn capture_loop(
     lock(&data).running = false;
 }
 
+/// Offline PCAP analysis: reads the file through Npcap (`pcap_open_offline`),
+/// applies the optional BPF filter, and feeds packets into the same flow
+/// aggregation as live capture. No network adapter or process lookup is
+/// involved; program attribution is reported as unsupported in the snapshot.
+#[tauri::command]
+pub fn traffic_start_pcap(
+    path: String,
+    bpf: Option<String>,
+) -> Result<TrafficSnapshot, String> {
+    let mgr = manager();
+    ensure_no_running_session(mgr)?;
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return Err("请选择 PCAP 文件".to_string());
+    }
+    let fs_meta = std::fs::metadata(&path).map_err(|e| format!("无法读取 PCAP 文件：{e}"))?;
+    if !fs_meta.is_file() {
+        return Err("所选路径不是文件".to_string());
+    }
+    let file_size = fs_meta.len();
+    let (w, _) = load_npcap().map_err(|e| format!("抓包驱动未就绪：{e}"))?;
+    let c_path = CString::new(path.as_str()).map_err(|_| "PCAP 文件路径非法".to_string())?;
+    let mut errbuf = [0 as c_char; 256];
+    let pcap = unsafe { (w.open_offline)(c_path.as_ptr(), errbuf.as_mut_ptr()) };
+    if pcap.is_null() {
+        let msg = errbuf_string(&errbuf);
+        return Err(format!(
+            "打开 PCAP 文件失败：{}",
+            if msg.is_empty() {
+                "文件格式不受支持或已损坏".to_string()
+            } else {
+                msg
+            }
+        ));
+    }
+    let datalink = unsafe { (w.datalink)(pcap) };
+    let bpf_text = bpf.unwrap_or_default().trim().to_string();
+    if !bpf_text.is_empty() {
+        let c_bpf = match CString::new(bpf_text.as_str()) {
+            Ok(c) => c,
+            Err(_) => {
+                unsafe { (w.close)(pcap) };
+                return Err("BPF 表达式含非法字符".to_string());
+            }
+        };
+        let mut prog = BpfProgram {
+            bf_len: 0,
+            bf_insns: std::ptr::null_mut(),
+        };
+        let compiled = unsafe { (w.compile)(pcap, &mut prog, c_bpf.as_ptr(), 1, 0xffffffff) };
+        if compiled != 0 {
+            let msg = npcap_error(&w, pcap);
+            unsafe { (w.close)(pcap) };
+            return Err(format!("BPF 表达式无效：{msg}"));
+        }
+        let applied = unsafe { (w.setfilter)(pcap, &mut prog) };
+        unsafe { (w.freecode)(&mut prog) };
+        if applied != 0 {
+            let msg = npcap_error(&w, pcap);
+            unsafe { (w.close)(pcap) };
+            return Err(format!("应用 BPF 过滤失败：{msg}"));
+        }
+    }
+    let file_name = Path::new(&path)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    let meta = Meta {
+        device: String::new(),
+        adapter_name: file_name,
+        adapter_desc: path.clone(),
+        local_ips: Vec::new(),
+        link_type: link_type_name(datalink),
+        bpf: bpf_text,
+        pcap_path: String::new(),
+        started_at_ms: now_ms(),
+        started: Instant::now(),
+        is_loopback: false,
+        source: "file".to_string(),
+        file_path: path,
+        file_size,
+        program_supported: false,
+    };
+    let cfg = current_settings(mgr);
+    let geo = GeoStore::load_lenient(&cfg.general);
+    let data = Arc::new(Mutex::new(CaptureData::with_geo(meta, geo)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    lock(&mgr.notify).reset_session();
+
+    let th_w = Arc::new(w);
+    let w_for_err = Arc::clone(&th_w);
+    let th_data = Arc::clone(&data);
+    let th_stop = Arc::clone(&stop);
+    let th_paused = Arc::clone(&paused);
+    let pcap_send = SendPtr(pcap);
+    let join = thread::Builder::new()
+        .name("dockio-traffic-pcap".to_string())
+        .spawn(move || offline_loop(th_w, pcap_send, datalink, th_data, th_stop, th_paused))
+        .map_err(move |e| {
+            unsafe { (w_for_err.close)(pcap) };
+            format!("启动离线分析线程失败：{e}")
+        })?;
+    let snap = lock(&data).snapshot(RankSort::Rate);
+    let mut active = lock(&mgr.active);
+    *active = Some(ActiveSession {
+        stop,
+        paused,
+        join: Some(join),
+        data,
+    });
+    *lock(&mgr.last) = None;
+    Ok(snap)
+}
+
+fn flush_offline_and_notify(data: &Arc<Mutex<CaptureData>>) {
+    let (sample, input) = {
+        let mut d = lock(data);
+        let sample = d.flush_offline_bucket(1000);
+        let input = d.notify_input(sample, now_ms());
+        (sample, input)
+    };
+    if sample.in_bytes > 0 || sample.out_bytes > 0 || sample.packets > 0 {
+        evaluate_manager_notify(input);
+    }
+}
+
+fn offline_loop(
+    w: Arc<Wpcap>,
+    pcap: SendPtr,
+    datalink: i32,
+    data: Arc<Mutex<CaptureData>>,
+    stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
+) {
+    let mut bucket_sec: Option<i32> = None;
+    let mut reached_eof = false;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        if paused.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(40));
+            lock(&data).paused = true;
+            continue;
+        }
+        let mut hdr: *mut PcapPkthdr = std::ptr::null_mut();
+        let mut pkt: *const u8 = std::ptr::null();
+        let rc = unsafe { (w.next_ex)(pcap.0, &mut hdr, &mut pkt) };
+        if rc == 1 && !hdr.is_null() && !pkt.is_null() {
+            let h = unsafe { &*hdr };
+            let len = (h.caplen as usize).min(65535);
+            let slice = unsafe { std::slice::from_raw_parts(pkt, len) };
+            let ts_ms =
+                (h.ts_sec.max(0) as u64).saturating_mul(1000) + (h.ts_usec.max(0) as u64) / 1000;
+            if let Some(prev) = bucket_sec {
+                if prev != h.ts_sec {
+                    flush_offline_and_notify(&data);
+                }
+            }
+            bucket_sec = Some(h.ts_sec);
+            lock(&data).ingest(slice, h.len, ts_ms, datalink);
+        } else if rc == -2 {
+            reached_eof = true;
+            break;
+        } else if rc == -1 {
+            let msg = npcap_error(&w, pcap.0);
+            let mut d = lock(&data);
+            d.error = format!("读取 PCAP 文件失败：{msg}");
+            break;
+        } else {
+            break;
+        }
+    }
+    if bucket_sec.is_some() || reached_eof {
+        flush_offline_and_notify(&data);
+    }
+    let mut d = lock(&data);
+    d.running = false;
+    d.paused = false;
+    drop(d);
+    unsafe { (w.close)(pcap.0) };
+}
+
 #[tauri::command]
 pub fn traffic_pause(paused: bool) -> Result<TrafficSnapshot, String> {
     let mgr = manager();
@@ -1730,7 +2247,11 @@ pub fn traffic_pause(paused: bool) -> Result<TrafficSnapshot, String> {
         return Err("当前没有正在运行的抓包会话".to_string());
     };
     session.paused.store(paused, Ordering::SeqCst);
-    let mut snap = lock(&session.data).snapshot(RankSort::Rate);
+    let mut snap = {
+        let mut data = lock(&session.data);
+        data.paused = paused;
+        data.snapshot(RankSort::Rate)
+    };
     snap.paused = paused;
     Ok(snap)
 }
@@ -1884,7 +2405,7 @@ fn html_escape(value: &str) -> String {
 
 fn render_csv(rows: &[ConnectionRow]) -> String {
     let mut out = String::from(
-        "id,direction,local_ip,local_port,remote_ip,remote_port,protocol,service,program,program_path,pid,bytes_in,bytes_out,packets,rate_bps,rate_pps,avg_bps,first_seen_ms,last_seen_ms,messages\n",
+        "id,direction,local_ip,local_port,remote_ip,remote_port,protocol,service,program,program_path,pid,bytes_in,bytes_out,packets,rate_bps,rate_pps,avg_bps,first_seen_ms,last_seen_ms,messages,country_code,country_name,asn,asn_org,blacklisted\n",
     );
     for c in rows {
         let fields = [
@@ -1908,6 +2429,11 @@ fn render_csv(rows: &[ConnectionRow]) -> String {
             c.first_seen_ms.to_string(),
             c.last_seen_ms.to_string(),
             c.messages.join("; "),
+            c.country_code.clone(),
+            c.country_name.clone(),
+            c.asn.to_string(),
+            c.asn_org.clone(),
+            c.blacklisted.to_string(),
         ];
         let line: Vec<String> = fields.iter().map(|f| csv_escape(f)).collect();
         out.push_str(&line.join(","));
@@ -1961,11 +2487,23 @@ fn render_html(snapshot: &TrafficSnapshot, rows: &[ConnectionRow]) -> String {
         snapshot.dropped_packets,
     ));
     html.push_str(&format!("<h2>连接（{} 条）</h2>", rows.len()));
-    html.push_str("<table><thead><tr><th>方向</th><th>本地</th><th>远程</th><th>协议</th><th>服务</th><th>程序</th><th>PID</th><th>入站字节</th><th>出站字节</th><th>包</th><th>当前速率 bps</th><th>平均 bps</th><th>消息</th></tr></thead><tbody>");
+    html.push_str("<table><thead><tr><th>方向</th><th>本地</th><th>远程</th><th>协议</th><th>服务</th><th>程序</th><th>PID</th><th>入站字节</th><th>出站字节</th><th>包</th><th>当前速率 bps</th><th>平均 bps</th><th>消息</th><th>国家/地区</th><th>ASN</th><th>黑名单</th></tr></thead><tbody>");
     for c in rows {
         let dir_cls = if c.direction == "in" { "dir-in" } else { "dir-out" };
+        let country = if c.country_code.is_empty() {
+            "-".to_string()
+        } else {
+            c.country_code.clone()
+        };
+        let asn = if c.asn == 0 {
+            "-".to_string()
+        } else if c.asn_org.is_empty() {
+            format!("AS{}", c.asn)
+        } else {
+            format!("AS{} {}", c.asn, c.asn_org)
+        };
         html.push_str(&format!(
-            "<tr><td class=\"{}\">{}</td><td class=\"mono\">{}:{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td title=\"{}\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td class=\"{}\">{}</td><td class=\"mono\">{}:{}</td><td class=\"mono\">{}:{}</td><td>{}</td><td>{}</td><td title=\"{}\">{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             dir_cls,
             html_escape(&c.direction),
             html_escape(&c.local_ip),
@@ -1983,6 +2521,9 @@ fn render_html(snapshot: &TrafficSnapshot, rows: &[ConnectionRow]) -> String {
             c.rate_bps,
             c.avg_bps,
             html_escape(&c.messages.join(" · ")),
+            html_escape(&country),
+            html_escape(&asn),
+            if c.blacklisted { "命中" } else { "未命中" },
         ));
     }
     html.push_str("</tbody></table></body></html>");
@@ -2046,6 +2587,81 @@ pub fn traffic_export_report(
     })
 }
 
+#[tauri::command]
+pub fn traffic_settings_get() -> Result<TrafficSettingsView, String> {
+    let mgr = manager();
+    let cfg = current_settings(mgr);
+    Ok(settings_view(&cfg, session_is_running(mgr)))
+}
+
+/// General settings (country/ASN MMDB and blacklist paths) are read-only
+/// while a capture / offline analysis is running.
+#[tauri::command]
+pub fn traffic_settings_set_general(
+    country_mmdb: String,
+    asn_mmdb: String,
+    blacklist_path: String,
+) -> Result<TrafficSettingsView, String> {
+    let mgr = manager();
+    if session_is_running(mgr) {
+        return Err("抓包进行中，常规设置只读；停止监控后可修改并重新开始".to_string());
+    }
+    let general = GeneralSettings {
+        country_mmdb: country_mmdb.trim().to_string(),
+        asn_mmdb: asn_mmdb.trim().to_string(),
+        blacklist_path: blacklist_path.trim().to_string(),
+    };
+    geo::validate_general(&general)?;
+    let mut cfg = current_settings(mgr);
+    cfg.general = general;
+    persist_settings(mgr, cfg.clone())?;
+    Ok(settings_view(&cfg, session_is_running(mgr)))
+}
+
+/// Notification rules can be changed while capturing; the capture thread
+/// reads the cached settings on its next tick (about one second).
+#[tauri::command]
+pub fn traffic_notify_settings_set(settings: NotifySettings) -> Result<NotifySettings, String> {
+    let mgr = manager();
+    let notify = settings.normalized()?;
+    let mut cfg = current_settings(mgr);
+    cfg.notify = notify;
+    persist_settings(mgr, cfg.clone())?;
+    Ok(cfg.notify)
+}
+
+#[tauri::command]
+pub fn traffic_favorites_set(favorites: Favorites) -> Result<Favorites, String> {
+    let mgr = manager();
+    let favorites = favorites.normalized()?;
+    let mut cfg = current_settings(mgr);
+    cfg.favorites = favorites;
+    persist_settings(mgr, cfg.clone())?;
+    Ok(cfg.favorites)
+}
+
+#[tauri::command]
+pub fn traffic_notify_list() -> Result<Vec<NotifyEvent>, String> {
+    Ok(lock(&manager().notify).events())
+}
+
+/// Marks one notification read, or all of them when `id` is omitted.
+#[tauri::command]
+pub fn traffic_notify_mark_read(id: Option<String>) -> Result<Vec<NotifyEvent>, String> {
+    let mgr = manager();
+    let mut state = lock(&mgr.notify);
+    state.mark_read(id.as_deref());
+    Ok(state.events())
+}
+
+#[tauri::command]
+pub fn traffic_notify_clear() -> Result<Vec<NotifyEvent>, String> {
+    let mgr = manager();
+    let mut state = lock(&mgr.notify);
+    state.clear_log();
+    Ok(state.events())
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -2086,6 +2702,10 @@ mod tests {
             started_at_ms: 1,
             started: Instant::now(),
             is_loopback: loopback,
+            source: "device".to_string(),
+            file_path: String::new(),
+            file_size: 0,
+            program_supported: true,
         }
     }
 
@@ -2389,6 +3009,390 @@ mod tests {
         assert!(ping_ipv4("", 1000).is_err());
         assert!(ping_ipv4("::1", 1000).is_err());
         assert!(ping_ipv4("this-host-does-not-exist.invalid", 500).is_err());
+    }
+
+    fn reset_manager_test() {
+        let mgr = manager();
+        if let Some(mut s) = lock(&mgr.active).take() {
+            s.stop.store(true, Ordering::SeqCst);
+            if let Some(j) = s.join.take() {
+                let _ = j.join();
+            }
+        }
+        *lock(&mgr.last) = None;
+        *lock(&mgr.settings) = None;
+        lock(&mgr.notify).reset_session();
+    }
+
+    /// Classic little-endian pcap container (Ethernet linktype 1).
+    fn write_test_pcap(path: &std::path::Path, pkts: &[(u32, u32, Vec<u8>)]) {
+        let mut out = Vec::new();
+        out.extend_from_slice(&0xa1b2c3d4u32.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&4u16.to_le_bytes());
+        out.extend_from_slice(&0i32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&65535u32.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        for (sec, usec, data) in pkts {
+            out.extend_from_slice(&sec.to_le_bytes());
+            out.extend_from_slice(&usec.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+        }
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn offline_orientation_folds_bidirectional_and_hides_program() {
+        let mut m = meta("", false);
+        m.source = "file".to_string();
+        m.local_ips.clear();
+        m.program_supported = false;
+        m.file_path = "C:\\captures\\demo.pcap".to_string();
+        m.file_size = 4096;
+        let mut d = CaptureData::new(m);
+        let out = eth_ipv4_tcp([10, 0, 0, 5], [93, 184, 216, 34], 52344, 443, 0x02, 0);
+        let back = eth_ipv4_tcp([93, 184, 216, 34], [10, 0, 0, 5], 443, 52344, 0x12, 0);
+        d.ingest(&out, out.len() as u32, 1_000, 1);
+        d.ingest(&back, back.len() as u32, 1_100, 1);
+        let snap = d.snapshot(RankSort::Rate);
+        assert_eq!(snap.connections.len(), 1);
+        let c = &snap.connections[0];
+        assert_eq!(c.local_ip, "10.0.0.5");
+        assert_eq!(c.local_port, 52344);
+        assert_eq!(c.remote_ip, "93.184.216.34");
+        assert_eq!(c.remote_port, 443);
+        assert_eq!(c.program, "-");
+        assert_eq!(c.pid, 0);
+        assert!(c.bytes_in > 0 && c.bytes_out > 0);
+        assert!(c.messages.iter().any(|m| m == "TCP SYN"));
+        assert_eq!(snap.source, "file");
+        assert_eq!(snap.file_path, "C:\\captures\\demo.pcap");
+        assert_eq!(snap.file_size, 4096);
+        assert!(!snap.program_supported);
+    }
+
+    #[test]
+    fn blacklist_file_marks_connection_and_notifications_cover_all_rules() {
+        let dir = std::env::temp_dir().join("dockio-traffic-ck7-unit");
+        let _ = std::fs::create_dir_all(&dir);
+        let bl = dir.join("blacklist-rules.txt");
+        std::fs::write(&bl, "93.184.216.34\n").unwrap();
+        let general = GeneralSettings {
+            blacklist_path: bl.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let geo = GeoStore::load_lenient(&general);
+        assert_eq!(geo.lookup("93.184.216.34").blacklisted, true);
+        assert_eq!(geo.lookup("8.8.8.8").blacklisted, false);
+        let mut d = CaptureData::with_geo(meta("10.0.0.5", false), geo);
+        let pkt = eth_ipv4_tcp([10, 0, 0, 5], [93, 184, 216, 34], 52344, 443, 0x18, 1200);
+        let bytes = pkt.len() as u64;
+        d.ingest(&pkt, pkt.len() as u32, 1_000, 1);
+        let sample = d.tick(Instant::now());
+        let elapsed_ms = sample.elapsed_ms.max(1) as f64;
+        let snap = d.snapshot(RankSort::Rate);
+        assert_eq!(snap.connections.len(), 1);
+        assert!(snap.connections[0].blacklisted);
+        let input = d.notify_input(sample, 1_000);
+        let mut ns = NotifySettings::default();
+        ns.threshold_enabled = true;
+        ns.threshold_unit = "bytes".to_string();
+        ns.threshold_value = 100.0;
+        ns.favorites_enabled = true;
+        ns.blacklist_enabled = true;
+        let favorites = Favorites {
+            hosts: vec!["93.184.216.34".to_string()],
+            services: vec!["HTTPS".to_string()],
+            programs: vec![],
+        };
+        let mut state = NotifyState::default();
+        assert!(state.evaluate(&ns, &favorites, &input));
+        let events = state.events();
+        let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+        for want in ["threshold", "favorite", "blacklist", "newProtocol"] {
+            assert!(kinds.contains(&want), "missing {want}: {kinds:?}");
+        }
+        let thr = events.iter().find(|e| e.kind == "threshold").unwrap();
+        let expected_rate = bytes as f64 * 1000.0 / elapsed_ms;
+        assert!((thr.observed_value - expected_rate).abs() < 1e-3, "{} vs {expected_rate}", thr.observed_value);
+        assert!(thr.enhanced);
+        assert!(thr.hosts.iter().any(|h| h.name == "93.184.216.34"));
+        assert!(thr.services.iter().any(|s| s.name == "HTTPS"));
+        let bl_event = events.iter().find(|e| e.kind == "blacklist").unwrap();
+        assert!(!bl_event.enhanced);
+        let _ = std::fs::remove_file(&bl);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn settings_commands_validate_persist_and_are_read_only_while_running() {
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join("dockio-traffic-ck7-settings-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let store = dir.join("traffic-settings.json");
+        let bl = dir.join("bl.txt");
+        let bad = dir.join("bad.mmdb");
+        std::fs::write(&bl, "1.2.3.4\n10.0.0.0/8\n").unwrap();
+        std::fs::write(&bad, b"not-mmdb").unwrap();
+        for p in [&store] {
+            let _ = std::fs::remove_file(p);
+        }
+        *lock(&TEST_SETTINGS_PATH) = Some(store.clone());
+        reset_manager_test();
+
+        let v0 = traffic_settings_get().unwrap();
+        assert!(!v0.read_only);
+        assert!(v0.blacklist_path.is_empty());
+        assert_eq!(v0.notify.volume, 70);
+        assert!(!v0.blacklist_status.loaded);
+
+        let v1 = traffic_settings_set_general(
+            String::new(),
+            String::new(),
+            bl.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(v1.blacklist_status.loaded);
+        assert_eq!(v1.blacklist_status.count, 2);
+        assert!(store.exists());
+        assert!(traffic_settings_set_general(
+            String::new(),
+            String::new(),
+            dir.join("missing.txt").to_string_lossy().into_owned()
+        )
+        .is_err());
+        assert!(traffic_settings_set_general(
+            bad.to_string_lossy().into_owned(),
+            String::new(),
+            bl.to_string_lossy().into_owned()
+        )
+        .is_err());
+        assert_eq!(
+            traffic_settings_get().unwrap().blacklist_path,
+            bl.to_string_lossy()
+        );
+
+        let mut bad_notify = NotifySettings::default();
+        bad_notify.threshold_unit = "mbps".to_string();
+        assert!(traffic_notify_settings_set(bad_notify).is_err());
+        let mut good = NotifySettings::default();
+        good.threshold_enabled = true;
+        good.threshold_unit = "bytes".to_string();
+        good.threshold_value = 500.0;
+        good.volume = 200;
+        good.favorites_enabled = true;
+        good.blacklist_enabled = true;
+        let saved = traffic_notify_settings_set(good).unwrap();
+        assert_eq!(saved.volume, 100);
+        assert_eq!(saved.threshold_value, 500.0);
+        let favs = traffic_favorites_set(Favorites {
+            hosts: vec![" Example.COM ".to_string(), "example.com".to_string()],
+            services: vec!["HTTPS".to_string()],
+            programs: vec![],
+        })
+        .unwrap();
+        assert_eq!(favs.hosts, vec!["Example.COM"]);
+        let v2 = traffic_settings_get().unwrap();
+        assert_eq!(v2.notify.threshold_value, 500.0);
+        assert_eq!(v2.favorites.services, vec!["HTTPS"]);
+        let disk = settings::load_settings_file(&store);
+        assert_eq!(disk.notify.threshold_value, 500.0);
+        assert_eq!(disk.favorites.hosts, vec!["Example.COM"]);
+
+        let mgr = manager();
+        {
+            let data = CaptureData::new(meta("127.0.0.1", true));
+            *lock(&mgr.active) = Some(ActiveSession {
+                stop: Arc::new(AtomicBool::new(false)),
+                paused: Arc::new(AtomicBool::new(false)),
+                join: None,
+                data: Arc::new(Mutex::new(data)),
+            });
+        }
+        assert!(traffic_settings_get().unwrap().read_only);
+        let err = traffic_settings_set_general(String::new(), String::new(), String::new())
+            .unwrap_err();
+        assert!(err.contains("只读"), "{err}");
+        assert!(traffic_notify_settings_set(NotifySettings::default()).is_ok());
+        if let Some(s) = lock(&mgr.active).as_ref() {
+            lock(&s.data).running = false;
+        }
+        assert!(!traffic_settings_get().unwrap().read_only);
+        assert!(traffic_settings_set_general(String::new(), String::new(), String::new()).is_ok());
+
+        reset_manager_test();
+        {
+            let mut ns = NotifySettings::default();
+            ns.blacklist_enabled = true;
+            let mut input = NotifyInput {
+                timestamp_ms: 1,
+                elapsed_ms: 1_000,
+                ..Default::default()
+            };
+            input.flows = vec![NotifyFlow {
+                id: "c1".to_string(),
+                host: "1.2.3.4".to_string(),
+                service: "HTTPS".to_string(),
+                program: "-".to_string(),
+                remote_ip: "1.2.3.4".to_string(),
+                remote_port: 443,
+                bytes: 100,
+                blacklisted: true,
+            }];
+            lock(&mgr.notify).evaluate(&ns, &Favorites::default(), &input);
+        }
+        let list = traffic_notify_list().unwrap();
+        assert!(!list.is_empty());
+        let id = list[0].id.clone();
+        let marked = traffic_notify_mark_read(Some(id)).unwrap();
+        assert!(marked[0].read);
+        let marked_all = traffic_notify_mark_read(None).unwrap();
+        assert!(marked_all.iter().all(|e| e.read));
+        assert!(traffic_notify_clear().unwrap().is_empty());
+        assert!(traffic_notify_list().unwrap().is_empty());
+
+        reset_manager_test();
+        *lock(&TEST_SETTINGS_PATH) = None;
+        for p in [&store, &bl, &bad] {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// Live offline smoke: needs Npcap; builds a synthetic PCAP and analyzes it
+    /// through the real `traffic_start_pcap` / `offline_loop` path.
+    #[test]
+    #[ignore = "needs Npcap; builds a synthetic PCAP and analyzes it offline"]
+    fn live_offline_pcap_analysis_smoke() {
+        let _live = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let status = load_status();
+        assert!(status.npcap_ready, "Npcap must be ready: {}", status.error);
+        let dir = std::env::temp_dir().join("dockio-traffic-ck7-pcap");
+        let _ = std::fs::create_dir_all(&dir);
+        let pcap_path = dir.join("offline-smoke.pcap");
+        let bl_path = dir.join("blacklist.txt");
+        let store_path = dir.join("traffic-settings.json");
+        let junk = dir.join("junk.pcap");
+        let _ = std::fs::remove_file(&store_path);
+        std::fs::write(&bl_path, "93.184.216.34\n").unwrap();
+        let syn = eth_ipv4_tcp([10, 1, 2, 24], [93, 184, 216, 34], 52344, 443, 0x02, 0);
+        let synack = eth_ipv4_tcp([93, 184, 216, 34], [10, 1, 2, 24], 443, 52344, 0x12, 0);
+        let psh = eth_ipv4_tcp([10, 1, 2, 24], [93, 184, 216, 34], 52344, 443, 0x18, 1400);
+        write_test_pcap(
+            &pcap_path,
+            &[
+                (1_700_000_000, 0, syn),
+                (1_700_000_000, 1_000, synack),
+                (1_700_000_000, 2_000, psh),
+            ],
+        );
+        *lock(&TEST_SETTINGS_PATH) = Some(store_path.clone());
+        reset_manager_test();
+        let mgr = manager();
+        let mut cfg = TrafficSettingsFile::default();
+        cfg.general.blacklist_path = bl_path.to_string_lossy().into_owned();
+        cfg.notify.threshold_enabled = true;
+        cfg.notify.threshold_unit = "bytes".to_string();
+        cfg.notify.threshold_value = 100.0;
+        cfg.notify.blacklist_enabled = true;
+        cfg.notify.favorites_enabled = true;
+        cfg.favorites.hosts = vec!["93.184.216.34".to_string()];
+        *lock(&mgr.settings) = Some(cfg);
+
+        let snap0 = traffic_start_pcap(pcap_path.to_string_lossy().into_owned(), None)
+            .expect("start offline analysis");
+        assert_eq!(snap0.source, "file");
+        assert!(!snap0.program_supported);
+        let snap = {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let s = traffic_snapshot(Some("rate".to_string())).unwrap();
+                if !s.running {
+                    break s;
+                }
+                assert!(Instant::now() < deadline, "offline analysis did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        };
+        assert_eq!(snap.total_packets, 3);
+        assert_eq!(snap.connections.len(), 1);
+        let c = &snap.connections[0];
+        assert_eq!(c.remote_ip, "93.184.216.34");
+        assert_eq!(c.remote_port, 443);
+        assert_eq!(c.local_ip, "10.1.2.24");
+        assert_eq!(c.local_port, 52344);
+        assert_eq!(c.service, "HTTPS");
+        assert_eq!(c.program, "-");
+        assert!(c.blacklisted);
+        assert!(c.bytes_in > 0 && c.bytes_out > 0);
+        assert!(c.messages.iter().any(|m| m == "TCP SYN"));
+        assert_eq!(snap.source, "file");
+        assert_eq!(snap.file_path, pcap_path.to_string_lossy());
+        assert_eq!(snap.file_size, std::fs::metadata(&pcap_path).unwrap().len());
+        let detail = traffic_connection_detail(c.id.clone()).expect("detail");
+        assert!(detail.history.is_empty());
+        let events = traffic_notify_list().unwrap();
+        let kinds: Vec<_> = events.iter().map(|e| e.kind.as_str()).collect();
+        for want in ["threshold", "favorite", "blacklist", "newProtocol"] {
+            assert!(kinds.contains(&want), "missing {want}: {kinds:?}");
+        }
+        let thr = events.iter().find(|e| e.kind == "threshold").unwrap();
+        assert!(thr.hosts.iter().any(|h| h.name == "93.184.216.34"));
+        assert!(thr.services.iter().any(|s| s.name == "HTTPS"));
+
+        // BPF filter that excludes TCP: analysis still runs, zero packets.
+        let bpf_snap = traffic_start_pcap(
+            pcap_path.to_string_lossy().into_owned(),
+            Some("udp port 53".to_string()),
+        )
+        .expect("start offline with BPF");
+        assert_eq!(bpf_snap.source, "file");
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let filtered = loop {
+            let s = traffic_snapshot(None).unwrap();
+            if !s.running {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "filtered offline analysis did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        assert_eq!(filtered.total_packets, 0);
+        assert!(filtered.connections.is_empty());
+
+        // Invalid inputs are rejected with errors, not crashes.
+        assert!(traffic_start_pcap(
+            pcap_path.to_string_lossy().into_owned(),
+            Some("not a bpf (".to_string())
+        )
+        .is_err());
+        assert!(traffic_start_pcap(String::new(), None).is_err());
+        assert!(traffic_start_pcap(
+            dir.join("missing.pcap").to_string_lossy().into_owned(),
+            None
+        )
+        .is_err());
+        std::fs::write(&junk, b"this is not a pcap file").unwrap();
+        assert!(traffic_start_pcap(junk.to_string_lossy().into_owned(), None).is_err());
+        println!(
+            "offline smoke: packets={} flows={} bytes_in={} bytes_out={} events={} kinds={:?}",
+            snap.total_packets,
+            snap.connections.len(),
+            c.bytes_in,
+            c.bytes_out,
+            events.len(),
+            kinds
+        );
+
+        let _ = traffic_stop();
+        reset_manager_test();
+        *lock(&TEST_SETTINGS_PATH) = None;
+        for p in [&pcap_path, &bl_path, &store_path, &junk] {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::fs::remove_dir(&dir);
     }
 
     /// Live smoke test: needs a real Npcap install. Run explicitly with

@@ -424,6 +424,14 @@ fn main() {
             modules::traffic::traffic_connection_detail,
             modules::traffic::traffic_ping,
             modules::traffic::traffic_export_report,
+            modules::traffic::traffic_start_pcap,
+            modules::traffic::traffic_settings_get,
+            modules::traffic::traffic_settings_set_general,
+            modules::traffic::traffic_notify_settings_set,
+            modules::traffic::traffic_favorites_set,
+            modules::traffic::traffic_notify_list,
+            modules::traffic::traffic_notify_mark_read,
+            modules::traffic::traffic_notify_clear,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Dockio")

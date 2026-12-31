@@ -4482,6 +4482,11 @@ export interface TrafficConnection {
   firstSeenMs: number;
   lastSeenMs: number;
   messages: string[];
+  countryCode: string;
+  countryName: string;
+  asn: number;
+  asnOrg: string;
+  blacklisted: boolean;
 }
 
 export interface TrafficConnectionDetail extends TrafficConnection {
@@ -4548,6 +4553,80 @@ export interface TrafficSnapshot {
   topPrograms: TrafficRankRow[];
   rankBy: TrafficRankSort | string;
   programSupported: boolean;
+  source: "device" | "file" | string;
+  filePath: string;
+  fileSize: number;
+}
+
+export interface TrafficGeoDbStatus {
+  path: string;
+  loaded: boolean;
+  error: string;
+  updatedDate: string;
+  count: number;
+}
+
+export interface TrafficNotifySettings {
+  volume: number;
+  thresholdEnabled: boolean;
+  thresholdUnit: "bits" | "bytes" | "packets" | string;
+  thresholdValue: number;
+  favoritesEnabled: boolean;
+  blacklistEnabled: boolean;
+  soundThreshold: string;
+  soundFavorites: string;
+  soundBlacklist: string;
+  channelSystem: boolean;
+  channelTrayBadge: boolean;
+  channelCenter: boolean;
+  channelSound: boolean;
+}
+
+export interface TrafficFavorites {
+  hosts: string[];
+  services: string[];
+  programs: string[];
+}
+
+export interface TrafficSettingsView {
+  countryMmdb: string;
+  asnMmdb: string;
+  blacklistPath: string;
+  notify: TrafficNotifySettings;
+  favorites: TrafficFavorites;
+  readOnly: boolean;
+  countryStatus: TrafficGeoDbStatus;
+  asnStatus: TrafficGeoDbStatus;
+  blacklistStatus: TrafficGeoDbStatus;
+}
+
+export interface TrafficDistributionRow {
+  name: string;
+  bytes: number;
+  share: number;
+}
+
+export interface TrafficNotifyEvent {
+  id: string;
+  seq: number;
+  kind: "threshold" | "nearThreshold" | "blacklist" | "favorite" | "newProtocol" | string;
+  enhanced: boolean;
+  timestampMs: number;
+  read: boolean;
+  thresholdValue: number;
+  observedValue: number;
+  thresholdUnit: string;
+  direction: "in" | "out" | string;
+  hosts: TrafficDistributionRow[];
+  services: TrafficDistributionRow[];
+  favoriteKind: "host" | "service" | "program" | string;
+  favoriteName: string;
+  connectionId: string;
+  bytes: number;
+  remoteIp: string;
+  remotePort: number;
+  service: string;
+  program: string;
 }
 
 export function trafficStatus(): Promise<TrafficStatus> {
@@ -4598,4 +4677,46 @@ export function trafficExportReport(
     path,
     connectionIds: connectionIds ?? null,
   });
+}
+
+export function trafficStartPcap(path: string, bpf?: string): Promise<TrafficSnapshot> {
+  return invoke<TrafficSnapshot>("traffic_start_pcap", { path, bpf: bpf ?? null });
+}
+
+export function trafficSettingsGet(): Promise<TrafficSettingsView> {
+  return invoke<TrafficSettingsView>("traffic_settings_get");
+}
+
+export function trafficSettingsSetGeneral(
+  countryMmdb: string,
+  asnMmdb: string,
+  blacklistPath: string
+): Promise<TrafficSettingsView> {
+  return invoke<TrafficSettingsView>("traffic_settings_set_general", {
+    countryMmdb,
+    asnMmdb,
+    blacklistPath,
+  });
+}
+
+export function trafficNotifySettingsSet(
+  settings: TrafficNotifySettings
+): Promise<TrafficNotifySettings> {
+  return invoke<TrafficNotifySettings>("traffic_notify_settings_set", { settings });
+}
+
+export function trafficFavoritesSet(favorites: TrafficFavorites): Promise<TrafficFavorites> {
+  return invoke<TrafficFavorites>("traffic_favorites_set", { favorites });
+}
+
+export function trafficNotifyList(): Promise<TrafficNotifyEvent[]> {
+  return invoke<TrafficNotifyEvent[]>("traffic_notify_list");
+}
+
+export function trafficNotifyMarkRead(id?: string): Promise<TrafficNotifyEvent[]> {
+  return invoke<TrafficNotifyEvent[]>("traffic_notify_mark_read", { id: id ?? null });
+}
+
+export function trafficNotifyClear(): Promise<TrafficNotifyEvent[]> {
+  return invoke<TrafficNotifyEvent[]>("traffic_notify_clear");
 }
