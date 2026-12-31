@@ -81,6 +81,7 @@ export function CurvePreview({
   onPointDrag,
   tempFloor,
   height,
+  fill = false,
 }: {
   points: [number, number][];
   compact?: boolean;
@@ -113,44 +114,54 @@ export function CurvePreview({
    * 图内字号不跟着放大——`W` 走实测、`H` 走传入值，刻度密度也随高度自适应。
    */
   height?: number;
+  /** 随外层 flex 高度铺满（弹窗右栏用）：高度由容器给，`height` 变成下限。 */
+  fill?: boolean;
 }) {
   // 曲线按容器实测宽度重画：把 viewBox 宽钉死在 320 再靠 w-full 拉升，刻度数字与折点标签
   // 会跟着等比放大（726px 宽的磁贴上，图内字号比正文大两倍多），而且卡片越宽图越高。
   // 量到多少画多宽、高度恒定，图内文字永远是设计字号，磁贴高度也不再随宽度变。
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [boxW, setBoxW] = useState(0);
+  const [boxH, setBoxH] = useState(0);
   // 拖动中的那个点：只用来画「跟着手走的点」和实时读数胶囊，数据本身已经写回 draft。
   const [drag, setDrag] = useState<{ index: number; temp: number; percent: number } | null>(null);
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
     const apply = () => {
-      const w = Math.round(el.getBoundingClientRect().width);
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width);
       if (w > 0) setBoxW((prev) => (Math.abs(prev - w) >= 1 ? w : prev));
+      if (fill) {
+        const h = Math.round(rect.height);
+        if (h > 0) setBoxH((prev) => (Math.abs(prev - h) >= 1 ? h : prev));
+      }
     };
     apply();
     const ro = new ResizeObserver(apply);
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [fill]);
 
   // 排序只为连线与轴域，origin 记着它原来在表里的第几行，联动才不会串行。
   const ordered = points
     .map(([temp, percent], origin) => ({ temp, percent, origin }))
     .sort((a, b) => a.temp - b.temp);
   const W = Math.max(240, boxW || 320);
-  const H = height ?? (compact ? 142 : 196);
-  // 弹窗里字号放大到 10px 级（磁贴紧凑图保持 9px）：8px 的刻度与折点标签在 1024×700
-  // 的弹窗里是整张图最难读的一层。左右下内距跟着字号放宽，避免末档刻度贴边被切。
-  const axisFont = compact ? 9 : 10;
-  const pointFont = compact ? 9 : 10.5;
-  const capsuleFont = compact ? 9 : 9.5;
-  const capsuleH = compact ? 14 : 17;
-  const padL = compact ? 30 : 34;
-  const padR = compact ? 12 : 20;
-  // 弹窗顶部留 24px：100% 顶点的百分比标签可以放到点的正上方，不再被挤到斜线上。
-  const padT = compact ? 16 : 24;
-  const padB = compact ? 20 : 24;
+  const minH = height ?? (compact ? 142 : 196);
+  // fill 时 viewBox 必须与实测盒高一致（外层 min-h 已兜住下限），否则 SVG 会等比留边。
+  const H = fill ? boxH || minH : minH;
+  // 弹窗里字号按桌面阅读档放大：轴刻度 11.5 / 折点标签 12.5，胶囊 11.5；磁贴紧凑图保持 9px。
+  // 弹窗的点更少时图会随右栏余高长高（fill），不是留一块空底板。
+  const axisFont = compact ? 9 : 11.5;
+  const pointFont = compact ? 9 : 12.5;
+  const capsuleFont = compact ? 9 : 11.5;
+  const capsuleH = compact ? 14 : 20;
+  const padL = compact ? 30 : 38;
+  const padR = compact ? 12 : 24;
+  // 弹窗顶部留 28px：100% 顶点的百分比标签可以放到点的正上方，不再被挤到斜线上。
+  const padT = compact ? 16 : 28;
+  const padB = compact ? 20 : 30;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
@@ -296,15 +307,37 @@ export function CurvePreview({
     ) {
       baseline = upBaseline;
     }
-    return { text, tw, left, baseline, nearRight };
+    return { text, tw, left, baseline, nearRight, hidden: false };
+  });
+  // 高密度折点（尤其连续多个 100%）的百分比标签会互相压字：首尾两端优先保留，
+  // 中间标签按实际文字框与已落位标签做碰撞检查，压到的直接不画（点与折线仍在）。
+  const labelRects = pointLabels.map((box) => ({
+    x0: box.left,
+    x1: box.left + box.tw,
+    y0: box.baseline - pointFont * 0.98,
+    y1: box.baseline + pointFont * 0.2,
+  }));
+  const overlapsLabel = (a: (typeof labelRects)[number], b: (typeof labelRects)[number]) =>
+    a.x0 < b.x1 + 4 && a.x1 > b.x0 - 4 && a.y0 < b.y1 + 2 && a.y1 > b.y0 - 2;
+  const shownRects: typeof labelRects = [];
+  const labelOrder = Array.from({ length: ordered.length }, (_, i) => i).sort((a, b) => {
+    const rank = (i: number) => (i === ordered.length - 1 ? 0 : i === 0 ? 1 : 2);
+    return rank(a) - rank(b);
+  });
+  labelOrder.forEach((index) => {
+    if (shownRects.some((rect) => overlapsLabel(rect, labelRects[index]))) {
+      pointLabels[index].hidden = true;
+      return;
+    }
+    shownRects.push(labelRects[index]);
   });
 
   return (
     <svg
       ref={svgRef}
       viewBox={`0 0 ${W} ${H}`}
-      height={H}
-      className={`w-full ${flush ? "" : "mt-2"}`}
+      height={fill ? "100%" : H}
+      className={`w-full ${fill ? "h-full" : ""} ${flush ? "" : "mt-2"}`}
       role="img"
       data-fan-curve-preview="1"
       data-fan-curve-span={`${t0}-${t1}`}
@@ -317,7 +350,15 @@ export function CurvePreview({
       onPointerUp={(event) => endDrag(event.pointerId)}
       onPointerCancel={(event) => endDrag(event.pointerId)}
     >
-      <rect x={padL} y={padT} width={plotW} height={plotH} rx="4" className="fill-inset" />
+      <rect
+        x={padL}
+        y={padT}
+        width={plotW}
+        height={plotH}
+        rx="4"
+        className={compact ? "fill-inset" : "fill-surface stroke-border"}
+        strokeWidth={compact ? undefined : "1"}
+      />
 
       {yTicks.map((v) => (
         <g key={`y${v}`}>
@@ -392,7 +433,7 @@ export function CurvePreview({
         points={line}
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.6"
+        strokeWidth={compact ? 1.6 : 2}
         strokeLinejoin="round"
         className="text-accent"
       />
@@ -443,20 +484,21 @@ export function CurvePreview({
               <circle
                 cx={cx}
                 cy={cy}
-                r={draggable ? 3.2 : 2.4}
+                r={draggable ? (compact ? 3.2 : 3.8) : 2.4}
                 className={draggable ? "fill-accent stroke-surface" : "fill-accent"}
                 strokeWidth={draggable ? 1.4 : undefined}
               />
             )}
-            {/* 拖动中的点由跟手胶囊报数；静态标签先让位，避免两行数字叠在光晕旁。 */}
-            {dragging ? null : (
+            {/* 拖动中的点由跟手胶囊报数；静态标签先让位，高密度重叠标签也不画。 */}
+            {dragging || label.hidden ? null : (
               <text
                 x={label.nearRight ? padL + plotW - 2 : cx}
                 y={label.baseline}
                 textAnchor={label.nearRight ? "end" : "middle"}
                 fontSize={pointFont}
+                fontWeight={compact ? 400 : 500}
                 fill="currentColor"
-                className="text-secondary"
+                className={compact ? "text-secondary" : "text-primary"}
                 pointerEvents="none"
               >
                 {label.text}
@@ -554,12 +596,14 @@ export function CurvePreview({
             const boxH = capsuleH;
             // 折点标签先占位，读数胶囊再从「上 / 下 / 左 / 右」四向里挑一个既不压标签、也不出绘图区的落点。
             // 标签本身的位置跟着 pointLabels 走（可能已经翻到点下方），这里必须用同一份坐标。
-            const labelBoxes = pointLabels.map((box) => ({
-              x0: box.left,
-              x1: box.left + box.tw,
-              y0: box.baseline - pointFont * 0.9,
-              y1: box.baseline + 1.5,
-            }));
+            const labelBoxes = pointLabels
+              .filter((box) => !box.hidden)
+              .map((box) => ({
+                x0: box.left,
+                x1: box.left + box.tw,
+                y0: box.baseline - pointFont * 0.9,
+                y1: box.baseline + 1.5,
+              }));
             const insidePlot = (bx: number, by: number) =>
               bx >= padL + 1 &&
               bx + boxW <= padL + plotW - 1 &&

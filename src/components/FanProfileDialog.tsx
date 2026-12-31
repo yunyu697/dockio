@@ -73,7 +73,7 @@ function NumField({
 }) {
   return (
     <label className="min-w-0">
-      <span className="mb-1 block whitespace-nowrap text-footnote text-secondary">{label}</span>
+      <span className="mb-1 block whitespace-nowrap text-callout text-secondary">{label}</span>
       <div className="relative">
         <input
           className="input w-full pr-6 text-right font-medium tabular-nums"
@@ -594,7 +594,7 @@ export function FanProfileDialog({
             现在图、点、响应在同一列自上而下：图铺满容器宽 → 点条横向排（4 点一排，12 点三排）
             → 响应六格一行 → 写到吸底。左栏只留「谁来管、管什么」。
           */}
-          <div className="flex min-h-0 flex-col overflow-y-auto border-l border-border bg-inset px-5 py-3">
+          <div className="flex min-h-0 flex-col overflow-y-auto border-l border-border bg-inset px-5 py-2.5">
             {single ? (
               <>
                 <div className="flex shrink-0 items-baseline justify-between gap-2">
@@ -616,7 +616,7 @@ export function FanProfileDialog({
             ) : (
               <>
                 <div className="flex shrink-0 items-center gap-3" data-fan-curve-head="1">
-                  <span className="shrink-0 text-callout font-semibold text-primary">
+                  <span className="shrink-0 text-body font-semibold text-primary">
                     {t("monitor.fan.fieldPoints")}
                   </span>
                   <span className="min-w-0 flex-1 truncate tabular-nums text-footnote text-secondary">
@@ -624,22 +624,23 @@ export function FanProfileDialog({
                   </span>
                   <button
                     type="button"
-                    className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-footnote font-medium text-primary transition-colors hover:bg-inset disabled:opacity-40"
+                    className="flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-surface px-3 text-callout font-medium text-primary transition-colors hover:bg-inset disabled:opacity-40"
                     disabled={locked || busy || draft.points.length >= POINT_MAX}
                     onClick={addPoint}
                     data-fan-addpoint="1"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-4 w-4" />
                     {t("monitor.fan.addPoint")}
                   </button>
                 </div>
 
-                <div className="mt-2 shrink-0">
+                {/* 图吃满右栏剩余高度（批 CG7）：4 个点时它长高成主视区，7 个点以上回落到 188 下限，
+                    不再把余高留给「响应」和底部摘要之间的一片空底板。 */}
+                <div className="mt-1.5 min-h-[188px] flex-1" data-fan-curve-stage="1">
                   <CurvePreview
                     points={draft.points}
                     flush
-                    // 弹窗 1024×700 下右栏要同时容下图、点条、响应与底部摘要，图高 196 留足坐标区，
-                    // 字号已由 CurvePreview 按非紧凑图放大到 10px 级。
+                    fill
                     height={196}
                     activeIndex={activePoint}
                     onHoverPoint={setActivePoint}
@@ -654,21 +655,22 @@ export function FanProfileDialog({
                     图上明明能拖却没有任何一处说出来。只在真能拖时出现——服务没起来 / 正在
                     保存时给这行等于骗人。 */}
                 {!locked && !busy ? (
-                  <p className="mt-1.5 shrink-0 text-footnote text-secondary" data-fan-drag-hint="1">
+                  <p className="mt-1 shrink-0 text-callout text-secondary" data-fan-drag-hint="1">
                     {t("monitor.fan.curveDragHint")}
                   </p>
                 ) : null}
 
-                {/* 点条：原来 4 行表格 200px 高，把左栏撑到必须滚动；横向两行一格只占 60。
-                    shrink-0 必须保留：右栏内容变多时 flex 子项默认会收缩，上次它被压成 0 高整条消失。 */}
+                {/* 点条：四列两行（每格内容：序号 + 温度 / 箭头 + 占空比）。输入框按桌面控件档
+                    32px 高、正文 14px，删除钮同步放大到 32×32 命中区；shrink-0 必须保留，否则
+                    flex 子项默认会把它压成 0 高。 */}
                 <div
-                  className="mt-2 grid max-h-[140px] shrink-0 grid-cols-4 content-start gap-1.5 overflow-y-auto pr-0.5"
+                  className="mt-1.5 grid max-h-[150px] shrink-0 grid-cols-4 content-start gap-1.5 overflow-y-auto pr-0.5"
                   data-fan-points-strip="1"
                 >
                   {draft.points.map(([temp, percent], index) => (
                     <div
                       key={index}
-                      className={`min-w-0 rounded-lg border px-1.5 py-1 transition-colors ${
+                      className={`min-w-0 rounded-lg border px-1.5 py-0.5 transition-colors ${
                         activePoint === index ? "border-accent bg-accent/10" : "border-border bg-surface"
                       }`}
                       data-fan-point={index}
@@ -681,12 +683,12 @@ export function FanProfileDialog({
                       onBlurCapture={() => setActivePoint(null)}
                     >
                       <div className="flex items-center gap-1">
-                        <span className="w-4 shrink-0 text-caption tabular-nums text-secondary">
+                        <span className="w-4 shrink-0 text-footnote font-medium tabular-nums text-secondary">
                           {index + 1}
                         </span>
                         <div className="relative min-w-0 flex-1">
                           <input
-                            className="input h-6 w-full pl-1.5 pr-5 text-right text-footnote font-medium tabular-nums"
+                            className="input h-8 w-full pl-1.5 pr-5 text-right text-body font-medium tabular-nums"
                             inputMode="numeric"
                             value={temp}
                             disabled={locked || busy}
@@ -694,26 +696,26 @@ export function FanProfileDialog({
                             onChange={(event) => setPoint(index, 0, event.target.value)}
                             aria-label={t("monitor.fan.pointTemp")}
                           />
-                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-caption text-secondary">
+                          <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-footnote text-secondary">
                             °C
                           </span>
                         </div>
                         <button
                           type="button"
-                          className="grid h-6 w-6 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
                           disabled={locked || busy || draft.points.length <= POINT_MIN}
                           onClick={() => removePoint(index)}
                           aria-label={t("monitor.fan.delete")}
                           data-fan-removepoint={index}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-4 w-4" />
                         </button>
                       </div>
                       <div className="mt-0.5 flex items-center gap-1">
-                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-tertiary" />
+                        <ArrowRight className="h-4 w-4 shrink-0 text-tertiary" />
                         <div className="relative min-w-0 flex-1">
                           <input
-                            className="input h-6 w-full pl-1.5 pr-4 text-right text-footnote font-medium tabular-nums"
+                            className="input h-8 w-full pl-1.5 pr-4 text-right text-body font-medium tabular-nums"
                             inputMode="numeric"
                             value={percent}
                             disabled={locked || busy}
@@ -721,7 +723,7 @@ export function FanProfileDialog({
                             onChange={(event) => setPoint(index, 1, event.target.value)}
                             aria-label={t("monitor.fan.pointPercent")}
                           />
-                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-caption text-secondary">
+                          <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-footnote text-secondary">
                             %
                           </span>
                         </div>
@@ -730,15 +732,14 @@ export function FanProfileDialog({
                   ))}
                 </div>
 
-                {/* 响应：标题行左侧写「响应」、右侧整句说明（12px 一行说完），下面五格等宽。
-                    以前七列把说明压成 10px 两行、还把前两格标签挤成两行，输入框上下不齐。 */}
-                <div className="mt-2.5 shrink-0" data-fan-response="1">
-                  <div className="mb-1.5 flex items-baseline justify-between gap-3">
-                    <span className="shrink-0 text-callout font-medium text-secondary">
+                {/* 响应：标题行左侧「响应」、右侧整句说明；下面五格等宽，标签 13px、输入 36px。 */}
+                <div className="mt-1.5 shrink-0" data-fan-response="1">
+                  <div className="mb-1 flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-body font-semibold text-primary">
                       {t("monitor.fan.fieldResponse")}
                     </span>
                     <span
-                      className="min-w-0 truncate text-footnote text-secondary"
+                      className="min-w-0 truncate text-callout text-secondary"
                       title={t("monitor.fan.responseHint")}
                     >
                       {t("monitor.fan.responseHint")}
@@ -795,8 +796,7 @@ export function FanProfileDialog({
               </>
             )}
 
-            {/* 吸到底部：左栏很长时右栏不会只剩上面一块内容浮着。
-                目标多时只在两行内折行，次数写前面、全名在 title 里；不再按路数无限向下堆。 */}
+            {/* 紧跟「响应」之后留 8px 再起分隔线；余高已被上面的图吃掉，摘要不再靠 mt-auto 垫底。 */}
             {(() => {
               const targetNames = draft.targets.map((id) => {
                 const hit = channels.find((c) => c.id === id);
@@ -805,7 +805,7 @@ export function FanProfileDialog({
               const targetSummary = targetNames.join("、");
               return (
                 <div
-                  className="mt-auto shrink-0 border-t border-border pt-2 text-footnote"
+                  className="mt-2 shrink-0 border-t border-border pt-1.5 text-callout"
                   data-fan-targets-summary="1"
                 >
                   <div className="flex items-baseline gap-2">
