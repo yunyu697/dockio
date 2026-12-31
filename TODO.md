@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 206 · 进行中 0 · 待验收 0 · 已完成 201 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 3
+> 当前：待办 206 · 进行中 0 · 待验收 0 · 已完成 202 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 2
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -22,7 +22,7 @@
 | CK7 | 后端离线与配置：PCAP 离线分析、GeoIP/ASN/黑名单本地库、通知规则与最近 30 条/阈值展开、设置持久化；IPFIX Collector 挂二期 | 离线分析不依赖网卡；通知按规则真实触发并可清空；设置运行中只读 | 已完成 · `947dde7`；离线用 Npcap 读 PCAP、按高端口侧为客户端折叠双向流；traffic 36 passed·4 ignored，合成 PCAP 真机 smoke 3 包→1 流（入 54 B/出 1508 B）触发 4 类通知，MaxMind 测试库 81.2.69.142→GB/United Kingdom、1.128.0.1→AS1221 Telstra；全量 cargo test 615 passed·64 ignored，`npm run gate` 绿 |
 | CK8 | 前端入口与准备态：工具卡与流量监控视图路由、三来源切换、BPF 与 PCAP 导出、开始/暂停/停止、等待首包、缺 Npcap 引导；支持 1024 宽 | 准备/等待/缺驱动三态从真实命令取数；所有按钮有真实去向；对稿走查 | 已完成 · `d71fe60`；新增 4 命令（traffic_probe_pcap / traffic_pick_pcap_file / traffic_pick_directory / traffic_open_npcap_download）与 bridge wrapper；TrafficView 五态（网卡准备/缺驱动、PCAP 空/已选、等待首包/文件、运行摘要）接入工具网格与 network 分组；traffic 36 passed·4 ignored，offline smoke 探针通过（file_size 一致、linkType=Ethernet、空/缺失/junk 报错），全量 cargo test 615 passed·64 ignored；`npm run gate` 绿；1440 宽 9 态 + 1024 宽 3 态截图对稿走查 |
 | CK9 | 前端概览页：捕获信息条、摘要卡、入出丢弃环图、60s 双线速率图（带边框）、三列 Top30 排行、数据表示切换 | 数据来自真实快照；切换比特/字节/数据包与总计/当前速率全页一致；对稿走查 | 已完成 · `src/pages/TrafficOverview.tsx` + `TrafficView.tsx` 接入；后端 `RatePoint` 补 `in_pps/out_pps` 与每连接方向包计数；离线 PCAP 固定总计口径并隐藏速率态与程序列；traffic 36 passed·4 ignored；`npm run typecheck` / `gate` / `frontend:build` 全绿；1440×900 四态（运行/暂停/离线完成/长文本）+ 1024×800 三态（运行/离线完成/缺驱动）人工看图通过；提交 ca28933 |
-| CK10 | 前端连接列表页：组合框过滤、逐列过滤行、三态排序、分页与聚合条、导出菜单、无结果空态 | 过滤/排序/分页结果与后端一致；每页 30 条；空态可清除筛选 | 待开工 |
+| CK10 | 前端连接列表页：组合框过滤、逐列过滤行、三态排序、分页与聚合条、导出菜单、无结果空态 | 过滤/排序/分页结果与后端一致；每页 30 条；空态可清除筛选 | 已完成 · 提交 2113209；新增 `TrafficRunBar.tsx`（概览/连接 Tab、状态、暂停/停止）与 `TrafficConnections.tsx`（仅收藏/仅黑名单胶囊、国家/ASN/程序组合框、7 列逐列过滤、数据列三态排序、30 条/页分页与 Ctrl+←/→、聚合条、CSV/JSON/HTML 导出当前筛选全集、空态与收藏）；概览拆出共享顶栏；`typecheck` / `gate`（i18n zh 2580 · en 2580 叶键，缺 0）/ `frontend:build` 全绿；1440×900 六态 + 1024×800 三态 mock 截图人工看图通过；域名过滤因 `TrafficConnection` 无域名/FQDN 字段未接，挂入 CK11 归属增强一并评估 |
 | CK11 | 前端连接详情页：来源/目的/Messages、连接信息与 Program 路径、延迟 Ping、60s 趋势、流量统计、归属与风险卡、收藏/导出报告 | 实时网卡显示 Program 与 Ping；无归属库时明示；风险卡只用真实黑名单/MMDB | 待开工 |
 | CK12 | 前端通知页与设置弹窗：通知事件最近 30 条、阈值展开、空态/等待态、全部已读、清空确认、通知设置、常规设置运行中只读 | 通知由后端真实规则产生；已读/清空/设置生效可回读；空态与等待态区分 | 待开工 |
 | CK13 | 流量监控全量门禁、真机取证与发版：typecheck/gate/cargo test、官方打包链出包、安装包验收、更新日志与交付 | gate 与 cargo test 全绿；官方包真机跑通主链路；Release 与资产回填 | 待开工 |
