@@ -35,6 +35,7 @@ type Props = {
   snapshot: TrafficSnapshot;
   dataUnit: DataUnit;
   dataMode: DataMode;
+  onSelect?: (connectionId: string) => void;
 };
 
 type SortDir = "default" | "desc" | "asc";
@@ -162,6 +163,12 @@ function programKey(c: TrafficConnection): string {
   return c.program && c.program !== "-" ? c.program : "";
 }
 
+function joinHostForRow(ip: string, port: number): string {
+  if (!ip) return "—";
+  const host = ip.includes(":") && !ip.startsWith("[") ? `[${ip}]` : ip;
+  return port > 0 ? `${host}:${port}` : host;
+}
+
 function serviceValid(service: string): boolean {
   return !!service && service !== "-";
 }
@@ -195,7 +202,7 @@ function pageItems(current: number, total: number): Array<number | "gap"> {
   return out;
 }
 
-export function TrafficConnections({ snapshot, dataUnit, dataMode }: Props) {
+export function TrafficConnections({ snapshot, dataUnit, dataMode, onSelect }: Props) {
   const { t } = useTranslation();
   const isFile = snapshot.source === "file";
   const mode: DataMode = isFile ? "total" : dataMode;
@@ -804,7 +811,28 @@ export function TrafficConnections({ snapshot, dataUnit, dataMode }: Props) {
                 <div
                   key={c.id}
                   className={`${gridClass} tm-trow ${c.direction === "out" ? "out" : "in"}${zero ? " zero" : ""}`}
+                  role={onSelect ? "button" : undefined}
+                  tabIndex={onSelect ? 0 : undefined}
+                  aria-label={
+                    onSelect
+                      ? t("traffic.inRowAria", {
+                          remote: joinHostForRow(c.remoteIp, c.remotePort),
+                        })
+                      : undefined
+                  }
                   title={c.blacklisted ? t("traffic.inBlacklisted") : undefined}
+                  onClick={onSelect ? () => onSelect(c.id) : undefined}
+                  onKeyDown={
+                    onSelect
+                      ? (e) => {
+                          if (e.target !== e.currentTarget) return;
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelect(c.id);
+                          }
+                        }
+                      : undefined
+                  }
                 >
                   <button
                     type="button"
@@ -821,7 +849,11 @@ export function TrafficConnections({ snapshot, dataUnit, dataMode }: Props) {
                         ? t("traffic.inFavRemove", { ip: c.remoteIp })
                         : t("traffic.inFavAdd", { ip: c.remoteIp })
                     }
-                    onClick={() => void toggleHostFavorite(c.remoteIp)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void toggleHostFavorite(c.remoteIp);
+                    }}
+                    onKeyDown={(e) => e.stopPropagation()}
                   >
                     <Star aria-hidden />
                   </button>

@@ -24,6 +24,7 @@ import {
 import { DetailHeader } from "@/components/DetailHeader";
 import { TrafficOverview, type DataMode, type DataUnit } from "@/pages/TrafficOverview";
 import { TrafficConnections } from "@/pages/TrafficConnections";
+import { TrafficConnectionDetail } from "@/pages/TrafficConnectionDetail";
 import { TrafficRunBar, type TrafficRunTab } from "@/pages/TrafficRunBar";
 import { groupOfView } from "@/lib/toolsCatalog";
 import {
@@ -130,6 +131,7 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
   const [stage, setStage] = useState<Stage>("setup");
   const [snapshot, setSnapshot] = useState<TrafficSnapshot | null>(null);
   const [runTab, setRunTab] = useState<TrafficRunTab>("overview");
+  const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [dataUnit, setDataUnit] = useState<DataUnit>("bytes");
   const [dataMode, setDataMode] = useState<DataMode>("rate");
 
@@ -412,6 +414,7 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       setStage("setup");
       setSnapshot(null);
       setRunTab("overview");
+      setSelectedConnId(null);
       after?.();
     } catch (e) {
       if (mountedRef.current) setCaptureError(t("traffic.stopFailed", { error: errText(e) }));
@@ -1090,6 +1093,8 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
     );
   };
 
+  const detailOpen = stage === "running" && !!snapshot && runTab === "connections" && !!selectedConnId;
+
   const renderRunning = () => {
     if (!snapshot) {
       return (
@@ -1099,52 +1104,74 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
         </div>
       );
     }
+    const showDetail = runTab === "connections" && !!selectedConnId;
     return (
-      <div className="tm-ov">
-        <TrafficRunBar
-          snapshot={snapshot}
-          busy={busy}
-          tab={runTab}
-          onTabChange={setRunTab}
-          onTogglePause={togglePause}
-          onStop={() => {
-            if (snapshot.running) {
-              void stopSession();
-            } else {
-              setStage("setup");
-              setSnapshot(null);
-              setRunTab("overview");
-            }
-          }}
-        />
-        {runTab === "overview" ? (
-          <TrafficOverview
+      <>
+        <div
+          className="tm-ov"
+          style={showDetail ? { display: "none" } : undefined}
+          aria-hidden={showDetail || undefined}
+        >
+          <TrafficRunBar
             snapshot={snapshot}
-            dataUnit={dataUnit}
-            dataMode={dataMode}
-            onDataUnitChange={setDataUnit}
-            onDataModeChange={setDataMode}
+            busy={busy}
+            tab={runTab}
+            onTabChange={(tab) => {
+              setRunTab(tab);
+              if (tab !== "connections") setSelectedConnId(null);
+            }}
+            onTogglePause={togglePause}
+            onStop={() => {
+              if (snapshot.running) {
+                void stopSession();
+              } else {
+                setStage("setup");
+                setSnapshot(null);
+                setRunTab("overview");
+                setSelectedConnId(null);
+              }
+            }}
           />
-        ) : (
-          <TrafficConnections
+          {runTab === "overview" ? (
+            <TrafficOverview
+              snapshot={snapshot}
+              dataUnit={dataUnit}
+              dataMode={dataMode}
+              onDataUnitChange={setDataUnit}
+              onDataModeChange={setDataMode}
+            />
+          ) : (
+            <TrafficConnections
+              snapshot={snapshot}
+              dataUnit={dataUnit}
+              dataMode={dataMode}
+              onSelect={(id) => setSelectedConnId(id)}
+            />
+          )}
+        </div>
+        {showDetail && (
+          <TrafficConnectionDetail
             snapshot={snapshot}
+            connectionId={selectedConnId!}
             dataUnit={dataUnit}
-            dataMode={dataMode}
+            onBack={() => setSelectedConnId(null)}
           />
         )}
-      </div>
+      </>
     );
   };
 
   return (
     <div className="tm-page">
-      <DetailHeader
-        title={t("tools.traffic")}
-        subtitle={isFile ? t("traffic.subtitleFile") : t("traffic.subtitleDevice")}
-        group={groupOfView("traffic")}
-        onBack={handleBack}
-        action={headerBadge}
-      />
+      {!detailOpen && (
+        <DetailHeader
+          title={t("tools.traffic")}
+          subtitle={isFile ? t("traffic.subtitleFile") : t("traffic.subtitleDevice")}
+          group={groupOfView("traffic")}
+          onBack={handleBack}
+          action={headerBadge}
+        />
+      )}
 
       {(statusError || captureError || pickError) && (
         <div className="tm-alerts">

@@ -7,6 +7,8 @@ interface Props {
   subtitle?: string;
   group: ToolGroup;
   onBack: () => void;
+  /** 左侧返回按钮文案；默认「实用工具」，二级详情页可改成返回上一层（如「连接列表」）。 */
+  backLabel?: string;
   action?: React.ReactNode;
 }
 
@@ -21,14 +23,14 @@ interface Props {
  * 沿用网格的分类色，进详情后仍知道自己在哪一类；返回文案只说「实用工具」——它回
  * 的是工具页，落到哪一类由网格自己的筛选决定，别在这里替它承诺「全部」。
  */
-export function DetailHeader({ title, subtitle, group, onBack, action }: Props) {
+export function DetailHeader({ title, subtitle, group, onBack, backLabel, action }: Props) {
   const { t } = useTranslation();
   return (
     <div className="detail-head">
       <div className="detail-crumb">
         <button type="button" className="detail-back" onClick={onBack}>
           <ArrowLeft className="h-3.5 w-3.5" />
-          {t("nav.tools")}
+          {backLabel ?? t("nav.tools")}
         </button>
         <span className="detail-crumb-sep" aria-hidden>
           ·

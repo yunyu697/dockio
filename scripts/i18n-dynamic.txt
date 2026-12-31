@@ -29,3 +29,4 @@ settings.instanceSpan   3   src/lib/instanceReport.ts           — spanParts() 
 settings.instanceSrc    2   src/pages/Settings.tsx              — 记录行按 source 三元取键
 settings.sec            4   src/pages/Settings.tsx              — 页签表里放 secKey
 settings.theme          3   src/pages/Settings.tsx              — `t(`settings.theme${Cap}`)`
+traffic.dtKind_         8   src/pages/TrafficConnectionDetail.tsx — 地址类型按 addressKind() 返回的八种枚举值拼键

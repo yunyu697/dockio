@@ -1302,37 +1302,48 @@ var wantTab = (params.get("tab") || "").trim();
     }
     return out;
   }
-  function trafficConnDemo(over) {
-    var base = {
-      id: "TCP|192.168.31.84|50000|142.250.72.14|443",
-      direction: "in",
-      localIp: "192.168.31.84",
-      localPort: 50000,
-      remoteIp: "142.250.72.14",
-      remotePort: 443,
-      protocol: "TCP",
-      service: "HTTPS",
-      program: "chrome.exe",
-      programPath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-      pid: 4242,
-      bytesIn: 1048576,
-      bytesOut: 131072,
-      packets: 1200,
-      rateBps: 1048576,
-      ratePps: 80,
-      avgBps: 65536,
-      firstSeenMs: 1000,
-      lastSeenMs: 390000,
-      messages: ["TCP SYN", "TCP ACK"],
-      countryCode: "US",
-      countryName: "美国",
-      asn: 15169,
-      asnOrg: "GOOGLE-ASN",
-      blacklisted: false,
+  var trafficConnDemo = (function () {
+    var anchorNow = Date.now();
+    return function trafficConnDemo(over) {
+      var base = {
+        id: "TCP|192.168.31.84|50000|142.250.72.14|443",
+        direction: "in",
+        localIp: "192.168.31.84",
+        localPort: 50000,
+        remoteIp: "142.250.72.14",
+        remotePort: 443,
+        protocol: "TCP",
+        service: "HTTPS",
+        program: "chrome.exe",
+        programPath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+        pid: 4242,
+        bytesIn: 1048576,
+        bytesOut: 131072,
+        packets: 1200,
+        rateBps: 1048576,
+        ratePps: 80,
+        avgBps: 65536,
+        firstSeenMs: anchorNow - 393000,
+        lastSeenMs: anchorNow - 1500,
+        messages: [
+          "TCP SYN",
+          "TCP SYN-ACK",
+          "TCP ACK",
+          "TLS ClientHello",
+          "TLS ServerHello",
+          "TLS Application Data",
+          "TCP FIN",
+        ],
+        countryCode: "US",
+        countryName: "美国",
+        asn: 15169,
+        asnOrg: "GOOGLE-ASN",
+        blacklisted: false,
+      };
+      for (var k in over) base[k] = over[k];
+      return base;
     };
-    for (var k in over) base[k] = over[k];
-    return base;
-  }
+  })();
   function trafficDemoData() {
     return {
       hosts: [
@@ -1563,19 +1574,50 @@ var wantTab = (params.get("tab") || "").trim();
       }
       if (cmd === "traffic_settings_get") {
         return Promise.resolve({
-          geoipEnabled: true,
-          geoipDbPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\ip2location.bin",
-          geoipDbReady: true,
-          asnDbPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\ip2proxy.bin",
-          asnDbReady: true,
-          blocklistPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\blocklist.txt",
-          blocklistEntries: 128,
-          maxConnections: 300,
-          notifyEnabled: true,
+          countryMmdb: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\country.mmdb",
+          asnMmdb: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\asn.mmdb",
+          blacklistPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\blacklist.txt",
+          notify: {
+            volume: 70,
+            thresholdEnabled: true,
+            thresholdUnit: "bytes",
+            thresholdValue: 1048576,
+            favoritesEnabled: true,
+            blacklistEnabled: true,
+            soundThreshold: "default",
+            soundFavorites: "default",
+            soundBlacklist: "default",
+            channelSystem: true,
+            channelTrayBadge: true,
+            channelCenter: true,
+            channelSound: true,
+          },
           favorites: {
             hosts: trafficFavoritesMock.hosts.slice(),
             services: trafficFavoritesMock.services.slice(),
             programs: trafficFavoritesMock.programs.slice(),
+          },
+          readOnly: wantTraffic === "running" || wantTraffic === "running-paused" || wantTraffic === "waiting",
+          countryStatus: {
+            path: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\country.mmdb",
+            loaded: params.get("noGeoDb") !== "1",
+            error: "",
+            updatedDate: "2026-12-01",
+            count: 123456,
+          },
+          asnStatus: {
+            path: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\asn.mmdb",
+            loaded: params.get("noGeoDb") !== "1",
+            error: "",
+            updatedDate: "2026-12-01",
+            count: 54321,
+          },
+          blacklistStatus: {
+            path: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\blacklist.txt",
+            loaded: true,
+            error: "",
+            updatedDate: "",
+            count: 128,
           },
         });
       }
@@ -1628,6 +1670,72 @@ var wantTab = (params.get("tab") || "").trim();
         });
       }
       if (cmd === "traffic_pick_directory") return Promise.resolve("D:\\Captures");
+      if (cmd === "write_clipboard_text") return Promise.resolve(null);
+      if (cmd === "traffic_connection_detail") {
+        var dWantId = payload && payload.connectionId;
+        var dScenario =
+          wantTraffic === "file-done"
+            ? "file-done"
+            : wantTraffic === "running-paused"
+              ? "running-paused"
+              : "running";
+        var dSnap = trafficSnap(dScenario);
+        var dRow = null;
+        for (var di = 0; di < dSnap.connections.length; di += 1) {
+          if (dSnap.connections[di].id === dWantId) {
+            dRow = dSnap.connections[di];
+            break;
+          }
+        }
+        if (!dRow) return Promise.reject(new Error("连接已不在当前会话中"));
+        var dHist = [];
+        if (dScenario !== "file-done") {
+          dHist = trafficHistory(393000, 60).map(function (p) {
+            return {
+              tMs: p.tMs,
+              inBps: Math.round(p.inBps * 0.06),
+              outBps: Math.round(p.outBps * 0.035),
+              inPps: Math.max(1, Math.round((p.inPps || 0) * 0.02)),
+              outPps: Math.max(0, Math.round((p.outPps || 0) * 0.01)),
+            };
+          });
+        }
+        var dPeakIn = 0;
+        var dPeakOut = 0;
+        for (var pi = 0; pi < dHist.length; pi += 1) {
+          if (dHist[pi].inBps > dPeakIn) dPeakIn = dHist[pi].inBps;
+          if (dHist[pi].outBps > dPeakOut) dPeakOut = dHist[pi].outBps;
+        }
+        var dDetail = {};
+        for (var dk in dRow) dDetail[dk] = dRow[dk];
+        dDetail.history = dHist;
+        dDetail.peakInBps = dPeakIn;
+        dDetail.peakOutBps = dPeakOut;
+        return Promise.resolve(dDetail);
+      }
+      if (cmd === "traffic_ping") {
+        if (params.get("detailPingErr") === "1") {
+          return Promise.reject(new Error("目标无响应或不可达（ICMP 状态 11010）"));
+        }
+        if (params.get("detailPingSlow") === "1") {
+          return new Promise(function (resolve) {
+            setTimeout(function () {
+              resolve({
+                host: (payload && payload.host) || "",
+                ip: (payload && payload.host) || "",
+                rttMs: 12,
+                timeoutMs: (payload && payload.timeoutMs) || 1000,
+              });
+            }, 1200);
+          });
+        }
+        return Promise.resolve({
+          host: (payload && payload.host) || "",
+          ip: (payload && payload.host) || "",
+          rttMs: 12,
+          timeoutMs: (payload && payload.timeoutMs) || 1000,
+        });
+      }
       if (cmd === "traffic_open_npcap_download") return Promise.resolve(null);
 
       // 清理三项回执：回收站与缩略图秒回（真实产品里它们本来就短），
@@ -1883,6 +1991,7 @@ var wantTab = (params.get("tab") || "").trim();
   // ?traffic=... 只在同时给了 ?view=traffic 时用；缺失驱动两态不需要点击。
   if (wantTraffic && wantTraffic !== "nodriver") {
     var trSteps = 0;
+    var trDetailClicked = false;
     var trTick = setInterval(function () {
       trSteps += 1;
       if (trSteps > 90) {
@@ -1919,6 +2028,70 @@ var wantTab = (params.get("tab") || "").trim();
             return;
           }
           if (!document.querySelector(".tm-table-card")) return;
+          var trWantDetail = params.get("connDetail");
+          var trDetailRoot = document.querySelector(".tm-detail, .tm-detail-loading, .tm-detail-error");
+          if (!trDetailRoot && trWantDetail && !trDetailClicked) {
+            var trRows = document.querySelectorAll(".tm-trow");
+            var trRowIdx = Math.max(0, (parseInt(trWantDetail, 10) || 1) - 1);
+            if (trRows[trRowIdx]) {
+              trDetailClicked = true;
+              trRows[trRowIdx].click();
+              return;
+            }
+          }
+          if (trDetailRoot) {
+            if (!document.querySelector(".tm-detail")) {
+              if (document.querySelector(".tm-detail-error")) {
+                clearInterval(trTick);
+              }
+              return;
+            }
+            if (params.get("detailPing") === "1") {
+              var trPingBox = document.querySelector(".tm-latency-box");
+              if (trPingBox && trPingBox.getAttribute("data-ping-state") === "idle") {
+                var trPingBtn = document.querySelector(".tm-detail-ping-btn");
+                if (trPingBtn && !trPingBtn.disabled) {
+                  trPingBtn.click();
+                  return;
+                }
+              }
+              if (trPingBox && trPingBox.getAttribute("data-ping-state") === "loading") return;
+            }
+            if (params.get("detailRaw") === "1" && !document.querySelector(".tm-detail-raw-pre")) {
+              var trRawBtn = document.querySelector(".tm-detail-raw-btn");
+              if (trRawBtn) {
+                trRawBtn.click();
+                return;
+              }
+            }
+            if (params.get("detailCopy") === "1") {
+              var trCopyBtn = document.querySelector(".tm-ep-copy");
+              if (trCopyBtn && !trCopyBtn.classList.contains("on") && !trCopyBtn.dataset.mockCopied) {
+                trCopyBtn.dataset.mockCopied = "1";
+                trCopyBtn.click();
+                return;
+              }
+              if (trCopyBtn && !trCopyBtn.classList.contains("on")) return;
+            }
+            if (params.get("detailExport") === "1") {
+              var trDetailNote = document.querySelector(".tm-alerts .tm-conn-note");
+              if (!trDetailNote) {
+                var trExpBtn = document.querySelector(".tm-detail-export-wrap > button");
+                var trExpMenu = document.querySelector(".tm-detail-export-wrap .tm-export-menu");
+                if (!trExpMenu && trExpBtn && !trExpBtn.disabled) {
+                  trExpBtn.click();
+                  return;
+                }
+                var trExpItem = document.querySelector(".tm-detail-export-wrap .tm-export-item");
+                if (trExpItem) {
+                  trExpItem.click();
+                  return;
+                }
+              }
+            }
+            clearInterval(trTick);
+            return;
+          }
           if (wantConnEmpty) {
             var connFinp = document.querySelector(".tm-finput");
             if (connFinp && !connFinp.value) {
