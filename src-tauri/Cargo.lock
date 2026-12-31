@@ -921,6 +921,7 @@ name = "dockio"
 version = "5.6.2"
 dependencies = [
  "base64 0.23.1",
+ "libloading",
  "png",
  "reqwest",
  "rustls",

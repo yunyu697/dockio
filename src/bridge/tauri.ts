@@ -4431,3 +4431,122 @@ export function fanProfileClear(): Promise<FanProfileAction> {
 export function fanSetAlias(id: string, alias: string): Promise<FanProfileAction> {
   return invoke<FanProfileAction>("fan_set_alias", { id, alias });
 }
+
+// ---------------------------------------------------------------------------
+// 流量监控（Sniffnet 集成，CK5 起）
+// ---------------------------------------------------------------------------
+
+export interface TrafficAdapter {
+  device: string;
+  guid: string;
+  name: string;
+  description: string;
+  mac: string;
+  addresses: string[];
+  isLoopback: boolean;
+  isUp: boolean;
+}
+
+export interface TrafficStatus {
+  npcapReady: boolean;
+  version: string;
+  dllPath: string;
+  error: string;
+  adapters: TrafficAdapter[];
+}
+
+export interface TrafficRatePoint {
+  tMs: number;
+  inBps: number;
+  outBps: number;
+}
+
+export interface TrafficConnection {
+  id: string;
+  direction: "in" | "out";
+  localIp: string;
+  localPort: number;
+  remoteIp: string;
+  remotePort: number;
+  protocol: string;
+  service: string;
+  program: string;
+  programPath: string;
+  pid: number;
+  bytesIn: number;
+  bytesOut: number;
+  packets: number;
+  rateBps: number;
+  firstSeenMs: number;
+  lastSeenMs: number;
+  messages: string[];
+}
+
+export interface TrafficRankRow {
+  name: string;
+  rateBps: number;
+  totalBytes: number;
+  packets: number;
+  connections: number;
+  share: number;
+}
+
+export interface TrafficSnapshot {
+  running: boolean;
+  paused: boolean;
+  error: string;
+  device: string;
+  adapterName: string;
+  adapterDesc: string;
+  localAddresses: string[];
+  linkType: string;
+  bpf: string;
+  pcapPath: string;
+  startedAtMs: number;
+  elapsedMs: number;
+  totalBytes: number;
+  inboundBytes: number;
+  outboundBytes: number;
+  totalPackets: number;
+  inboundPackets: number;
+  outboundPackets: number;
+  droppedPackets: number;
+  currentInBps: number;
+  currentOutBps: number;
+  history: TrafficRatePoint[];
+  connections: TrafficConnection[];
+  topHosts: TrafficRankRow[];
+  topServices: TrafficRankRow[];
+  topPrograms: TrafficRankRow[];
+  programSupported: boolean;
+}
+
+export function trafficStatus(): Promise<TrafficStatus> {
+  return invoke<TrafficStatus>("traffic_status");
+}
+
+export function trafficStart(
+  device: string,
+  bpf?: string,
+  pcapDir?: string,
+  pcapFile?: string
+): Promise<TrafficSnapshot> {
+  return invoke<TrafficSnapshot>("traffic_start", {
+    device,
+    bpf: bpf ?? "",
+    pcapDir: pcapDir ?? "",
+    pcapFile: pcapFile ?? "",
+  });
+}
+
+export function trafficPause(paused: boolean): Promise<TrafficSnapshot> {
+  return invoke<TrafficSnapshot>("traffic_pause", { paused });
+}
+
+export function trafficStop(): Promise<TrafficSnapshot> {
+  return invoke<TrafficSnapshot>("traffic_stop");
+}
+
+export function trafficSnapshot(): Promise<TrafficSnapshot> {
+  return invoke<TrafficSnapshot>("traffic_snapshot");
+}

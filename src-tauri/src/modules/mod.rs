@@ -46,6 +46,7 @@ pub mod system_info;
 pub mod system_junk;
 pub mod temp_files;
 pub mod thumbnail_cache;
+pub mod traffic;
 pub mod tray_toggles;
 pub mod user_profiles;
 pub mod wmi;

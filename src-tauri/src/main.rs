@@ -416,6 +416,11 @@ fn main() {
             core::updater::app_build_info,
             core::updater::update_check,
             core::updater::update_install,
+            modules::traffic::traffic_status,
+            modules::traffic::traffic_start,
+            modules::traffic::traffic_pause,
+            modules::traffic::traffic_stop,
+            modules::traffic::traffic_snapshot,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Dockio")
