@@ -979,37 +979,34 @@ export function Rules() {
         }
       />
 
-      <div className="mb-4 grid grid-cols-3 gap-4">
-        <div className="card flex items-center gap-3.5">
-          <div className="tile tile-blue tile-sm">
-            <ListChecks className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="text-caption text-tertiary">{t("rules.kpiTotal")}</div>
-            <div className="text-[24px] font-semibold leading-8 text-primary">{rules.length}</div>
-          </div>
+      {/* 三组计数只是一句话的程度，不值得各占一张 80px 的卡：压成一条 44px
+          摘要条，把纵向空间让给规则列表本身。列表才是这页要读的内容。 */}
+      <div
+        className="card flex h-11 items-center gap-4 px-4 py-0"
+        data-rules-summary="1"
+      >
+        <div className="flex flex-1 items-center gap-2">
+          <ListChecks className="h-4 w-4 shrink-0 text-tertiary" />
+          <span className="text-footnote text-secondary">{t("rules.kpiTotal")}</span>
+          <span className="text-subhead font-semibold tabular-nums text-primary">
+            {rules.length}
+          </span>
         </div>
-        <div className="card flex items-center gap-3.5">
-          <div className="tile tile-green tile-sm">
-            <Zap className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="text-caption text-tertiary">{t("rules.kpiAuto")}</div>
-            <div className="text-[24px] font-semibold leading-8 text-primary">
-              {rules.filter((r) => r.enabled && r.action === "auto_execute" && canAutoExecute(r.target)).length}
-            </div>
-          </div>
+        <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+        <div className="flex flex-1 items-center gap-2">
+          <Zap className="h-4 w-4 shrink-0 text-tertiary" />
+          <span className="text-footnote text-secondary">{t("rules.kpiAuto")}</span>
+          <span className="text-subhead font-semibold tabular-nums text-primary">
+            {rules.filter((r) => r.enabled && r.action === "auto_execute" && canAutoExecute(r.target)).length}
+          </span>
         </div>
-        <div className="card flex items-center gap-3.5">
-          <div className="tile tile-violet tile-sm">
-            <Bell className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="text-caption text-tertiary">{t("rules.kpiNotify")}</div>
-            <div className="text-[24px] font-semibold leading-8 text-primary">
-              {rules.filter((r) => r.action === "notify_only" || !canAutoExecute(r.target)).length}
-            </div>
-          </div>
+        <span className="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
+        <div className="flex flex-1 items-center gap-2">
+          <Bell className="h-4 w-4 shrink-0 text-tertiary" />
+          <span className="text-footnote text-secondary">{t("rules.kpiNotify")}</span>
+          <span className="text-subhead font-semibold tabular-nums text-primary">
+            {rules.filter((r) => r.action === "notify_only" || !canAutoExecute(r.target)).length}
+          </span>
         </div>
       </div>
 
