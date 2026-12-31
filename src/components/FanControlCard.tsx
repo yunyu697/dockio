@@ -21,6 +21,7 @@ import {
   type FanServiceStatus,
 } from "@/bridge/tauri";
 import { seedWarm, takeWarm } from "@/lib/monitorWarm";
+import { friendlySourceName } from "@/lib/fanSources";
 import { FanProfileDialog, type FanDraft } from "@/components/FanProfileDialog";
 import { CurvePreview, TrackPreview } from "@/components/FanCharts";
 
@@ -637,7 +638,9 @@ export function FanControlCard() {
       ? t("monitor.fan.profileStatic", { percent: Math.round(profile.percent ?? 0) })
       : t("monitor.fan.profileCurve", {
           points: profile.points?.length ?? 0,
-          source: sources.find((s) => s.id === profile.source)?.name ?? profile.source ?? "",
+          source: profile.source
+            ? friendlySourceName(sources.find((s) => s.id === profile.source) ?? { id: profile.source }, t)
+            : "",
         });
 
   // 状态按硬件分组：一台机器上主板 SuperIO 的几路与显卡自己的风扇不是一回事，

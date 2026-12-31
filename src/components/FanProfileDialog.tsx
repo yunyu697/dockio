@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowRight, Check, ChevronDown, Plus, Search, Trash2, X } from "lucide-react";
 import type { FanChannel, FanProfile, FanProfileSource } from "@/bridge/tauri";
 import { CurvePreview, TrackPreview } from "@/components/FanCharts";
-import { buildSourceGroups, rememberSourceId, type SourceGroup } from "@/lib/fanSources";
+import { buildSourceGroups, friendlySourceName, rememberSourceId, type SourceGroup } from "@/lib/fanSources";
 
 export type FanDraft = {
   id: string;
@@ -137,11 +137,15 @@ export function FanProfileDialog({
       buildSourceGroups(sources, sourceQuery, {
         group: (group: SourceGroup) => t(`monitor.fan.sourceGroup.${group}`),
         recent: t("monitor.fan.sourceRecent"),
+        name: (source) => friendlySourceName(source, t),
       }),
     [sources, sourceQuery, t],
   );
 
   const sourceNow = sources.find((s) => s.id === draft.source);
+  const sourceLabel = draft.source
+    ? friendlySourceName(sourceNow ?? { id: draft.source }, t)
+    : t("monitor.fan.fieldSource");
   const single = draft.kind === "static";
 
   /**
@@ -501,14 +505,11 @@ export function FanProfileDialog({
                   }}
                   data-fan-source-btn="1"
                   data-fan-source-open={sourceOpen ? "1" : "0"}
+                  data-fan-source-label={sourceLabel}
+                  title={sourceNow ? sourceNow.id : draft.source || undefined}
                 >
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-body text-primary">
-                      {sourceNow?.name ?? t("monitor.fan.fieldSource")}
-                    </span>
-                    <span className="block truncate font-mono text-footnote text-tertiary">
-                      {draft.source || "—"}
-                    </span>
+                  <span className="min-w-0 flex-1 truncate text-body text-primary">
+                    {sourceLabel}
                   </span>
                   {sourceNow ? (
                     <span className="shrink-0 tabular-nums text-body text-secondary">
@@ -565,9 +566,11 @@ export function FanProfileDialog({
                                 }`}
                                 onClick={() => pickSource(item.id)}
                                 data-fan-source-option={item.id}
+                                data-fan-source-label={friendlySourceName(item, t)}
+                                title={item.id}
                               >
                                 <span className="min-w-0 flex-1 truncate text-body text-primary">
-                                  {item.name}
+                                  {friendlySourceName(item, t)}
                                 </span>
                                 <span className="shrink-0 tabular-nums text-footnote text-secondary">
                                   {Math.round(item.value)} °C
