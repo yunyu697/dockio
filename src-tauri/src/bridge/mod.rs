@@ -67,6 +67,9 @@ pub struct EmptyBinResult {
     pub partial: bool,
     pub blocked_drives: Vec<String>,
     pub drives: Vec<recycle_bin::EmptyDrive>,
+    /// 点了名但不是本机固定盘的卷（拔掉的移动盘、网络盘、不存在的盘符）：
+    /// 没清，界面要说出名字。
+    pub rejected_drives: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -165,7 +168,7 @@ pub async fn empty_recycle_bin(
         };
         // 一句话说清每卷的结局：清掉的说释放量，卡住的说没返回，没轮到的直接说
         // 没轮到——三种结局混成「没清成（…）」会让人以为这些卷自己有毛病。
-        let note = outcome
+        let mut parts: Vec<String> = outcome
             .drives
             .iter()
             .map(|drive| match drive.outcome.as_str() {
@@ -188,8 +191,12 @@ pub async fn empty_recycle_bin(
                 "skipped" => format!("{} 没轮到：{}", drive.root, drive.note),
                 _ => format!("{} 没清成（{}）", drive.root, drive.note),
             })
-            .collect::<Vec<_>>()
-            .join("；");
+            .collect();
+        // 被 resolve_roots 丢掉的盘以前连台账都不留一行：点名的盘没清，账上必须有。
+        for root in &outcome.rejected_drives {
+            parts.push(format!("{root} 不是本机固定盘，没清"));
+        }
+        let note = parts.join("；");
         crate::modules::cleanup_log::record_one(
             &app,
             "recycle_bin",
@@ -203,6 +210,7 @@ pub async fn empty_recycle_bin(
             partial: outcome.partial,
             blocked_drives: outcome.blocked_drives,
             drives: outcome.drives,
+            rejected_drives: outcome.rejected_drives,
         })
     })
     .await

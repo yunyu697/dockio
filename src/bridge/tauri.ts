@@ -43,6 +43,8 @@ export interface EmptyBinResult {
   partial: boolean;
   blocked_drives: string[];
   drives: EmptyBinDrive[];
+  /** 点了名但不是本机固定盘的卷（拔掉的移动盘、网络盘、不存在的盘符）：没清。 */
+  rejected_drives: string[];
 }
 
 /** 台账里最近一次清空回收站：失败的那次也在，`bytes` 是 0。 */

@@ -131,7 +131,7 @@ function CardHead({
 }
 
 export function Dashboard() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const events = useEventsStore((s) => s.events);
   const [bin, setBin] = useState<RecycleBinInfo | null>(null);
@@ -391,6 +391,15 @@ export function Dashboard() {
   const binPicked = (bin?.drives ?? []).filter((drive) => !binUnpicked.includes(drive.root));
   const binPickedItems = binPicked.reduce((sum, drive) => sum + Math.max(0, drive.item_count), 0);
   const binPickBlocked = !bin || binPicked.length === 0 || binPickedItems === 0;
+  // 结果条的两类明细：没清成的卷（残留 / 被拦 / 超时…）与被丢掉的盘（不是本机固定盘）。
+  // 后者以前在 resolve_roots 里被默默跳过，界面上什么都不说，看起来像「清过了」。
+  const binBlockedDetail = (binOutcome?.drives ?? [])
+    .filter((drive) => drive.outcome !== "cleared")
+    .map((drive) => `${drive.root} ${drive.note}`)
+    .join("；");
+  const binRejectedDetail = (binOutcome?.rejected_drives ?? []).join(
+    (i18n.language ?? "zh").startsWith("zh") ? "、" : ", ",
+  );
 
   // 首屏这一句只认两件事：最近一次断在半路还剩几项（欠账）、以及补完过没有。
   // 欠账优先：还差着的时候说「已补完」是假话。
@@ -892,14 +901,18 @@ export function Dashboard() {
                         count: binOutcome.freed_items,
                       })}
                 </div>
-                {binOutcome.partial && (
+                {binOutcome.partial && (binBlockedDetail || binRejectedDetail) && (
                   <div className="mt-0.5 break-words text-tertiary">
-                    {t("dashboard.binBlockedHint", {
-                      detail: binOutcome.drives
-                        .filter((drive) => drive.outcome !== "cleared")
-                        .map((drive) => `${drive.root} ${drive.note}`)
-                        .join("；"),
-                    })}
+                    {binBlockedDetail && (
+                      <div>
+                        {t("dashboard.binBlockedHint", { detail: binBlockedDetail })}
+                      </div>
+                    )}
+                    {binRejectedDetail && (
+                      <div data-bin-rejected={binRejectedDetail}>
+                        {t("dashboard.binRejected", { drives: binRejectedDetail })}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

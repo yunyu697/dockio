@@ -481,6 +481,9 @@ pub struct EmptyOutcome {
     /// 有卷没清成（被拦、超时、报错）：这次不算干净。
     pub partial: bool,
     pub blocked_drives: Vec<String>,
+    /// 点名的盘里不是本机固定盘的（拔掉了的移动盘、网络盘、不存在的盘符）。
+    /// 这些盘 `resolve_roots` 不会去清，但不能悄悄丢掉——界面要把名字说出来。
+    pub rejected_drives: Vec<String>,
 }
 
 /// 清空一卷之后的判词。
@@ -622,21 +625,35 @@ fn normalize_root(raw: &str) -> Option<String> {
 ///
 /// 这里是「清哪个盘」的唯一入口，不能把任意字符串喂给 shell 接口；`roots` 为空
 /// 表示全部固定卷（老版本「清空回收站」就是这个语义）。
-fn resolve_roots(roots: &[String]) -> Vec<String> {
-    let fixed = fixed_drives();
+fn resolve_roots(roots: &[String]) -> (Vec<String>, Vec<String>) {
+    split_roots(roots, &fixed_drives())
+}
+
+/// `resolve_roots` 的纯函数部分：给定固定卷名单，把外部输入分成
+/// 「要清的卷」和「被丢掉的卷名」。形状不是盘符的输入（`\\server\share`、空串）
+/// 不是盘名，两栏都不进；盘符认得出但不是本机固定卷的，单独列进拒清名单，
+/// 让界面能说清「X: 不是本机固定盘，没清」，而不是默默跳过。
+fn split_roots(roots: &[String], fixed: &[String]) -> (Vec<String>, Vec<String>) {
     if roots.is_empty() {
-        return fixed;
+        return (fixed.to_vec(), Vec::new());
     }
     let mut out: Vec<String> = Vec::new();
+    let mut rejected: Vec<String> = Vec::new();
     for raw in roots {
         let Some(root) = normalize_root(raw) else {
             continue;
         };
-        if fixed.iter().any(|f| f == &root) && !out.contains(&root) {
-            out.push(root);
+        if fixed.iter().any(|f| f == &root) {
+            if !out.contains(&root) {
+                out.push(root);
+            }
+        } else if !rejected.contains(&root) {
+            rejected.push(root);
         }
     }
-    out
+    out.sort();
+    rejected.sort();
+    (out, rejected)
 }
 
 /// 按卷清空回收站（静默，不可逆）。
@@ -713,9 +730,21 @@ pub fn empty_drives_with_progress<F>(
 where
     F: FnMut(usize, usize, &str),
 {
-    let targets = resolve_roots(roots);
+    let (targets, rejected) = resolve_roots(roots);
     if targets.is_empty() {
-        return Err(RecycleBinError::NoDrive);
+        if rejected.is_empty() {
+            return Err(RecycleBinError::NoDrive);
+        }
+        // 点名的盘一个都不是本机固定盘（比如盘刚拔掉）：不是拿不到盘符，而是
+        // 这盘没清。带着名字返回，界面和台账都要写出「不是本机固定盘，没清」。
+        return Ok(EmptyOutcome {
+            drives: Vec::new(),
+            freed_bytes: 0,
+            freed_items: 0,
+            partial: true,
+            blocked_drives: Vec::new(),
+            rejected_drives: rejected,
+        });
     }
     // 两个入口同时进来时，第二条直接说「另一处在清」：并发正是卡死的原因。
     let _running = EmptyRun::acquire()?;
@@ -753,8 +782,9 @@ where
         .map(|d| d.root.clone())
         .collect();
     Ok(EmptyOutcome {
-        partial: !blocked_drives.is_empty(),
+        partial: !blocked_drives.is_empty() || !rejected.is_empty(),
         blocked_drives,
+        rejected_drives: rejected,
         freed_bytes,
         freed_items,
         drives: done,
@@ -1024,6 +1054,32 @@ mod tests {
         assert_eq!(normalize_root("e:/").as_deref(), Some("E:\\"));
         assert_eq!(normalize_root("\\\\server\\share"), None);
         assert_eq!(normalize_root(""), None);
+    }
+
+    #[test]
+    fn rejected_roots_are_named_not_dropped() {
+        // 点名的盘不是本机固定盘时不能悄悄跳过：要把它列出来，界面才能说「没清」。
+        // 传进来的不是盘符形状（UNC、空串）不算盘名，两栏都不进。
+        let fixed = vec!["C:\\".to_string(), "D:\\".to_string()];
+        let (targets, rejected) = split_roots(
+            &[
+                "c:".into(),
+                "Z:\\".into(),
+                " Z: ".into(),
+                "\\\\server\\share".into(),
+                "".into(),
+                "D:/".into(),
+                "F:\\".into(),
+            ],
+            &fixed,
+        );
+        assert_eq!(targets, vec!["C:\\".to_string(), "D:\\".to_string()]);
+        assert_eq!(rejected, vec!["F:\\".to_string(), "Z:\\".to_string()]);
+
+        // 不点名 = 全部固定卷，没有拒清名单。
+        let (all, none) = split_roots(&[], &fixed);
+        assert_eq!(all, fixed);
+        assert!(none.is_empty());
     }
 
     #[test]

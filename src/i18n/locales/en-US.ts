@@ -162,6 +162,7 @@ export const enUS: Messages = {
     binOutcomePartial: "Only freed {size} · {count} items; some drives did not clear",
     binBlockedHint:
       "{detail}. Emptying it from Explorer's right-click menu is another route; restart Dockio if the call hangs.",
+    binRejected: "{drives}: not a local fixed drive, not cleared",
     binRecount: "Recount",
     indexStatus: "Index status",
     indexClean: "Index is up to date",
