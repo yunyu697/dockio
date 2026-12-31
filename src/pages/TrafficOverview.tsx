@@ -13,15 +13,11 @@ import {
   Filter,
   Globe,
   Loader2,
-  Pause,
-  Play,
   RefreshCw,
   ShieldCheck,
-  Square,
   Star,
   Terminal,
   TriangleAlert,
-  Undo2,
   Wifi,
 } from "lucide-react";
 import {
@@ -38,13 +34,10 @@ export type DataMode = "total" | "rate";
 
 type Props = {
   snapshot: TrafficSnapshot;
-  busy: "start" | "stop" | "pause" | null;
   dataUnit: DataUnit;
   dataMode: DataMode;
   onDataUnitChange: (unit: DataUnit) => void;
   onDataModeChange: (mode: DataMode) => void;
-  onTogglePause: () => void;
-  onStop: () => void;
 };
 
 type RankKind = "hosts" | "services" | "programs";
@@ -197,18 +190,13 @@ function serviceVisual(name: string): {
 
 export function TrafficOverview({
   snapshot,
-  busy,
   dataUnit,
   dataMode,
   onDataUnitChange,
   onDataModeChange,
-  onTogglePause,
-  onStop,
 }: Props) {
   const { t } = useTranslation();
   const isFile = snapshot.source === "file";
-  const live = !!snapshot.running;
-  const paused = !!snapshot.paused;
   // 离线 PCAP 没有实时速率，数据表示固定按总计口径显示与排序。
   const mode: DataMode = isFile ? "total" : dataMode;
 
@@ -441,14 +429,6 @@ export function TrafficOverview({
 
   const modeLabel = mode === "rate" ? t("traffic.ovModeRate") : t("traffic.ovModeTotal");
 
-  const currentTitle = live
-    ? isFile
-      ? t("traffic.waitingFileTitle")
-      : paused
-        ? t("traffic.pausedTitle")
-        : t("traffic.liveTitle")
-    : t("traffic.fileDoneTitle");
-
   const renderRankCard = (kind: RankKind) => {
     const rawRows =
       kind === "hosts"
@@ -641,54 +621,7 @@ export function TrafficOverview({
   const localIp = snapshot.localAddresses[0] || "";
 
   return (
-    <div className="tm-ov">
-      <div className="tm-ov-bar">
-        <div className="tm-ov-status">
-          <span
-            className={`tm-rundot${live ? " live" : " done"}${paused ? " paused" : ""}`}
-            aria-hidden
-          />
-          <span className="tm-ov-status-text">{currentTitle}</span>
-          {!live && isFile && (
-            <span className="tm-ov-note-inline">{t("traffic.fileDoneHint")}</span>
-          )}
-        </div>
-        <div className="tm-ov-actions">
-          {live && !isFile && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={onTogglePause}
-              disabled={busy === "pause"}
-            >
-              {busy === "pause" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : paused ? (
-                <Play className="h-3.5 w-3.5" />
-              ) : (
-                <Pause className="h-3.5 w-3.5" />
-              )}
-              {paused ? t("traffic.resume") : t("traffic.pause")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onStop}
-            disabled={busy === "stop"}
-          >
-            {busy === "stop" ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : live ? (
-              <Square className="h-3.5 w-3.5" />
-            ) : (
-              <Undo2 className="h-3.5 w-3.5" />
-            )}
-            {live ? t("traffic.stop") : t("traffic.backToSetup")}
-          </button>
-        </div>
-      </div>
-
+    <>
       {favError && (
         <div className="tm-ov-favwarn" role="alert">
           <TriangleAlert aria-hidden />
@@ -1018,6 +951,6 @@ export function TrafficOverview({
         {renderRankCard("services")}
         {snapshot.programSupported && renderRankCard("programs")}
       </div>
-    </div>
+    </>
   );
 }

@@ -24,6 +24,9 @@ var wantTab = (params.get("tab") || "").trim();
   // ?traffic=nodriver|file|file-picked|waiting|waiting-file|running|running-paused|file-done
   // 流量监控准备态/等待态/完成态的造态开关（view=traffic 时生效）。
   var wantTraffic = (params.get("traffic") || "").trim();
+  var wantTrafficTab = (params.get("trafficTab") || "").trim();
+  var wantConnEmpty = params.get("connEmpty") === "1";
+  var wantConnMenu = params.get("connMenu") === "1";
 
   // 真实数据里这几类最长：用户起的计划名、目录路径、文件名、域名、进程名。
   var LONG_NAME = wantLong
@@ -1537,7 +1540,26 @@ var wantTab = (params.get("tab") || "").trim();
           wantTraffic === "file-done"
             ? wantTraffic
             : "";
-        return Promise.resolve(trafficRanked(trafficSnap(snapScenario), (payload && payload.rankBy) || "rate"));
+        var snapRanked = trafficRanked(trafficSnap(snapScenario), (payload && payload.rankBy) || "rate");
+        if (params.get("connMany") === "1") {
+          var manyConns = [];
+          var baseConns = snapRanked.connections || [];
+          for (var connRep = 0; connRep < 4; connRep += 1) {
+            for (var connIdx = 0; connIdx < baseConns.length; connIdx += 1) {
+              var connCopy = {};
+              for (var connKey in baseConns[connIdx]) connCopy[connKey] = baseConns[connIdx][connKey];
+              connCopy.id = baseConns[connIdx].id + "#" + connRep;
+              connCopy.localPort = (baseConns[connIdx].localPort || 50000) + connRep;
+              connCopy.rateBps = Math.round((baseConns[connIdx].rateBps || 0) * (1 - connRep * 0.15));
+              connCopy.ratePps = Math.round((baseConns[connIdx].ratePps || 0) * (1 - connRep * 0.15));
+              connCopy.bytesIn = Math.round((baseConns[connIdx].bytesIn || 0) * (1 - connRep * 0.15));
+              connCopy.bytesOut = Math.round((baseConns[connIdx].bytesOut || 0) * (1 - connRep * 0.15));
+              manyConns.push(connCopy);
+            }
+          }
+          snapRanked.connections = manyConns;
+        }
+        return Promise.resolve(snapRanked);
       }
       if (cmd === "traffic_settings_get") {
         return Promise.resolve({
@@ -1594,6 +1616,17 @@ var wantTab = (params.get("tab") || "").trim();
         return Promise.resolve({ fileSize: 73400320, linkType: "Ethernet" });
       }
       if (cmd === "traffic_pick_pcap_file") return Promise.resolve(trafficPcapPath);
+      if (cmd === "traffic_export_report") {
+        var exportSnap = trafficSnap(wantTraffic === "file-done" ? "file-done" : "running");
+        var exportIds = payload && payload.connectionIds;
+        var exportRows = Array.isArray(exportIds) ? exportIds.length : exportSnap.connections.length;
+        return Promise.resolve({
+          path: (payload && payload.path) || "D:\\Captures\\dockio-connections.csv",
+          format: (payload && payload.format) || "csv",
+          bytes: Math.max(128, exportRows * 96),
+          rows: exportRows,
+        });
+      }
       if (cmd === "traffic_pick_directory") return Promise.resolve("D:\\Captures");
       if (cmd === "traffic_open_npcap_download") return Promise.resolve(null);
 
@@ -1864,15 +1897,78 @@ var wantTab = (params.get("tab") || "").trim();
           return;
         }
       }
+      var trFilePick = document.querySelector(".tm-filepick");
       if (
         /^(file-picked|file-done|waiting-file)$/.test(wantTraffic) &&
+        trFilePick &&
         !document.querySelector(".tm-filedrop")
       ) {
-        var trChoose = document.querySelector(".tm-filepick .btn");
-        if (trChoose && !trChoose.disabled) trChoose.click();
-        return;
+        var trChoose = trFilePick.querySelector(".btn");
+        if (trChoose && !trChoose.disabled) {
+          trChoose.click();
+          return;
+        }
       }
-      if (document.querySelector(".tm-wait-card") || document.querySelector(".tm-ov")) {
+      var trWaitCard = document.querySelector(".tm-wait-card");
+      var trOverview = document.querySelector(".tm-ov");
+      if (trOverview || (trWaitCard && wantTrafficTab !== "connections")) {
+        if (wantTrafficTab === "connections" && trOverview) {
+          var connTabBtn = document.querySelector('[data-run-tab="connections"]');
+          if (connTabBtn && !document.querySelector(".tm-table-card")) {
+            connTabBtn.click();
+            return;
+          }
+          if (!document.querySelector(".tm-table-card")) return;
+          if (wantConnEmpty) {
+            var connFinp = document.querySelector(".tm-finput");
+            if (connFinp && !connFinp.value) {
+              var connSetter = Object.getOwnPropertyDescriptor(
+                window.HTMLInputElement.prototype,
+                "value"
+              ).set;
+              connSetter.call(connFinp, "zzz-no-match");
+              connFinp.dispatchEvent(new Event("input", { bubbles: true }));
+              return;
+            }
+          }
+          if (wantConnMenu) {
+            var connExpBtn = document.querySelector(".tm-export-wrap button");
+            if (connExpBtn && !document.querySelector(".tm-export-menu")) {
+              connExpBtn.click();
+              return;
+            }
+          }
+          if (params.get("connSort") === "1") {
+            var connSortBtn = document.querySelector(".tm-th-sort");
+            if (connSortBtn && !connSortBtn.dataset.mockSorted) {
+              connSortBtn.dataset.mockSorted = "1";
+              connSortBtn.click();
+              return;
+            }
+          }
+          if (params.get("connPage") === "2") {
+            var connPagerBtns = document.querySelectorAll(".tm-pager .tm-page-btn");
+            var connNextBtn = connPagerBtns[connPagerBtns.length - 1];
+            if (connNextBtn && !connNextBtn.disabled && !connNextBtn.dataset.mockPage) {
+              connNextBtn.dataset.mockPage = "1";
+              connNextBtn.click();
+              return;
+            }
+          }
+          if (params.get("connExport") === "1" && !document.querySelector(".tm-conn-note")) {
+            var connExportBtn = document.querySelector(".tm-export-wrap button");
+            var connExportMenu = document.querySelector(".tm-export-menu");
+            if (!connExportMenu && connExportBtn && !connExportBtn.disabled) {
+              connExportBtn.click();
+              return;
+            }
+            var connExportItem = document.querySelector(".tm-export-item");
+            if (connExportItem) {
+              connExportItem.click();
+              return;
+            }
+          }
+        }
         clearInterval(trTick);
         return;
       }

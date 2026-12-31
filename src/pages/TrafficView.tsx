@@ -23,6 +23,8 @@ import {
 } from "lucide-react";
 import { DetailHeader } from "@/components/DetailHeader";
 import { TrafficOverview, type DataMode, type DataUnit } from "@/pages/TrafficOverview";
+import { TrafficConnections } from "@/pages/TrafficConnections";
+import { TrafficRunBar, type TrafficRunTab } from "@/pages/TrafficRunBar";
 import { groupOfView } from "@/lib/toolsCatalog";
 import {
   formatBytes,
@@ -127,6 +129,7 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
   const [source, setSource] = useState<Source>("device");
   const [stage, setStage] = useState<Stage>("setup");
   const [snapshot, setSnapshot] = useState<TrafficSnapshot | null>(null);
+  const [runTab, setRunTab] = useState<TrafficRunTab>("overview");
   const [dataUnit, setDataUnit] = useState<DataUnit>("bytes");
   const [dataMode, setDataMode] = useState<DataMode>("rate");
 
@@ -408,6 +411,7 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       if (!mountedRef.current) return;
       setStage("setup");
       setSnapshot(null);
+      setRunTab("overview");
       after?.();
     } catch (e) {
       if (mountedRef.current) setCaptureError(t("traffic.stopFailed", { error: errText(e) }));
@@ -1096,23 +1100,39 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       );
     }
     return (
-      <TrafficOverview
-        snapshot={snapshot}
-        busy={busy}
-        dataUnit={dataUnit}
-        dataMode={dataMode}
-        onDataUnitChange={setDataUnit}
-        onDataModeChange={setDataMode}
-        onTogglePause={togglePause}
-        onStop={() => {
-          if (snapshot.running) {
-            void stopSession();
-          } else {
-            setStage("setup");
-            setSnapshot(null);
-          }
-        }}
-      />
+      <div className="tm-ov">
+        <TrafficRunBar
+          snapshot={snapshot}
+          busy={busy}
+          tab={runTab}
+          onTabChange={setRunTab}
+          onTogglePause={togglePause}
+          onStop={() => {
+            if (snapshot.running) {
+              void stopSession();
+            } else {
+              setStage("setup");
+              setSnapshot(null);
+              setRunTab("overview");
+            }
+          }}
+        />
+        {runTab === "overview" ? (
+          <TrafficOverview
+            snapshot={snapshot}
+            dataUnit={dataUnit}
+            dataMode={dataMode}
+            onDataUnitChange={setDataUnit}
+            onDataModeChange={setDataMode}
+          />
+        ) : (
+          <TrafficConnections
+            snapshot={snapshot}
+            dataUnit={dataUnit}
+            dataMode={dataMode}
+          />
+        )}
+      </div>
     );
   };
 
