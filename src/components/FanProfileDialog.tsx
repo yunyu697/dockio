@@ -73,10 +73,10 @@ function NumField({
 }) {
   return (
     <label className="min-w-0">
-      <span className="mb-1 block text-caption text-secondary">{label}</span>
+      <span className="mb-1 block whitespace-nowrap text-footnote text-secondary">{label}</span>
       <div className="relative">
         <input
-          className="input w-full pr-7 text-right tabular-nums"
+          className="input w-full pr-6 text-right font-medium tabular-nums"
           inputMode="numeric"
           value={value}
           disabled={disabled}
@@ -86,7 +86,7 @@ function NumField({
           }
           data-fan-field={field}
         />
-        <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption text-tertiary">
+        <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-footnote text-secondary">
           {unit}
         </span>
       </div>
@@ -262,15 +262,15 @@ export function FanProfileDialog({
         role="dialog"
         aria-modal="true"
         aria-label={draft.editing ? t("monitor.fan.formEdit") : t("monitor.fan.formCreate")}
-        className="flex h-[min(720px,86vh)] w-[min(1000px,94vw)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
+        className="flex h-[min(760px,calc(100vh-24px))] w-[min(1040px,96vw)] flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl"
       >
         {/* 头 */}
-        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3.5">
+        <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3">
           <div className="min-w-0">
-            <div className="text-[16px] font-semibold leading-6 text-primary">
+            <div className="text-[17px] font-semibold leading-6 text-primary">
               {draft.editing ? t("monitor.fan.formEdit") : t("monitor.fan.formCreate")}
             </div>
-            <div className="mt-0.5 text-caption text-tertiary">
+            <div className="mt-0.5 text-footnote text-secondary">
               {draft.editing ? t("monitor.fan.formSubtitleEdit") : t("monitor.fan.formSubtitle")}
             </div>
           </div>
@@ -293,7 +293,7 @@ export function FanProfileDialog({
             data-fan-dialog-confirm="1"
           >
             <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
-            <span className="min-w-0 flex-1 text-caption text-warning">
+            <span className="min-w-0 flex-1 text-footnote text-warning">
               {t("monitor.fan.dialogDirty")}
             </span>
             {/* 主行动是「别误关」：留在编辑里做成主按钮，扔掉改成中性次按钮。 */}
@@ -320,7 +320,7 @@ export function FanProfileDialog({
           <div className="min-h-0 overflow-y-auto px-5 py-4">
             {/* 名称 + 方式：竖排。并排时名称只分到半栏，稍长的方案名一进来就被截。 */}
             <label className="block min-w-0">
-              <span className="mb-1 block text-caption text-secondary">
+              <span className="mb-1.5 block text-callout font-medium text-secondary">
                 {t("monitor.fan.stepName")}
               </span>
               <input
@@ -332,7 +332,7 @@ export function FanProfileDialog({
               />
             </label>
             <div className="mt-3">
-              <span className="mb-1 block text-caption text-secondary">
+              <span className="mb-1.5 block text-callout font-medium text-secondary">
                 {t("monitor.fan.stepKind")}
               </span>
               <div className="seg flex w-full">
@@ -353,21 +353,24 @@ export function FanProfileDialog({
 
             {/* 通道：板型做分组标题只写一次，行内只说「谁占着这一路」。 */}
             <div className="mt-4">
-              <div className="mb-1 flex items-baseline justify-between gap-2">
-                <span className="text-caption text-secondary">{t("monitor.fan.stepChannels")}</span>
-                <span className="text-caption text-tertiary">
+              <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                <span className="text-callout font-medium text-secondary">{t("monitor.fan.stepChannels")}</span>
+                <span className="text-footnote text-tertiary">
                   {single ? t("monitor.fan.stepChannelsStatic") : t("monitor.fan.stepChannelsCurve")}
                 </span>
               </div>
               <div className="relative">
-              <div className="max-h-[300px] overflow-y-auto rounded-lg border border-border">
+              <div
+                className="overflow-y-auto rounded-lg border border-border bg-surface"
+                style={{ maxHeight: "min(300px, 34vh)" }}
+              >
                 {channels.length === 0 ? (
                   <div className="px-3 py-3 text-caption text-tertiary">{t("monitor.fan.noTarget")}</div>
                 ) : (
                   channelGroups.map((group) => (
                     <div key={group.kind} data-fan-channel-group={group.kind}>
                       <div
-                        className="sticky top-0 z-[1] flex items-center justify-between gap-2 border-b border-border bg-inset px-3 py-1 text-caption text-tertiary"
+                        className="sticky top-0 z-[1] flex items-center justify-between gap-2 border-b border-border bg-inset px-3 py-1.5 text-footnote text-secondary"
                         title={group.hardware}
                         data-fan-channel-group-title={group.kind}
                       >
@@ -410,14 +413,14 @@ export function FanProfileDialog({
                               {/* 副行只在有人占着时说占用者：板型已经在分组标题里，不必每行重复。 */}
                               {owner ? (
                                 <span
-                                  className="block truncate text-caption text-tertiary"
+                                  className="block truncate text-footnote text-tertiary"
                                   data-fan-channel-owner={channel.id}
                                 >
                                   {t("monitor.fan.takeoverHint", { owner })}
                                 </span>
                               ) : null}
                             </span>
-                            <span className="shrink-0 tabular-nums text-caption text-secondary">
+                            <span className="shrink-0 tabular-nums text-footnote text-secondary">
                               {channel.fanRpm != null
                                 ? `${Math.round(channel.fanRpm)} RPM`
                                 : channel.fanRpmKnown === false
@@ -439,7 +442,7 @@ export function FanProfileDialog({
             {/* 定速 */}
             {single ? (
               <div className="mt-4" data-fan-static="1">
-                <span className="mb-1 block text-caption text-secondary">
+                <span className="mb-1.5 block text-callout font-medium text-secondary">
                   {t("monitor.fan.staticPercent")}
                 </span>
                 <div className="flex items-center gap-2">
@@ -457,16 +460,16 @@ export function FanProfileDialog({
                         })
                       }
                     />
-                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-caption text-tertiary">
+                    <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-footnote text-secondary">
                       %
                     </span>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     {[0, 20, 40, 60, 80, 100].map((preset) => (
                       <button
                         key={preset}
                         type="button"
-                        className={`rounded-md border px-2 py-1 text-caption tabular-nums transition-colors ${
+                        className={`rounded-md border px-2.5 py-1.5 text-footnote tabular-nums transition-colors ${
                           draft.percent === preset
                             ? "border-accent bg-accent/10 text-primary"
                             : "border-border text-secondary hover:bg-inset"
@@ -485,7 +488,7 @@ export function FanProfileDialog({
             {/* 曲线 */}
             {!single ? (
               <div className="mt-4" data-fan-curve="1">
-                <span className="mb-1 block text-caption text-secondary">
+                <span className="mb-1.5 block text-callout font-medium text-secondary">
                   {t("monitor.fan.fieldSource")}
                 </span>
                 <button
@@ -503,7 +506,7 @@ export function FanProfileDialog({
                     <span className="block truncate text-body text-primary">
                       {sourceNow?.name ?? t("monitor.fan.fieldSource")}
                     </span>
-                    <span className="block truncate font-mono text-caption text-tertiary">
+                    <span className="block truncate font-mono text-footnote text-tertiary">
                       {draft.source || "—"}
                     </span>
                   </span>
@@ -550,7 +553,7 @@ export function FanProfileDialog({
                       ) : (
                         buckets.groups.map((group) => (
                           <div key={group.key} data-fan-source-group={group.key}>
-                            <div className="px-3 pb-0.5 pt-1.5 text-caption text-tertiary">
+                            <div className="px-3 pb-0.5 pt-1.5 text-footnote text-secondary">
                               {group.label}
                             </div>
                             {group.items.map((item) => (
@@ -566,7 +569,7 @@ export function FanProfileDialog({
                                 <span className="min-w-0 flex-1 truncate text-body text-primary">
                                   {item.name}
                                 </span>
-                                <span className="shrink-0 tabular-nums text-caption text-secondary">
+                                <span className="shrink-0 tabular-nums text-footnote text-secondary">
                                   {Math.round(item.value)} °C
                                 </span>
                                 {item.id === draft.source ? (
@@ -591,37 +594,37 @@ export function FanProfileDialog({
             现在图、点、响应在同一列自上而下：图铺满容器宽 → 点条横向排（4 点一排，12 点三排）
             → 响应六格一行 → 写到吸底。左栏只留「谁来管、管什么」。
           */}
-          <div className="flex min-h-0 flex-col border-l border-border bg-inset px-5 py-4">
+          <div className="flex min-h-0 flex-col overflow-y-auto border-l border-border bg-inset px-5 py-3">
             {single ? (
               <>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-caption font-medium text-secondary">
+                <div className="flex shrink-0 items-baseline justify-between gap-2">
+                  <span className="text-callout font-medium text-secondary">
                     {t("monitor.fan.preview")}
                   </span>
-                  <span className="text-caption text-tertiary">{t("monitor.fan.kindStatic")}</span>
+                  <span className="text-footnote text-tertiary">{t("monitor.fan.kindStatic")}</span>
                 </div>
                 <div className="flex flex-1 flex-col justify-center">
                   <div className="mt-2 flex items-baseline gap-1">
-                    <span className="text-[34px] font-semibold leading-none tabular-nums text-primary">
+                    <span className="text-[44px] font-semibold leading-none tabular-nums text-primary">
                       {draft.percent}
                     </span>
-                    <span className="text-body text-tertiary">%</span>
+                    <span className="text-title-2 text-tertiary">%</span>
                   </div>
                   <TrackPreview percent={draft.percent} flush />
                 </div>
               </>
             ) : (
               <>
-                <div className="flex items-center gap-3" data-fan-curve-head="1">
-                  <span className="shrink-0 text-caption font-medium text-secondary">
+                <div className="flex shrink-0 items-center gap-3" data-fan-curve-head="1">
+                  <span className="shrink-0 text-callout font-semibold text-primary">
                     {t("monitor.fan.fieldPoints")}
                   </span>
-                  <span className="min-w-0 flex-1 truncate tabular-nums text-caption text-tertiary">
+                  <span className="min-w-0 flex-1 truncate tabular-nums text-footnote text-secondary">
                     {t("monitor.fan.previewRange", { min: tempRange, lo: pctRange })}
                   </span>
                   <button
                     type="button"
-                    className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-caption text-secondary transition-colors hover:bg-inset hover:text-primary disabled:opacity-40"
+                    className="flex shrink-0 items-center gap-1 rounded-md border border-border bg-surface px-2.5 py-1.5 text-footnote font-medium text-primary transition-colors hover:bg-inset disabled:opacity-40"
                     disabled={locked || busy || draft.points.length >= POINT_MAX}
                     onClick={addPoint}
                     data-fan-addpoint="1"
@@ -631,12 +634,13 @@ export function FanProfileDialog({
                   </button>
                 </div>
 
-                <div className="mt-2">
+                <div className="mt-2 shrink-0">
                   <CurvePreview
                     points={draft.points}
                     flush
-                    // 右栏比原来的 336 宽得多，高度给到 260：图铺满容器，刻度还是设计字号。
-                    height={260}
+                    // 弹窗 1024×700 下右栏要同时容下图、点条、响应与底部摘要，图高 196 留足坐标区，
+                    // 字号已由 CurvePreview 按非紧凑图放大到 10px 级。
+                    height={196}
                     activeIndex={activePoint}
                     onHoverPoint={setActivePoint}
                     // 服务没起来 / 正在保存时不给拖：图能看，改不了。
@@ -650,14 +654,15 @@ export function FanProfileDialog({
                     图上明明能拖却没有任何一处说出来。只在真能拖时出现——服务没起来 / 正在
                     保存时给这行等于骗人。 */}
                 {!locked && !busy ? (
-                  <p className="mt-2 text-footnote leading-relaxed text-tertiary" data-fan-drag-hint="1">
+                  <p className="mt-1.5 shrink-0 text-footnote text-secondary" data-fan-drag-hint="1">
                     {t("monitor.fan.curveDragHint")}
                   </p>
                 ) : null}
 
-                {/* 点条：原来 4 行表格 200px 高，把左栏撑到必须滚动；横向两行一格只占 52。 */}
+                {/* 点条：原来 4 行表格 200px 高，把左栏撑到必须滚动；横向两行一格只占 60。
+                    shrink-0 必须保留：右栏内容变多时 flex 子项默认会收缩，上次它被压成 0 高整条消失。 */}
                 <div
-                  className="mt-3 grid max-h-[110px] grid-cols-4 content-start gap-1.5 overflow-y-auto"
+                  className="mt-2 grid max-h-[140px] shrink-0 grid-cols-4 content-start gap-1.5 overflow-y-auto pr-0.5"
                   data-fan-points-strip="1"
                 >
                   {draft.points.map(([temp, percent], index) => (
@@ -676,12 +681,12 @@ export function FanProfileDialog({
                       onBlurCapture={() => setActivePoint(null)}
                     >
                       <div className="flex items-center gap-1">
-                        <span className="w-3.5 shrink-0 text-[10px] tabular-nums text-tertiary">
+                        <span className="w-4 shrink-0 text-caption tabular-nums text-secondary">
                           {index + 1}
                         </span>
                         <div className="relative min-w-0 flex-1">
                           <input
-                            className="input h-6 w-full px-1 pr-5 text-right text-caption tabular-nums"
+                            className="input h-6 w-full pl-1.5 pr-5 text-right text-footnote font-medium tabular-nums"
                             inputMode="numeric"
                             value={temp}
                             disabled={locked || busy}
@@ -689,26 +694,26 @@ export function FanProfileDialog({
                             onChange={(event) => setPoint(index, 0, event.target.value)}
                             aria-label={t("monitor.fan.pointTemp")}
                           />
-                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-[10px] text-tertiary">
+                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-caption text-secondary">
                             °C
                           </span>
                         </div>
                         <button
                           type="button"
-                          className="grid h-5 w-5 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded text-tertiary transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-30"
                           disabled={locked || busy || draft.points.length <= POINT_MIN}
                           onClick={() => removePoint(index)}
                           aria-label={t("monitor.fan.delete")}
                           data-fan-removepoint={index}
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                       <div className="mt-0.5 flex items-center gap-1">
-                        <ArrowRight className="h-3 w-3 shrink-0 text-tertiary" />
+                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-tertiary" />
                         <div className="relative min-w-0 flex-1">
                           <input
-                            className="input h-6 w-full px-1 pr-4 text-right text-caption tabular-nums"
+                            className="input h-6 w-full pl-1.5 pr-4 text-right text-footnote font-medium tabular-nums"
                             inputMode="numeric"
                             value={percent}
                             disabled={locked || busy}
@@ -716,7 +721,7 @@ export function FanProfileDialog({
                             onChange={(event) => setPoint(index, 1, event.target.value)}
                             aria-label={t("monitor.fan.pointPercent")}
                           />
-                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-[10px] text-tertiary">
+                          <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 text-caption text-secondary">
                             %
                           </span>
                         </div>
@@ -725,98 +730,107 @@ export function FanProfileDialog({
                   ))}
                 </div>
 
-                {/*
-                  响应压成一行六格：原来两行三列要 100px，底下被弹窗高度裁掉一半。
-                  前五格是 FanControl 曲线里本来就有的语义，第六格只做分组标题与提示。
-                */}
-                {/* 六列里五格是数字、一格是提示：提示要两行 10px 才说得完，挤在一列里被省略号切掉。
-                    改成七列、提示占两格，数字格仍够放 `100 %`。 */}
-                <div className="mt-3 grid grid-cols-7 gap-1.5" data-fan-response="1">
-                  <NumField
-                    label={t("monitor.fan.fieldHysteresis")}
-                    value={draft.hysteresisPercent}
-                    unit="%"
-                    max={20}
-                    field="hysteresis"
-                    disabled={locked || busy}
-                    onChange={(next) => onChange({ ...draft, hysteresisPercent: next })}
-                  />
-                  <NumField
-                    label={t("monitor.fan.fieldDelay")}
-                    value={draft.startDelaySec}
-                    unit="s"
-                    max={600}
-                    field="delay"
-                    disabled={locked || busy}
-                    onChange={(next) => onChange({ ...draft, startDelaySec: next })}
-                  />
-                  <NumField
-                    label={t("monitor.fan.fieldStep")}
-                    value={draft.stepPercent}
-                    unit="%"
-                    max={100}
-                    field="step"
-                    disabled={locked || busy}
-                    onChange={(next) => onChange({ ...draft, stepPercent: next })}
-                  />
-                  <NumField
-                    label={t("monitor.fan.fieldStart")}
-                    value={draft.startPercent}
-                    unit="%"
-                    max={100}
-                    field="start"
-                    disabled={locked || busy}
-                    onChange={(next) => onChange({ ...draft, startPercent: next })}
-                  />
-                  <NumField
-                    label={t("monitor.fan.fieldStop")}
-                    value={draft.stopPercent}
-                    unit="%"
-                    max={100}
-                    field="stop"
-                    disabled={locked || busy}
-                    onChange={(next) => onChange({ ...draft, stopPercent: next })}
-                  />
-                  <div className="col-span-2 min-w-0">
-                    <span className="mb-1 block truncate text-caption text-secondary">
+                {/* 响应：标题行左侧写「响应」、右侧整句说明（12px 一行说完），下面五格等宽。
+                    以前七列把说明压成 10px 两行、还把前两格标签挤成两行，输入框上下不齐。 */}
+                <div className="mt-2.5 shrink-0" data-fan-response="1">
+                  <div className="mb-1.5 flex items-baseline justify-between gap-3">
+                    <span className="shrink-0 text-callout font-medium text-secondary">
                       {t("monitor.fan.fieldResponse")}
                     </span>
-                    <div
-                      className="line-clamp-2 h-[34px] overflow-hidden text-[10px] leading-[15px] text-tertiary"
+                    <span
+                      className="min-w-0 truncate text-footnote text-secondary"
                       title={t("monitor.fan.responseHint")}
                     >
                       {t("monitor.fan.responseHint")}
-                    </div>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-2">
+                    <NumField
+                      label={t("monitor.fan.fieldHysteresis")}
+                      value={draft.hysteresisPercent}
+                      unit="%"
+                      max={20}
+                      field="hysteresis"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, hysteresisPercent: next })}
+                    />
+                    <NumField
+                      label={t("monitor.fan.fieldDelay")}
+                      value={draft.startDelaySec}
+                      unit="s"
+                      max={600}
+                      field="delay"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, startDelaySec: next })}
+                    />
+                    <NumField
+                      label={t("monitor.fan.fieldStep")}
+                      value={draft.stepPercent}
+                      unit="%"
+                      max={100}
+                      field="step"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, stepPercent: next })}
+                    />
+                    <NumField
+                      label={t("monitor.fan.fieldStart")}
+                      value={draft.startPercent}
+                      unit="%"
+                      max={100}
+                      field="start"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, startPercent: next })}
+                    />
+                    <NumField
+                      label={t("monitor.fan.fieldStop")}
+                      value={draft.stopPercent}
+                      unit="%"
+                      max={100}
+                      field="stop"
+                      disabled={locked || busy}
+                      onChange={(next) => onChange({ ...draft, stopPercent: next })}
+                    />
                   </div>
                 </div>
               </>
             )}
 
-            {/* 吸到底部：左栏很长时右栏不会只剩上面一块内容浮着。 */}
-            <div className="mt-auto border-t border-border pt-3 text-caption text-secondary">
-              {t("monitor.fan.previewTargets", { n: draft.targets.length })}
-              <div className="mt-1 space-y-0.5 text-tertiary">
-                {draft.targets.length === 0 ? (
-                  <div>{t("monitor.fan.noTarget")}</div>
-                ) : (
-                  draft.targets.map((id) => {
-                    const hit = channels.find((c) => c.id === id);
-                    return (
-                      <div key={id} className="truncate">
-                        {hit ? channelLabel(hit) : id}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
+            {/* 吸到底部：左栏很长时右栏不会只剩上面一块内容浮着。
+                目标多时只在两行内折行，次数写前面、全名在 title 里；不再按路数无限向下堆。 */}
+            {(() => {
+              const targetNames = draft.targets.map((id) => {
+                const hit = channels.find((c) => c.id === id);
+                return hit ? channelLabel(hit) : id;
+              });
+              const targetSummary = targetNames.join("、");
+              return (
+                <div
+                  className="mt-auto shrink-0 border-t border-border pt-2 text-footnote"
+                  data-fan-targets-summary="1"
+                >
+                  <div className="flex items-baseline gap-2">
+                    <span className="shrink-0 font-medium text-secondary">
+                      {t("monitor.fan.previewTargets", { n: draft.targets.length })}
+                    </span>
+                    <span
+                      className={`min-w-0 flex-1 line-clamp-2 leading-5 ${
+                        targetSummary ? "text-primary" : "text-tertiary"
+                      }`}
+                      title={targetSummary || undefined}
+                    >
+                      {targetSummary || t("monitor.fan.noTarget")}
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
         {/* 底 */}
         <div className="flex items-center gap-3 border-t border-border px-5 py-2.5">
           <div
-            className="min-h-[18px] min-w-0 flex-1 text-caption text-danger"
+            className="min-h-[18px] min-w-0 flex-1 text-footnote text-danger"
             data-fan-dialog-error="1"
           >
             {error}

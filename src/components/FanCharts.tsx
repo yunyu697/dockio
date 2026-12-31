@@ -1,6 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 
 /**
+ * 曲线拖点的两只手形光标（批 CG6）。
+ *
+ * 系统自带的 grab 手在浅色绘图区上只有一层细边，指针落在折点附近时几乎看不出
+ * 「现在能抓住这个点」。这两只 32×32 的手形显式用白底 + 深色 1.4px 描边画出来，
+ * 按下时换成淡蓝底并把描边加粗，拖动全程都能一眼看到手在哪、抓着谁。
+ */
+const HAND_BODY =
+  "M23 5.5V20c0 2.2-1.8 4-4 4h-7.3c-1.1 0-2.1-.4-2.9-1.2L3 15.3l1.5-1.5c.3-.3.7-.5 1.2-.5.3 0 .6.1.8.3L9 15V5.5C9 4.7 9.7 4 10.5 4S12 4.7 12 5.5V12h1V3.5C13 2.7 13.7 2 14.5 2S16 2.7 16 3.5V12h1V4.5C17 3.7 17.7 3 18.5 3S20 3.7 20 4.5V12h1V5.5c0-.8.7-1.5 1.5-1.5S23 4.7 23 5.5z";
+const handCursor = (fill: string, stroke: string, strokeWidth: number) =>
+  `url("data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">` +
+      `<g transform="translate(2.5 2.5) scale(1.12)">` +
+      `<path d="${HAND_BODY}" fill="${fill}" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>` +
+      `</g></svg>`,
+  )}") 16 16, grab`;
+const GRAB_CURSOR = handCursor("#ffffff", "#0f172a", 1.4);
+const GRABBING_CURSOR = `${handCursor("#dbeafe", "#0b1220", 1.75).replace(", grab", "")}, grabbing`;
+
+/** 定速预览：一条水平轨道 + 刻度 + 当前值，只读。磁贴上不摆可拖的滑块，改值一律走编辑。 */
+
+/**
  * 风扇卡与方案弹窗共用的两张图。
  *
  * 这两张图是「看得懂在干什么」的唯一载体：定速一条轨道，曲线一根带刻度的折线。
@@ -29,7 +50,7 @@ export function TrackPreview({ percent, flush }: { percent: number; flush?: bool
         />
       </div>
       {/* 有刻度的轨道才看得出「45%」在全程里偏哪边。 */}
-      <div className="mt-1 flex items-center justify-between text-caption text-tertiary">
+      <div className="mt-1 flex items-center justify-between text-footnote text-secondary">
         <span>0%</span>
         <span className="text-primary">{clamped}%</span>
         <span>100%</span>
@@ -119,10 +140,17 @@ export function CurvePreview({
     .sort((a, b) => a.temp - b.temp);
   const W = Math.max(240, boxW || 320);
   const H = height ?? (compact ? 142 : 196);
-  const padL = 30;
-  const padR = 12;
-  const padT = 16;
-  const padB = 20;
+  // 弹窗里字号放大到 10px 级（磁贴紧凑图保持 9px）：8px 的刻度与折点标签在 1024×700
+  // 的弹窗里是整张图最难读的一层。左右下内距跟着字号放宽，避免末档刻度贴边被切。
+  const axisFont = compact ? 9 : 10;
+  const pointFont = compact ? 9 : 10.5;
+  const capsuleFont = compact ? 9 : 9.5;
+  const capsuleH = compact ? 14 : 17;
+  const padL = compact ? 30 : 34;
+  const padR = compact ? 12 : 20;
+  // 弹窗顶部留 24px：100% 顶点的百分比标签可以放到点的正上方，不再被挤到斜线上。
+  const padT = compact ? 16 : 24;
+  const padB = compact ? 20 : 24;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
@@ -247,19 +275,24 @@ export function CurvePreview({
     const cx = x(point.temp);
     const cy = y(point.percent);
     const text = `${Math.round(clampPct(point.percent))}%`;
-    const tw = 4.5 * text.length;
+    const tw = pointFont * 0.58 * text.length;
     // 贴到右沿的点标签右对齐并内缩，否则「100%」会顶出绘图区（AG4）。
-    const nearRight = cx > padL + plotW - 18;
+    const nearRight = cx > padL + plotW - pointFont * 2.4;
     const left = nearRight ? padL + plotW - 2 - tw : cx - tw / 2;
-    const upBaseline = cy - 6;
-    const downBaseline = cy + 13;
-    // baseline 上移 7 是文字顶、下移 1 是文字底：拿这 8px 高的带子当障碍判定框。
+    const upBaseline = cy - pointFont * 0.75;
+    const downBaseline = cy + pointFont * 1.62;
+    // 把标签所在行按字号折成障碍带，压到折线就翻面。
+    const bandH = pointFont * 1.05;
+    // 弹窗的顶部轴边距属于 SVG 画布，标签可以放在绘图区上沿之外，只要不出 SVG。
+    const topLimit = compact ? padT : 1;
     let baseline = upBaseline;
-    if (upBaseline - 7 < padT || boxHitsLine(left, upBaseline - 7, tw, 8)) baseline = downBaseline;
+    if (upBaseline - bandH < topLimit || boxHitsLine(left, upBaseline - bandH, tw, bandH)) {
+      baseline = downBaseline;
+    }
     if (
       baseline === downBaseline &&
-      upBaseline - 7 >= padT &&
-      boxHitsLine(left, downBaseline - 7, tw, 8)
+      upBaseline - bandH >= topLimit &&
+      boxHitsLine(left, downBaseline - bandH, tw, bandH)
     ) {
       baseline = upBaseline;
     }
@@ -300,12 +333,12 @@ export function CurvePreview({
             opacity="0.5"
           />
           <text
-            x={padL - 3}
-            y={y(v) + 3}
+            x={padL - 4}
+            y={y(v) + axisFont * 0.34}
             textAnchor="end"
-            fontSize="8"
+            fontSize={axisFont}
             fill="currentColor"
-            className="text-tertiary"
+            className="text-secondary"
           >
             {v}%
           </text>
@@ -327,11 +360,11 @@ export function CurvePreview({
           />
           <text
             x={x(v)}
-            y={padT + plotH + 11}
+            y={padT + plotH + (compact ? 12 : 15)}
             textAnchor="middle"
-            fontSize="8"
+            fontSize={axisFont}
             fill="currentColor"
-            className="text-tertiary"
+            className="text-secondary"
           >
             {/* 单位只写在最右一档，省掉与末档重叠的独立 °C 标注。 */}
             {v === t1 ? `${v}°C` : `${v}°`}
@@ -365,48 +398,84 @@ export function CurvePreview({
       />
       {ordered.map((point, index) => {
         const cx = x(point.temp);
+        const cy = y(point.percent);
         const label = pointLabels[index];
         const dragging = drag?.index === point.origin;
         const active = dragging || (activeIndex != null && point.origin === activeIndex);
+        const interactive = !!(onHoverPoint || draggable);
+        const cursorStyle = draggable
+          ? { cursor: dragging ? GRABBING_CURSOR : GRAB_CURSOR }
+          : { cursor: "pointer" };
         return (
           <g key={point.origin}>
-            <circle cx={cx} cy={y(point.percent)} r="2.4" className="fill-accent" />
-            <text
-              x={label.nearRight ? padL + plotW - 2 : cx}
-              y={label.baseline}
-              textAnchor={label.nearRight ? "end" : "middle"}
-              fontSize="8"
-              fill="currentColor"
-              className="text-secondary"
-            >
-              {label.text}
-            </text>
             {/*
-              执行态：表里那一行被指着时，图上的点要看得见地「站起来」——
-              半径放大 + 一圈白底描边，别把折线挪位置。
+              执行态：表里那一行被指着、或手正抓着这个点时，点要看得见地「站起来」——
+              外圈光晕 + 细描边环 + 白边实心圆点。拖动手形自带深色描边，这圈光晕
+              让「抓着的是哪一个折点」在图上也一眼可辨，几何位置一律不动。
             */}
             {active ? (
+              <g pointerEvents="none" data-fan-point-active={point.origin}>
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={dragging ? 10 : 8.5}
+                  className="fill-accent"
+                  opacity={dragging ? 0.16 : 0.1}
+                />
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r={dragging ? 10 : 8.5}
+                  fill="none"
+                  className="stroke-accent"
+                  strokeWidth={dragging ? 1.5 : 1.1}
+                  opacity={dragging ? 0.85 : 0.6}
+                />
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r="5"
+                  className="fill-accent stroke-surface"
+                  strokeWidth="2"
+                />
+              </g>
+            ) : (
               <circle
                 cx={cx}
-                cy={y(point.percent)}
-                r="4.6"
-                className="fill-accent stroke-surface"
-                strokeWidth="1.6"
-                data-fan-point-active={point.origin}
+                cy={cy}
+                r={draggable ? 3.2 : 2.4}
+                className={draggable ? "fill-accent stroke-surface" : "fill-accent"}
+                strokeWidth={draggable ? 1.4 : undefined}
               />
-            ) : null}
+            )}
+            {/* 拖动中的点由跟手胶囊报数；静态标签先让位，避免两行数字叠在光晕旁。 */}
+            {dragging ? null : (
+              <text
+                x={label.nearRight ? padL + plotW - 2 : cx}
+                y={label.baseline}
+                textAnchor={label.nearRight ? "end" : "middle"}
+                fontSize={pointFont}
+                fill="currentColor"
+                className="text-secondary"
+                pointerEvents="none"
+              >
+                {label.text}
+              </text>
+            )}
             {/*
-              命中区比点大得多：R=2.4 的点用鼠标根本点不住。透明圆负责指针：
+              命中区比点大得多：R=11 的透明圆负责指针（原来 R=9 偏紧，小点要瞄很久）；
               有 hover 回调时它与表联动高亮，可拖时它还是按住就走的把手（Tab 也能落到它上面）。
+              手形光标用带深色描边的自定义手，浅底上也看得清。
             */}
-            {onHoverPoint || draggable ? (
+            {interactive ? (
               <circle
                 cx={cx}
-                cy={y(point.percent)}
-                r="9"
+                cy={cy}
+                r={draggable ? 11 : 9}
                 fill="transparent"
-                style={{ cursor: draggable ? (dragging ? "grabbing" : "grab") : "pointer" }}
+                style={cursorStyle}
                 data-fan-curve-point={point.origin}
+                data-fan-curve-cursor={draggable ? (dragging ? "grabbing" : "grab") : "pointer"}
                 tabIndex={draggable ? 0 : undefined}
                 role={draggable ? "slider" : undefined}
                 aria-label={draggable ? `${Math.round(point.temp)}°C ${Math.round(point.percent)}%` : undefined}
@@ -439,26 +508,26 @@ export function CurvePreview({
             const dx = x(drag.temp);
             const dy = y(drag.percent);
             const label = `${drag.temp}°C · ${drag.percent}%`;
-            const bw = Math.max(44, 6 + label.length * 4.5);
-            const bh = 13;
+            const bw = Math.max(compact ? 44 : 56, 8 + label.length * capsuleFont * 0.58);
+            const bh = capsuleH;
             const bx = Math.min(padL + plotW - 1 - bw, Math.max(padL + 1, dx - bw / 2));
-            const by = Math.min(padT + plotH - 1 - bh, Math.max(padT + 1, dy - bh - 9));
+            const by = Math.min(padT + plotH - 1 - bh, Math.max(padT + 1, dy - bh - 11));
             return (
-              <g data-fan-drag-label="1">
+              <g data-fan-drag-label="1" pointerEvents="none">
                 <rect
                   x={bx}
                   y={by}
                   width={bw}
                   height={bh}
-                  rx="3"
+                  rx="4"
                   className="fill-surface stroke-accent"
-                  strokeWidth="1"
+                  strokeWidth="1.2"
                 />
                 <text
                   x={bx + bw / 2}
-                  y={by + bh / 2 + 2.6}
+                  y={by + bh / 2 + capsuleFont * 0.34}
                   textAnchor="middle"
-                  fontSize="7.5"
+                  fontSize={capsuleFont}
                   fill="currentColor"
                   className="text-primary"
                 >
@@ -481,15 +550,15 @@ export function CurvePreview({
             const px = x(lt);
             const py = y(lp);
             const label = `${Math.round(lt)}°C · ${Math.round(lp)}%`;
-            const boxW = Math.max(46, 6 + label.length * 4.5);
-            const boxH = 13;
+            const boxW = Math.max(compact ? 46 : 58, 8 + label.length * capsuleFont * 0.58);
+            const boxH = capsuleH;
             // 折点标签先占位，读数胶囊再从「上 / 下 / 左 / 右」四向里挑一个既不压标签、也不出绘图区的落点。
             // 标签本身的位置跟着 pointLabels 走（可能已经翻到点下方），这里必须用同一份坐标。
             const labelBoxes = pointLabels.map((box) => ({
               x0: box.left,
               x1: box.left + box.tw,
-              y0: box.baseline - 7,
-              y1: box.baseline + 1,
+              y0: box.baseline - pointFont * 0.9,
+              y1: box.baseline + 1.5,
             }));
             const insidePlot = (bx: number, by: number) =>
               bx >= padL + 1 &&
@@ -562,15 +631,15 @@ export function CurvePreview({
                     y={boxY}
                     width={boxW}
                     height={boxH}
-                    rx="3"
+                    rx="4"
                     className="fill-surface stroke-accent-line"
-                    strokeWidth="0.8"
+                    strokeWidth="1"
                   />
                   <text
                     x={boxX + boxW / 2}
-                    y={boxY + boxH / 2 + 2.6}
+                    y={boxY + boxH / 2 + capsuleFont * 0.34}
                     textAnchor="middle"
-                    fontSize="7.5"
+                    fontSize={capsuleFont}
                     fill="currentColor"
                     className="text-primary"
                   >
