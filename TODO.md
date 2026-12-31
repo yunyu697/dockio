@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 206 · 进行中 0 · 待验收 0 · 已完成 197 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 7
+> 当前：待办 206 · 进行中 0 · 待验收 0 · 已完成 198 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 6
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -18,7 +18,7 @@
 | CK4 | 拆解口径修订：按用户意见把「原版没有＝删掉」改为「原版基线 + Dockio 增强」分层；缺口表多类项改为增强候选，明确增强允许且应有真实后端落点，不因原版没有而裁剪 | 文档结论、处置口径、缺口表、范围建议与验收口径五处一致；无「原版没有就删除增强」表述 | 已完成 · `docs/design/traffic-monitor-sniffnet-ui-inventory.md`（提交 51c95f5，已推送） |
 
 | CK5 | 后端抓包核心：Npcap 动态加载与版本探测、设备/网卡映射（含回环）、BPF 过滤、PCAP 导出、开始/暂停/停止、快照（总/入/出字节包、丢包、60s 速率、连接流、程序归属、主机/服务/程序汇总） | 真机 Npcap 打开网卡抓到真实流量并产出连接与速率；单测覆盖解析与聚合；前端 bridge 命令表对账绿 | 已完成 · `src-tauri/src/modules/traffic/mod.rs`（libloading 动态加载 Npcap 1.90）+ `bridge/tauri.ts` 5 个命令；真机回环 8 包/1 流/1528 bps 入出/进程 dockio 测试 exe pid 167916，以太网 3 物理网卡 10 包/2 流，PCAP 568 B；traffic 单测 9 + 2 真机（ignored）；全量 cargo test 588 passed·62 ignored；`npm run gate` 绿；提交 8b72d2f |
-| CK6 | 后端识别与统计收口：程序完整路径与 PID、协议消息类型细化、延迟 Ping、连接趋势、连接报告导出（CSV/JSON/HTML）、Top30 排序口径与数据表示一致 | 每项有真实数据来源；无数据不编造；单测/真机读数 | 待开工 |
+| CK6 | 后端识别与统计收口：程序完整路径与 PID、协议消息类型细化、延迟 Ping、连接趋势、连接报告导出（CSV/JSON/HTML）、Top30 排序口径与数据表示一致 | 每项有真实数据来源；无数据不编造；单测/真机读数 | 已完成 · 进程路径 `QueryFullProcessImageNameW`（回环真机命中测试 exe 全路径）；消息细化 TCP 标志 + HTTP/TLS/DNS/QUIC 字段；`traffic_ping` IcmpSendEcho（回环 RTT<1000ms，拒绝 IPv6/空主机）；`traffic_connection_detail` 60s 逐连接趋势/峰值/平均速率；`traffic_export_report` CSV/JSON/HTML（真机各 1 行：515/1287/1701 B）；Top30 按 rate/packetRate/total/packets 四口径排序并给四项占比；traffic 18 测全过；全量 cargo test 595 passed·62 ignored；`npm run gate` 绿；提交 be57e25 |
 | CK7 | 后端离线与配置：PCAP 离线分析、GeoIP/ASN/黑名单本地库、通知规则与最近 30 条/阈值展开、设置持久化；IPFIX Collector 挂二期 | 离线分析不依赖网卡；通知按规则真实触发并可清空；设置运行中只读 | 待开工 |
 | CK8 | 前端入口与准备态：工具卡与流量监控视图路由、三来源切换、BPF 与 PCAP 导出、开始/暂停/停止、等待首包、缺 Npcap 引导；支持 1024 宽 | 准备/等待/缺驱动三态从真实命令取数；所有按钮有真实去向；对稿走查 | 待开工 |
 | CK9 | 前端概览页：捕获信息条、摘要卡、入出丢弃环图、60s 双线速率图（带边框）、三列 Top30 排行、数据表示切换 | 数据来自真实快照；切换比特/字节/数据包与总计/当前速率全页一致；对稿走查 | 待开工 |
