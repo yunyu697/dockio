@@ -11,12 +11,15 @@
 #
 # 用法：
 #   pwsh -NoProfile -File scripts/check_channel.ps1
-#   pwsh -NoProfile -File scripts/check_channel.ps1 -Exe <本地安装包路径>   # 多一条字节数比对
+#   pwsh -NoProfile -File scripts/check_channel.ps1 -Exe <本地安装包路径>   # 多一条字节数与 sha256 比对
+#   pwsh -NoProfile -File scripts/check_channel.ps1 -Exe <...> -MaxFileSize 100000   # 测试钩子：模拟下载被截断
 # 退出码：全绿 0；任一通道不达标 1。
 param(
     [string]$Repo = "yunyu697/dockio",
     [string]$Exe = "",
-    [string[]]$Channels = @('stable', 'test')
+    [string[]]$Channels = @('stable', 'test'),
+    # 测试钩子：>0 时给 curl 加 --max-filesize，用来现场验证「下到一半被截断」会报不达标而不是崩。
+    [int]$MaxFileSize = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,9 +36,11 @@ if (-not $version) { throw "check_channel: 读不到 src-tauri/tauri.conf.json �
 Write-Host "当前版本 $version"
 
 $localBytes = -1
+$localHash = ""
 if ($Exe) {
     if (-not (Test-Path -LiteralPath $Exe)) { throw "本地包不存在：$Exe" }
     $localBytes = (Get-Item -LiteralPath $Exe).Length
+    $localHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash
 }
 
 $bad = @()
@@ -66,12 +71,53 @@ foreach ($ch in $Channels) {
 
     $url = "$($plat.url)"
     Write-Host "  包地址 $url"
-    # 用 GET 拉全量到 NUL 才拿得到真实字节数（-I 的 size_download 恒为 0），
-    # 一个包 28 MB，国内几秒；只有字节数能对上才说明清单指向的是新包。
-    $get = (curl.exe -sL -o NUL -w "%{http_code} %{size_download} %{content_type}" $url) -split ' '
-    Write-Host "  GET $($get[0]) · $($get[1]) B · $($get[2])"
-    if ($get[0] -ne '200') { $bad += "$ch 包地址返回 $($get[0])" }
-    if ($localBytes -ge 0 -and [int64]$get[1] -ne $localBytes) { $bad += "$ch 包 $($get[1]) B 与本地 $localBytes B 不一致" }
+    # 一次 GET 拉全量到临时文件：早先只拿 `-w` 的字节数，代理下偶发连接提前收尾
+    # （同一 URL 这次 81,920 B、下次 28,513,294 B），一次读数就能把成功的发布判成不达标。
+    # 现在带重试（--retry 3 --retry-all-errors --max-time 300）并把包落到临时文件：
+    # 字节数和 sha256 都比，截断/换了别的包都拦得住；curl 失败也只记一条不达标，不抛异常。
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ("dockio-check-channel-" + [Guid]::NewGuid().ToString("N") + ".bin")
+    try {
+        $curlArgs = @('-sL', '--retry', '3', '--retry-all-errors', '--max-time', '300',
+                      '-o', $tmp, '-w', '%{http_code} %{size_download} %{content_type}')
+        if ($MaxFileSize -gt 0) { $curlArgs += @('--max-filesize', "$MaxFileSize") }
+        $curlOut = & curl.exe @curlArgs -- $url
+        $curlExit = $LASTEXITCODE
+        $last = (@("$curlOut" -split "\r?\n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+        $get = ("$last" -split ' ')
+        $code = if ($get.Count -ge 3) { $get[0] } else { '000' }
+        $dlBytes = if ($get.Count -ge 3) { [int64]$get[1] } else { 0 }
+        $ctype = if ($get.Count -ge 3) { $get[2] } else { '' }
+        $fileBytes = if (Test-Path -LiteralPath $tmp) { (Get-Item -LiteralPath $tmp).Length } else { -1 }
+        $fileText = if ($fileBytes -ge 0) { "落盘 $fileBytes B" } else { "未落盘" }
+
+        if ($curlExit -ne 0) {
+            Write-Host "  GET 未完成（curl exit $curlExit）· HTTP $code · 收到 $dlBytes B · $fileText · $ctype"
+            $bad += "$ch 包下载未完成（curl exit $curlExit，收到 $dlBytes B，$fileText）"
+        } else {
+            Write-Host "  GET $code · $dlBytes B · $ctype · $fileText"
+            if ($code -ne '200') { $bad += "$ch 包地址返回 $code" }
+            if ($fileBytes -lt 0) {
+                $bad += "$ch 包没有落盘（curl 没有写出临时文件）"
+            } elseif ($fileBytes -ne $dlBytes) {
+                $bad += "$ch 包落盘 $fileBytes B 与下载报告 $dlBytes B 不一致"
+            }
+            if ($fileBytes -ge 0 -and $localBytes -ge 0) {
+                if ($fileBytes -ne $localBytes) {
+                    $bad += "$ch 包 $fileBytes B 与本地 $localBytes B 不一致"
+                } else {
+                    $fileHash = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+                    if ($fileHash -ne $localHash) {
+                        $bad += "$ch 包 sha256 $($fileHash.Substring(0, 12))… 与本地 $($localHash.Substring(0, 12))… 不一致"
+                    } else {
+                        Write-Host "  sha256 与本地一致 $($fileHash.Substring(0, 16))…"
+                    }
+                }
+            }
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmp) { [IO.File]::Delete($tmp) }
+    }
 
     $sigB64 = "$($plat.signature)"
     if (-not $sigB64) { Write-Host "  signature 为空"; $bad += "$ch signature 为空" }
