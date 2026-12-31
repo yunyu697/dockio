@@ -242,6 +242,12 @@ pub struct RatePoint {
     pub t_ms: u64,
     pub in_bps: u64,
     pub out_bps: u64,
+    /// Per-second packet rates recorded alongside the bit rates so the
+    /// overview can plot the packets representation without guessing.
+    #[serde(default)]
+    pub in_pps: u64,
+    #[serde(default)]
+    pub out_pps: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -830,6 +836,8 @@ struct Flow {
     sec_in: u64,
     sec_out: u64,
     sec_packets: u64,
+    sec_in_packets: u64,
+    sec_out_packets: u64,
     rate_bps: u64,
     rate_pps: u64,
     first_seen_ms: u64,
@@ -1002,6 +1010,8 @@ impl CaptureData {
         let elapsed = now.duration_since(self.last_tick).as_secs_f64().max(0.001);
         let in_bps = ((self.sec_in as f64) * 8.0 / elapsed) as u64;
         let out_bps = ((self.sec_out as f64) * 8.0 / elapsed) as u64;
+        let in_pps = (self.sec_in_packets as f64 / elapsed) as u64;
+        let out_pps = (self.sec_out_packets as f64 / elapsed) as u64;
         self.rate_in_bps = in_bps;
         self.rate_out_bps = out_bps;
         let t_ms = self.meta.started.elapsed().as_millis() as u64;
@@ -1009,6 +1019,8 @@ impl CaptureData {
             t_ms,
             in_bps,
             out_bps,
+            in_pps,
+            out_pps,
         });
         while self.history.len() > MAX_HISTORY {
             self.history.pop_front();
@@ -1016,12 +1028,16 @@ impl CaptureData {
         for flow in self.flows.values_mut() {
             let flow_in = ((flow.sec_in as f64) * 8.0 / elapsed) as u64;
             let flow_out = ((flow.sec_out as f64) * 8.0 / elapsed) as u64;
+            let flow_in_pps = (flow.sec_in_packets as f64 / elapsed) as u64;
+            let flow_out_pps = (flow.sec_out_packets as f64 / elapsed) as u64;
             flow.rate_bps = flow_in.saturating_add(flow_out);
             flow.rate_pps = ((flow.sec_packets as f64) / elapsed) as u64;
             flow.history.push_back(RatePoint {
                 t_ms,
                 in_bps: flow_in,
                 out_bps: flow_out,
+                in_pps: flow_in_pps,
+                out_pps: flow_out_pps,
             });
             while flow.history.len() > MAX_HISTORY {
                 flow.history.pop_front();
@@ -1029,6 +1045,8 @@ impl CaptureData {
             flow.sec_in = 0;
             flow.sec_out = 0;
             flow.sec_packets = 0;
+            flow.sec_in_packets = 0;
+            flow.sec_out_packets = 0;
         }
         let sample = TickSample {
             elapsed_ms: (elapsed * 1000.0).max(1.0) as u64,
@@ -1187,6 +1205,8 @@ impl CaptureData {
             sec_in: 0,
             sec_out: 0,
             sec_packets: 0,
+            sec_in_packets: 0,
+            sec_out_packets: 0,
             rate_bps: 0,
             rate_pps: 0,
             first_seen_ms: ts_ms,
@@ -1202,9 +1222,11 @@ impl CaptureData {
         if outbound {
             entry.bytes_out = entry.bytes_out.saturating_add(wire);
             entry.sec_out = entry.sec_out.saturating_add(wire);
+            entry.sec_out_packets = entry.sec_out_packets.saturating_add(1);
         } else {
             entry.bytes_in = entry.bytes_in.saturating_add(wire);
             entry.sec_in = entry.sec_in.saturating_add(wire);
+            entry.sec_in_packets = entry.sec_in_packets.saturating_add(1);
         }
         for msg in new_messages {
             if !entry.messages.iter().any(|m| m == msg) && entry.messages.len() < 12 {
@@ -2902,9 +2924,16 @@ mod tests {
         let mut d = CaptureData::new(meta("192.168.1.2", false));
         let pkt = eth_ipv4_tcp([192, 168, 1, 2], [142, 250, 72, 14], 52344, 443, 0x10, 100);
         d.ingest(&pkt, pkt.len() as u32, 10, 1);
-        d.tick(Instant::now() + Duration::from_secs(1));
+        let now = d.last_tick + Duration::from_secs(1);
+        d.tick(now);
         assert_eq!(d.history.len(), 1);
         assert!(d.rate_out_bps > 0);
+        assert!(d.history[0].out_pps > 0);
+        assert_eq!(d.history[0].in_pps, 0);
+        let flow = d.flows.values().next().expect("flow exists");
+        assert!(flow.history[0].out_pps > 0);
+        assert_eq!(flow.sec_out_packets, 0);
+        assert_eq!(flow.sec_in_packets, 0);
         assert_eq!(d.sec_out, 0);
         assert_eq!(d.rate_in_bps, 0);
     }

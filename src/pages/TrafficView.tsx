@@ -18,11 +18,11 @@ import {
   ShieldCheck,
   Square,
   TriangleAlert,
-  Undo2,
   Wifi,
   X,
 } from "lucide-react";
 import { DetailHeader } from "@/components/DetailHeader";
+import { TrafficOverview, type DataMode, type DataUnit } from "@/pages/TrafficOverview";
 import { groupOfView } from "@/lib/toolsCatalog";
 import {
   formatBytes,
@@ -38,6 +38,7 @@ import {
   trafficStop,
   type TrafficAdapter,
   type TrafficPcapInfo,
+  type TrafficRankSort,
   type TrafficSnapshot,
   type TrafficStatus,
 } from "@/bridge/tauri";
@@ -126,6 +127,8 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
   const [source, setSource] = useState<Source>("device");
   const [stage, setStage] = useState<Stage>("setup");
   const [snapshot, setSnapshot] = useState<TrafficSnapshot | null>(null);
+  const [dataUnit, setDataUnit] = useState<DataUnit>("bytes");
+  const [dataMode, setDataMode] = useState<DataMode>("rate");
 
   const [selectedDevice, setSelectedDevice] = useState("");
   const [bpfEnabled, setBpfEnabled] = useState(false);
@@ -224,6 +227,18 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
     };
   }, [applyStatus, t]);
 
+  // 排行排序随数据表示切换：字节/比特看流量，数据包看包速率或包数。
+  // 离线 PCAP 不产生实时速率，速率态按总计处理，避免排行全为 0。
+  const effectiveDataMode: DataMode = snapshot?.source === "file" ? "total" : dataMode;
+  const rankBy: TrafficRankSort =
+    dataUnit === "packets"
+      ? effectiveDataMode === "rate"
+        ? "packetRate"
+        : "packets"
+      : effectiveDataMode === "rate"
+        ? "rate"
+        : "total";
+
   // 等待态 / 运行态轮询真实快照。
   useEffect(() => {
     if (stage === "setup") return;
@@ -231,7 +246,7 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
     let timer: number | undefined;
     const poll = async () => {
       try {
-        const next = await trafficSnapshot("rate");
+        const next = await trafficSnapshot(rankBy);
         if (cancelled) return;
         setSnapshot(next);
         if (next.error) {
@@ -263,7 +278,7 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [stage, t]);
+  }, [stage, t, rankBy]);
 
   const driverReady = !!status?.npcapReady;
   const adapterList = status?.adapters ?? [];
@@ -1080,117 +1095,24 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
         </div>
       );
     }
-    const runIsFile = snapshot.source === "file";
-    const live = snapshot.running;
-    const paused = snapshot.paused;
-    const title = runIsFile
-      ? live
-        ? t("traffic.waitingFileTitle")
-        : t("traffic.fileDoneTitle")
-      : paused
-        ? t("traffic.pausedTitle")
-        : t("traffic.liveTitle");
-    const fileName = snapshot.filePath ? baseName(snapshot.filePath) : "";
-    const sub = runIsFile
-      ? live
-        ? t("traffic.runFileSub", {
-            packets: snapshot.totalPackets.toLocaleString(),
-            bytes: formatBytes(snapshot.totalBytes),
-          })
-        : t("traffic.runFileDoneSub", {
-            packets: snapshot.totalPackets.toLocaleString(),
-            bytes: formatBytes(snapshot.totalBytes),
-            connections: snapshot.connections.length,
-          })
-      : t("traffic.runLiveSub", {
-          adapter: snapshot.adapterName || snapshot.device || "—",
-          packets: snapshot.totalPackets.toLocaleString(),
-          bytes: formatBytes(snapshot.totalBytes),
-        });
-    const rateTotal = snapshot.currentInBps + snapshot.currentOutBps;
     return (
-      <div className="tm-run">
-        <section className="card tm-run-strip">
-          <div className="tm-run-head">
-            <div className="tm-run-lead">
-              <span
-                className={`tm-rundot${live ? " live" : " done"}${paused ? " paused" : ""}`}
-                aria-hidden
-              />
-              <div className="min-w-0">
-                <h2 className="tm-run-title">{title}</h2>
-                <p className="tm-run-sub" title={runIsFile ? fileName : sub}>
-                  {runIsFile && fileName ? `${fileName} · ` : ""}
-                  {sub}
-                </p>
-              </div>
-            </div>
-            <div className="tm-run-actions">
-              {live && !runIsFile && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={togglePause}
-                  disabled={busy === "pause"}
-                >
-                  {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                  {paused ? t("traffic.resume") : t("traffic.pause")}
-                </button>
-              )}
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => (live ? stopSession() : (setStage("setup"), setSnapshot(null)))}
-                disabled={busy === "stop"}
-              >
-                {busy === "stop" ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : live ? (
-                  <Square className="h-3.5 w-3.5" />
-                ) : (
-                  <Undo2 className="h-3.5 w-3.5" />
-                )}
-                {live ? t("traffic.stop") : t("traffic.backToSetup")}
-              </button>
-            </div>
-          </div>
-          {runIsFile && !live && <p className="tm-run-note">{t("traffic.fileDoneHint")}</p>}
-        </section>
-        <div className="tm-stat-grid">
-          <div className="card tm-stat">
-            <div className="tm-stat-label">{t("traffic.statBytes")}</div>
-            <div className="tm-stat-value">{formatBytes(snapshot.totalBytes)}</div>
-            <div className="tm-stat-sub">
-              ↓ {formatBytes(snapshot.inboundBytes)} · ↑ {formatBytes(snapshot.outboundBytes)}
-            </div>
-          </div>
-          <div className="card tm-stat">
-            <div className="tm-stat-label">{t("traffic.statPackets")}</div>
-            <div className="tm-stat-value">{snapshot.totalPackets.toLocaleString()}</div>
-            <div className="tm-stat-sub">
-              ↓ {snapshot.inboundPackets.toLocaleString()} · ↑{" "}
-              {snapshot.outboundPackets.toLocaleString()}
-            </div>
-          </div>
-          <div className="card tm-stat">
-            <div className="tm-stat-label">{t("traffic.statConnections")}</div>
-            <div className="tm-stat-value">{snapshot.connections.length.toLocaleString()}</div>
-            <div className="tm-stat-sub">
-              {t("traffic.statDropped", { n: snapshot.droppedPackets.toLocaleString() })}
-            </div>
-          </div>
-          {!runIsFile && (
-            <div className="card tm-stat">
-              <div className="tm-stat-label">{t("traffic.statRate")}</div>
-              <div className="tm-stat-value">{formatBytes(rateTotal)}/s</div>
-              <div className="tm-stat-sub">
-                ↓ {formatBytes(snapshot.currentInBps)}/s · ↑{" "}
-                {formatBytes(snapshot.currentOutBps)}/s
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
+      <TrafficOverview
+        snapshot={snapshot}
+        busy={busy}
+        dataUnit={dataUnit}
+        dataMode={dataMode}
+        onDataUnitChange={setDataUnit}
+        onDataModeChange={setDataMode}
+        onTogglePause={togglePause}
+        onStop={() => {
+          if (snapshot.running) {
+            void stopSession();
+          } else {
+            setStage("setup");
+            setSnapshot(null);
+          }
+        }}
+      />
     );
   };
 

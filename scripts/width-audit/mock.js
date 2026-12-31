@@ -1215,6 +1215,7 @@ var wantTab = (params.get("tab") || "").trim();
   var trafficPcapPath = wantLong
     ? "D:\\Captures\\2026-12-30-evening-long-capture-session-with-nested-directory\\Quarterly-Business-Review-Archive-2019-2024-consolidated-master-copy-final-approved-v12.pcap"
     : "D:\\Captures\\office-evening.pcap";
+
   var trafficAdapters = [
     {
       device: "\\Device\\NPF_{7E2B5C1A-1111-4A2B-9C3D-000000000001}",
@@ -1268,6 +1269,124 @@ var wantTab = (params.get("tab") || "").trim();
       error: "",
       adapters: trafficAdapters,
     };
+  }  // 收藏 mock 状态（供概览星标 / 仅收藏过滤使用）。
+  var trafficFavoritesMock = {
+    hosts: ["142.250.72.14"],
+    services: ["HTTPS"],
+    programs: ["chrome.exe"],
+  };
+  var trafficInMB = [0.55, 0.7, 0.65, 0.9, 1.25, 1.0, 1.2, 1.65, 1.4, 1.8, 2.1, 1.9, 1.6, 1.75, 2.3, 2.05, 1.75, 2.1, 2.45, 2.15, 2.25, 2.4];
+  var trafficOutMB = [0.2, 0.28, 0.24, 0.32, 0.46, 0.38, 0.42, 0.56, 0.48, 0.65, 0.76, 0.62, 0.52, 0.58, 0.82, 0.68, 0.58, 0.72, 0.86, 0.7, 0.64, 0.66];
+  function trafficCurve(arr, i, total) {
+    var pos = (i / Math.max(1, total - 1)) * (arr.length - 1);
+    var lo = Math.floor(pos);
+    var hi = Math.min(arr.length - 1, lo + 1);
+    var frac = pos - lo;
+    return arr[lo] + (arr[hi] - arr[lo]) * frac;
+  }
+  function trafficHistory(elapsedMs, count) {
+    var out = [];
+    for (var i = 0; i < count; i += 1) {
+      var inMb = trafficCurve(trafficInMB, i, count);
+      var outMb = trafficCurve(trafficOutMB, i, count);
+      out.push({
+        tMs: Math.max(0, elapsedMs - (count - 1 - i) * 1000),
+        inBps: Math.round(inMb * 1048576 * 8),
+        outBps: Math.round(outMb * 1048576 * 8),
+        inPps: Math.round(520 + inMb * 430 + (i % 5) * 7),
+        outPps: Math.round(120 + outMb * 360 + (i % 3) * 5),
+      });
+    }
+    return out;
+  }
+  function trafficConnDemo(over) {
+    var base = {
+      id: "TCP|192.168.31.84|50000|142.250.72.14|443",
+      direction: "in",
+      localIp: "192.168.31.84",
+      localPort: 50000,
+      remoteIp: "142.250.72.14",
+      remotePort: 443,
+      protocol: "TCP",
+      service: "HTTPS",
+      program: "chrome.exe",
+      programPath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      pid: 4242,
+      bytesIn: 1048576,
+      bytesOut: 131072,
+      packets: 1200,
+      rateBps: 1048576,
+      ratePps: 80,
+      avgBps: 65536,
+      firstSeenMs: 1000,
+      lastSeenMs: 390000,
+      messages: ["TCP SYN", "TCP ACK"],
+      countryCode: "US",
+      countryName: "美国",
+      asn: 15169,
+      asnOrg: "GOOGLE-ASN",
+      blacklisted: false,
+    };
+    for (var k in over) base[k] = over[k];
+    return base;
+  }
+  function trafficDemoData() {
+    return {
+      hosts: [
+        { name: "142.250.72.14", rateBps: 11115724, ratePps: 640, totalBytes: 96468992, packets: 72000, connections: 4, rateShare: 44, packetRateShare: 47, byteShare: 50, packetShare: 54 },
+        { name: "111.30.185.34", rateBps: 6417612, ratePps: 360, totalBytes: 52428800, packets: 39000, connections: 3, rateShare: 25, packetRateShare: 26, byteShare: 27, packetShare: 29 },
+        { name: "140.82.113.4", rateBps: 4026531, ratePps: 230, totalBytes: 22020096, packets: 14000, connections: 2, rateShare: 16, packetRateShare: 17, byteShare: 11, packetShare: 11 },
+        { name: "88.198.24.11", rateBps: 2222412, ratePps: 130, totalBytes: 6291456, packets: 3000, connections: 1, rateShare: 9, packetRateShare: 10, byteShare: 3, packetShare: 2 },
+        { name: "149.154.167.50", rateBps: 1551585, ratePps: 90, totalBytes: 4194304, packets: 2500, connections: 2, rateShare: 6, packetRateShare: 7, byteShare: 2, packetShare: 2 },
+      ],
+      services: [
+        { name: "HTTPS", rateBps: 11744922, ratePps: 680, totalBytes: 101711872, packets: 76000, connections: 8, rateShare: 47, packetRateShare: 49, byteShare: 53, packetShare: 57 },
+        { name: "QUIC", rateBps: 6512236, ratePps: 365, totalBytes: 54525952, packets: 40000, connections: 4, rateShare: 26, packetRateShare: 26, byteShare: 28, packetShare: 30 },
+        { name: "HTTP", rateBps: 2222412, ratePps: 130, totalBytes: 8388608, packets: 4000, connections: 2, rateShare: 9, packetRateShare: 9, byteShare: 4, packetShare: 3 },
+        { name: "DNS", rateBps: 1971041, ratePps: 120, totalBytes: 3145728, packets: 3200, connections: 6, rateShare: 8, packetRateShare: 9, byteShare: 2, packetShare: 2 },
+        { name: "SSH", rateBps: 1027768, ratePps: 60, totalBytes: 2097152, packets: 1500, connections: 1, rateShare: 4, packetRateShare: 4, byteShare: 1, packetShare: 1 },
+      ],
+      programs: [
+        { name: "chrome.exe", rateBps: 11324524, ratePps: 650, totalBytes: 102236160, packets: 76000, connections: 5, rateShare: 45, packetRateShare: 46, byteShare: 53, packetShare: 57 },
+        { name: "msedge.exe", rateBps: 6333363, ratePps: 360, totalBytes: 48234496, packets: 36000, connections: 4, rateShare: 25, packetRateShare: 26, byteShare: 25, packetShare: 27 },
+        { name: "Telegram.exe", rateBps: 4112646, ratePps: 230, totalBytes: 20447232, packets: 13000, connections: 2, rateShare: 16, packetRateShare: 16, byteShare: 11, packetShare: 10 },
+        { name: "Dockio.exe", rateBps: 1845790, ratePps: 110, totalBytes: 4194304, packets: 2500, connections: 3, rateShare: 7, packetRateShare: 8, byteShare: 2, packetShare: 2 },
+        { name: "?", rateBps: 503316, ratePps: 30, totalBytes: 94208, packets: 400, connections: 1, rateShare: 2, packetRateShare: 2, byteShare: 1, packetShare: 1 },
+      ],
+      connections: [
+        trafficConnDemo({}),
+        trafficConnDemo({ id: "TCP|1", remoteIp: "142.250.72.14", localPort: 52344, rateBps: 6291456, packets: 42000 }),
+        trafficConnDemo({ id: "UDP|2", protocol: "UDP", service: "QUIC", remoteIp: "111.30.185.34", remotePort: 443, program: "msedge.exe", pid: 5150, countryCode: "CN", countryName: "中国", asn: 45090, asnOrg: "TENCENT-NET-AP" }),
+        trafficConnDemo({ id: "TCP|3", remoteIp: "140.82.113.4", remotePort: 443, program: "chrome.exe", countryCode: "US", countryName: "美国", asn: 36459, asnOrg: "GITHUB" }),
+        trafficConnDemo({ id: "UDP|4", protocol: "UDP", service: "DNS", remoteIp: "223.5.5.5", remotePort: 53, program: "svchost.exe", pid: 1200, countryCode: "CN", countryName: "中国", asn: 37963, asnOrg: "ALIBABA-CN-NET" }),
+        trafficConnDemo({ id: "TCP|5", remoteIp: "149.154.167.50", remotePort: 443, program: "Telegram.exe", pid: 6820, countryCode: "SG", countryName: "新加坡", asn: 62041, asnOrg: "TELEGRAM" }),
+        trafficConnDemo({ id: "TCP|6", remoteIp: "185.199.108.153", remotePort: 443, program: "?", pid: 0, countryCode: "US", countryName: "美国", asn: 54113, asnOrg: "FASTLY" }),
+        trafficConnDemo({ id: "TCP|7", remoteIp: "88.198.24.11", remotePort: 22, protocol: "TCP", service: "SSH", program: "code.exe", pid: 7372, countryCode: "DE", countryName: "德国", asn: 24940, asnOrg: "HETZNER-AS" }),
+        trafficConnDemo({ id: "TCP|8", remoteIp: "151.101.1.69", remotePort: 443, protocol: "TCP", service: "HTTPS", program: "msedge.exe", pid: 5150, countryCode: "US", countryName: "美国", asn: 54113, asnOrg: "FASTLY" }),
+        trafficConnDemo({ id: "TCP|9", remoteIp: "23.215.0.136", remotePort: 80, protocol: "TCP", service: "HTTP", program: "Dockio.exe", pid: 8848, countryCode: "US", countryName: "美国", asn: 20940, asnOrg: "AKAMAI-ASN1" }),
+        trafficConnDemo({ id: "TCP|10", remoteIp: "142.250.72.14", remotePort: 443, protocol: "TCP", service: "HTTPS", program: "Dockio.exe", pid: 8848, countryCode: "US", countryName: "美国", asn: 15169, asnOrg: "GOOGLE-ASN" }),
+        trafficConnDemo({ id: "TCP|11", remoteIp: "149.154.167.50", remotePort: 443, protocol: "TCP", service: "HTTPS", program: "Telegram.exe", pid: 6820, countryCode: "SG", countryName: "新加坡", asn: 62041, asnOrg: "TELEGRAM" }),
+      ],
+    };
+  }
+  function trafficSortKey(rankBy) {
+    if (rankBy === "packetRate") return "ratePps";
+    if (rankBy === "total") return "totalBytes";
+    if (rankBy === "packets") return "packets";
+    return "rateBps";
+  }
+  function trafficRanked(snap, rankBy) {
+    var key = trafficSortKey(rankBy);
+    var sortRows = function (rows) {
+      return rows.slice().sort(function (a, b) {
+        return (b[key] - a[key]) || a.name.localeCompare(b.name);
+      });
+    };
+    snap.rankBy = rankBy || "rate";
+    snap.topHosts = sortRows(snap.topHosts || []);
+    snap.topServices = sortRows(snap.topServices || []);
+    snap.topPrograms = sortRows(snap.topPrograms || []);
+    return snap;
   }
   function trafficBase(over) {
     var base = {
@@ -1324,9 +1443,19 @@ var wantTab = (params.get("tab") || "").trim();
         filePath: trafficPcapPath,
         fileSize: 73400320,
         linkType: "",
+        programSupported: false,
       });
     }
+    var demo = trafficDemoData();
     if (scenario === "file-done") {
+      var fileConnections = demo.connections.map(function (c) {
+        var copy = {};
+        for (var k in c) copy[k] = c[k];
+        copy.program = "-";
+        copy.programPath = "";
+        copy.pid = 0;
+        return copy;
+      });
       return trafficBase({
         running: false,
         source: "file",
@@ -1339,10 +1468,21 @@ var wantTab = (params.get("tab") || "").trim();
         totalPackets: 92140,
         inboundPackets: 70000,
         outboundPackets: 22140,
-        connections: new Array(18).fill({}),
+        droppedPackets: 0,
+        currentInBps: 0,
+        currentOutBps: 0,
+        history: [],
+        connections: fileConnections,
+        topHosts: demo.hosts,
+        topServices: demo.services,
+        topPrograms: [],
+        programSupported: false,
       });
     }
     if (scenario === "running" || scenario === "running-paused") {
+      var elapsed = 393000;
+      var history = trafficHistory(elapsed, 60);
+      var last = history[history.length - 1];
       return trafficBase({
         running: true,
         paused: scenario === "running-paused",
@@ -1352,22 +1492,28 @@ var wantTab = (params.get("tab") || "").trim();
         localAddresses: wlan.addresses,
         linkType: "Ethernet",
         bpf: "tcp port 443 or udp port 53",
-        totalBytes: 18432119,
-        inboundBytes: 12111000,
-        outboundBytes: 6321119,
-        totalPackets: 41230,
-        inboundPackets: 28912,
-        outboundPackets: 12318,
-        droppedPackets: 2,
-        currentInBps: 182000,
-        currentOutBps: 54000,
-        connections: new Array(12).fill({}),
+        pcapPath: "D:\\Captures\\dockio-20261231-1432.pcap",
+        startedAtMs: Date.now() - elapsed,
+        elapsedMs: elapsed,
+        totalBytes: 193567129,
+        inboundBytes: 149002650,
+        outboundBytes: 44564479,
+        totalPackets: 132480,
+        inboundPackets: 101200,
+        outboundPackets: 31280,
+        droppedPackets: 3,
+        currentInBps: last.inBps,
+        currentOutBps: last.outBps,
+        history: history,
+        connections: demo.connections,
+        topHosts: demo.hosts,
+        topServices: demo.services,
+        topPrograms: demo.programs,
+        programSupported: true,
       });
     }
     return trafficBase({});
-  }
-
-  window.__TAURI_INTERNALS__ = {
+  }  window.__TAURI_INTERNALS__ = {
     metadata: { currentWebview: { windowLabel: "main", label: "main" } },
     transformCallback: function (cb) {
       var id = Math.floor(Math.random() * 1e9);
@@ -1391,7 +1537,38 @@ var wantTab = (params.get("tab") || "").trim();
           wantTraffic === "file-done"
             ? wantTraffic
             : "";
-        return Promise.resolve(trafficSnap(snapScenario));
+        return Promise.resolve(trafficRanked(trafficSnap(snapScenario), (payload && payload.rankBy) || "rate"));
+      }
+      if (cmd === "traffic_settings_get") {
+        return Promise.resolve({
+          geoipEnabled: true,
+          geoipDbPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\ip2location.bin",
+          geoipDbReady: true,
+          asnDbPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\ip2proxy.bin",
+          asnDbReady: true,
+          blocklistPath: "C:\\Users\\Tyler Zhang\\AppData\\Roaming\\Dockio\\traffic\\blocklist.txt",
+          blocklistEntries: 128,
+          maxConnections: 300,
+          notifyEnabled: true,
+          favorites: {
+            hosts: trafficFavoritesMock.hosts.slice(),
+            services: trafficFavoritesMock.services.slice(),
+            programs: trafficFavoritesMock.programs.slice(),
+          },
+        });
+      }
+      if (cmd === "traffic_favorites_set") {
+        var nextFav = (payload && payload.favorites) || {};
+        trafficFavoritesMock = {
+          hosts: (nextFav.hosts || []).slice(),
+          services: (nextFav.services || []).slice(),
+          programs: (nextFav.programs || []).slice(),
+        };
+        return Promise.resolve({
+          hosts: trafficFavoritesMock.hosts.slice(),
+          services: trafficFavoritesMock.services.slice(),
+          programs: trafficFavoritesMock.programs.slice(),
+        });
       }
       if (cmd === "traffic_start") {
         return Promise.resolve(
@@ -1695,7 +1872,7 @@ var wantTab = (params.get("tab") || "").trim();
         if (trChoose && !trChoose.disabled) trChoose.click();
         return;
       }
-      if (document.querySelector(".tm-wait-card") || document.querySelector(".tm-run-strip")) {
+      if (document.querySelector(".tm-wait-card") || document.querySelector(".tm-ov")) {
         clearInterval(trTick);
         return;
       }

@@ -4459,6 +4459,10 @@ export interface TrafficRatePoint {
   tMs: number;
   inBps: number;
   outBps: number;
+  /** 每秒入站数据包数；旧版后端未返回时按 0 处理 */
+  inPps?: number;
+  /** 每秒出站数据包数 */
+  outPps?: number;
 }
 
 export interface TrafficConnection {
