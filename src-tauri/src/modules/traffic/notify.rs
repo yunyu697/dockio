@@ -2,10 +2,11 @@
 // rates and flow facts; no synthetic numbers are produced.
 
 use super::settings::{Favorites, NotifySettings, NOTIFY_LOG_LIMIT};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
+use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DistributionRow {
     pub name: String,
@@ -13,7 +14,7 @@ pub struct DistributionRow {
     pub share: f64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifyEvent {
     pub id: String,
@@ -86,14 +87,59 @@ pub struct NotifyState {
 }
 
 impl NotifyState {
-    /// Called when a new capture / offline analysis session starts: the log
-    /// and all per-session dedup state belong to that session.
-    pub fn reset_session(&mut self) {
-        *self = NotifyState::default();
+    /// Called when a new capture / offline analysis session starts. Dedup
+    /// latches always belong to the new session; the visible log is cleared
+    /// unless the notification-center channel keeps it across sessions.
+    pub fn reset_session(&mut self, keep_events: bool) {
+        let events = if keep_events {
+            std::mem::take(&mut self.events)
+        } else {
+            VecDeque::new()
+        };
+        let seq = if keep_events { self.seq } else { 0 };
+        *self = NotifyState {
+            events,
+            seq,
+            ..NotifyState::default()
+        };
     }
 
     pub fn events(&self) -> Vec<NotifyEvent> {
         self.events.iter().cloned().collect()
+    }
+
+    pub fn latest_seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// Events created after `seq`, newest first.
+    pub fn events_newer_than(&self, seq: u64) -> Vec<NotifyEvent> {
+        self.events
+            .iter()
+            .filter(|ev| ev.seq > seq)
+            .cloned()
+            .collect()
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.events.iter().filter(|ev| !ev.read).count()
+    }
+
+    /// Loads a persisted notification-center log. Existing events win on id
+    /// conflicts; the sequence counter never moves backwards.
+    pub fn restore_events(&mut self, persisted: Vec<NotifyEvent>) {
+        let mut known: HashSet<String> = self.events.iter().map(|e| e.id.clone()).collect();
+        let mut max_restored = 0u64;
+        for ev in persisted {
+            max_restored = max_restored.max(ev.seq);
+            if known.insert(ev.id.clone()) {
+                self.events.push_back(ev);
+            }
+        }
+        while self.events.len() > NOTIFY_LOG_LIMIT {
+            self.events.pop_back();
+        }
+        self.seq = self.seq.max(max_restored);
     }
 
     pub fn clear_log(&mut self) {
@@ -365,6 +411,215 @@ impl NotifyState {
 
         self.seq != before
     }
+}
+
+fn fmt_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0usize;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn fmt_rate(value: f64, unit: &str) -> String {
+    match unit {
+        "bits" => {
+            if value >= 1_000_000.0 {
+                format!("{:.1} Mb/s", value / 1_000_000.0)
+            } else if value >= 1_000.0 {
+                format!("{:.1} kb/s", value / 1_000.0)
+            } else {
+                format!("{value:.0} b/s")
+            }
+        }
+        "bytes" => {
+            if value >= 1024.0 * 1024.0 {
+                format!("{:.1} MB/s", value / (1024.0 * 1024.0))
+            } else if value >= 1024.0 {
+                format!("{:.1} KB/s", value / 1024.0)
+            } else {
+                format!("{value:.0} B/s")
+            }
+        }
+        _ => format!("{value:.0} pkt/s"),
+    }
+}
+
+/// Human-readable notification title and body used by the native system
+/// notification channel. Keeps the same trigger facts shown in the in-app
+/// notification list; no extra numbers are invented here.
+pub fn format_event(ev: &NotifyEvent, zh: bool) -> (String, String) {
+    let unit = ev.threshold_unit.as_str();
+    let program = if ev.program.is_empty() || ev.program == "-" || ev.program == "?" {
+        String::new()
+    } else {
+        ev.program.clone()
+    };
+    let endpoint = if ev.remote_ip.is_empty() {
+        String::new()
+    } else if ev.remote_port == 0 {
+        ev.remote_ip.clone()
+    } else {
+        format!("{}:{}", ev.remote_ip, ev.remote_port)
+    };
+    match ev.kind.as_str() {
+        "threshold" => {
+            let top_host = ev
+                .hosts
+                .first()
+                .map(|h| h.name.as_str())
+                .filter(|n| !n.is_empty());
+            if zh {
+                let mut body = format!(
+                    "当前 {}，阈值 {}/秒",
+                    fmt_rate(ev.observed_value, unit),
+                    fmt_rate(ev.threshold_value, unit)
+                );
+                if let Some(host) = top_host {
+                    body.push_str(&format!(" · 主要主机 {host}"));
+                }
+                ("流量超过阈值".to_string(), body)
+            } else {
+                let mut body = format!(
+                    "Current {}, threshold {}/s",
+                    fmt_rate(ev.observed_value, unit),
+                    fmt_rate(ev.threshold_value, unit)
+                );
+                if let Some(host) = top_host {
+                    body.push_str(&format!(" · top host {host}"));
+                }
+                ("Traffic exceeded threshold".to_string(), body)
+            }
+        }
+        "nearThreshold" => {
+            let dir_zh = if ev.direction == "out" { "出站" } else { "入站" };
+            let dir_en = if ev.direction == "out" { "Outbound" } else { "Inbound" };
+            if zh {
+                (
+                    "流量接近阈值".to_string(),
+                    format!(
+                        "{dir_zh} {}，阈值 {}/秒",
+                        fmt_rate(ev.observed_value, unit),
+                        fmt_rate(ev.threshold_value, unit)
+                    ),
+                )
+            } else {
+                (
+                    "Traffic near threshold".to_string(),
+                    format!(
+                        "{dir_en} {}, threshold {}/s",
+                        fmt_rate(ev.observed_value, unit),
+                        fmt_rate(ev.threshold_value, unit)
+                    ),
+                )
+            }
+        }
+        "blacklist" => {
+            let mut parts: Vec<String> = vec![endpoint];
+            if !ev.service.is_empty() && ev.service != "-" {
+                parts.push(ev.service.clone());
+            }
+            if !program.is_empty() {
+                parts.push(program);
+            }
+            parts.retain(|p| !p.is_empty());
+            if zh {
+                ("命中黑名单 IP".to_string(), parts.join(" · "))
+            } else {
+                ("Blacklisted IP traffic".to_string(), parts.join(" · "))
+            }
+        }
+        "favorite" => {
+            let kind_zh = match ev.favorite_kind.as_str() {
+                "host" => "主机",
+                "service" => "服务",
+                "program" => "程序",
+                _ => "收藏项",
+            };
+            let kind_en = match ev.favorite_kind.as_str() {
+                "host" => "host",
+                "service" => "service",
+                "program" => "program",
+                _ => "item",
+            };
+            let name = if ev.favorite_name.is_empty() {
+                "-"
+            } else {
+                &ev.favorite_name
+            };
+            if zh {
+                (
+                    format!("收藏{kind_zh}出现流量"),
+                    format!("{name} · {}", fmt_bytes(ev.bytes)),
+                )
+            } else {
+                (
+                    format!("Favorite {kind_en} traffic"),
+                    format!("{name} · {}", fmt_bytes(ev.bytes)),
+                )
+            }
+        }
+        "newProtocol" => {
+            let mut parts: Vec<String> = Vec::new();
+            if !ev.service.is_empty() && ev.service != "-" {
+                parts.push(ev.service.clone());
+            }
+            if !program.is_empty() {
+                parts.push(program);
+            }
+            if !endpoint.is_empty() {
+                parts.push(endpoint);
+            }
+            if zh {
+                ("发现新应用协议".to_string(), parts.join(" · "))
+            } else {
+                ("New application protocol".to_string(), parts.join(" · "))
+            }
+        }
+        other => (format!("Dockio · {other}"), String::new()),
+    }
+}
+
+/// Reads a persisted notification-center log. Missing or malformed files are
+/// treated as an empty log so startup never fails because of a stale file.
+pub fn load_persisted_events(path: &Path) -> Vec<NotifyEvent> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut events: Vec<NotifyEvent> = serde_json::from_str(&text).unwrap_or_default();
+    events.truncate(NOTIFY_LOG_LIMIT);
+    events
+}
+
+pub fn save_persisted_events(path: &Path, events: &[NotifyEvent]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("无法创建通知记录目录：{e}"))?;
+        }
+    }
+    let json = serde_json::to_string_pretty(events)
+        .map_err(|e| format!("序列化通知记录失败：{e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    if let Err(e) = std::fs::write(&tmp, json.as_bytes()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("写入通知记录失败：{e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("保存通知记录失败：{e}"));
+    }
+    Ok(())
+}
+
+pub fn clear_persisted_events(path: &Path) {
+    let _ = std::fs::remove_file(path);
 }
 
 #[cfg(test)]
@@ -650,9 +905,109 @@ mod tests {
         assert!(state.events().is_empty());
 
         // New session resets log and dedup state.
-        state.reset_session();
+        state.reset_session(false);
         assert!(state.events().is_empty());
         assert!(state.evaluate(&settings, &Favorites::default(), &i));
         assert_eq!(state.events().len(), 30);
+    }
+
+    #[test]
+    fn notification_center_keeps_events_and_seq_across_sessions() {
+        let settings = NotifySettings::default();
+        let mut state = NotifyState::default();
+        let mut i = input(1000, 100, 100);
+        i.flows = vec![flow("c1", "a.test", "HTTPS", "chrome.exe", 10)];
+        assert!(state.evaluate(&settings, &Favorites::default(), &i));
+        assert_eq!(state.events().len(), 1);
+        let first_seq = state.events()[0].seq;
+
+        state.reset_session(true);
+        assert_eq!(state.events().len(), 1, "center keeps existing events");
+        assert_eq!(state.latest_seq(), first_seq);
+
+        // Per-session dedup resets, so the same protocol fires again in the
+        // new session and the kept event remains underneath it.
+        assert!(state.evaluate(&settings, &Favorites::default(), &i));
+        assert_eq!(state.events().len(), 2);
+        assert!(state.events()[0].seq > first_seq);
+        assert_eq!(state.events()[1].seq, first_seq);
+        assert_eq!(state.unread_count(), 2);
+    }
+
+    #[test]
+    fn system_notification_text_uses_real_trigger_facts_in_both_languages() {
+        let threshold = NotifyEvent {
+            kind: "threshold".into(),
+            threshold_value: 1_000.0,
+            observed_value: 2_048.0,
+            threshold_unit: "bytes".into(),
+            hosts: vec![DistributionRow {
+                name: "example.com".into(),
+                bytes: 2048,
+                share: 100.0,
+            }],
+            ..Default::default()
+        };
+        let (zh_title, zh_body) = format_event(&threshold, true);
+        assert_eq!(zh_title, "流量超过阈值");
+        assert!(zh_body.contains("2.0 KB/s"), "{zh_body}");
+        assert!(zh_body.contains("example.com"), "{zh_body}");
+        let (en_title, en_body) = format_event(&threshold, false);
+        assert_eq!(en_title, "Traffic exceeded threshold");
+        assert!(en_body.contains("2.0 KB/s"), "{en_body}");
+
+        let blacklist = NotifyEvent {
+            kind: "blacklist".into(),
+            remote_ip: "185.220.101.4".into(),
+            remote_port: 443,
+            service: "HTTPS".into(),
+            program: "chrome.exe".into(),
+            ..Default::default()
+        };
+        let (zh_title, zh_body) = format_event(&blacklist, true);
+        assert_eq!(zh_title, "命中黑名单 IP");
+        assert_eq!(zh_body, "185.220.101.4:443 · HTTPS · chrome.exe");
+
+        let favorite = NotifyEvent {
+            kind: "favorite".into(),
+            favorite_kind: "program".into(),
+            favorite_name: "code.exe".into(),
+            bytes: 2048,
+            ..Default::default()
+        };
+        let (zh_title, zh_body) = format_event(&favorite, true);
+        assert_eq!(zh_title, "收藏程序出现流量");
+        assert_eq!(zh_body, "code.exe · 2.0 KB");
+    }
+
+    #[test]
+    fn persisted_notification_center_round_trips_and_truncates() {
+        let dir = std::env::temp_dir().join("dockio-traffic-notify-tests");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("notify-center.json");
+        let settings = NotifySettings::default();
+        let mut state = NotifyState::default();
+        let mut i = input(1000, 100, 100);
+        i.flows = (0..35)
+            .map(|n| flow(&format!("c{n}"), "h.test", &format!("SVC{n}"), "-", 1))
+            .collect();
+        assert!(state.evaluate(&settings, &Favorites::default(), &i));
+        let events = state.events();
+        save_persisted_events(&path, &events).expect("save events");
+        let loaded = load_persisted_events(&path);
+        assert_eq!(loaded.len(), 30);
+        assert_eq!(loaded[0].id, events[0].id);
+
+        let mut restored = NotifyState::default();
+        restored.restore_events(loaded);
+        assert_eq!(restored.events().len(), 30);
+        assert_eq!(restored.latest_seq(), 35);
+        assert_eq!(restored.unread_count(), 30);
+        restored.mark_read(None);
+        assert_eq!(restored.unread_count(), 0);
+
+        clear_persisted_events(&path);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir(&dir);
     }
 }

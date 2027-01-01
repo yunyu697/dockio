@@ -49,6 +49,8 @@ pub struct NotifySettings {
     pub channel_tray_badge: bool,
     pub channel_center: bool,
     pub channel_sound: bool,
+    pub webhook_enabled: bool,
+    pub webhook_url: String,
 }
 
 impl Default for NotifySettings {
@@ -67,6 +69,8 @@ impl Default for NotifySettings {
             channel_tray_badge: true,
             channel_center: true,
             channel_sound: true,
+            webhook_enabled: false,
+            webhook_url: String::new(),
         }
     }
 }
@@ -97,6 +101,16 @@ impl NotifySettings {
             if !SOUNDS.contains(&sound.as_str()) {
                 return Err("提示音仅支持 gulp / pop / swish / none".to_string());
             }
+        }
+        self.webhook_url = self.webhook_url.trim().to_string();
+        if self.webhook_url.chars().count() > 2048 {
+            return Err("Webhook URL 不能超过 2048 个字符".to_string());
+        }
+        if !self.webhook_url.is_empty() && !valid_webhook_url(&self.webhook_url) {
+            return Err("Webhook URL 必须是 http:// 或 https:// 地址".to_string());
+        }
+        if self.webhook_enabled && self.webhook_url.is_empty() {
+            return Err("启用远程 Webhook 前请先填写 URL".to_string());
         }
         Ok(self)
     }
@@ -129,8 +143,31 @@ impl NotifySettings {
         fix_sound(&mut self.sound_threshold, &d.sound_threshold);
         fix_sound(&mut self.sound_favorites, &d.sound_favorites);
         fix_sound(&mut self.sound_blacklist, &d.sound_blacklist);
+        self.webhook_url = self.webhook_url.trim().to_string();
+        if self.webhook_url.chars().count() > 2048 || !valid_webhook_url(&self.webhook_url) {
+            self.webhook_url.clear();
+        }
+        if self.webhook_enabled && self.webhook_url.is_empty() {
+            self.webhook_enabled = false;
+        }
         self
     }
+}
+
+/// Outbound webhook URLs are restricted to plain HTTP(S) with a host. No
+/// credentials or whitespace are accepted so malformed values fail at save
+/// time instead of surfacing as an opaque request error later.
+fn valid_webhook_url(raw: &str) -> bool {
+    if raw.trim() != raw || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().map(|h| !h.is_empty()).unwrap_or(false)
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -301,6 +338,33 @@ mod tests {
         assert_eq!(ok.volume, 100);
         assert_eq!(ok.threshold_unit, "bytes");
         assert_eq!(ok.sound_threshold, "pop");
+    }
+
+    #[test]
+    fn webhook_validation_accepts_http_urls_and_rejects_bad_schemes() {
+        let mut s = NotifySettings::default();
+        s.webhook_enabled = true;
+        assert!(s.clone().normalized().is_err(), "enabled webhook needs a URL");
+
+        s.webhook_url = " https://example.com/hook ".into();
+        let ok = s.normalized().expect("https url");
+        assert_eq!(ok.webhook_url, "https://example.com/hook");
+
+        for bad in [
+            "ftp://example.com/hook",
+            "example.com/hook",
+            "https://",
+            "https://user:pass@example.com/hook",
+            "https://example.com/a b",
+        ] {
+            let mut s = NotifySettings::default();
+            s.webhook_url = bad.into();
+            assert!(s.normalized().is_err(), "must reject {bad}");
+        }
+
+        let mut disabled = NotifySettings::default();
+        disabled.webhook_url = String::new();
+        assert!(disabled.normalized().is_ok(), "disabled empty webhook is valid");
     }
 
     #[test]

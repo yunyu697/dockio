@@ -4584,6 +4584,8 @@ export interface TrafficNotifySettings {
   channelTrayBadge: boolean;
   channelCenter: boolean;
   channelSound: boolean;
+  webhookEnabled: boolean;
+  webhookUrl: string;
 }
 
 export interface TrafficFavorites {

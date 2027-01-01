@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Globe, Loader2, Lock, Volume2 } from "lucide-react";
+import { Check, Globe, Loader2, Volume2 } from "lucide-react";
 import type { TrafficNotifySettings, TrafficSettingsView } from "@/bridge/tauri";
 import { HelpTip } from "@/components/HelpTip";
 
@@ -38,6 +38,7 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
   const notify = settings.notify;
   const [draft, setDraft] = useState<TrafficNotifySettings>(notify);
   const [thresholdText, setThresholdText] = useState(() => thresholdInput(notify.thresholdValue));
+  const [webhookText, setWebhookText] = useState(notify.webhookUrl);
   const [volume, setVolume] = useState(notify.volume);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -47,6 +48,7 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
   useEffect(() => {
     setDraft(notify);
     setThresholdText(thresholdInput(notify.thresholdValue));
+    setWebhookText(notify.webhookUrl);
     setVolume(notify.volume);
   }, [notify]);
 
@@ -60,6 +62,7 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
   const rollback = () => {
     setDraft(notify);
     setThresholdText(thresholdInput(notify.thresholdValue));
+    setWebhookText(notify.webhookUrl);
     setVolume(notify.volume);
   };
 
@@ -140,6 +143,9 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
       | "thresholdEnabled"
       | "favoritesEnabled"
       | "blacklistEnabled"
+      | "channelSystem"
+      | "channelTrayBadge"
+      | "channelCenter"
       | "channelSound",
     next: boolean
   ) => {
@@ -149,6 +155,41 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
     }
     edit({ [key]: next } as Pick<TrafficNotifySettings, typeof key>);
     void commit({ ...draft, [key]: next });
+  };
+
+  const webhookUrlLooksValid = (text: string) => /^https?:\/\/\S+$/i.test(text.trim());
+
+  const toggleWebhook = (next: boolean) => {
+    const url = webhookText.trim();
+    if (next && !webhookUrlLooksValid(url)) {
+      setError(t("traffic.setWebhookInvalid"));
+      return;
+    }
+    const patch = { webhookEnabled: next, webhookUrl: url };
+    edit(patch);
+    void commit({ ...draft, ...patch });
+  };
+
+  const commitWebhook = () => {
+    const url = webhookText.trim();
+    if (url === notify.webhookUrl) {
+      if (draft.webhookEnabled === notify.webhookEnabled) {
+        setError(null);
+        return;
+      }
+      void toggleWebhook(draft.webhookEnabled);
+      return;
+    }
+    if (url && !webhookUrlLooksValid(url)) {
+      setError(t("traffic.setWebhookInvalid"));
+      return;
+    }
+    if (draft.webhookEnabled && !url) {
+      setError(t("traffic.setWebhookInvalid"));
+      return;
+    }
+    edit({ webhookUrl: url });
+    void commit({ ...draft, webhookUrl: url });
   };
 
   const blacklistFile = settings.blacklistPath
@@ -389,61 +430,69 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
         <span className="tm-enh">{t("traffic.ovEnh")}</span>
       </div>
       <div className="tm-ch-grid">
-        <div
-          className="tm-ch is-future"
-          title={t("traffic.setChannelFutureHint")}
-          data-channel-future="system"
-        >
-          <span>{t("traffic.setChannelSystem")}</span>
-          <span className="tm-ch-future">
-            <Lock className="h-3 w-3" />
-            {t("traffic.setChannelPhase2")}
-          </span>
-        </div>
-        <div
-          className="tm-ch is-future"
-          title={t("traffic.setChannelFutureHint")}
-          data-channel-future="tray"
-        >
-          <span>{t("traffic.setChannelTray")}</span>
-          <span className="tm-ch-future">
-            <Lock className="h-3 w-3" />
-            {t("traffic.setChannelPhase2")}
-          </span>
-        </div>
-        <div
-          className="tm-ch is-future"
-          title={t("traffic.setChannelFutureHint")}
-          data-channel-future="center"
-        >
-          <span>{t("traffic.setChannelCenter")}</span>
-          <span className="tm-ch-future">
-            <Lock className="h-3 w-3" />
-            {t("traffic.setChannelPhase2")}
-          </span>
-        </div>
-        <div className="tm-ch">
-          <span>{t("traffic.setChannelSound")}</span>
+        {(
+          [
+            ["channelSystem", t("traffic.setChannelSystem")],
+            ["channelTrayBadge", t("traffic.setChannelTray")],
+            ["channelCenter", t("traffic.setChannelCenter")],
+            ["channelSound", t("traffic.setChannelSound")],
+          ] as const
+        ).map(([key, label]) => (
+          <div className="tm-ch" key={key}>
+            <span>{label}</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={draft[key]}
+              aria-label={label}
+              data-set-toggle={key}
+              className={`tm-sw sm${draft[key] ? "" : " off"}`}
+              disabled={saving}
+              onClick={() => toggle(key, !draft[key])}
+            />
+          </div>
+        ))}
+      </div>
+
+      <div className="tm-webhook-block">
+        <div className="tm-webhook-row">
+          <Globe className="h-3.5 w-3.5 shrink-0" />
+          <span className="tm-webhook-name">{t("traffic.setWebhookTitle")}</span>
+          <HelpTip text={t("traffic.setWebhookDesc")} />
           <button
             type="button"
             role="switch"
-            aria-checked={draft.channelSound}
-            aria-label={t("traffic.setChannelSound")}
-            data-set-toggle="channelSound"
-            className={`tm-sw sm${draft.channelSound ? "" : " off"}`}
+            aria-checked={draft.webhookEnabled}
+            aria-label={t("traffic.setWebhookTitle")}
+            data-set-toggle="webhookEnabled"
+            className={`tm-sw sm tm-webhook-sw${draft.webhookEnabled ? "" : " off"}`}
             disabled={saving}
-            onClick={() => toggle("channelSound", !draft.channelSound)}
+            onClick={() => toggleWebhook(!draft.webhookEnabled)}
           />
         </div>
-      </div>
-
-      <div className="tm-webhook-row">
-        <Globe className="h-3.5 w-3.5 shrink-0" />
-        <span className="tm-webhook-name">{t("traffic.setWebhookTitle")}</span>
-        <HelpTip text={t("traffic.setWebhookDesc")} />
-        <span className="badge tm-badge tm-badge-neutral tm-webhook-badge">
-          {t("traffic.setChannelPhase2")}
-        </span>
+        <input
+          type="url"
+          className="input tm-mono tm-webhook-input"
+          value={webhookText}
+          placeholder={t("traffic.setWebhookPlaceholder")}
+          aria-label={t("traffic.setWebhookUrlAria")}
+          data-set-webhook-url
+          spellCheck={false}
+          autoComplete="off"
+          disabled={saving}
+          onChange={(e) => {
+            setWebhookText(e.target.value);
+            setSaved(false);
+            setError(null);
+          }}
+          onBlur={commitWebhook}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            }
+          }}
+        />
       </div>
     </div>
   );

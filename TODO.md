@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 211 · 进行中 0 · 待验收 0 · 已完成 209 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 0
+> 当前：待办 217 · 进行中 1 · 待验收 0 · 已完成 212 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 2
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -688,3 +688,16 @@ AN3（挂账，5.5.9 残留）：CG2 出口要求「空闲态 `<1%`」与「失�
 | CL2 | 门禁、构建与界面取证：前端构建、多宽度布局审计、真指针悬停截图 | width-audit 两宽度六页全 PASS；HelpTip 气泡真实出现并在移出后关闭；截图原图过目 | 已完成 · `npm run frontend:build` 绿；width-audit 12 组 PASS（1440×900 / 1024×700，tools/cleanup/settings/dashboard/rules/network-ports）；CDP 真指针：tools 29 个问号、气泡「快速扫描大文件，释放磁盘空间」；settings 3 个问号；cleanup 1 个问号，移出均关闭；截图 3 张过目 |
 | CL3 | 5.7.1 发版：版本号、发行说明、官方打包链、通道发布、tag/Release、资产回填与交付 | 官方包真机可装、通道自检绿、Release 双资产、更新日志口径绿 | 已完成 · 提交 `6b9ccbd`、tag `v5.7.1`；官方打包链 SIDECAR/TEST/GATE/BUILD 全 0、ALL_ELAPSED=437，cargo test 615 passed · 0 failed · 64 ignored；官方包 `Dockio_5.7.1_x64-setup.exe` 28,669,046 B，sha256 `8FEE08E32588F2FD5985A4881B2C939AB0464A58C8556F6A094280BDBC95474E`，`.sig` 436 B；静默安装 exit 0、安装版 FileVersion 5.7.1；安装版 WebView2 CDP 实测工具网格 29 个问号，悬停首卡气泡「快速扫描大文件，释放磁盘空间」，移出关闭；`publish.ps1` 推 stable/test 至 5.7.1，`check_channel.ps1 -Exe` 两通道 GET 200 · 28,669,046 B · sha256 一致 · 签名 324 字符；Release `v5.7.1` 非草稿非预发布，双资产 exe + sig；交付 zip 28,658,634 B，zip sha256 `6F82B7FA8DB97E4AA6F5302FCF2D9362D23F2BC14EE18B0A5B2D38F9CA80A5FF`，四次上传 GET 200 字节与 hash 一致 |
 | CL4 | 本轮临时文件永久清理与双向核实 | `E:\cargo-target\dockio\tmp\wa-help`、`help-shots`、`key-hints.txt`、`text-audit` 等清单为空 | 已完成 · 永久删除 `deliver-5.7.1`、`help-shots`、`text-audit`、`wa-help`、`build.log`、`cl-build-console.log`、`gate.log`、`key-hints.txt`、`sentinel.txt`、`sidecar.log`、`test.log`，删后 `E:\cargo-target\dockio\tmp` 计数 0 |
+
+## 批 CM（5.8.0）· 流量监控通知渠道二期：系统通知 / 托盘角标 / 通知中心保留 / Webhook
+
+5.7.0 发布时把系统通知、托盘角标、通知中心保留和远程 Webhook 留到下一版；这一批把四个渠道从设置里的占位改成真实落点，并把「通知中心保留」定义为通知记录与已读状态跨抓包会话、跨重启持久化保存。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| CM1 | 后端设置：`NotifySettings` 增加 `webhook_enabled` / `webhook_url`，校验只接受 http/https、无凭据、无空白、长度 ≤2048，启用时必须填 URL；`TrafficManager` 保存 AppHandle 与通知中心加载标记，通知日志支持恢复、未读计数与按 seq 取新事件 | 读写回环 + 坏 URL 拒绝单测；旧设置文件缺字段回默认 | 已完成 · `settings.rs` 新增 `webhook_validation_accepts_http_urls_and_rejects_bad_schemes`；`notify.rs` 新增保留/恢复/持久化单测；`cargo test traffic::` 42 passed / 0 failed |
+| CM2 | 后端渠道派发：新事件按开关派发原生系统通知（按语言格式化真实触发事实）、更新托盘未读红点与 tooltip（关闭渠道恢复基础图标）、落盘/删除通知中心记录、异步 POST Webhook JSON（8 秒超时、不跟随重定向） | 本机回环 HTTP 收到真实 POST JSON；通知中心重载后记录与已读状态仍在；清空删除落盘文件；托盘图标单测红点像素 | 已完成 · `webhook_posts_real_json_payload_when_enabled`、`notification_center_command_round_trip_survives_reload_and_clears`、`badge_icon_adds_red_dot_without_changing_size` 均过；`init_channels` 在 main setup 挂入 |
+| CM3 | 前端：通知设置面板四个渠道全部改为真实开关，Webhook 行加开关与 URL 输入（失焦/Enter 保存，非法 URL 当场提示并回滚），移除「二期」徽标与占位样式；清理旧 i18n 键并补新文案 | 1440×900 / 1024×700 mock 渲染，四渠道 + Webhook 控件齐全无「二期」；`i18n:check`、`typecheck` 绿 | 已完成 · `TrafficNotifySettingsPanel.tsx` + bridge 类型 + `main.css` + 中英词条；两张原图已出，控件齐全无截断；`i18n:check` 绿（zh/en 2784、引用 2202、缺 0、孤立 73 全声明覆盖） |
+| CM4 | 门禁、构建与真机取证：`npm run gate`、`frontend:build`、`build-chain.ps1` 官方打包链、装机版验证系统通知/托盘角标/通知中心/Webhook | 全绿；装机版真机触发事件并核验四个渠道 | 已完成 · 官方打包链 SIDECAR/TEST/GATE/BUILD 全 0、ALL_ELAPSED=516，`cargo test` 622 passed · 0 failed · 64 ignored；官方包 `Dockio_5.8.0_x64-setup.exe` 28,686,060 B，静默安装 exit 0、安装版 FileVersion 5.8.0；装机版真机喂合成 PCAP 触发阈值/收藏/新协议 3 条事件：Windows 通知中心查到 Dockio 3 条 toast，Webhook 本机回环收到 1 次 POST JSON（3 事件），托盘快照 badged=true / tooltip「Dockio · 流量监控 3 条未读」，通知中心落盘 3 条；重启后记录与已读状态保留、未读 2、标全部已读后红点消失 tooltip 回 Dockio、清空删除落盘文件；测试后已恢复原 `traffic-settings.json` 并删除测试落盘文件 |
+| CM5 | 5.8.0 发版：版本号、发行说明、通道发布、tag/Release、资产回填与交付 | 官方包可装、通道自检绿、Release 双资产、更新日志口径绿 | 待开工 |
+| CM6 | 本轮临时文件永久清理与双向核实 | `E:\cargo-target\dockio\tmp` 本轮机用文件清单为空 | 待开工 |

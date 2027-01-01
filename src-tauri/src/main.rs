@@ -125,6 +125,7 @@ fn main() {
             // A tray failure must not abort startup: the app is still usable,
             // it just closes like a normal window.
             let _ = platform::tray::init(handle, zh);
+            modules::traffic::init_channels(handle, zh);
 
             if let Some(window) = app.get_webview_window("main") {
                 if launched_at_login {

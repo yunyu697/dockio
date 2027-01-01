@@ -85,6 +85,96 @@ fn write_snapshot(
     }
 }
 
+/// Red notification dot overlaid on the top-right of the tray bitmap when the
+/// traffic monitor has unread alerts. The base asset is decoded once per call
+/// (it is a 32px PNG, so the cost is negligible compared with the tray IPC).
+fn traffic_badge_image(show_dot: bool) -> Option<tauri::image::Image<'static>> {
+    let base = tauri::image::Image::from_bytes(TRAY_ICON_PNG).ok()?;
+    if !show_dot {
+        return Some(tauri::image::Image::new_owned(
+            base.rgba().to_vec(),
+            base.width(),
+            base.height(),
+        ));
+    }
+    let (w, h) = (base.width(), base.height());
+    let mut rgba = base.rgba().to_vec();
+    let cx = w as f32 - 6.0;
+    let cy = 6.0;
+    let outer = 6.2_f32;
+    let inner = 4.8_f32;
+    for y in 0..h {
+        for x in 0..w {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > outer {
+                continue;
+            }
+            let (r, g, b) = if d <= inner {
+                (229u8, 72u8, 77u8) // #E5484D
+            } else {
+                (255u8, 255u8, 255u8) // thin white ring separates dot from dark icons
+            };
+            let idx = ((y * w + x) * 4) as usize;
+            if idx + 3 < rgba.len() {
+                rgba[idx] = r;
+                rgba[idx + 1] = g;
+                rgba[idx + 2] = b;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+    Some(tauri::image::Image::new_owned(rgba, w, h))
+}
+
+fn badge_snapshot_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join("Dockio").join("tray-traffic-badge.json"))
+}
+
+fn write_badge_snapshot(unread: usize, enabled: bool, badged: bool, tooltip: &str) {
+    let Some(path) = badge_snapshot_path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let payload = serde_json::json!({
+        "unread": unread,
+        "enabled": enabled,
+        "badged": badged,
+        "tooltip": tooltip,
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+/// Updates the tray icon/tooltip with the traffic monitor's unread count.
+/// `enabled` is the user's tray-badge channel switch; when false the base icon
+/// and plain tooltip are restored even if unread notifications remain.
+pub fn set_traffic_badge(app: &AppHandle, unread: usize, enabled: bool) {
+    let zh = TRAY_ZH.load(Ordering::Relaxed);
+    let badged = enabled && unread > 0;
+    let tooltip = if badged {
+        if zh {
+            format!("Dockio · 流量监控 {unread} 条未读")
+        } else {
+            format!("Dockio · {unread} unread traffic alerts")
+        }
+    } else {
+        "Dockio".to_string()
+    };
+    if is_ready() {
+        if let Some(tray) = app.tray_by_id("dockio-tray") {
+            let _ = tray.set_tooltip(Some(tooltip.as_str()));
+            if let Some(image) = traffic_badge_image(badged) {
+                let _ = tray.set_icon(Some(image));
+            }
+        }
+    }
+    write_badge_snapshot(unread, enabled, badged, &tooltip);
+}
+
 /// 32px tray bitmap, inlined so the tray never depends on a loose file next to
 /// the executable. Regenerate with `npx @tauri-apps/cli icon source-icon.svg`
 /// followed by a plain downscale of `source-icon.svg` to 32px.
@@ -261,5 +351,22 @@ fn handle_menu(app: &AppHandle, id: &str) {
             });
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tray_badge_tests {
+    use super::*;
+
+    #[test]
+    fn badge_icon_adds_red_dot_without_changing_size() {
+        let plain = traffic_badge_image(false).expect("base icon");
+        let badged = traffic_badge_image(true).expect("badged icon");
+        assert_eq!(plain.width(), badged.width());
+        assert_eq!(plain.height(), badged.height());
+        assert_ne!(plain.rgba(), badged.rgba());
+        let w = badged.width() as usize;
+        let idx = ((6 * w + (w - 7)) * 4) as usize;
+        assert_eq!(&badged.rgba()[idx..idx + 3], &[229, 72, 77]);
     }
 }

@@ -4787,35 +4787,21 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tm-ch.is-future {
-  border-style: dashed;
-  background: transparent;
-  color: var(--color-text-tertiary);
-  cursor: default;
-}
-.tm-ch-future {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 3px;
-  color: var(--color-text-tertiary);
-  font-size: 9.5px;
-  line-height: 14px;
-  white-space: nowrap;
-}
 .tm-ch-foot {
   margin: 6px 0 0;
   color: var(--color-text-tertiary);
   font-size: 9.5px;
   line-height: 14px;
 }
+.tm-webhook-block {
+  margin-top: 6px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 7px;
+}
 .tm-webhook-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
-  border-top: 1px solid var(--color-border);
-  padding-top: 7px;
   color: var(--color-text-tertiary);
   font-size: 10.5px;
   line-height: 15px;
@@ -4826,9 +4812,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tm-webhook-badge {
+.tm-webhook-sw {
   flex: none;
   margin-left: auto;
+}
+.tm-webhook-input {
+  width: 100%;
+  height: 28px;
+  margin-top: 6px;
+  font-size: 10.5px;
+  line-height: 15px;
 }
 .tm-set-save-status {
   position: sticky;

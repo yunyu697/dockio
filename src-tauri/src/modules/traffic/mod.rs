@@ -20,6 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libloading::Library;
 use serde::Serialize;
+use tauri::AppHandle;
+use tauri_plugin_notification::NotificationExt;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::NetworkManagement::IpHelper::{
@@ -1631,6 +1633,8 @@ struct TrafficManager {
     last: Mutex<Option<TrafficSnapshot>>,
     settings: Mutex<Option<TrafficSettingsFile>>,
     notify: Arc<Mutex<NotifyState>>,
+    app: Mutex<Option<AppHandle>>,
+    notify_loaded: AtomicBool,
 }
 
 #[cfg(test)]
@@ -1643,6 +1647,8 @@ fn manager() -> &'static TrafficManager {
         last: Mutex::new(None),
         settings: Mutex::new(None),
         notify: Arc::new(Mutex::new(NotifyState::default())),
+        app: Mutex::new(None),
+        notify_loaded: AtomicBool::new(false),
     })
 }
 
@@ -1715,11 +1721,158 @@ fn settings_view(cfg: &TrafficSettingsFile, read_only: bool) -> TrafficSettingsV
     }
 }
 
+static CHANNEL_ZH: AtomicBool = AtomicBool::new(true);
+
+fn notify_center_path() -> Result<PathBuf, String> {
+    Ok(settings_store_path()?.with_file_name("traffic-notify-center.json"))
+}
+
+/// Loads the persisted notification-center log once per process, when the
+/// user has the notification-center retention channel enabled.
+fn ensure_notify_center_loaded(mgr: &TrafficManager) {
+    if mgr.notify_loaded.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let cfg = current_settings(mgr);
+    if !cfg.notify.channel_center {
+        return;
+    }
+    let Ok(path) = notify_center_path() else {
+        return;
+    };
+    let events = notify::load_persisted_events(&path);
+    if !events.is_empty() {
+        lock(&mgr.notify).restore_events(events);
+    }
+}
+
+fn persist_notify_center(mgr: &TrafficManager, channel_center: bool) {
+    let Ok(path) = notify_center_path() else {
+        return;
+    };
+    if !channel_center {
+        notify::clear_persisted_events(&path);
+        return;
+    }
+    let events = lock(&mgr.notify).events();
+    if events.is_empty() {
+        notify::clear_persisted_events(&path);
+    } else {
+        let _ = notify::save_persisted_events(&path, &events);
+    }
+}
+
+fn update_tray_badge(mgr: &TrafficManager, notify_cfg: &NotifySettings, unread: usize) {
+    let app = lock(&mgr.app).clone();
+    if let Some(app) = app {
+        crate::platform::tray::set_traffic_badge(&app, unread, notify_cfg.channel_tray_badge);
+    }
+}
+
+fn sync_tray_badge(mgr: &TrafficManager) {
+    let cfg = current_settings(mgr);
+    let unread = lock(&mgr.notify).unread_count();
+    update_tray_badge(mgr, &cfg.notify, unread);
+}
+
+#[allow(deprecated)] // match the ring provider installed by the updater/plugin
+fn ensure_rustls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}
+
+fn spawn_webhook(url: String, events: Vec<NotifyEvent>) {
+    ensure_rustls_provider();
+    let payload = serde_json::json!({
+        "source": "dockio",
+        "type": "trafficNotification",
+        "sentAt": now_ms(),
+        "events": events,
+    });
+    tauri::async_runtime::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("dockio: traffic webhook client error: {e}");
+                return;
+            }
+        };
+        match client.post(&url).json(&payload).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if !status.is_success() {
+                    eprintln!("dockio: traffic webhook returned {status}");
+                }
+            }
+            Err(e) => eprintln!("dockio: traffic webhook failed: {e}"),
+        }
+    });
+}
+
+fn dispatch_notify_channels(mgr: &TrafficManager, cfg: &NotifySettings, events: &[NotifyEvent]) {
+    if events.is_empty() {
+        return;
+    }
+    if cfg.channel_system {
+        let app = lock(&mgr.app).clone();
+        if let Some(app) = app {
+            let zh = CHANNEL_ZH.load(Ordering::Relaxed);
+            for ev in events {
+                let (title, body) = notify::format_event(ev, zh);
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title(title)
+                    .body(body)
+                    .show();
+            }
+        }
+    }
+    if cfg.webhook_enabled && !cfg.webhook_url.is_empty() {
+        spawn_webhook(cfg.webhook_url.clone(), events.to_vec());
+    }
+}
+
+/// Registers the app handle used by native notifications and the tray badge.
+/// Called once from the Tauri setup hook after the tray has been created.
+pub fn init_channels(app: &AppHandle, zh: bool) {
+    CHANNEL_ZH.store(zh, Ordering::Relaxed);
+    let mgr = manager();
+    *lock(&mgr.app) = Some(app.clone());
+    ensure_notify_center_loaded(mgr);
+    sync_tray_badge(mgr);
+}
+
 fn evaluate_manager_notify(input: NotifyInput) {
     let mgr = manager();
+    ensure_notify_center_loaded(mgr);
     let cfg = current_settings(mgr);
-    let mut state = lock(&mgr.notify);
-    state.evaluate(&cfg.notify, &cfg.favorites, &input);
+    let (new_events, all_events, unread) = {
+        let mut state = lock(&mgr.notify);
+        let before = state.latest_seq();
+        let changed = state.evaluate(&cfg.notify, &cfg.favorites, &input);
+        let new_events = if changed {
+            state.events_newer_than(before)
+        } else {
+            Vec::new()
+        };
+        (new_events, state.events(), state.unread_count())
+    };
+    if new_events.is_empty() {
+        return;
+    }
+    if cfg.notify.channel_center {
+        if let Ok(path) = notify_center_path() {
+            let _ = notify::save_persisted_events(&path, &all_events);
+        }
+    }
+    update_tray_badge(mgr, &cfg.notify, unread);
+    dispatch_notify_channels(mgr, &cfg.notify, &new_events);
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1968,7 +2121,7 @@ pub fn traffic_start(
     let data = Arc::new(Mutex::new(data));
     let stop = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
-    lock(&mgr.notify).reset_session();
+    lock(&mgr.notify).reset_session(cfg.notify.channel_center);
 
     let th_w = Arc::clone(&w);
     let th_data = Arc::clone(&data);
@@ -2166,7 +2319,7 @@ pub fn traffic_start_pcap(
     let data = Arc::new(Mutex::new(CaptureData::with_geo(meta, geo)));
     let stop = Arc::new(AtomicBool::new(false));
     let paused = Arc::new(AtomicBool::new(false));
-    lock(&mgr.notify).reset_session();
+    lock(&mgr.notify).reset_session(cfg.notify.channel_center);
 
     let th_w = Arc::new(w);
     let w_for_err = Arc::clone(&th_w);
@@ -2646,10 +2799,13 @@ pub fn traffic_settings_set_general(
 #[tauri::command]
 pub fn traffic_notify_settings_set(settings: NotifySettings) -> Result<NotifySettings, String> {
     let mgr = manager();
+    ensure_notify_center_loaded(mgr);
     let notify = settings.normalized()?;
     let mut cfg = current_settings(mgr);
     cfg.notify = notify;
     persist_settings(mgr, cfg.clone())?;
+    persist_notify_center(mgr, cfg.notify.channel_center);
+    sync_tray_badge(mgr);
     Ok(cfg.notify)
 }
 
@@ -2665,24 +2821,44 @@ pub fn traffic_favorites_set(favorites: Favorites) -> Result<Favorites, String> 
 
 #[tauri::command]
 pub fn traffic_notify_list() -> Result<Vec<NotifyEvent>, String> {
-    Ok(lock(&manager().notify).events())
+    let mgr = manager();
+    ensure_notify_center_loaded(mgr);
+    Ok(lock(&mgr.notify).events())
 }
 
 /// Marks one notification read, or all of them when `id` is omitted.
 #[tauri::command]
 pub fn traffic_notify_mark_read(id: Option<String>) -> Result<Vec<NotifyEvent>, String> {
     let mgr = manager();
-    let mut state = lock(&mgr.notify);
-    state.mark_read(id.as_deref());
-    Ok(state.events())
+    ensure_notify_center_loaded(mgr);
+    let (events, unread) = {
+        let mut state = lock(&mgr.notify);
+        state.mark_read(id.as_deref());
+        (state.events(), state.unread_count())
+    };
+    let cfg = current_settings(mgr);
+    if cfg.notify.channel_center {
+        persist_notify_center(mgr, true);
+    }
+    update_tray_badge(mgr, &cfg.notify, unread);
+    Ok(events)
 }
 
 #[tauri::command]
 pub fn traffic_notify_clear() -> Result<Vec<NotifyEvent>, String> {
     let mgr = manager();
-    let mut state = lock(&mgr.notify);
-    state.clear_log();
-    Ok(state.events())
+    ensure_notify_center_loaded(mgr);
+    let (events, unread) = {
+        let mut state = lock(&mgr.notify);
+        state.clear_log();
+        (state.events(), state.unread_count())
+    };
+    let cfg = current_settings(mgr);
+    if cfg.notify.channel_center {
+        persist_notify_center(mgr, true);
+    }
+    update_tray_badge(mgr, &cfg.notify, unread);
+    Ok(events)
 }
 
 /// Header-level facts about a selected PCAP file (no packet scan). `link_type`
@@ -3195,7 +3371,8 @@ mod tests {
         }
         *lock(&mgr.last) = None;
         *lock(&mgr.settings) = None;
-        lock(&mgr.notify).reset_session();
+        lock(&mgr.notify).reset_session(false);
+        mgr.notify_loaded.store(false, Ordering::SeqCst);
     }
 
     /// Classic little-endian pcap container (Ethernet linktype 1).
@@ -3433,6 +3610,182 @@ mod tests {
         for p in [&store, &bl, &bad] {
             let _ = std::fs::remove_file(p);
         }
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn notification_center_command_round_trip_survives_reload_and_clears() {
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join("dockio-traffic-center-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let store = dir.join("traffic-settings.json");
+        let center = dir.join("traffic-notify-center.json");
+        let _ = std::fs::remove_file(&store);
+        let _ = std::fs::remove_file(&center);
+        *lock(&TEST_SETTINGS_PATH) = Some(store.clone());
+        reset_manager_test();
+
+        let mut notify = NotifySettings::default();
+        notify.channel_system = false;
+        notify.channel_tray_badge = false;
+        notify.channel_center = true;
+        traffic_notify_settings_set(notify).unwrap();
+
+        let input = NotifyInput {
+            timestamp_ms: 1000,
+            elapsed_ms: 1000,
+            flows: vec![NotifyFlow {
+                id: "c1".into(),
+                host: "example.com".into(),
+                service: "HTTPS".into(),
+                program: "chrome.exe".into(),
+                remote_ip: "93.184.216.34".into(),
+                remote_port: 443,
+                bytes: 2048,
+                blacklisted: false,
+            }],
+            ..Default::default()
+        };
+        evaluate_manager_notify(input);
+        assert!(center.exists(), "center log must be persisted");
+        let first = traffic_notify_list().unwrap();
+        assert!(!first.is_empty());
+        assert!(first.iter().all(|e| !e.read));
+
+        // Simulate a process restart: manager state is cleared, then the
+        // persisted center log is loaded lazily on the first read.
+        reset_manager_test();
+        let reloaded = traffic_notify_list().unwrap();
+        assert_eq!(reloaded.len(), first.len());
+        assert_eq!(reloaded[0].id, first[0].id);
+
+        let marked = traffic_notify_mark_read(Some(reloaded[0].id.clone())).unwrap();
+        assert!(marked[0].read);
+        reset_manager_test();
+        let after_mark = traffic_notify_list().unwrap();
+        assert!(after_mark[0].read, "read state must persist");
+        let on_disk: Vec<NotifyEvent> =
+            serde_json::from_str(&std::fs::read_to_string(&center).unwrap()).unwrap();
+        assert!(on_disk[0].read);
+
+        assert!(traffic_notify_clear().unwrap().is_empty());
+        assert!(!center.exists(), "clearing the log removes the center file");
+
+        reset_manager_test();
+        *lock(&TEST_SETTINGS_PATH) = None;
+        let _ = std::fs::remove_file(&store);
+        let _ = std::fs::remove_file(&center);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn webhook_posts_real_json_payload_when_enabled() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+
+        let _guard = LIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local webhook");
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(false).unwrap();
+        let (tx, rx) = mpsc::channel::<(String, String)>();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut content_length = 0usize;
+                let mut header_end = None;
+                loop {
+                    match stream.read(&mut tmp) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            buf.extend_from_slice(&tmp[..n]);
+                            if header_end.is_none() {
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    header_end = Some(pos + 4);
+                                    let head = String::from_utf8_lossy(&buf[..pos]);
+                                    for line in head.lines() {
+                                        if let Some(v) = line
+                                            .to_ascii_lowercase()
+                                            .strip_prefix("content-length:")
+                                        {
+                                            content_length = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(end) = header_end {
+                                if buf.len() >= end + content_length {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                let end = header_end.unwrap_or(buf.len());
+                let head = String::from_utf8_lossy(&buf[..end]).to_string();
+                let body = String::from_utf8_lossy(&buf[end..]).to_string();
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                let _ = stream.flush();
+                let _ = tx.send((head, body));
+            }
+        });
+
+        let dir = std::env::temp_dir().join("dockio-traffic-webhook-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let store = dir.join("traffic-settings.json");
+        let center = dir.join("traffic-notify-center.json");
+        let _ = std::fs::remove_file(&store);
+        let _ = std::fs::remove_file(&center);
+        *lock(&TEST_SETTINGS_PATH) = Some(store.clone());
+        reset_manager_test();
+
+        let mut notify = NotifySettings::default();
+        notify.channel_system = false;
+        notify.channel_tray_badge = false;
+        notify.channel_center = false;
+        notify.webhook_enabled = true;
+        notify.webhook_url = format!("http://127.0.0.1:{port}/hook");
+        traffic_notify_settings_set(notify).unwrap();
+
+        evaluate_manager_notify(NotifyInput {
+            timestamp_ms: 1000,
+            elapsed_ms: 1000,
+            flows: vec![NotifyFlow {
+                id: "c1".into(),
+                host: "example.com".into(),
+                service: "HTTPS".into(),
+                program: "chrome.exe".into(),
+                remote_ip: "93.184.216.34".into(),
+                remote_port: 443,
+                bytes: 2048,
+                blacklisted: false,
+            }],
+            ..Default::default()
+        });
+
+        let (head, body) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("webhook request arrived");
+        server.join().unwrap();
+        assert!(head.starts_with("POST /hook HTTP/1.1"), "{head}");
+        assert!(
+            head.to_ascii_lowercase().contains("content-type: application/json"),
+            "{head}"
+        );
+        let payload: serde_json::Value = serde_json::from_str(&body).expect("json payload");
+        assert_eq!(payload["source"], "dockio");
+        assert_eq!(payload["type"], "trafficNotification");
+        let events = payload["events"].as_array().expect("events array");
+        assert!(!events.is_empty());
+        assert_eq!(events[0]["service"], "HTTPS");
+        assert!(events[0]["seq"].as_u64().unwrap() >= 1);
+
+        reset_manager_test();
+        *lock(&TEST_SETTINGS_PATH) = None;
+        let _ = std::fs::remove_file(&store);
+        let _ = std::fs::remove_file(&center);
         let _ = std::fs::remove_dir(&dir);
     }
 

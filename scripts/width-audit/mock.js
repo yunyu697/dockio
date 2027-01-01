@@ -1297,6 +1297,8 @@ var wantTab = (params.get("tab") || "").trim();
     channelTrayBadge: true,
     channelCenter: true,
     channelSound: true,
+    webhookEnabled: false,
+    webhookUrl: "",
   };
   var trafficNotifyEventsMock = null;
   var trafficNotifySeqMock = 5;
@@ -1546,6 +1548,8 @@ var wantTab = (params.get("tab") || "").trim();
         channelTrayBadge: trafficNotifyMock.channelTrayBadge,
         channelCenter: trafficNotifyMock.channelCenter,
         channelSound: trafficNotifyMock.channelSound,
+        webhookEnabled: trafficNotifyMock.webhookEnabled,
+        webhookUrl: trafficNotifyMock.webhookUrl,
       },
       favorites: {
         hosts: trafficFavoritesMock.hosts.slice(),
@@ -1911,6 +1915,8 @@ var wantTab = (params.get("tab") || "").trim();
           channelTrayBadge: !!nextNotify.channelTrayBadge,
           channelCenter: !!nextNotify.channelCenter,
           channelSound: !!nextNotify.channelSound,
+          webhookEnabled: !!nextNotify.webhookEnabled,
+          webhookUrl: String(nextNotify.webhookUrl || "").trim(),
         };
         return Promise.resolve(trafficSettingsViewMock().notify);
       }
