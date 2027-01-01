@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 207 · 进行中 0 · 待验收 0 · 已完成 205 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 0
+> 当前：待办 211 · 进行中 0 · 待验收 0 · 已完成 209 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 0
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -678,3 +678,13 @@ AN3（挂账，5.5.9 残留）：CG2 出口要求「空闲态 `<1%`」与「失�
 | CJ8 | 前端：剪贴板空内容时中文界面不再显示英文原文 `no text on clipboard` | 中文显示本地化文案，英文界面不变。**已做**：`clipboard/mod.rs` 的 `ClipboardText.error` 改 `code`（`no_text` / `cannot_open` / `cannot_lock`），不再回英文原文；`tauri.ts` 类型同步改 `code`；`Tools.tsx` 新增 `CLIP_READ_FAIL_CODES` + `clipFailureText()` 按码查 `tools.clipErr.*`（与 `svcFail` 同套路），删旧 `clipNoText`；中英新增 `tools.clipErr` 四条。dev 版真机读数：清空剪贴板 → 点「读取剪贴板」→ `[data-clip-fail="no_text"]` 显示「剪贴板中没有文本（图片或文件不会列入）」；有文本时显示原文并进历史（本次会话历史 1 条）、无失败节点；`cargo test` 578 passed / 0 failed、`npm run gate` exit 0 | 已完成（待发版） |
 | CJ9 | 前端：磁盘占用分析换统一 DetailHeader（返回 + 分类徽标），去掉「返回工具列表」 | 与其它 27 个详情页同一头部。**已做**：`DiskUsageView.tsx` 与同病根的 `WslView.tsx`（审计漏列，同是 `PageHeader` + `tools.back` 自写头部）一起换 `DetailHeader`（`groupOfView("diskUsage")` / `groupOfView("wsl")`），返回收进面包屑，盘符选择/扫描、刷新留在 action；删双语死键 `tools.back`；`probe_receipt_blocked.cjs` 的子视图名单从手写 3 个改为扫 `src/components/*.tsx` 里所有带 `onBack` 的视图（5 个），旧版 `DiskUsageView.tsx` 回放探针报 4 条红（exit 1），新版绿。dev 版真机读数：磁盘占用分析 `.detail-head` 在、`.detail-back`=「实用工具」、徽标「清理与空间」、标题「磁盘占用分析」、无「返回工具列表」，点返回回网格；WSL 页同样 `.detail-head`、徽标「清理与空间」、标题「WSL 空间与备份」、action 仅「重新读取」；`npm run gate` exit 0 | 已完成（待发版） |
 | CJ10 | 后端：删掉注册了但前端无调用的 `query_fan_channels`（现行是 `fan_channels`） | 命令表减一，主程序可编译可测。**已做**：删 `bridge::query_fan_channels` 与 main.rs 注册，连带删只被它用的 `sensors::run_sidecar_channels`（`service_channels` 注释同步去掉「一次性提权旁路」）；`probe_invoke_args.cjs` 新加命令表双向对账（main.rs `generate_handler!` 注册 ↔ 前端 `invoke("…")` 字面量，注册未调用 / 调用未注册都红），回放旧 `bridge::query_fan_channels` 注册报「死命令」exit 1。读数：注册 201 条 / 前端调用 201 条、注册未调用 0 / 调用未注册 0；`cargo build` 0 警告、`cargo test` 578 passed / 0 failed、`npm run gate` exit 0；dev 版真机监控页风扇卡 `data-fan-service="running"`，NCT6797D 通道转速与曲线正常显示 | 已完成（待发版） |
+## 批 CL（5.7.1）· 界面说明性文本收进带圈问号
+
+界面上的说明性长句压掉了页面信息密度，这一批统一收口：无必要的删掉，有必要的收进带圈问号按钮，悬停、键盘聚焦或点击才显示；状态、错误、动作、数据值、动态业务结论与不可逆安全警告保持常显。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| CL1 | 新增通用 `HelpTip` 组件与样式、双语 `common.help`，全应用（主页面、工具详情、设置、流量监控、清理计划/检查/趋势）说明文本逐处收口并删除孤立词条 | 悬停/聚焦/点击显示、离开/失焦/Esc/滚动关闭；常显内容不误删；`npm run typecheck` / `i18n:check` 绿 | 已完成 · 79 个源文件；i18n 叶键 zh 2783 / en 2783，缺 0、单侧 0、孤立 73 全部声明覆盖；`npm run gate` 全绿（R1–R7 79 文件） |
+| CL2 | 门禁、构建与界面取证：前端构建、多宽度布局审计、真指针悬停截图 | width-audit 两宽度六页全 PASS；HelpTip 气泡真实出现并在移出后关闭；截图原图过目 | 已完成 · `npm run frontend:build` 绿；width-audit 12 组 PASS（1440×900 / 1024×700，tools/cleanup/settings/dashboard/rules/network-ports）；CDP 真指针：tools 29 个问号、气泡「快速扫描大文件，释放磁盘空间」；settings 3 个问号；cleanup 1 个问号，移出均关闭；截图 3 张过目 |
+| CL3 | 5.7.1 发版：版本号、发行说明、官方打包链、通道发布、tag/Release、资产回填与交付 | 官方包真机可装、通道自检绿、Release 双资产、更新日志口径绿 | 已完成 · 提交 `6b9ccbd`、tag `v5.7.1`；官方打包链 SIDECAR/TEST/GATE/BUILD 全 0、ALL_ELAPSED=437，cargo test 615 passed · 0 failed · 64 ignored；官方包 `Dockio_5.7.1_x64-setup.exe` 28,669,046 B，sha256 `8FEE08E32588F2FD5985A4881B2C939AB0464A58C8556F6A094280BDBC95474E`，`.sig` 436 B；静默安装 exit 0、安装版 FileVersion 5.7.1；安装版 WebView2 CDP 实测工具网格 29 个问号，悬停首卡气泡「快速扫描大文件，释放磁盘空间」，移出关闭；`publish.ps1` 推 stable/test 至 5.7.1，`check_channel.ps1 -Exe` 两通道 GET 200 · 28,669,046 B · sha256 一致 · 签名 324 字符；Release `v5.7.1` 非草稿非预发布，双资产 exe + sig；交付 zip 28,658,634 B，zip sha256 `6F82B7FA8DB97E4AA6F5302FCF2D9362D23F2BC14EE18B0A5B2D38F9CA80A5FF`，四次上传 GET 200 字节与 hash 一致 |
+| CL4 | 本轮临时文件永久清理与双向核实 | `E:\cargo-target\dockio\tmp\wa-help`、`help-shots`、`key-hints.txt`、`text-audit` 等清单为空 | 已完成 · 永久删除 `deliver-5.7.1`、`help-shots`、`text-audit`、`wa-help`、`build.log`、`cl-build-console.log`、`gate.log`、`key-hints.txt`、`sentinel.txt`、`sidecar.log`、`test.log`，删后 `E:\cargo-target\dockio\tmp` 计数 0 |
