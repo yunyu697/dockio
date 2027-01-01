@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 217 · 进行中 1 · 待验收 0 · 已完成 212 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 2
+> 当前：待办 217 · 进行中 0 · 待验收 0 · 已完成 215 · 挂账 2（Z4 托盘图标真机点击；AN3 CG2 空/失败两态取证）· 待开工 0
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -699,5 +699,5 @@ AN3（挂账，5.5.9 残留）：CG2 出口要求「空闲态 `<1%`」与「失�
 | CM2 | 后端渠道派发：新事件按开关派发原生系统通知（按语言格式化真实触发事实）、更新托盘未读红点与 tooltip（关闭渠道恢复基础图标）、落盘/删除通知中心记录、异步 POST Webhook JSON（8 秒超时、不跟随重定向） | 本机回环 HTTP 收到真实 POST JSON；通知中心重载后记录与已读状态仍在；清空删除落盘文件；托盘图标单测红点像素 | 已完成 · `webhook_posts_real_json_payload_when_enabled`、`notification_center_command_round_trip_survives_reload_and_clears`、`badge_icon_adds_red_dot_without_changing_size` 均过；`init_channels` 在 main setup 挂入 |
 | CM3 | 前端：通知设置面板四个渠道全部改为真实开关，Webhook 行加开关与 URL 输入（失焦/Enter 保存，非法 URL 当场提示并回滚），移除「二期」徽标与占位样式；清理旧 i18n 键并补新文案 | 1440×900 / 1024×700 mock 渲染，四渠道 + Webhook 控件齐全无「二期」；`i18n:check`、`typecheck` 绿 | 已完成 · `TrafficNotifySettingsPanel.tsx` + bridge 类型 + `main.css` + 中英词条；两张原图已出，控件齐全无截断；`i18n:check` 绿（zh/en 2784、引用 2202、缺 0、孤立 73 全声明覆盖） |
 | CM4 | 门禁、构建与真机取证：`npm run gate`、`frontend:build`、`build-chain.ps1` 官方打包链、装机版验证系统通知/托盘角标/通知中心/Webhook | 全绿；装机版真机触发事件并核验四个渠道 | 已完成 · 官方打包链 SIDECAR/TEST/GATE/BUILD 全 0、ALL_ELAPSED=516，`cargo test` 622 passed · 0 failed · 64 ignored；官方包 `Dockio_5.8.0_x64-setup.exe` 28,686,060 B，静默安装 exit 0、安装版 FileVersion 5.8.0；装机版真机喂合成 PCAP 触发阈值/收藏/新协议 3 条事件：Windows 通知中心查到 Dockio 3 条 toast，Webhook 本机回环收到 1 次 POST JSON（3 事件），托盘快照 badged=true / tooltip「Dockio · 流量监控 3 条未读」，通知中心落盘 3 条；重启后记录与已读状态保留、未读 2、标全部已读后红点消失 tooltip 回 Dockio、清空删除落盘文件；测试后已恢复原 `traffic-settings.json` 并删除测试落盘文件 |
-| CM5 | 5.8.0 发版：版本号、发行说明、通道发布、tag/Release、资产回填与交付 | 官方包可装、通道自检绿、Release 双资产、更新日志口径绿 | 待开工 |
-| CM6 | 本轮临时文件永久清理与双向核实 | `E:\cargo-target\dockio\tmp` 本轮机用文件清单为空 | 待开工 |
+| CM5 | 5.8.0 发版：版本号、发行说明、通道发布、tag/Release、资产回填与交付 | 官方包可装、通道自检绿、Release 双资产、更新日志口径绿 | 已完成 · 提交 `5637ab2`、tag `v5.8.0`；`check_release_notes.cjs` 绿；`publish.ps1` 推 stable/test 至 5.8.0；`check_channel.ps1 -Exe` 两通道 GET 200 · 28,686,060 B · sha256 `ED016CB0F30CEF21FC2818F2538BD6486E8E0AC64A12E141721720BE3F6D9CDC` 一致 · 签名 324 字符；Release `v5.8.0` 非草稿非预发布，双资产 exe + sig；交付 zip 28,675,187 B、sha256 `BEBCB3155962CFDC765FDD9D43730640EFDEBCDEE1CEB695F29BD3727C346F4F`，上传后 GET 200、字节与 hash 一致；两张通知设置页截图上传 GET 200 与本地 hash 一致 |
+| CM6 | 本轮临时文件永久清理与双向核实 | `E:\cargo-target\dockio\tmp` 本轮机用文件清单为空 | 已完成 · 永久删除 `cm-ui`、`cm-verify`、`build-cm-console.log`、`build.log`、`gate-cm.log`、`gate.log`、`sidecar.log`、`sentinel.txt`、`test-cm.log`、`test.log` 及 `%TEMP%` 下本机测试目录，删后复核临时目录清单为空 |
