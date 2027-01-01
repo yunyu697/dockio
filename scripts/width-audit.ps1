@@ -76,6 +76,9 @@ $longWidths = @("1920x1080", "1280x860", "1024x700")
 $pages = @(
   @{ Key = "cleanup"; Path = "?arm=1&geom=1#/cleanup"; Widths = $null },
   @{ Key = "dashboard"; Path = "?geom=1#/"; Widths = $null },
+  # CPU 两态取证（CG2 / AN3）：mock 通道 ?cpu=idle 给 0.4%，?cpu=fail 给 -1 哨兵。
+  @{ Key = "dashboard-cpu-idle"; Path = "?cpu=idle&geom=1#/"; Widths = @("1440x900") },
+  @{ Key = "dashboard-cpu-fail"; Path = "?cpu=fail&geom=1#/"; Widths = @("1440x900") },
   @{ Key = "tools"; Path = "?geom=1#/tools"; Widths = $null },
   @{ Key = "settings"; Path = "?geom=1#/settings"; Widths = $null },
   @{ Key = "cleanup-long"; Path = "?long=1&geom=1#/cleanup"; Widths = $longWidths },

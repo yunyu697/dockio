@@ -27,6 +27,8 @@ var wantTab = (params.get("tab") || "").trim();
   var wantTrafficTab = (params.get("trafficTab") || "").trim();
   var wantConnEmpty = params.get("connEmpty") === "1";
   var wantConnMenu = params.get("connMenu") === "1";
+  // ?cpu=idle|fail —— 仪表盘 CPU 卡两态取证：idle 0.4（应显示 <1%），fail -1（应显示 —）。
+  var wantCpu = (params.get("cpu") || "").trim();
 
   // 真实数据里这几类最长：用户起的计划名、目录路径、文件名、域名、进程名。
   var LONG_NAME = wantLong
@@ -355,7 +357,7 @@ var wantTab = (params.get("tab") || "").trim();
     // 直接读字段。于是整棵树在首帧前被 React 卸载——截出来是一张纯背景，
     // 连侧栏都没有，只有 `#root` 剩 0 个子节点。补齐后首屏才可截图取证。
     query_system_metrics: {
-      cpu_percent: 23,
+      cpu_percent: wantCpu === "idle" ? 0.4 : wantCpu === "fail" ? -1 : 23,
       mem_total_bytes: Math.round(31.9 * GB),
       mem_available_bytes: Math.round(11.4 * GB),
       disk_total_bytes: Math.round(476.9 * GB),
