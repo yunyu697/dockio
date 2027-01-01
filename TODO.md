@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 220 · 进行中 1 · 待验收 0 · 已完成 219 · 挂账 0 · 待开工 0
+> 当前：待办 220 · 进行中 0 · 待验收 0 · 已完成 220 · 挂账 0 · 待开工 0
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -709,5 +709,5 @@ AN3（已完成，5.8.0 后补）：CG2 出口要求「空闲态 `<1%`」与「�
 | ID | 内容 | 出口判据 | 状态 |
 | --- | --- | --- | --- |
 | CN1 | 后端：新增 `platform::webview::disable_default_context_menus`，对启动时所有 webview 窗口调用 `SetAreDefaultContextMenusEnabled(false)` 并读回 `AreDefaultContextMenusEnabled` 记日志；前端 `main.tsx` 增加捕获阶段 `contextmenu` 兜底 `preventDefault()` | 已完成 · 5.8.1：`cargo test` 622 passed / 0 failed；`npm run gate` exit 0；官方 build-chain TEST/GATE/BUILD 全 0（425s）；装机版 `C:\Program Files\Dockio\dockio.exe` 版本 5.8.1；启动日志读回 `default context menu disabled (AreDefaultContextMenusEnabled readback=false)`；真实鼠标右键界面无原生菜单，证据截图 GET 200 / image/png / 852,641 B 且 sha256 `05C1B98A40FC93408B990EE96739D4F469744A388B230A3F3988E927C6FB1311` 一致 | 已完成 |
-| CN2 | 5.8.1 发版：版本号、发行说明、官方打包链、装机验证、通道发布、tag/Release、资产回填与交付上传核验 | 官方包可装、通道自检绿、Release 双资产、更新日志口径绿、交付 GET 200 与 hash 一致 | 进行中 |
+| CN2 | 5.8.1 发版：版本号、发行说明、官方打包链、装机验证、通道发布、tag/Release、资产回填与交付上传核验 | 已完成 · 5.8.1：官方 build-chain `SIDECAR_EXIT=0 / TEST_EXIT=0（622 passed / 0 failed）/ GATE_EXIT=0 / BUILD_EXIT=0 / ALL_ELAPSED=425`；安装包 28,675,315 B，sha256 `EFE79F33A870850145EDF2C4BFA17595A43AC84D899EAD98ADE6EE1BDABE83EC`，静默安装后 `C:\Program Files\Dockio\dockio.exe` 版本 5.8.1；`check_channel.ps1 -Exe` 两通道清单 5.8.1、GET 200、字节与 sha256 一致、signature 解码 324 字符；tag `v5.8.1`（提交 `0f023dc`）+ Release `Dockio 5.8.1` 非草稿非预发布双资产；交付 zip 28,664,434 B、sha256 `E6519B23EA5D542C7B194F6062D704D80BDADD92D44C936552B4073B8757F89D`（内层 exe 28,675,315 B、sha256 `EFE79F33…B83EC`）GET 200 / application/zip / 字节与 hash 一致 `https://aka.doubaocdn.com/s/Ep67sniQRU`；截图 `https://aka.doubaocdn.com/s/cVj53imU0d` GET 200 / image/png / 852,641 B / sha256 `05C1B98A40FC93408B990EE96739D4F469744A388B230A3F3988E927C6FB1311` | 已完成 |
 | CN3 | 本轮临时文件永久清理与双向核实 | 已完成 · 5.8.1：删前列清单（E `tmp` 7 项含 `ctemp` 544 文件、C `Temp\dockio-*` 23 目录、EBWebView 186 文件）；用 `[IO.Directory]::Delete` / `[IO.File]::Delete` 永久删除后双向核实 `E_tmp_remaining=0`、`C_temp_dockio_remaining=0`、`EBWebView_exists=False`、`dockio_proc=0`；交付 zip 与截图已上传核验，本地副本已清空 | 已完成 |
