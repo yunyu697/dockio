@@ -79,6 +79,8 @@ $pages = @(
   # CPU 两态取证（CG2 / AN3）：mock 通道 ?cpu=idle 给 0.4%，?cpu=fail 给 -1 哨兵。
   @{ Key = "dashboard-cpu-idle"; Path = "?cpu=idle&geom=1#/"; Widths = @("1440x900") },
   @{ Key = "dashboard-cpu-fail"; Path = "?cpu=fail&geom=1#/"; Widths = @("1440x900") },
+  # 仪表盘常用工具条的长文案变体：只把超长名称注入工具条内部，专查六个胶囊与段标签的横向承载。
+  @{ Key = "dashboard-quick-long"; Path = "?quickLong=1&geom=1#/"; Widths = $longWidths },
   @{ Key = "tools"; Path = "?geom=1#/tools"; Widths = $null },
   @{ Key = "settings"; Path = "?geom=1#/settings"; Widths = $null },
   @{ Key = "cleanup-long"; Path = "?long=1&geom=1#/cleanup"; Widths = $longWidths },

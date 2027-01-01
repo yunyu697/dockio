@@ -80,6 +80,15 @@ pub fn load_settings(app: &AppHandle) -> AppSettings {
         }
         let _ = write_settings(app, &settings);
     }
+    // 旧版只有打开次数，没有时间顺序：第一次加载时按次数补出最近列表并打标，
+    // 只补一次。之后即使用户把最近使用全部移除，也不会在下次启动又回流。
+    if !settings.tool_recent_seeded {
+        settings.tool_recent_seeded = true;
+        if settings.tool_recent.is_empty() && !settings.tool_use.is_empty() {
+            settings.tool_recent = crate::core::config::seed_tool_recent(&settings.tool_use);
+        }
+        let _ = write_settings(app, &settings);
+    }
     apply_install_defaults(settings)
 }
 
@@ -144,6 +153,8 @@ pub fn bump_tool_use(
         .saturating_add(1)
         .min(99_999);
     settings.tool_use.insert(view.to_string(), next);
+    crate::core::config::remember_tool_recent(&mut settings.tool_recent, view);
+    settings.tool_recent_seeded = true;
     // 键最多留 64 个：TOOLS 只有 34 个视图，余量留给改过名的旧键。再多就是脏数据，
     // 按最小计数先扔——否则 settings.json 会无限长，而这个表只影响一种排序。
     while settings.tool_use.len() > 64 {
@@ -161,6 +172,31 @@ pub fn bump_tool_use(
     }
     write_settings(app, &settings)?;
     Ok(settings.tool_use)
+}
+
+/// 保存仪表盘右侧自定义固定工具，返回规范化后的顺序（去重、上限 3）。
+///
+/// 单独写路径：只搬这一项，不把 `elevation_chosen` 置 true，也不重跑规则校验。
+pub fn set_quick_tools(app: &AppHandle, views: Vec<String>) -> Result<Vec<String>, String> {
+    let mut settings = load_settings(app);
+    let next = crate::core::config::sanitize_quick_tools(&views);
+    if settings.quick_tools != next {
+        settings.quick_tools = next.clone();
+        write_settings(app, &settings)?;
+    }
+    Ok(next)
+}
+
+/// 从仪表盘「最近使用」里移除一个工具；不改它在网格里的使用次数。
+pub fn forget_recent_tool(app: &AppHandle, view: &str) -> Result<Vec<String>, String> {
+    let mut settings = load_settings(app);
+    let before = settings.tool_recent.len();
+    settings.tool_recent.retain(|item| item != view);
+    settings.tool_recent_seeded = true;
+    if settings.tool_recent.len() != before {
+        write_settings(app, &settings)?;
+    }
+    Ok(settings.tool_recent)
 }
 
 /// 打开或关闭**一个目标下**的所有规则。返回真的变了的条数。
@@ -472,6 +508,22 @@ mod tests {
         assert_eq!(
             kind_of(r"D:\cargo-target\dockio\release\dockio.exe", local),
             "portable"
+        );
+    }
+
+    #[test]
+    fn old_settings_without_quick_fields_starts_empty_and_seeds_from_use_counts() {
+        let old: AppSettings = serde_json::from_value(serde_json::json!({
+            "tool_use": { "traffic": 4, "largeFiles": 4, "startup": 9 }
+        }))
+        .expect("old settings deserialize");
+        assert!(!old.tool_recent_seeded);
+        assert!(old.tool_recent.is_empty());
+        assert!(old.quick_tools.is_empty());
+        assert_eq!(
+            crate::core::config::seed_tool_recent(&old.tool_use),
+            vec!["startup", "largeFiles", "traffic"],
+            "首次迁移按次数降序、同次数按名称升序"
         );
     }
 }

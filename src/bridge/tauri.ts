@@ -736,6 +736,12 @@ export interface AppSettings {
   sidebar_collapsed?: boolean;
   /** 每个工具被打开过几次（key = 视图名）。网格「最近用过」排序读它。 */
   tool_use?: Record<string, number>;
+  /** 最近打开过的工具视图，按最近使用倒序；仪表盘顶部「最近使用」读它。 */
+  tool_recent?: string[];
+  /** 是否已用旧 `tool_use` 次数表补过最近列表（后端只迁移一次）。 */
+  tool_recent_seeded?: boolean;
+  /** 仪表盘右侧自定义固定工具，按用户排列顺序，最多 3 个。 */
+  quick_tools?: string[];
 }
 
 /**
@@ -746,6 +752,16 @@ export interface AppSettings {
  */
 export function bumpToolUse(view: string): Promise<Record<string, number>> {
   return invoke<Record<string, number>>("bump_tool_use", { view });
+}
+
+/** 保存仪表盘右侧自定义固定工具，返回规范化后的顺序。 */
+export function setQuickTools(views: string[]): Promise<string[]> {
+  return invoke<string[]>("set_quick_tools", { views });
+}
+
+/** 从仪表盘「最近使用」里移除一个工具，返回新的最近列表。 */
+export function forgetRecentTool(view: string): Promise<string[]> {
+  return invoke<string[]>("forget_recent_tool", { view });
 }
 
 /**

@@ -81,6 +81,11 @@ export type ToolView =
 /** Detail views reachable from the grid (everything except the grid itself). */
 export type ToolDetailView = Exclude<ToolView, "grid">;
 
+/** 仪表盘顶部常用工具条：右侧自定义最多固定 3 个，与左侧最近 3 个对齐。 */
+export const QUICK_TOOL_LIMIT = 3;
+/** 最近使用序列上限，与后端 `TOOL_RECENT_LIMIT` 同口径。 */
+export const TOOL_RECENT_LIMIT = 32;
+
 export type ToolGroup = "cleanup" | "hardware" | "network" | "interaction";
 
 /** Grid groups, in display order. */

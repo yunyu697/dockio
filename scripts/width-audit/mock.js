@@ -29,6 +29,18 @@ var wantTab = (params.get("tab") || "").trim();
   var wantConnMenu = params.get("connMenu") === "1";
   // ?cpu=idle|fail —— 仪表盘 CPU 卡两态取证：idle 0.4（应显示 <1%），fail -1（应显示 —）。
   var wantCpu = (params.get("cpu") || "").trim();
+  // ?quick=empty —— 仪表盘常用工具条空态（刚安装、还没用过任何工具、也没自定义）。
+  var wantQuickEmpty = params.get("quick") === "empty";
+  // ?quickLong=1 —— 只把超长名称注入仪表盘常用工具条内部，专查胶囊与段标签截断。
+  var wantQuickLong = params.get("quickLong") === "1";
+  // ?theme=light|dark —— 指定设置里的主题（默认沿用原有缺省主题）。
+  var wantTheme = (params.get("theme") || "").trim();
+  var mockToolRecent = wantQuickEmpty
+    ? []
+    : ["largeFiles", "traffic", "processes"];
+  var mockQuickTools = wantQuickEmpty
+    ? []
+    : ["systemJunk", "network", "startup"];
 
   // 真实数据里这几类最长：用户起的计划名、目录路径、文件名、域名、进程名。
   var LONG_NAME = wantLong
@@ -268,14 +280,25 @@ var wantTab = (params.get("tab") || "").trim();
     },
   ];
 
+  var settingsMock = {
+    tool_recent: mockToolRecent.slice(),
+    tool_recent_seeded: true,
+    quick_tools: mockQuickTools.slice(),
+  };
+  if (wantLong) {
+    settingsMock.theme = "dark";
+    settingsMock.locale = "zh-CN";
+    settingsMock.rules = [rule];
+    settingsMock.tool_use = {};
+  }
+  if (wantTheme) settingsMock.theme = wantTheme;
+
   var data = {
     query_recycle_bin: { size_bytes: binSize, item_count: 104761, drives: [], skipped: [], measured_at: now },
     query_thumbnail_cache: { file_count: 30, size_bytes: thumbSize, entries: [] },
     query_temp_files: { size_bytes: tempSize, file_count: 246439, entries: [], measured_at: now },
     scan_temp_files: { size_bytes: tempSize, file_count: 246439, entries: [], measured_at: now },
-    get_settings: wantLong
-      ? { theme: "dark", locale: "zh-CN", rules: [rule], toolUse: {} }
-      : {},
+    get_settings: settingsMock,
     query_system_metrics: null,
     query_thermal: thermalSnapshot(wantThermal),
     is_elevated: true,
@@ -2265,6 +2288,42 @@ var wantTab = (params.get("tab") || "").trim();
         });
       }
 
+      if (cmd === "bump_tool_use") {
+        var bumpedView = String((payload && payload.view) || "").trim();
+        if (!bumpedView) return Promise.reject(new Error("view required"));
+        var bumpedTable = {};
+        var previousUse = data.get_settings.tool_use || {};
+        for (var useKey in previousUse) {
+          if (Object.prototype.hasOwnProperty.call(previousUse, useKey)) bumpedTable[useKey] = previousUse[useKey];
+        }
+        bumpedTable[bumpedView] = (bumpedTable[bumpedView] || 0) + 1;
+        data.get_settings.tool_use = bumpedTable;
+        var bumpedRecent = (data.get_settings.tool_recent || []).filter(function (item) {
+          return item !== bumpedView;
+        });
+        bumpedRecent.unshift(bumpedView);
+        data.get_settings.tool_recent = bumpedRecent.slice(0, 32);
+        return Promise.resolve(bumpedTable);
+      }
+      if (cmd === "set_quick_tools") {
+        var requestedQuick = Array.isArray(payload && payload.views) ? payload.views : [];
+        var nextQuick = [];
+        requestedQuick.forEach(function (raw) {
+          var view = String(raw || "").trim();
+          if (!view || nextQuick.indexOf(view) >= 0) return;
+          nextQuick.push(view);
+        });
+        nextQuick = nextQuick.slice(0, 3);
+        data.get_settings.quick_tools = nextQuick;
+        return Promise.resolve(nextQuick.slice());
+      }
+      if (cmd === "forget_recent_tool") {
+        var forgottenView = String((payload && payload.view) || "");
+        data.get_settings.tool_recent = (data.get_settings.tool_recent || []).filter(function (item) {
+          return item !== forgottenView;
+        });
+        return Promise.resolve(data.get_settings.tool_recent.slice());
+      }
       if (Object.prototype.hasOwnProperty.call(data, cmd)) return Promise.resolve(data[cmd]);
       return Promise.reject(new Error("mock: no data for " + cmd));
     },
@@ -2864,6 +2923,78 @@ var wantTab = (params.get("tab") || "").trim();
     }, 1500);
   }
 
+  // 常用工具栏造态：?quickMenu=recent|pinned 右键打开对应第一枚工具的菜单；
+  // ?quickMenuAction=<data-quick-action> 再点一次菜单项；?quickPicker=1 打开自定义选择器；
+  // ?quickPick=<view> 在选择器里点一次该工具。全部走真实 DOM 事件，不另造界面状态。
+  if (params.get("quickMenu") || params.get("quickPicker") === "1") {
+    var quickTries = 0;
+    var quickTick = setInterval(function () {
+      quickTries += 1;
+      var quickSection = (params.get("quickMenu") || "").trim();
+      if (quickSection) {
+        var quickTarget = document.querySelector('[data-quick-section="' + quickSection + '"]');
+        if (quickTarget) {
+          if (!document.querySelector("[data-quick-menu]")) {
+            var qr = quickTarget.getBoundingClientRect();
+            quickTarget.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                clientX: Math.round(qr.left + qr.width / 2),
+                clientY: Math.round(qr.top + qr.height / 2),
+              })
+            );
+            return;
+          }
+          var quickAction = (params.get("quickMenuAction") || "").trim();
+          if (quickAction) {
+            var actionBtn = document.querySelector(
+              '[data-quick-menu] [data-quick-action="' + quickAction + '"]'
+            );
+            if (actionBtn && !actionBtn.disabled) {
+              actionBtn.click();
+              clearInterval(quickTick);
+            }
+          }
+          return;
+        }
+      } else if (params.get("quickPicker") === "1") {
+        var quickAdd = document.querySelector("[data-quick-add]");
+        if (quickAdd) {
+          if (!document.querySelector("[data-quick-picker]")) {
+            quickAdd.click();
+            return;
+          }
+          var quickPickView = (params.get("quickPick") || "").trim();
+          if (quickPickView) {
+            var quickPickBtn = document.querySelector(
+              '[data-quick-pick="' + quickPickView + '"]'
+            );
+            if (quickPickBtn && !quickPickBtn.disabled) {
+              quickPickBtn.click();
+              clearInterval(quickTick);
+            }
+          }
+          return;
+        }
+      }
+      if (quickTries > 80) clearInterval(quickTick);
+    }, 80);
+  }
+
+  if (wantQuickLong) {
+    setTimeout(function () {
+      var quickLeaves = document.querySelectorAll("[data-dashboard-quick-tools] span");
+      Array.prototype.forEach.call(quickLeaves, function (el) {
+        if (el.children.length) return;
+        var quickText = (el.textContent || "").trim();
+        if (!quickText || quickText.length < 2) return;
+        el.textContent =
+          quickText + " · " + quickText + "（长名称）· C:\\ProgramData\\VeryLongCompanyName\\nested\\" + quickText;
+      });
+    }, 1500);
+  }
+
   if (wantGeom) {
     setTimeout(function () {
       var vw = document.documentElement.clientWidth;
@@ -2959,6 +3090,11 @@ var wantTab = (params.get("tab") || "").trim();
         // DOM 注入路子（网格类页面）没有固定长串，用注入标记自证。
         if (bodyText.indexOf("（长名称）") >= 0) marks.push("dom");
         parts.push("LONG=" + (marks.join("+") || "miss"));
+      }
+      if (wantQuickLong) {
+        var quickRow = document.querySelector("[data-dashboard-quick-tools]");
+        var quickHit = quickRow && (quickRow.textContent || "").indexOf("（长名称）") >= 0;
+        parts.push("QUICKLONG=" + (quickHit ? "hit" : "miss"));
       }
       // 「首屏容下整张账卡」得用读数证明，不靠肉眼：卡片下沿 vs 可视高。
       // 只看账卡自己，不拿整页 scrollHeight 兜——页面别处超长不该替账卡背锅。

@@ -34,6 +34,63 @@ pub struct AppSettings {
     /// 不进清理台账（它属于界面偏好，跟 sidebar_collapsed 同类）。
     #[serde(default)]
     pub tool_use: BTreeMap<String, u32>,
+    /// 最近打开过的工具视图，按最近使用倒序。仪表盘顶部「最近使用」读它。
+    #[serde(default)]
+    pub tool_recent: Vec<String>,
+    /// 是否已经用旧 `tool_use` 次数表补过一次 `tool_recent`。只补第一次，
+    /// 用户把最近清空后不会在下次启动又回流。
+    #[serde(default)]
+    pub tool_recent_seeded: bool,
+    /// 仪表盘右侧自定义固定工具，按用户排列顺序，最多 QUICK_TOOLS_LIMIT 个。
+    #[serde(default)]
+    pub quick_tools: Vec<String>,
+}
+
+/// 仪表盘顶部一行能同时放下的两侧数量：最近 3 个、自定义最多 3 个。
+pub const QUICK_TOOLS_LIMIT: usize = 3;
+/// 最近使用序列只留最近这些条；仪表盘只取前 3 个，其余备用。
+pub const TOOL_RECENT_LIMIT: usize = 32;
+/// 工具视图名的最大长度，与 `bump_tool_use` 的入口守卫一致。
+pub const TOOL_VIEW_MAX_LEN: usize = 48;
+
+/// 把一个工具视图记进「最近使用」：已有就提到最前，没有就插到最前，超上限截掉。
+pub fn remember_tool_recent(recent: &mut Vec<String>, view: &str) {
+    let view = view.trim();
+    if view.is_empty() || view.len() > TOOL_VIEW_MAX_LEN {
+        return;
+    }
+    recent.retain(|item| item != view);
+    recent.insert(0, view.to_string());
+    recent.truncate(TOOL_RECENT_LIMIT);
+}
+
+/// 旧版只存了次数表：第一次升级时按次数降序、同次数按视图名升序补出最近列表。
+pub fn seed_tool_recent(tool_use: &BTreeMap<String, u32>) -> Vec<String> {
+    let mut rows: Vec<(&String, &u32)> = tool_use.iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    rows.into_iter()
+        .take(TOOL_RECENT_LIMIT)
+        .map(|(view, _)| view.clone())
+        .collect()
+}
+
+/// 自定义固定工具：去掉空值、超长值与重复项，保留首次出现顺序，最多 3 个。
+pub fn sanitize_quick_tools(views: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in views {
+        let view = raw.trim();
+        if view.is_empty() || view.len() > TOOL_VIEW_MAX_LEN {
+            continue;
+        }
+        if out.iter().any(|item| item == view) {
+            continue;
+        }
+        out.push(view.to_string());
+        if out.len() >= QUICK_TOOLS_LIMIT {
+            break;
+        }
+    }
+    out
 }
 
 impl Default for AppSettings {
@@ -50,6 +107,9 @@ impl Default for AppSettings {
             update_channel: String::new(),
             sidebar_collapsed: false,
             tool_use: BTreeMap::new(),
+            tool_recent: Vec::new(),
+            tool_recent_seeded: false,
+            quick_tools: Vec::new(),
             rules: vec![
                 // 默认一律 **不启用**、也不自动执行：装完就删用户数据不是「默认」，
                 // 是事故。真机 2026-12-21 就是因为这三条默认 enabled + auto_execute，
@@ -370,5 +430,53 @@ mod tests {
         assert_ne!(folder_key("D:\\Apps"), folder_key("D:\\Apps-old"));
         // 盘符根去掉尾部分隔符后只剩 `d:`，两条根路径仍然相等（不会互相放过）。
         assert_eq!(folder_key("D:\\"), folder_key("d:"));
+    }
+
+    #[test]
+    fn recent_tools_move_to_front_and_stay_capped() {
+        let mut recent = vec!["largeFiles".to_string(), "processes".to_string()];
+        remember_tool_recent(&mut recent, "traffic");
+        assert_eq!(recent, vec!["traffic", "largeFiles", "processes"]);
+        remember_tool_recent(&mut recent, "largeFiles");
+        assert_eq!(recent, vec!["largeFiles", "traffic", "processes"]);
+        remember_tool_recent(&mut recent, "");
+        remember_tool_recent(&mut recent, &"x".repeat(TOOL_VIEW_MAX_LEN + 1));
+        assert_eq!(recent.len(), 3, "空名与超长名不入表");
+        for i in 0..(TOOL_RECENT_LIMIT + 8) {
+            remember_tool_recent(&mut recent, &format!("view-{i}"));
+        }
+        assert_eq!(recent.len(), TOOL_RECENT_LIMIT);
+        assert_eq!(recent[0], format!("view-{}", TOOL_RECENT_LIMIT + 7));
+    }
+
+    #[test]
+    fn legacy_use_counts_seed_recent_once_by_count_then_name() {
+        let mut tool_use = BTreeMap::new();
+        tool_use.insert("startup".to_string(), 4);
+        tool_use.insert("largeFiles".to_string(), 4);
+        tool_use.insert("traffic".to_string(), 9);
+        assert_eq!(
+            seed_tool_recent(&tool_use),
+            vec!["traffic", "largeFiles", "startup"],
+            "次数降序，同次数按视图名稳定排列"
+        );
+    }
+
+    #[test]
+    fn quick_tools_drop_blank_long_and_duplicates_then_cap_at_three() {
+        let raw = vec![
+            " largeFiles ".to_string(),
+            String::new(),
+            "largeFiles".to_string(),
+            "x".repeat(TOOL_VIEW_MAX_LEN + 1),
+            "systemJunk".to_string(),
+            "startup".to_string(),
+            "traffic".to_string(),
+        ];
+        assert_eq!(
+            sanitize_quick_tools(&raw),
+            vec!["largeFiles", "systemJunk", "startup"],
+            "保留首次出现的顺序，最多三个"
+        );
     }
 }

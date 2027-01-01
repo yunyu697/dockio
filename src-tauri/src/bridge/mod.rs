@@ -344,6 +344,18 @@ pub fn bump_tool_use(
     settings::bump_tool_use(&app, &view)
 }
 
+/// 保存仪表盘右侧自定义固定工具，返回规范化后的顺序。
+#[tauri::command]
+pub fn set_quick_tools(app: AppHandle, views: Vec<String>) -> Result<Vec<String>, String> {
+    settings::set_quick_tools(&app, views)
+}
+
+/// 从仪表盘「最近使用」里移除一个工具，返回新的最近列表。
+#[tauri::command]
+pub fn forget_recent_tool(app: AppHandle, view: String) -> Result<Vec<String>, String> {
+    settings::forget_recent_tool(&app, &view)
+}
+
 /// 只翻一条规则的开关。返回是否真的变了（已经是目标值时返回 false）。
 /// 体检页里「规则·停用」那一行要能就地打开，但不能因此把整份设置重写一遍。
 #[tauri::command]

@@ -18,6 +18,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
+import { DashboardQuickTools } from "@/components/DashboardQuickTools";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import {
   queryRecycleBin,
@@ -446,6 +447,8 @@ export function Dashboard() {
           </button>
         }
       />
+
+      <DashboardQuickTools />
 
       {error && <div className="alert mb-4">{error}</div>}
 

@@ -234,6 +234,8 @@ fn main() {
             bridge::get_settings,
             bridge::save_settings,
             bridge::bump_tool_use,
+            bridge::set_quick_tools,
+            bridge::forget_recent_tool,
             bridge::get_install_scope,
             bridge::is_elevated,
             bridge::query_thermal,
