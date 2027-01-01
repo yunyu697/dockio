@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 220 · 进行中 0 · 待验收 0 · 已完成 220 · 挂账 0 · 待开工 0
+> 当前：待办 225 · 进行中 0 · 待验收 0 · 已完成 225 · 挂账 0 · 待开工 0
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -711,3 +711,15 @@ AN3（已完成，5.8.0 后补）：CG2 出口要求「空闲态 `<1%`」与「�
 | CN1 | 后端：新增 `platform::webview::disable_default_context_menus`，对启动时所有 webview 窗口调用 `SetAreDefaultContextMenusEnabled(false)` 并读回 `AreDefaultContextMenusEnabled` 记日志；前端 `main.tsx` 增加捕获阶段 `contextmenu` 兜底 `preventDefault()` | 已完成 · 5.8.1：`cargo test` 622 passed / 0 failed；`npm run gate` exit 0；官方 build-chain TEST/GATE/BUILD 全 0（425s）；装机版 `C:\Program Files\Dockio\dockio.exe` 版本 5.8.1；启动日志读回 `default context menu disabled (AreDefaultContextMenusEnabled readback=false)`；真实鼠标右键界面无原生菜单，证据截图 GET 200 / image/png / 852,641 B 且 sha256 `05C1B98A40FC93408B990EE96739D4F469744A388B230A3F3988E927C6FB1311` 一致 | 已完成 |
 | CN2 | 5.8.1 发版：版本号、发行说明、官方打包链、装机验证、通道发布、tag/Release、资产回填与交付上传核验 | 已完成 · 5.8.1：官方 build-chain `SIDECAR_EXIT=0 / TEST_EXIT=0（622 passed / 0 failed）/ GATE_EXIT=0 / BUILD_EXIT=0 / ALL_ELAPSED=425`；安装包 28,675,315 B，sha256 `EFE79F33A870850145EDF2C4BFA17595A43AC84D899EAD98ADE6EE1BDABE83EC`，静默安装后 `C:\Program Files\Dockio\dockio.exe` 版本 5.8.1；`check_channel.ps1 -Exe` 两通道清单 5.8.1、GET 200、字节与 sha256 一致、signature 解码 324 字符；tag `v5.8.1`（提交 `0f023dc`）+ Release `Dockio 5.8.1` 非草稿非预发布双资产；交付 zip 28,664,434 B、sha256 `E6519B23EA5D542C7B194F6062D704D80BDADD92D44C936552B4073B8757F89D`（内层 exe 28,675,315 B、sha256 `EFE79F33…B83EC`）GET 200 / application/zip / 字节与 hash 一致 `https://aka.doubaocdn.com/s/Ep67sniQRU`；截图 `https://aka.doubaocdn.com/s/cVj53imU0d` GET 200 / image/png / 852,641 B / sha256 `05C1B98A40FC93408B990EE96739D4F469744A388B230A3F3988E927C6FB1311` | 已完成 |
 | CN3 | 本轮临时文件永久清理与双向核实 | 已完成 · 5.8.1：删前列清单（E `tmp` 7 项含 `ctemp` 544 文件、C `Temp\dockio-*` 23 目录、EBWebView 186 文件）；用 `[IO.Directory]::Delete` / `[IO.File]::Delete` 永久删除后双向核实 `E_tmp_remaining=0`、`C_temp_dockio_remaining=0`、`EBWebView_exists=False`、`dockio_proc=0`；交付 zip 与截图已上传核验，本地副本已清空 | 已完成 |
+
+## 批 CO（5.8.2）· 仪表盘顶部常用工具一行
+
+用户要求：仪表盘顶部增加一行常用工具，左边显示最近使用的 3 个工具，右侧用户可自定义，整条只占一行高度；每个工具在合适的位置提供自绘右键菜单。右边自定义最多 3 个，与左侧 3 个对齐，窄窗 1024 下一行放得下；最近使用顺序与自定义列表落盘到设置，不改变提权选择。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| CO1 | 后端：`AppSettings` 新增 `tool_recent`（最近使用倒序、上限 32、旧 `tool_use` 首次按次数迁移一次）与 `quick_tools`（自定义固定顺序、去重上限 3）；`bump_tool_use` 同步维护最近顺序；新增 `set_quick_tools`、`forget_recent_tool` 独立写路径，不触发 `elevation_chosen`，并加纯函数单测 | `cargo test` 新单测覆盖最近去重前移/上限、自定义去重截断、旧计数迁移与删除后不回流；`cargo check` 无警告 | 已完成（`cargo test` 626 passed / 0 failed，5.8.2 工作区） |
+| CO2 | 前端：仪表盘 PageHeader 下新增单行常用工具条，左侧「最近使用」3 个、右侧「自定义」最多 3 个 + 添加选择器；工具胶囊支持打开，右键菜单按区域提供打开 / 固定到常用 / 从常用移除 / 从最近使用移除 / 左移 / 右移；`app.store`、`tauri.ts`、中英词条与 mock 同步 | 单行高度固定 48px；最近 3 与自定义 3 互操作可用且落盘；菜单可键鼠操作、Esc/点外关闭；中英词条完整无孤立；typecheck/i18n 绿 | 已完成（`npm run gate` 全绿，`DashboardQuickTools.tsx` + store/bridge/i18n/mock 落地） |
+| CO3 | 门禁与界面取证：`npm run gate`、`frontend:build`、width-audit（1440×900 / 1024×700 dashboard）、mock 渲染与真实右键菜单交互回放 | 门禁全绿；width-audit dashboard 两组 PASS（无裁切/溢出）；打开最近 3 与自定义 3、右键菜单项、添加/移除/排序与最近更新回放有读数；明暗与两宽度截图过目 | 已完成（width-audit 10 组 PASS 含 quick-long；CDP 28 项 PASS；明暗 1440/1024 截图过目） |
+| CO4 | 5.8.2 发版：版本号、发行说明、官方 build-chain、装机验证、通道发布、tag/Release、交付上传核验 | 官方打包链全 0；装机版版本 5.8.2 与常用工具行/右键菜单实测；两通道 5.8.2 自检绿；Release 双资产；发行说明口径绿；交付 zip GET 200 与 hash 一致 | 已完成 · 5.8.2（发布提交 `52ba1b0`，tag `v5.8.2`）：官方 build-chain 三次重跑收尾 `SIDECAR/TEST/GATE/BUILD_EXIT=0`，`ALL_ELAPSED=410`；`cargo test` 626 passed / 0 failed / 64 ignored；gate 全绿；官方 NSIS 包 `Dockio_5.8.2_x64-setup.exe` 28,689,482 B，sha256 `2D8FF2AD78A70136F2F4AA0023CCFF96E4DDA974F4413AD736E5AD1EFC560034`，签名 436 B；静默安装 exit 0，安装版 FileVersion 5.8.2；WebView2 CDP 真机 19/19 PASS（旧 `tool_use` 首次按次数迁移、最近 3 队首写回、选择器内部滚动不误关、选满 3/3 上限与禁用、自定义右移/取消固定/从最近固定、最近移除不回流、左键直达详情、`elevation_chosen` 不变、1320 与 1024 窗均单行 48px 且六名完整）；stable/test 通道 `check_channel.ps1` 均 5.8.2、GET 200、28,689,482 B、sha256 一致；GitHub Release `v5.8.2` 非草稿非预发布、含 exe+sig；交付 zip 28,678,606 B，外层 sha256 `A2BDCB02E1F93500E1A7A11DEE4C73324E95D5820E7C4E8571CC99D882A93845`，内层 exe sha256 `2D8FF2AD78A70136F2F4AA0023CCFF96E4DDA974F4413AD736E5AD1EFC560034`，CDN GET 200 / `application/zip` / 字节与哈希一致 |
+| CO5 | 本轮临时文件永久清理与双向核实 | 删前列清单；永久删除（不走回收站）；`E:\cargo-target\dockio\tmp` 本轮机用文件为空、C `Temp\dockio-*` 清空并复核 | 已完成 · 删前 `E:\cargo-target\dockio\tmp` 146,326,646 B（co-cdp/co-ui/co-width/ctemp/deliver 与 5 个日志）；`[IO.Directory]::Delete` 后 `tmp_exists=False`；C `Temp\dockio-*` 3 个目录清空后 `ctemp_left=0`；`EBWebView` 删除后 `webview_exists=False`；`C:\Users\Tyler Zhang\.doubao\sandbox_trash\6a4a8da02268ef7e8b75966bbd161f0b` 内 5,355 项与 `.global-cache-journal` 被占用/拒绝访问，按规则说明后保留，残留 3,353,832,688 B、1 项未清；C 盘可用 65.07 GB |
