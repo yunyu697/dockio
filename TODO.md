@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 217 · 进行中 0 · 待验收 0 · 已完成 216 · 挂账 1（Z4 托盘图标真机点击）· 待开工 0
+> 当前：待办 217 · 进行中 0 · 待验收 0 · 已完成 217 · 挂账 0 · 待开工 0
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -273,9 +273,9 @@
 - **温度源是 31 项原生下拉**：`CPU Package / CPU Core / 主板 / 显卡 / 硬盘 ×N` 平铺在一个
   `<select>` 里，按名字找不到、也没法记住上次用过哪个。
 
-Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落在隐藏区，`Shell_TrayWnd` 的 UIA
-不暴露该图标、溢出面板抓屏为黑块 —— 取证条件不具备，按「只验硬件/系统允许验的」留在挂账，
-不再列为本批出口判据。
+Z4（托盘子菜单真机点击）原先因本机 Win11 托盘图标落在隐藏区、当时溢出面板抓屏为黑块而继续挂账；
+2027-01-01 已在本机主桌面用 UIA + Win32 真实鼠标补齐：可见隐藏图标溢出窗里的 Dockio 图标，
+右键后悬停「风扇方案」展开子菜单，点击两条方案逐条切换并恢复，读数与截图见下方 Z4 行。
 
 | ID | 内容 | 出口判据 | 状态 |
 | --- | --- | --- | --- |
@@ -353,7 +353,7 @@ Z4（托盘子菜单真机点击）继续挂账：本机 Win11 托盘图标落�
 | Z1 | `--install-service` 装完必须重启到新二进制：`sc stop` → 轮询到 STOPPED → `sc start`；未装/未启动按 `1060`/`1062` 容错，重启失败不许静默 | 装完 `Get-Process Dockio.Sensors` 的 CreationDate 晚于安装时刻、日志出现新一轮 `start`/`curves_loaded`，而不是只看 `sc query` 的 RUNNING | 已完成 4.6.0（`ServiceHost.InstallJson` 增 `sc config … start= auto`、去掉裸 start，改为 stop → `WaitForState("STOPPED",20000)` → start，停不下来回 `service_stop_timeout`；`hooks.nsh` 增 `NSIS_HOOK_PREINSTALL` 停服务。实测三遍：手写提权脚本 PID 97472→158356→156356→155892，真安装器 `/S` 端到端 PID 101732→115248，日志 `01:50:06 stop` → `01:50:11 service_installed … restarted=true` → `01:50:15 curves_loaded 2` → `01:50:22 armed guard pid=143032`；装后 exe 版本 4.6.0、sidecar 78,091,470 B） |
 | Z2 | 一路只许一条曲线：启用曲线间通道冲突要判定成 `owner` + 让位者，服务侧每轮只写 owner，`curve_status`/`curve_get` 摊开 `conflicts`，界面给出「哪一路被谁接管、本条让位」 | 两条曲线抢 Fan#1 时：owner 每轮稳定（不抖动），让位行 `shadowed` 计数 > 0，界面有冲突条与行内让位标；口径按启用顺序先到先得 | 已完成 4.6.0（`FanCurves` 增 `_seq`/`ownerSeq`/`Ownership()`/`Conflicts()`，`Tick` 对非 owner 通道不写并记 `shadowed`+`yieldedTo`；修掉一真缺陷：`OwnerSeq` 首版用 `TryGetValue<double>` 读整数取不到、新旧曲线都判 0 导致归属退化成列表顺序，改先 `long` 后 `double`。实测 owner 由 `curve-fan1back`(ownerSeq=2) 稳定持有，`curve-my4np5tn` 每轮 `shadowed:1 yieldedTo=curve-fan1back`；`cargo test` 556 passed（+1 归属断言）；机侧宽窗可见「让位 1 路给 备份线」行内标 + 冲突条「1 路撞车：两条曲线同时指定，后保存的这条接管 / Fan #1 归 备份线；cpu-main 让位」） |
 | Z3 | 三处动作当面验：托盘「风扇曲线」子菜单点开逐条切、卡内暂停/删除/全部交回 BIOS 各点一次 | 带截图与状态读数（勾选态/回执文案/交回路数），不只靠管道 | 已完成 4.6.0（卡内三动作各点一次并留原图：暂停 备份线 → 头「2 条·运行 1」+ 行 `已暂停/等待下一轮` + 回执「已暂停，0 路交回 BIOS」+ 冲突条随 owner 停用消失；删除该行 → 头「1 条·运行 1」+ 回执「已删除，0 路交回 BIOS」+ `fan-curves.json` 只剩 `curve-my4np5tn`；全部交回 BIOS → 头「1 条·运行 0」+ 行 `已暂停/等待下一轮` + 回执「已全部交回 BIOS（8 路）」+ 落盘 `enabled:false`。托盘一项见 Z4） |
-| Z4 | 托盘「风扇曲线」子菜单的真机点击未取到：本机 4.6.0 托盘图标默认落在 Win11 隐藏区，`Shell_TrayWnd` 的 UIA 只暴露任务栏窗口按钮、不含该图标；设置页「其他系统托盘图标」里 4 条同名 Dockio 均为 Off（历次强杀留下的幽灵登记），拨开首条后托盘区仍无图标，溢出面板（XAML island）GDI 抓屏为黑块 | 下批用 CU 视觉定位点一次托盘图标 → 菜单逐条切，留勾选态截图；或先把「托盘图标可见」做成设置项 | 挂账 |
+| Z4 | 托盘「风扇曲线」子菜单的真机点击未取到：本机 4.6.0 托盘图标默认落在 Win11 隐藏区，`Shell_TrayWnd` 的 UIA 只暴露任务栏窗口按钮、不含该图标；设置页「其他系统托盘图标」里 4 条同名 Dockio 均为 Off（历次强杀留下的幽灵登记），拨开首条后托盘区仍无图标，溢出面板（XAML island）GDI 抓屏为黑块 | 下批用 CU 视觉定位点一次托盘图标 → 菜单逐条切，留勾选态截图；或先把「托盘图标可见」做成设置项 | 已完成（2027-01-01 官方 5.8.0 装机版，session 1 共 3840×2160 200% DPI 主桌面，UIA + Win32 真实鼠标）：任务栏「显示隐藏的图标」→ 溢出窗 UIA 取 Dockio 图标（rect 2745,1630,80,80）右键 → 悬停「风扇方案」展开子菜单（GPU/CPU/全部停用）→ 真实左键逐条点击。读数：初始 `tray-menu.json` fc-gpu=true、fc-cpu=true；点 `FanControl · GPU` 后快照 fc-gpu=false、fc-cpu=true（04:47:26Z），`fan-profiles.json` fc-gpu=false；再点 GPU 恢复后快照两项 true（04:48:21Z），`fan-profiles.json` fc-gpu=true；点 `FanControl · CPU` 后快照 fc-gpu=true、fc-cpu=false（04:48:39Z），`fan-profiles.json` fc-cpu=false；再点 CPU 恢复后快照两项 true（04:49:12Z），`fan-profiles.json` fc-gpu=true、fc-cpu=true（seq 7/8）。三张 1000×360 原图裁剪均 GET 200 / image/png / 字节与 sha256 一致：GPU 未勾 `https://aka.doubaocdn.com/s/itnd9LbVmP`、CPU 未勾 `https://aka.doubaocdn.com/s/MsqWKAh76V`、恢复后双勾 `https://aka.doubaocdn.com/s/UUYXakTfVI`；原图本地临时目录已清） |
 
 ## 4.2.0 批 V · 账卡归位右栏，账行说清范围
 
