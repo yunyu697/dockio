@@ -1,4 +1,5 @@
 import { Loader2 } from "lucide-react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { JUNK_LABEL } from "@/lib/junkLabels";
 import { formatBytes, type Preflight, type PreflightLine } from "@/bridge/tauri";
@@ -65,8 +66,9 @@ export function PlanPreflightDialog({
         data-pf-sheet={sheet.plan_id}
         data-pf-verdict={sheet.verdict}
       >
-        <div className="text-[16px] font-semibold leading-6 text-primary">
-          {t("tools.pfTitle", { name: sheet.plan_name })}
+        <div className="flex items-center gap-1.5 text-[16px] font-semibold leading-6 text-primary">
+          <span>{t("tools.pfTitle", { name: sheet.plan_name })}</span>
+          <HelpTip text={t("tools.pfHint")} />
         </div>
         <p
           className={`mt-1 text-footnote leading-5 ${
@@ -113,6 +115,7 @@ export function PlanPreflightDialog({
                   >
                     {t(`tools.pfState_${line.state}`)}
                   </span>
+                  {line.skips.length > 0 && <HelpTip text={t("tools.pfSkipsHint")} />}
                   {line.note && (
                     <div className="w-full text-caption text-tertiary">{line.note}</div>
                   )}
@@ -122,7 +125,6 @@ export function PlanPreflightDialog({
                   */}
                   {line.skips.length > 0 && (
                     <div className="mt-1 w-full" data-pf-skips={line.key}>
-                      <div className="text-caption text-tertiary">{t("tools.pfSkipsHint")}</div>
                       {line.skips.map((hit) => (
                         <div
                           key={hit.rule_id}
@@ -172,7 +174,6 @@ export function PlanPreflightDialog({
         <div className="mt-3 text-footnote text-secondary" data-pf-total>
           {t("tools.pfSum", { size: formatBytes(sheet.total_bytes) })}
         </div>
-        <div className="mt-1 text-caption text-tertiary">{t("tools.pfHint")}</div>
 
         <div className="mt-4 flex items-center justify-end gap-2">
           <button className="btn btn-ghost" onClick={onCancel} disabled={busy}>

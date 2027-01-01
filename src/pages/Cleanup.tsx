@@ -5,7 +5,6 @@ import {
   FolderX,
   RefreshCw,
   Sparkles,
-  ShieldCheck,
   Check,
   History,
   type LucideIcon,
@@ -14,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { HelpTip } from "@/components/HelpTip";
 import { useWindowVisible } from "@/hooks/useWindowVisible";
 import {
   queryRecycleBin,
@@ -39,7 +39,6 @@ import {
 interface CleanupRow {
   key: CleanupKey;
   titleKey: string;
-  descKey: string;
   icon: LucideIcon;
   tone: string;
   size: number | null;
@@ -277,7 +276,6 @@ export function Cleanup() {
     {
       key: "recycleBin",
       titleKey: "cleanup.recycleBin",
-      descKey: "cleanup.recycleBinDesc",
       icon: Trash2,
       tone: "teal",
       size: bin?.size_bytes ?? null,
@@ -287,7 +285,6 @@ export function Cleanup() {
     {
       key: "thumbnail",
       titleKey: "cleanup.thumbnail",
-      descKey: "cleanup.thumbnailDesc",
       icon: ImageIcon,
       tone: "violet",
       size: thumb?.size_bytes ?? null,
@@ -297,7 +294,6 @@ export function Cleanup() {
     {
       key: "temp",
       titleKey: "cleanup.temp",
-      descKey: "cleanup.tempDesc",
       icon: FolderX,
       tone: "orange",
       size: temp?.size_bytes ?? null,
@@ -383,7 +379,6 @@ export function Cleanup() {
     <div className="page">
       <PageHeader
         title={t("cleanup.title")}
-        subtitle={t("cleanup.subtitle")}
         action={
           <button className="btn btn-secondary" onClick={recount} disabled={scanning || running}>
             <RefreshCw className={`h-4 w-4 ${scanning ? "animate-spin" : ""}`} />
@@ -394,7 +389,11 @@ export function Cleanup() {
 
       <div className="grid grid-cols-3 items-start gap-4">
         <div className="col-span-2 flex flex-col gap-4">
-          {rows.map(({ key, titleKey, descKey, icon: Icon, tone, size, count, cleanable }) => {
+          <div className="flex items-center gap-1.5 text-callout font-medium text-primary">
+            <span>{t("cleanup.safeTitle")}</span>
+            <HelpTip text={t("cleanup.safeHint")} />
+          </div>
+          {rows.map(({ key, titleKey, icon: Icon, tone, size, count, cleanable }) => {
             const step = steps.find((s) => s.key === key);
             return (
               <button
@@ -410,7 +409,6 @@ export function Cleanup() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-subhead font-medium text-primary">{t(titleKey)}</div>
-                  <div className="mt-1 text-footnote text-secondary">{t(descKey)}</div>
                   {/* 数字是何时的，和数字同一张卡：缓存能到六小时，不说时刻，
                       「0 项」看起来就像「现在没有东西」，而不是「六小时前量到零」。 */}
                   {key === "recycleBin" && bin && bin.measured_at > 0 && (
@@ -552,15 +550,6 @@ export function Cleanup() {
             </div>
           ) : null}
 
-          <div className="card flex items-start gap-3">
-            <div className="tile tile-green tile-sm">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-footnote font-medium text-primary">{t("cleanup.safeTitle")}</div>
-              <div className="mt-1 text-footnote text-secondary">{t("cleanup.safeHint")}</div>
-            </div>
-          </div>
         </div>
 
         {/* 右栏：上面是「现在能腾多少」，下面是「上次清了什么」——都是关于结果的卡，
@@ -785,9 +774,7 @@ export function Cleanup() {
                           disabled={running}
                           className="btn-sm btn-secondary"
                         />
-                        <span className="min-w-0 truncate text-caption text-tertiary">
-                          {t("cleanup.retryHint")}
-                        </span>
+                        <HelpTip text={t("cleanup.retryHint")} />
                       </div>
                     )}
                   </div>

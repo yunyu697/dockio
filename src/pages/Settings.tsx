@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { PageHeader } from "@/components/PageHeader";
+import { HelpTip } from "@/components/HelpTip";
 import { Switch } from "@/components/Switch";
 import { useAppStore, type ElevationMode, type Locale } from "@/stores/app.store";
 import {
@@ -454,19 +455,23 @@ export function Settings() {
               <div className="field-value">
                 {scope ? (
                   <>
-                    <div className="text-body text-primary">
-                      {scope.kind === "machine"
-                        ? t("settings.scopeMachine")
-                        : scope.kind === "user"
-                          ? t("settings.scopeUser")
-                          : t("settings.scopePortable")}
-                    </div>
-                    <div className="mt-1 text-footnote text-tertiary">
-                      {scope.kind === "machine"
-                        ? t("settings.scopeHintMachine")
-                        : scope.kind === "user"
-                          ? t("settings.scopeHintUser")
-                          : t("settings.scopeHintPortable")}
+                    <div className="flex items-center gap-1.5">
+                      <div className="text-body text-primary">
+                        {scope.kind === "machine"
+                          ? t("settings.scopeMachine")
+                          : scope.kind === "user"
+                            ? t("settings.scopeUser")
+                            : t("settings.scopePortable")}
+                      </div>
+                      <HelpTip
+                        text={
+                          scope.kind === "machine"
+                            ? t("settings.scopeHintMachine")
+                            : scope.kind === "user"
+                              ? t("settings.scopeHintUser")
+                              : t("settings.scopeHintPortable")
+                        }
+                      />
                     </div>
                   </>
                 ) : (
@@ -478,9 +483,11 @@ export function Settings() {
 
           <div className="card">
             <div className="field-row">
-              <div className="field-label">{t("settings.autostart")}</div>
-              <div className="field-value flex items-center justify-between gap-3">
-                <div className="text-footnote text-tertiary">{t("settings.autostartHint")}</div>
+              <div className="field-label flex items-center gap-1.5">
+                <span>{t("settings.autostart")}</span>
+                <HelpTip text={t("settings.autostartHint")} />
+              </div>
+              <div className="field-value flex items-center justify-end gap-3">
                 <Switch
                   checked={autostartOn ?? false}
                   onChange={(v) => void toggleAutostart(v)}
@@ -573,12 +580,7 @@ export function Settings() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="text-body text-primary">{t("settings.singleInstance")}</span>
-                <span
-                  className="cursor-help text-footnote text-tertiary"
-                  title={t("settings.singleInstanceHint")}
-                >
-                  ?
-                </span>
+                <HelpTip text={t("settings.singleInstanceHint")} />
               </div>
               <div className="mt-1 flex items-center gap-1.5 text-footnote text-secondary">
                 <span
@@ -713,7 +715,10 @@ export function Settings() {
         <div className="settings-grid">
         <div className="card settings-card-wide">
           <div className="field-row">
-            <div className="field-label">{t("settings.updateChannel")}</div>
+            <div className="field-label flex items-center gap-1.5">
+              <span>{t("settings.updateChannel")}</span>
+              <HelpTip text={`${t("settings.updateChannelHint")} ${t("settings.updateNote")}`} />
+            </div>
             <div className="field-value">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="chipbar">
@@ -732,7 +737,6 @@ export function Settings() {
                   <span className="font-mono text-footnote text-tertiary">v{build.version}</span>
                 )}
               </div>
-              <div className="mt-1.5 text-footnote text-tertiary">{t("settings.updateChannelHint")}</div>
             </div>
           </div>
 
@@ -806,7 +810,6 @@ export function Settings() {
               </button>
             </div>
           )}
-          <div className="mt-3 text-footnote text-tertiary">{t("settings.updateNote")}</div>
 
           {/* 检查/安装是这一段唯一的动作，落在卡底与字段行用一条 hairline 分开：
               它不回答「设成什么」，只回答「现在去问一次」。 */}

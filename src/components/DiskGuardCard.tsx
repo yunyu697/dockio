@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { Gauge, Loader2, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -203,7 +204,10 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
         ) : (
           <Gauge className="h-4 w-4 text-secondary" />
         )}
-        <span className="text-headline text-primary">{t("tools.dgTitle")}</span>
+        <span className="flex items-center gap-1.5 text-headline text-primary">
+          {t("tools.dgTitle")}
+          <HelpTip text={t("tools.dgHint")} />
+        </span>
         {status && (
           <span
             className={`badge ${status.state === "short" ? "text-warning" : ""}`}
@@ -213,7 +217,6 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
           </span>
         )}
       </div>
-      <div className="mb-3 text-caption text-tertiary">{t("tools.dgHint")}</div>
 
       {!draft ? (
         <div className="flex items-center gap-2 text-body text-secondary">
@@ -234,7 +237,10 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
             </label>
 
             <div className="flex flex-col gap-1">
-              <span className="text-footnote text-secondary">{t("tools.dgRoots")}</span>
+              <span className="flex items-center gap-1.5 text-footnote text-secondary">
+                {t("tools.dgRoots")}
+                <HelpTip text={t("tools.dgRootsHint")} />
+              </span>
               <div className="flex flex-wrap gap-x-4 gap-y-1" data-dg-roots={draft.roots.join(",")}>
                 {pickable.map((volume) => (
                   <label key={volume.root} className="flex items-center gap-2 text-body text-primary">
@@ -256,11 +262,11 @@ export function DiskGuardCard({ plans }: { plans: CleanupPlan[] }) {
                   </label>
                 ))}
               </div>
-              <span
-                className={`text-caption ${draft.roots.length === 0 ? "text-warning" : "text-tertiary"}`}
-              >
-                {draft.roots.length === 0 ? t("tools.dgRootsEmpty") : t("tools.dgRootsHint")}
-              </span>
+              {draft.roots.length === 0 && (
+                <span className="text-caption text-warning">
+                  {t("tools.dgRootsEmpty")}
+                </span>
+              )}
             </div>
 
             <label className="flex flex-col gap-1">

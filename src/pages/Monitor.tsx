@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Activity } from "lucide-react";
 import {
   CartesianGrid,
   Legend,
@@ -12,6 +11,7 @@ import {
   YAxis,
 } from "recharts";
 import { PageHeader } from "@/components/PageHeader";
+import { HelpTip } from "@/components/HelpTip";
 import { ThermalCard } from "@/components/ThermalCard";
 import { FanControlCard } from "@/components/FanControlCard";
 import {
@@ -199,7 +199,19 @@ export function Monitor() {
 
   return (
     <div className="page">
-      <PageHeader title={t("monitor.title")} subtitle={t("monitor.subtitle")} />
+      <PageHeader
+        title={t("monitor.title")}
+        action={
+          <HelpTip
+            text={[
+              t("monitor.cadenceDisk"),
+              t("monitor.cadenceCpu"),
+              t("monitor.cadenceKeep"),
+              t("monitor.cadenceWhere"),
+            ].join(" ")}
+          />
+        }
+      />
 
       <div
         className={`grid grid-cols-1 gap-4 ${hasTrend ? "page-fill" : ""}`}
@@ -224,7 +236,6 @@ export function Monitor() {
           {points.length === 0 ? (
             <div className="empty-panel" data-empty-panel="1">
               <span className="text-body text-tertiary">{t("monitor.noData")}</span>
-              <span className="text-caption text-tertiary">{t("monitor.noDataHint")}</span>
             </div>
           ) : (
             <div className="grid min-h-0 flex-1 grid-cols-3 gap-3" data-disk-grid="1">
@@ -323,7 +334,6 @@ export function Monitor() {
           {cpuMem.length === 0 ? (
             <div className="empty-panel" data-empty-panel="1">
               <span className="text-body text-tertiary">{t("monitor.noData")}</span>
-              <span className="text-caption text-tertiary">{t("monitor.noDataHint")}</span>
             </div>
           ) : (
             <div className="min-h-0 flex-1">
@@ -378,23 +388,6 @@ export function Monitor() {
 
       {/* 风扇控制：紧接着温度卡——先看热到什么程度，再看现在归谁管、要不要新建方案。 */}
       <FanControlCard />
-
-      {/* 没数据时页面下方原本是整片空：把「这一页在盯什么、多久采一次、留多久」
-          落成一张卡，空态自己也说得清，不靠留白解释。 */}
-      <div className="card">
-        <div className="flex items-center gap-2.5">
-          <div className="tile tile-blue tile-sm">
-            <Activity className="h-4 w-4" />
-          </div>
-          <span className="text-callout font-medium text-primary">{t("monitor.cadenceTitle")}</span>
-        </div>
-        <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-footnote text-secondary">
-          <div>{t("monitor.cadenceDisk")}</div>
-          <div>{t("monitor.cadenceCpu")}</div>
-          <div>{t("monitor.cadenceKeep")}</div>
-          <div>{t("monitor.cadenceWhere")}</div>
-        </div>
-      </div>
     </div>
   );
 }

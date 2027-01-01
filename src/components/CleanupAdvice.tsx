@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import {
@@ -70,9 +71,9 @@ export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
     <div className="card mb-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
-          <div className="text-body font-medium text-primary">{t("tools.caTitle")}</div>
-          <div className="mt-0.5 text-caption text-tertiary">
-            {open ? t("tools.caSubtitle") : t("tools.caCollapsed")}
+          <div className="flex items-center gap-1.5 text-body font-medium text-primary">
+            <span>{t("tools.caTitle")}</span>
+            <HelpTip text={`${open ? t("tools.caSubtitle") : t("tools.caCollapsed")} ${t("tools.caHint")}`} />
           </div>
         </div>
         <button
@@ -213,8 +214,6 @@ export function CleanupAdvice({ refreshKey }: { refreshKey: number }) {
           );
         })
       )}
-
-              <div className="mt-3 text-footnote text-tertiary">{t("tools.caHint")}</div>
         </>
       )}
     </div>

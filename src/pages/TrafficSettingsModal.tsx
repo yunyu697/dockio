@@ -17,6 +17,7 @@ import {
   type TrafficSettingsView,
 } from "@/bridge/tauri";
 import { TrafficNotifySettingsPanel } from "@/pages/TrafficNotifySettingsPanel";
+import { HelpTip } from "@/components/HelpTip";
 
 export type TrafficSettingsTab = "general" | "notify";
 
@@ -298,8 +299,10 @@ export function TrafficSettingsModal({
                 <section className="tm-set-field" key={f.key} data-general-field={f.key}>
                   <div className="tm-sf-top">
                     <div className="min-w-0">
-                      <div className="tm-sf-label">{f.label}</div>
-                      <div className="tm-sf-desc">{f.desc}</div>
+                      <div className="flex items-center gap-1.5">
+                        <div className="tm-sf-label">{f.label}</div>
+                        <HelpTip text={f.desc} />
+                      </div>
                     </div>
                     <span className={`tm-set-status ${st.tone}`}>
                       {st.icon}
@@ -375,9 +378,9 @@ export function TrafficSettingsModal({
         ) : null}
 
         <div className="tm-settings-foot">
-          <span className="tm-settings-lock">
+          <span className="tm-settings-lock flex items-center gap-1.5">
             <Lock className="h-3.5 w-3.5" />
-            {t("traffic.modalFootLock")}
+            <HelpTip text={t("traffic.modalFootLock")} />
           </span>
           <div className="tm-settings-acts">
             {tab === "general" && applied && !dirty && (

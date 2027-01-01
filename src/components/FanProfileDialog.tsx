@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ArrowRight, Check, ChevronDown, Plus, Search, Trash2, X } from "lucide-react";
 import type { FanChannel, FanProfile, FanProfileSource } from "@/bridge/tauri";
@@ -271,11 +272,11 @@ export function FanProfileDialog({
         {/* 头 */}
         <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-3">
           <div className="min-w-0">
-            <div className="text-[17px] font-semibold leading-6 text-primary">
-              {draft.editing ? t("monitor.fan.formEdit") : t("monitor.fan.formCreate")}
-            </div>
-            <div className="mt-0.5 text-footnote text-secondary">
-              {draft.editing ? t("monitor.fan.formSubtitleEdit") : t("monitor.fan.formSubtitle")}
+            <div className="flex items-center gap-1.5 text-[17px] font-semibold leading-6 text-primary">
+              <span>{draft.editing ? t("monitor.fan.formEdit") : t("monitor.fan.formCreate")}</span>
+              <HelpTip
+                text={draft.editing ? t("monitor.fan.formSubtitleEdit") : t("monitor.fan.formSubtitle")}
+              />
             </div>
           </div>
           <button
@@ -357,10 +358,12 @@ export function FanProfileDialog({
 
             {/* 通道：板型做分组标题只写一次，行内只说「谁占着这一路」。 */}
             <div className="mt-4">
-              <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-callout font-medium text-secondary">{t("monitor.fan.stepChannels")}</span>
-                <span className="text-footnote text-tertiary">
-                  {single ? t("monitor.fan.stepChannelsStatic") : t("monitor.fan.stepChannelsCurve")}
+              <div className="mb-1.5 flex items-center gap-1.5">
+                <span className="flex items-center gap-1.5 text-callout font-medium text-secondary">
+                  {t("monitor.fan.stepChannels")}
+                  <HelpTip
+                    text={single ? t("monitor.fan.stepChannelsStatic") : t("monitor.fan.stepChannelsCurve")}
+                  />
                 </span>
               </div>
               <div className="relative">
@@ -619,8 +622,9 @@ export function FanProfileDialog({
             ) : (
               <>
                 <div className="flex shrink-0 items-center gap-3" data-fan-curve-head="1">
-                  <span className="shrink-0 text-body font-semibold text-primary">
+                  <span className="flex shrink-0 items-center gap-1.5 text-body font-semibold text-primary">
                     {t("monitor.fan.fieldPoints")}
+                    <HelpTip text={t("monitor.fan.curveDragHint")} />
                   </span>
                   <span className="min-w-0 flex-1 truncate tabular-nums text-footnote text-secondary">
                     {t("monitor.fan.previewRange", { min: tempRange, lo: pctRange })}
@@ -653,15 +657,6 @@ export function FanProfileDialog({
                     tempFloor={TEMP_MIN}
                   />
                 </div>
-
-                {/* 拖点提示（批 BO）：5.4.3 重排右栏时把这行删了，key 留在语言包里没人引用，
-                    图上明明能拖却没有任何一处说出来。只在真能拖时出现——服务没起来 / 正在
-                    保存时给这行等于骗人。 */}
-                {!locked && !busy ? (
-                  <p className="mt-0.5 shrink-0 text-callout text-secondary" data-fan-drag-hint="1">
-                    {t("monitor.fan.curveDragHint")}
-                  </p>
-                ) : null}
 
                 {/* 点条（批 CG9）：每个点压成一行，三列排布，区域最多露两行（36×2 + 6 = 78px），
                     超出内部滚动。省下的高度交给上方曲线图。每个点内按固定列宽对齐：
@@ -733,15 +728,10 @@ export function FanProfileDialog({
 
                 {/* 响应：标题行左侧「响应」、右侧整句说明；下面五格等宽，标签 13px、输入 36px。 */}
                 <div className="mt-1 shrink-0" data-fan-response="1">
-                  <div className="mb-1 flex items-baseline justify-between gap-3">
-                    <span className="shrink-0 text-body font-semibold text-primary">
+                  <div className="mb-1 flex items-center gap-3">
+                    <span className="flex shrink-0 items-center gap-1.5 text-body font-semibold text-primary">
                       {t("monitor.fan.fieldResponse")}
-                    </span>
-                    <span
-                      className="min-w-0 truncate text-callout text-secondary"
-                      title={t("monitor.fan.responseHint")}
-                    >
-                      {t("monitor.fan.responseHint")}
+                      <HelpTip text={t("monitor.fan.responseHint")} />
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-2">

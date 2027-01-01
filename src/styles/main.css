@@ -5198,3 +5198,52 @@
     margin-left: 11px;
   }
 }
+
+/* 说明性文本统一入口：界面上只留带圈问号，正文在悬停/聚焦/点击时出现。 */
+.help-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  padding: 0;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: help;
+  transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+.help-dot:hover,
+.help-dot:focus-visible,
+.help-dot[aria-expanded="true"] {
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  outline: none;
+}
+.help-dot:focus-visible {
+  box-shadow: var(--shadow-focus);
+}
+.help-pop {
+  position: fixed;
+  z-index: 200;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 16px));
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 8px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-pop);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}

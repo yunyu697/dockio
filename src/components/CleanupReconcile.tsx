@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { cleanupLogReconcile, formatBytes, type ReconcileDeck } from "@/bridge/tauri";
 import { actionText, sourceText } from "@/lib/entryWord";
@@ -52,7 +53,10 @@ export function CleanupReconcile({
   return (
     <div className="card mb-3" data-cl-reconcile={rounds.length}>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <div className="text-headline text-primary">{t("tools.crTitle")}</div>
+        <div className="flex items-center gap-1.5 text-headline text-primary">
+          <span>{t("tools.crTitle")}</span>
+          <HelpTip text={t("tools.crHint")} />
+        </div>
         <div className="text-footnote text-tertiary">
           {t("tools.crCount", { count: rounds.length })}
         </div>
@@ -141,7 +145,6 @@ export function CleanupReconcile({
               </div>
             ))}
           </div>
-          <div className="mt-2 text-caption text-tertiary">{t("tools.crHint")}</div>
           {deck.uncovered > 0 && (
             <div className="mt-1 text-caption text-tertiary" data-cl-uncovered={deck.uncovered}>
               {t("tools.crUncovered", { count: deck.uncovered })}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { HardDriveDownload, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DetailHeader } from "@/components/DetailHeader";
@@ -210,6 +211,9 @@ export function WslView({ onBack }: { onBack: () => void }) {
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
               {t("tools.wslRefresh")}
             </button>
+            <HelpTip
+              text={[t("tools.wslHintEstimate"), t("tools.wslHintCompact"), t("tools.wslHintExport")].join(" ")}
+            />
           </div>
         }
       />
@@ -371,12 +375,6 @@ export function WslView({ onBack }: { onBack: () => void }) {
           })}
         </div>
       )}
-
-      <div className="mt-3 flex flex-col gap-1 text-footnote text-tertiary">
-        <div>{t("tools.wslHintEstimate")}</div>
-        <div>{t("tools.wslHintCompact")}</div>
-        <div>{t("tools.wslHintExport")}</div>
-      </div>
     </div>
   );
 }

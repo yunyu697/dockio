@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
+import { HelpTip } from "./HelpTip";
 import { Activity, FolderSearch, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -1079,11 +1080,9 @@ export function CleanupFolderCheckup({
                     </div>
                     {row.conflict && (
                       <div className="space-y-1.5 rounded-md bg-inset px-2 py-1.5">
-                        <div className="text-footnote text-warning">
-                          {t("tools.frConflictTitle")}
-                        </div>
-                        <div className="text-caption text-tertiary">
-                          {t("tools.frConflictBody")}
+                        <div className="flex items-center gap-1.5 text-footnote text-warning">
+                          <span>{t("tools.frConflictTitle")}</span>
+                          <HelpTip text={t("tools.frConflictBody")} />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                           <button
@@ -1127,10 +1126,8 @@ export function CleanupFolderCheckup({
                         >
                           {t("tools.frTuneRemove")}
                         </button>
+                        <HelpTip text={t("tools.frTuneFootnote")} />
                       </div>
-                    )}
-                    {hasPlan && (
-                      <div className="text-caption text-tertiary">{t("tools.frTuneFootnote")}</div>
                     )}
                     {hasPlan && row.dry > 0 && (
                       <div className="text-caption text-warning">
@@ -1476,16 +1473,7 @@ export function CleanupFolderCheckup({
                         这条线一旦越不过，前面的按钮点得再对也不会响。所以它自己带一条建议线。
                         verdict 已经是 unreachable 时上面按钮组里已经有了，别重复。 */}
                     {!actions.includes("tune") && (row.suggested_bytes ?? 0) > 0 && (
-                      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-1.5">
-                        <span className="min-w-0 flex-1 text-caption text-tertiary">
-                          {t("tools.frSuggestHint", {
-                            used: formatBytes(row.used_bytes ?? 0),
-                            occupied: formatBytes(
-                              (row.used_bytes ?? 0) + (row.held_bytes ?? 0),
-                            ),
-                            now: formatBytes(row.threshold ?? 0),
-                          })}
-                        </span>
+                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-1.5">
                         <button
                           className="btn btn-secondary btn-sm"
                           disabled={busy}
@@ -1495,6 +1483,15 @@ export function CleanupFolderCheckup({
                             size: formatBytes(row.suggested_bytes ?? 0),
                           })}
                         </button>
+                        <HelpTip
+                          text={t("tools.frSuggestHint", {
+                            used: formatBytes(row.used_bytes ?? 0),
+                            occupied: formatBytes(
+                              (row.used_bytes ?? 0) + (row.held_bytes ?? 0),
+                            ),
+                            now: formatBytes(row.threshold ?? 0),
+                          })}
+                        />
                       </div>
                     )}
                   </div>
@@ -1508,9 +1505,7 @@ export function CleanupFolderCheckup({
       <div className="mb-2 flex items-center gap-2">
         <FolderSearch className="h-4 w-4 text-secondary" />
         <span className="text-subhead text-primary">{t("tools.frTitle")}</span>
-        <span className="text-footnote text-tertiary">
-          {t("tools.frSubtitle", { days })}
-        </span>
+        <HelpTip text={t("tools.frSubtitle", { days })} />
         {rows && total > 0 && (
           <span className="ml-auto text-footnote text-tertiary">
             {t("tools.frSummary", { total, bad })}
@@ -1548,14 +1543,16 @@ export function CleanupFolderCheckup({
           </div>
           {beat.state === "stopped" && logon === false && (
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              <span className="text-caption text-tertiary">{t("tools.frBeatAutoHint")}</span>
-              <button
-                className="btn btn-secondary btn-sm ml-auto"
-                disabled={busy}
-                onClick={() => void enableLogon()}
-              >
-                {t("tools.frBeatAutoOn")}
-              </button>
+              <div className="ml-auto flex items-center gap-1.5">
+                <HelpTip text={t("tools.frBeatAutoHint")} />
+                <button
+                  className="btn btn-secondary btn-sm"
+                  disabled={busy}
+                  onClick={() => void enableLogon()}
+                >
+                  {t("tools.frBeatAutoOn")}
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1604,10 +1601,8 @@ export function CleanupFolderCheckup({
           {note && <div className="mt-2 text-footnote text-success">{note}</div>}
           {bad > 0 && onGoPlans && (
             <div className="mt-2 flex items-center gap-2 border-t border-border px-2 pt-2">
-              <span className="text-footnote text-tertiary">
-                {t("tools.frFixHint", { bad })}
-              </span>
-              <button className="btn btn-secondary btn-sm ml-auto" onClick={onGoPlans}>
+              <HelpTip text={t("tools.frFixHint", { bad })} className="ml-auto" />
+              <button className="btn btn-secondary btn-sm" onClick={onGoPlans}>
                 {t("tools.frGoPlans")}
               </button>
             </div>

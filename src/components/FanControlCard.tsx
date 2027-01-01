@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Gauge, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Gauge, Pencil, Plus, Trash2 } from "lucide-react";
 import { Switch } from "@/components/Switch";
+import { HelpTip } from "@/components/HelpTip";
 import {
   fanChannels,
   fanProfileClear,
@@ -802,9 +803,11 @@ export function FanControlCard() {
         <>
           {/* —— 状态：只读 —— */}
           <div className="mt-4" data-fan-section="state">
-            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-              <span className="text-caption font-medium text-primary">{t("monitor.fan.sectionState")}</span>
-              <span className="text-caption text-tertiary">{t("monitor.fan.stateHint")}</span>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <span className="flex items-center gap-1.5 text-caption font-medium text-primary">
+                <span>{t("monitor.fan.sectionState")}</span>
+                <HelpTip text={t("monitor.fan.stateHint")} />
+              </span>
             </div>
             <div className="mt-2 space-y-2">
               {channelGroups.map((group) => (
@@ -900,11 +903,14 @@ export function FanControlCard() {
           {/* —— 控制：方案 —— */}
           <div className="mt-4" data-fan-section="control">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-caption font-medium text-primary">
-                {t("monitor.fan.sectionControl")}
-                <span className="ml-2 font-normal text-tertiary" data-fan-count="1">
-                  {t("monitor.fan.count", { n: profiles.length, active: enabledCount })}
+              <span className="flex items-center gap-1.5 text-caption font-medium text-primary">
+                <span>
+                  {t("monitor.fan.sectionControl")}
+                  <span className="ml-2 font-normal text-tertiary" data-fan-count="1">
+                    {t("monitor.fan.count", { n: profiles.length, active: enabledCount })}
+                  </span>
                 </span>
+                <HelpTip text={t("monitor.fan.guardNoteShort")} />
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -1155,11 +1161,6 @@ export function FanControlCard() {
           {t("monitor.fan.store", { path: state.path })}
         </div>
       ) : null}
-
-      <div className="mt-3 flex items-start gap-2 rounded-lg bg-inset px-3 py-2" data-fan-guard="1">
-        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
-        <span className="min-w-0 flex-1 text-caption text-tertiary">{t("monitor.fan.guardNoteShort")}</span>
-      </div>
 
       {/* 表单在弹窗里：左栏填、右栏看，关窗只走右上角 ×。 */}
       {draft ? (

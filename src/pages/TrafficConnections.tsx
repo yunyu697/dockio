@@ -30,6 +30,7 @@ import {
   type TrafficSnapshot,
 } from "@/bridge/tauri";
 import type { DataMode, DataUnit } from "@/pages/TrafficOverview";
+import { HelpTip } from "@/components/HelpTip";
 
 type Props = {
   snapshot: TrafficSnapshot;
@@ -594,7 +595,7 @@ export function TrafficConnections({
             </label>
           )}
 
-          <span className="tm-conn-filter-hint">{t("traffic.inFilterHint")}</span>
+          <HelpTip text={t("traffic.inFilterHint")} />
 
           {hasFilters && (
             <button
@@ -660,9 +661,11 @@ export function TrafficConnections({
       >
         <div className="tm-conn-head">
           <div className="tm-conn-head-left">
-            <span className="tm-card-title">{t("traffic.inTableTitle")}</span>
+            <span className="flex items-center gap-1.5">
+              <span className="tm-card-title">{t("traffic.inTableTitle")}</span>
+              <HelpTip text={`${t("traffic.inTableHint")} ${t("traffic.inPageHint")}`} />
+            </span>
             <span className="tm-rank-count">{filtered.length.toLocaleString()}</span>
-            <span className="tm-conn-head-hint">{t("traffic.inTableHint")}</span>
           </div>
           <div className="tm-export-wrap" ref={exportRef}>
             <button
@@ -916,12 +919,6 @@ export function TrafficConnections({
                   total: filtered.length.toLocaleString(),
                   size: PAGE_SIZE,
                 })}
-              </span>
-              <span className="tm-foot-hint">
-                <span className="tm-kbd">Ctrl</span>
-                <span className="tm-kbd">←</span>
-                <span className="tm-kbd">→</span>
-                {t("traffic.inPageHint")}
               </span>
               <div className="tm-pager">
                 <button

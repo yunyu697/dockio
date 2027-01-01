@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import {
   AlarmClock,
   AlertTriangle,
@@ -1609,6 +1610,9 @@ export function CleanupPlanView({
             >
               {t("tools.cpNew")}
             </button>
+            <HelpTip
+              text={[t("tools.cpHint"), t("tools.cpHintWsl"), t("tools.cpHintMirror")].join(" ")}
+            />
           </div>
         }
       />
@@ -1628,6 +1632,7 @@ export function CleanupPlanView({
           <div className="flex items-center gap-2 text-body text-primary">
             <ShieldCheck className="h-4 w-4 text-warning" />
             <span>{t("tools.cpPendingTitle", { count: pending.length })}</span>
+            <HelpTip text={t("tools.cpPendingHint")} />
           </div>
           {pending.map((batch) => {
             const left = batch.due_at * 1000 - clock;
@@ -1681,7 +1686,6 @@ export function CleanupPlanView({
               </div>
             );
           })}
-          <span className="text-caption text-tertiary">{t("tools.cpPendingHint")}</span>
         </div>
       )}
 
@@ -1795,26 +1799,24 @@ export function CleanupPlanView({
             <span className="text-footnote text-secondary">{t("tools.cpActions")}</span>
             <div className="flex flex-col gap-1.5">
               {ACTION_KEYS.map((key) => (
-                <label key={key} className="flex items-center gap-2 text-body text-primary">
-                  <input
-                    type="checkbox"
-                    checked={draft.actions[key]}
-                    onChange={(e) =>
-                      setDraft({
-                        ...draft,
-                        actions: { ...draft.actions, [key]: e.target.checked },
-                      })
-                    }
-                  />
-                  <span className="flex flex-col">
+                <div key={key} className="flex items-center gap-2">
+                  <label className="flex items-center gap-2 text-body text-primary">
+                    <input
+                      type="checkbox"
+                      checked={draft.actions[key]}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          actions: { ...draft.actions, [key]: e.target.checked },
+                        })
+                      }
+                    />
                     <span>{actionLabel(key)}</span>
-                    {key === "system_junk" && (
-                      <span className="text-caption text-tertiary">
-                        {t("tools.cpActJunkHint")}
-                      </span>
-                    )}
-                  </span>
-                </label>
+                  </label>
+                  {key === "system_junk" && (
+                    <HelpTip text={t("tools.cpActJunkHint")} />
+                  )}
+                </div>
               ))}
             </div>
             {/* 系统占用勾上就地把「清到哪一档、哪些别动」选清楚：范围只在规则页
@@ -1904,31 +1906,37 @@ export function CleanupPlanView({
                   if (e.key === "Enter") addTarget();
                 }}
               />
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={addTarget}
-                disabled={targetInput.trim().length === 0 || draft.targets.length >= 8}
-              >
-                {t("tools.cpTargetAdd")}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={addTarget}
+                  disabled={targetInput.trim().length === 0 || draft.targets.length >= 8}
+                >
+                  {t("tools.cpTargetAdd")}
+                </button>
+                <HelpTip text={t("tools.cpTargetHint")} />
+              </div>
             </div>
-            <span className="text-caption text-tertiary">{t("tools.cpTargetHint")}</span>
           </div>
 
           <div className="mb-3 flex flex-wrap items-end gap-3">
-            <label className="flex flex-col gap-1">
-              <span className="text-footnote text-secondary">{t("tools.cpMinBytes")}</span>
+            <div className="flex flex-col gap-1">
+              <span className="flex items-center gap-1.5 text-footnote text-secondary">
+                {t("tools.cpMinBytes")}
+                <HelpTip text={t("tools.cpMinHint")} />
+              </span>
               <div className="flex items-center gap-2">
                 <input
                   className="input w-28"
                   inputMode="numeric"
                   value={draft.minMb}
                   onChange={(e) => setDraft({ ...draft, minMb: e.target.value })}
+                  aria-label={t("tools.cpMinBytes")}
                 />
                 <span className="text-footnote text-tertiary">MB</span>
               </div>
-            </label>
+            </div>
             <label className="flex items-center gap-2 pb-1.5 text-body text-primary">
               <input
                 type="checkbox"
@@ -1945,26 +1953,26 @@ export function CleanupPlanView({
               />
               <span>{t("tools.cpNotify")}</span>
             </label>
-            <span className="mb-2 text-footnote text-tertiary">{t("tools.cpMinHint")}</span>
           </div>
 
           {!draft.dryRun && draft.targets.length > 0 && (
             <div className="mb-3 flex flex-wrap items-end gap-3 rounded-[--radius-sm] border border-border px-3 py-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-footnote text-secondary">{t("tools.cpReview")}</span>
+              <div className="flex flex-col gap-1">
+                <span className="flex items-center gap-1.5 text-footnote text-secondary">
+                  {t("tools.cpReview")}
+                  <HelpTip text={t("tools.cpReviewHint")} />
+                </span>
                 <div className="flex items-center gap-2">
                   <input
                     className="input w-24"
                     inputMode="numeric"
                     value={draft.reviewMin}
                     onChange={(e) => setDraft({ ...draft, reviewMin: e.target.value })}
+                    aria-label={t("tools.cpReview")}
                   />
                   <span className="text-footnote text-tertiary">{t("tools.cpReviewUnit")}</span>
                 </div>
-              </label>
-              <span className="mb-2 min-w-0 flex-1 text-caption text-tertiary">
-                {t("tools.cpReviewHint")}
-              </span>
+              </div>
             </div>
           )}
 
@@ -2427,12 +2435,6 @@ export function CleanupPlanView({
             })}
           </div>
         )}
-
-        <div className="mt-3 flex flex-col gap-1 text-footnote text-tertiary">
-          <div>{t("tools.cpHint")}</div>
-          <div>{t("tools.cpHintWsl")}</div>
-          <div>{t("tools.cpHintMirror")}</div>
-        </div>
       </div>
 
       {historyShown.length > 0 && (

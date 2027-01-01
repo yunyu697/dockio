@@ -27,6 +27,7 @@ import {
   type TrafficSettingsView,
 } from "@/bridge/tauri";
 import { TrafficNotifySettingsPanel } from "@/pages/TrafficNotifySettingsPanel";
+import { HelpTip } from "@/components/HelpTip";
 
 type Props = {
   events: TrafficNotifyEvent[];
@@ -535,9 +536,9 @@ export function TrafficNotify({
       return (
         <aside className="card tm-notify-side" data-notify-side="empty">
           <div className="tm-conn-head tm-notify-head">
-            <div className="min-w-0">
+            <div className="flex min-w-0 items-center gap-1.5">
               <h3 className="tm-card-title">{t("traffic.notifySettingsTitle")}</h3>
-              <p className="tm-card-sub">{t("traffic.notifySettingsEmptySub")}</p>
+              <HelpTip text={t("traffic.notifySettingsEmptySub")} />
             </div>
           </div>
           <div className="tm-notify-empty-body">
@@ -560,9 +561,9 @@ export function TrafficNotify({
     return (
       <aside className="card tm-notify-side" data-notify-side="settings">
         <div className="tm-conn-head tm-notify-head">
-          <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-1.5">
             <h3 className="tm-card-title">{t("traffic.notifySettingsTitle")}</h3>
-            <p className="tm-card-sub">{t("traffic.notifySettingsSubtitle")}</p>
+            <HelpTip text={t("traffic.notifySettingsSubtitle")} />
           </div>
           <button
             type="button"
@@ -614,7 +615,7 @@ export function TrafficNotify({
           <div className="tm-conn-head tm-notify-head">
             <div className="tm-conn-head-left">
               <h3 className="tm-card-title">{t("traffic.notifyTitle")}</h3>
-              <span className="tm-conn-head-hint">{t("traffic.notifySubtitle")}</span>
+              <HelpTip text={t("traffic.notifySubtitle")} />
             </div>
             <div className="tm-notify-actions">
               <button

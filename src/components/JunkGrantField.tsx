@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { systemJunkItems, type JunkItem } from "@/bridge/tauri";
 import { JUNK_HINT, JUNK_LABEL, JUNK_RISK_COLOR } from "@/lib/junkLabels";
@@ -87,18 +88,22 @@ export function JunkGrantField({ scope, exclude, onScope, onExclude, busy, auto 
   return (
     <div className="flex w-full flex-col gap-2 rounded-[--radius-sm] border border-border px-3 py-2">
       <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 text-footnote text-secondary">
-          {t("rules.junkScope")}
+        <div className="flex items-center gap-2 text-footnote text-secondary">
+          <span className="flex items-center gap-1.5">
+            {t("rules.junkScope")}
+            <HelpTip text={note} />
+          </span>
           <select
             className="input"
             value={scope === SCOPE_WIDE ? SCOPE_WIDE : SCOPE_SAFE}
             onChange={(e) => onScope(e.target.value)}
             disabled={busy}
+            aria-label={t("rules.junkScope")}
           >
             <option value={SCOPE_SAFE}>{t("rules.junkScopeSafe")}</option>
             <option value={SCOPE_WIDE}>{t("rules.junkScopeCareful")}</option>
           </select>
-        </label>
+        </div>
         <span className="text-caption text-tertiary" data-junk-grant-summary>
           {failure
             ? t("rules.junkItemsFailed")
@@ -114,14 +119,6 @@ export function JunkGrantField({ scope, exclude, onScope, onExclude, busy, auto 
                   : t("rules.junkKeepSummaryAutoSafe", { keep: autoKept.length })}
         </span>
       </div>
-
-      {/* 范围和剪刀必须同一把：阈值的读数按同一个范围 + 排除项算，界面要说出来，
-          否则用户会以为「安全档 13 MB 没过门槛」等于「这一轮什么都没清」。 */}
-      <p
-        className={`text-caption ${scope === SCOPE_WIDE ? "text-warning" : "text-tertiary"}`}
-      >
-        {note}
-      </p>
 
       {items && inScope.length === 0 && (
         <p className="text-caption text-warning">{t("rules.junkKeepEmpty")}</p>

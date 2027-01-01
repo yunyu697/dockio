@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { DetailHeader } from "@/components/DetailHeader";
+import { HelpTip } from "@/components/HelpTip";
 import { groupOfView } from "@/lib/toolsCatalog";
 import {
   formatBytes,
@@ -751,9 +752,9 @@ export function TrafficConnectionDetail({
 
               <section className="card tm-detail-msg-card">
                 <div className="tm-card-head">
-                  <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <div className="tm-card-title">{t("traffic.dtMsgTitle")}</div>
-                    <div className="tm-card-sub">{t("traffic.dtMsgSub")}</div>
+                    <HelpTip text={`${t("traffic.dtMsgSub")} ${t("traffic.dtMsgHint")}`} />
                   </div>
                 </div>
                 {c.messages.length > 0 ? (
@@ -767,16 +768,15 @@ export function TrafficConnectionDetail({
                 ) : (
                   <div className="tm-detail-muted">{t("traffic.dtMsgEmpty")}</div>
                 )}
-                <div className="tm-detail-hint">{t("traffic.dtMsgHint")}</div>
               </section>
             </div>
 
             <div className="tm-detail-col">
               <section className="card tm-detail-facts-card">
                 <div className="tm-card-head">
-                  <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <div className="tm-card-title">{t("traffic.dtInfoTitle")}</div>
-                    <div className="tm-card-sub">{t("traffic.dtInfoSub")}</div>
+                    <HelpTip text={t("traffic.dtInfoSub")} />
                   </div>
                   <span
                     className={`badge tm-detail-badge${
@@ -924,12 +924,12 @@ export function TrafficConnectionDetail({
 
               <section className="card tm-detail-trend-card">
                 <div className="tm-card-head">
-                  <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <div className="tm-card-title">
                       {t("traffic.dtTrendTitle")}
                       <span className="tm-enh">{t("traffic.ovEnh")}</span>
                     </div>
-                    <div className="tm-card-sub">{t("traffic.dtTrendSub")}</div>
+                    <HelpTip text={t("traffic.dtTrendSub")} />
                   </div>
                   <div className="tm-detail-legend">
                     <span>
@@ -1010,12 +1010,12 @@ export function TrafficConnectionDetail({
             <div className="tm-detail-col">
               <section className="card tm-detail-stats-card">
                 <div className="tm-card-head">
-                  <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <div className="tm-card-title">
                       {t("traffic.dtStatsTitle")}
                       <span className="tm-enh">{t("traffic.ovEnh")}</span>
                     </div>
-                    <div className="tm-card-sub">{t("traffic.dtStatsSub")}</div>
+                    <HelpTip text={t("traffic.dtStatsSub")} />
                   </div>
                   <span className="badge tm-detail-badge">{c.protocol || "—"}</span>
                 </div>
@@ -1078,12 +1078,12 @@ export function TrafficConnectionDetail({
 
               <section className="card tm-detail-risk-card">
                 <div className="tm-card-head">
-                  <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-1.5">
                     <div className="tm-card-title">
                       {t("traffic.dtRiskTitle")}
                       <span className="tm-enh">{t("traffic.ovEnh")}</span>
                     </div>
-                    <div className="tm-card-sub">{t("traffic.dtRiskSub")}</div>
+                    <HelpTip text={`${t("traffic.dtRiskSub")} ${t("traffic.dtRiskHint")}`} />
                   </div>
                   <span className={`badge tm-detail-badge ${c.blacklisted ? " red" : " green"}`}>
                     <span className="tm-detail-dot" aria-hidden />
@@ -1126,7 +1126,6 @@ export function TrafficConnectionDetail({
                     </span>
                   </div>
                 </div>
-                <div className="tm-detail-hint">{t("traffic.dtRiskHint")}</div>
                 <div className="tm-detail-actions">
                   <button
                     type="button"

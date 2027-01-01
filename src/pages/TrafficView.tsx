@@ -8,9 +8,7 @@ import {
   FileText,
   FolderOpen,
   Globe,
-  Info,
   Loader2,
-  Lock,
   Pause,
   Play,
   RefreshCw,
@@ -22,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { DetailHeader } from "@/components/DetailHeader";
+import { HelpTip } from "@/components/HelpTip";
 import { TrafficOverview, type DataMode, type DataUnit } from "@/pages/TrafficOverview";
 import { TrafficConnections } from "@/pages/TrafficConnections";
 import { TrafficConnectionDetail } from "@/pages/TrafficConnectionDetail";
@@ -768,11 +767,11 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
   const renderBpfCard = () => (
     <section className={`card tm-side-card${bpfCardDisabled ? " is-dim" : ""}`}>
       <div className="tm-card-head">
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-1.5">
           <h3 className="tm-side-title">{t("traffic.bpfTitle")}</h3>
-          <p className="tm-side-sub">
-            {isFile ? t("traffic.bpfSubFile") : t("traffic.bpfSubDevice")}
-          </p>
+          <HelpTip
+            text={`${isFile ? t("traffic.bpfSubFile") : t("traffic.bpfSubDevice")} ${bpfHint}`}
+          />
         </div>
         <ToggleCheck
           checked={bpfEnabled}
@@ -791,7 +790,6 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
         spellCheck={false}
         aria-label={t("traffic.bpfLabel")}
       />
-      <p className="tm-side-hint">{bpfHint}</p>
     </section>
   );
 
@@ -827,8 +825,10 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
               <span className="tm-empty-ic">
                 <ShieldAlert className="h-6 w-6" />
               </span>
-              <h2 className="tm-empty-title">{t("traffic.driverMissingTitle")}</h2>
-              <p className="tm-empty-text">{t("traffic.driverMissingText")}</p>
+              <h2 className="tm-empty-title flex items-center justify-center gap-1.5">
+                <span>{t("traffic.driverMissingTitle")}</span>
+                <HelpTip text={t("traffic.driverMissingText")} />
+              </h2>
               {status?.error && <p className="tm-empty-error">{status.error}</p>}
               <div className="tm-empty-actions">
                 <button type="button" className="btn btn-accent" onClick={openNpcapDownload}>
@@ -857,9 +857,9 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
             {renderBpfCard()}
             <section className="card tm-side-card is-dim">
               <div className="tm-card-head">
-                <div className="min-w-0">
+                <div className="flex min-w-0 items-center gap-1.5">
                   <h3 className="tm-side-title">{t("traffic.pcapTitle")}</h3>
-                  <p className="tm-side-sub">{t("traffic.pcapSub")}</p>
+                  <HelpTip text={`${t("traffic.pcapSub")} ${t("traffic.pcapHint")}`} />
                 </div>
                 <ToggleCheck
                   checked={exportEnabled}
@@ -899,11 +899,11 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
               </div>
             </section>
             <section className="card tm-info-card is-alert">
-              <h3 className="tm-info-alerttitle">
+              <h3 className="tm-info-alerttitle flex items-center gap-1.5">
                 <TriangleAlert className="h-4 w-4" />
-                {t("traffic.installThenStart")}
+                <span>{t("traffic.installThenStart")}</span>
+                <HelpTip text={t("traffic.npcapInstallHint")} />
               </h3>
-              <p className="tm-info-alerttext">{t("traffic.npcapInstallHint")}</p>
               <div className="tm-info-foot">
                 <span className="tm-selected">{t("traffic.driverStatusMissing")}</span>
                 <button type="button" className="btn btn-accent" disabled>
@@ -920,9 +920,9 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       <div className="tm-setup-grid">
         <section className="card tm-setup-card tm-main-card">
           <div className="tm-card-head">
-            <div className="min-w-0">
+            <div className="flex min-w-0 items-center gap-1.5">
               <h2 className="tm-card-title">{t("traffic.adaptersTitle")}</h2>
-              <p className="tm-card-sub">{t("traffic.adaptersSub")}</p>
+              <HelpTip text={t("traffic.adaptersSub")} />
             </div>
           </div>
           {adapterList.length === 0 ? (
@@ -930,8 +930,10 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
               <span className="tm-empty-ic">
                 <Globe className="h-5 w-5" />
               </span>
-              <h3 className="tm-empty-title">{t("traffic.noAdapters")}</h3>
-              <p className="tm-empty-text">{t("traffic.noAdaptersHint")}</p>
+              <h3 className="tm-empty-title flex items-center justify-center gap-1.5">
+                <span>{t("traffic.noAdapters")}</span>
+                <HelpTip text={t("traffic.noAdaptersHint")} />
+              </h3>
             </div>
           ) : (
             <div className="tm-adapter-list" role="radiogroup" aria-label={t("traffic.adaptersTitle")}>
@@ -996,9 +998,9 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
           {renderBpfCard()}
           <section className={`card tm-side-card${exportEnabled ? "" : " is-dim"}`}>
             <div className="tm-card-head">
-              <div className="min-w-0">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <h3 className="tm-side-title">{t("traffic.pcapTitle")}</h3>
-                <p className="tm-side-sub">{t("traffic.pcapSub")}</p>
+                <HelpTip text={`${t("traffic.pcapSub")} ${t("traffic.pcapHint")}`} />
               </div>
               <ToggleCheck
                 checked={exportEnabled}
@@ -1037,23 +1039,15 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
                 </button>
               </div>
             </div>
-            <p className="tm-side-hint">{t("traffic.pcapHint")}</p>
           </section>
           <section className="card tm-info-card">
             <div className="tm-info-rows">
-              <div className="tm-inforow">
-                <Lock className="h-3.5 w-3.5" />
-                <span>{t("traffic.localNote")}</span>
-              </div>
               <div className="tm-inforow">
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span>
                   {t("traffic.driverStatusReady", { version: status?.version || "—" })}
                 </span>
-              </div>
-              <div className="tm-inforow">
-                <Info className="h-3.5 w-3.5" />
-                <span>{t("traffic.startHintDevice")}</span>
+                <HelpTip text={`${t("traffic.localNote")} ${t("traffic.startHintDevice")}`} />
               </div>
             </div>
             <div className="tm-info-foot">
@@ -1088,9 +1082,9 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
       <div className="tm-setup-grid">
         <section className="card tm-setup-card tm-main-card">
           <div className="tm-card-head">
-            <div className="min-w-0">
+            <div className="flex min-w-0 items-center gap-1.5">
               <h2 className="tm-card-title">{t("traffic.fileTitle")}</h2>
-              <p className="tm-card-sub">{t("traffic.fileSub")}</p>
+              <HelpTip text={`${t("traffic.fileSub")} ${t("traffic.fileReadOnly")}`} />
             </div>
           </div>
           {pcapPath ? (
@@ -1148,7 +1142,6 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
                 )}
                 {t("traffic.fileChoose")}
               </button>
-              <p className="tm-filehint">{t("traffic.fileReadOnly")}</p>
             </div>
           )}
           {pcapPath && (
@@ -1181,9 +1174,9 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
           {renderBpfCard()}
           <section className="card tm-side-card">
             <div className="tm-card-head">
-              <div className="min-w-0">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <h3 className="tm-side-title">{t("traffic.capTitle")}</h3>
-                <p className="tm-side-sub">{t("traffic.capSub")}</p>
+                <HelpTip text={`${t("traffic.capSub")} ${t("traffic.stillSupported")}`} />
               </div>
             </div>
             <ul className="tm-cap-list">
@@ -1211,11 +1204,11 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
           </section>
           {!driverReady ? (
             <section className="card tm-info-card is-alert">
-              <h3 className="tm-info-alerttitle">
+              <h3 className="tm-info-alerttitle flex items-center gap-1.5">
                 <TriangleAlert className="h-4 w-4" />
-                {t("traffic.driverMissingTitle")}
+                <span>{t("traffic.driverMissingTitle")}</span>
+                <HelpTip text={t("traffic.fileDriverHint")} />
               </h3>
-              <p className="tm-info-alerttext">{t("traffic.fileDriverHint")}</p>
               <div className="tm-info-foot">
                 <span className="tm-selected">{t("traffic.driverStatusMissing")}</span>
                 <button type="button" className="btn btn-accent" disabled>
@@ -1226,17 +1219,13 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
             </section>
           ) : (
             <section className="card tm-info-card">
-              <div className="tm-info-rows">
-                <div className="tm-inforow">
-                  <Info className="h-3.5 w-3.5" />
-                  <span>{t("traffic.stillSupported")}</span>
-                </div>
-              </div>
               <div className="tm-info-foot">
-                <span className="tm-selected">
-                  {pcapPath
-                    ? t("traffic.readingFileSize", { size: formatBytes(fileSize) })
-                    : t("traffic.fileNone")}
+                <span className="tm-selected flex items-center gap-1.5">
+                  <span>
+                    {pcapPath
+                      ? t("traffic.readingFileSize", { size: formatBytes(fileSize) })
+                      : t("traffic.fileNone")}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1276,8 +1265,9 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
           <div className="tm-wait-ic">
             <Loader2 className="h-6 w-6 animate-spin" />
           </div>
-          <h2 className="tm-wait-title">
-            {waitIsFile ? t("traffic.waitingFileTitle") : t("traffic.waitingTitle")}
+          <h2 className="tm-wait-title flex items-center justify-center gap-1.5">
+            <span>{waitIsFile ? t("traffic.waitingFileTitle") : t("traffic.waitingTitle")}</span>
+            <HelpTip text={waitIsFile ? t("traffic.waitingFileHint") : t("traffic.waitingHint")} />
           </h2>
           <p className="tm-wait-text">
             {waitIsFile ? t("traffic.waitingFileText") : t("traffic.waitingText")}
@@ -1324,9 +1314,6 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
             )}
             {waitIsFile ? t("traffic.stopAnalyze") : t("traffic.stopMonitor")}
           </button>
-          <p className="tm-wait-hint">
-            {waitIsFile ? t("traffic.waitingFileHint") : t("traffic.waitingHint")}
-          </p>
         </section>
       </div>
     );
@@ -1521,7 +1508,6 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
               </span>
               <span className="tm-source-main">
                 <span className="tm-source-title">{t("traffic.sourceDevice")}</span>
-                <span className="tm-source-sub">{t("traffic.sourceDeviceSub")}</span>
               </span>
               <span className={`tm-radio${source === "device" ? " on" : ""}`} aria-hidden>
                 {source === "device" && <span className="tm-radio-dot" />}
@@ -1542,7 +1528,6 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
               </span>
               <span className="tm-source-main">
                 <span className="tm-source-title">{t("traffic.sourceFile")}</span>
-                <span className="tm-source-sub">{t("traffic.sourceFileSub")}</span>
               </span>
               <span className={`tm-radio${source === "file" ? " on" : ""}`} aria-hidden>
                 {source === "file" && <span className="tm-radio-dot" />}
@@ -1564,7 +1549,6 @@ export function TrafficView({ onBack }: { onBack: () => void }) {
                   {t("traffic.sourceIpfix")}
                   <span className="tm-tag tm-tag-phase">{t("traffic.phaseTwo")}</span>
                 </span>
-                <span className="tm-source-sub">{t("traffic.sourceIpfixSub")}</span>
               </span>
               <span className="tm-radio" aria-hidden />
             </button>

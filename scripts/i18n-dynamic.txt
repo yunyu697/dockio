@@ -12,7 +12,7 @@
 #   - 出处 = 产生这些键的源码文件。门禁核对文件存在，且文件里真的出现这个模式的字面前缀；
 #     声明一个源码里没有的前缀，红。
 
-cleanup.                10  src/pages/Cleanup.tsx               — 范围表里放 scopeKey / 项名常量
+cleanup.                7   src/pages/Cleanup.tsx               — 范围表里放 scopeKey / 项名常量
 health.boot.            6   src/pages/Health.tsx                — deed 与 trend 分支里按状态取键
 monitor.fan.reading     2   src/components/FanControlCard.tsx   — 状态行按阶段取键
 monitor.fan.reason.     16  src/components/FanControlCard.tsx   — `const key = `monitor.fan.reason.${code}` 之后再 t(key)

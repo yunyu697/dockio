@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { CalendarPlus, ChevronDown, ChevronRight, Copy, FileSearch, FolderOpen, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
 import {
@@ -382,9 +383,9 @@ export function LargeFilesView() {
 
   return (
     <div className="card">
-      <div className="mb-3">
-        <div className="text-body font-medium text-primary">{t("tools.lfTitle")}</div>
-        <div className="mt-0.5 text-caption text-tertiary">{t("tools.lfSubtitle")}</div>
+      <div className="mb-3 flex items-center gap-1.5 text-body font-medium text-primary">
+        <span>{t("tools.lfTitle")}</span>
+        <HelpTip text={`${t("tools.lfSubtitle")} ${t("tools.lfHint")}`} />
       </div>
 
       {error && <div className="mb-3 text-body text-danger">{error}</div>}
@@ -499,9 +500,9 @@ export function LargeFilesView() {
 
           {treeRows.length > 0 && (
             <div className="mb-3">
-              <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
+              <div className="mb-1 flex flex-wrap items-center gap-x-1.5">
                 <span className="text-footnote text-secondary">{t("tools.lfTreeTitle")}</span>
-                <span className="text-caption text-tertiary">{t("tools.lfTreeHint")}</span>
+                <HelpTip text={t("tools.lfTreeHint")} />
               </div>
               <div className="flex flex-col">
                 {treeRows.map(({ node, depth }) => {
@@ -768,7 +769,6 @@ export function LargeFilesView() {
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <div className="text-footnote text-tertiary">{t("tools.lfHint")}</div>
         {selectedRows.length > 0 && (
           <div className="ml-auto flex items-center gap-2">
             <span className="text-footnote text-secondary">

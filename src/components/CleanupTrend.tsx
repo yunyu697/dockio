@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import {
@@ -100,9 +101,9 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
     <>
       <div className="card mb-3">
         <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <div className="text-body font-medium text-primary">{t("tools.trWeeksTitle")}</div>
-            <div className="mt-0.5 text-caption text-tertiary">{t("tools.trWeeksSubtitle")}</div>
+          <div className="flex items-center gap-1.5 text-body font-medium text-primary">
+            <span>{t("tools.trWeeksTitle")}</span>
+            <HelpTip text={t("tools.trWeeksSubtitle")} />
           </div>
           <div className="flex items-center gap-1">
             {WEEK_WINDOWS.map((w) => (
@@ -173,9 +174,9 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
       </div>
 
       <div className="card mb-3">
-        <div className="mb-3">
-          <div className="text-body font-medium text-primary">{t("tools.trActionsTitle")}</div>
-          <div className="mt-0.5 text-caption text-tertiary">{t("tools.trActionsSubtitle")}</div>
+        <div className="mb-3 flex items-center gap-1.5 text-body font-medium text-primary">
+          <span>{t("tools.trActionsTitle")}</span>
+          <HelpTip text={`${t("tools.trActionsSubtitle")} ${t("tools.trActionsHint")}`} />
         </div>
 
         {!trend ? (
@@ -239,23 +240,23 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
           </>
         )}
 
-        <div className="mt-3 text-footnote text-tertiary">
-          {staleActions.length > 0
-            ? t("tools.trActionsStale", {
-                count: staleActions.length,
-                names: staleActions.map((a) => actionLabel(a.key)).join("、"),
-              })
-            : t("tools.trActionsHint")}
-        </div>
+        {staleActions.length > 0 && (
+          <div className="mt-3 text-footnote text-tertiary">
+            {t("tools.trActionsStale", {
+              count: staleActions.length,
+              names: staleActions.map((a) => actionLabel(a.key)).join("、"),
+            })}
+          </div>
+        )}
       </div>
 
       {trend && trend.gates.length > 0 && (
         <div className="card mb-3">
-          <div className="mb-3">
-            <div className="text-body font-medium text-primary">{t("tools.trGateTitle")}</div>
-            <div className="mt-0.5 text-caption text-tertiary">
-              {t("tools.trGateSubtitle", { rounds: trend.gates[0].rounds })}
-            </div>
+          <div className="mb-3 flex items-center gap-1.5 text-body font-medium text-primary">
+            <span>{t("tools.trGateTitle")}</span>
+            <HelpTip
+              text={`${t("tools.trGateSubtitle", { rounds: trend.gates[0].rounds })} ${t("tools.trGateHint")}`}
+            />
           </div>
           {trend.gates.map((gate) => (
             <div key={gate.min_bytes} className="flex items-center gap-3 py-1.5 text-footnote">
@@ -276,7 +277,6 @@ export function CleanupTrend({ refreshKey }: { refreshKey: number }) {
               </span>
             </div>
           ))}
-          <div className="mt-2 text-footnote text-tertiary">{t("tools.trGateHint")}</div>
         </div>
       )}
     </>

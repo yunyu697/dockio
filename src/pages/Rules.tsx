@@ -19,6 +19,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
+import { HelpTip } from "@/components/HelpTip";
 import { CarefulBatchAction } from "@/components/CarefulBatchAction";
 import { JunkGrantField } from "@/components/JunkGrantField";
 import { JUNK_LABEL } from "@/lib/junkLabels";
@@ -838,21 +839,32 @@ export function Rules() {
           <option value="GB">GB</option>
         </select>
       </label>
-      <label className="flex items-center gap-2 text-footnote text-secondary">
-        {t("rules.action")}
-        <select
-          className="input"
-          value={d.action}
-          onChange={(e) => setD({ ...d, action: e.target.value })}
-          disabled={busy || !autoAllowed}
-          title={autoAllowed ? undefined : t("rules.autoUnsupported")}
-        >
-          <option value="auto_execute" disabled={!autoAllowed}>
-            {t("rules.autoExecute")}
-          </option>
-          <option value="notify_only">{t("rules.notifyOnly")}</option>
-        </select>
-      </label>
+      <div className="flex items-center gap-2 text-footnote text-secondary">
+        <label className="flex items-center gap-2">
+          {t("rules.action")}
+          <select
+            className="input"
+            value={d.action}
+            onChange={(e) => setD({ ...d, action: e.target.value })}
+            disabled={busy || !autoAllowed}
+            title={autoAllowed ? undefined : t("rules.autoUnsupported")}
+          >
+            <option value="auto_execute" disabled={!autoAllowed}>
+              {t("rules.autoExecute")}
+            </option>
+            <option value="notify_only">{t("rules.notifyOnly")}</option>
+          </select>
+        </label>
+        {d.target === "folder" ? (
+          <HelpTip
+            text={
+              d.action === "auto_execute" ? t("rules.folderAutoNote") : t("rules.folderNotifyNote")
+            }
+          />
+        ) : !autoAllowed ? (
+          <HelpTip text={t("rules.autoUnsupported")} />
+        ) : null}
+      </div>
       <div className="flex gap-2">
         <button className="btn-accent" onClick={onSave} disabled={busy}>
           {t("rules.save")}
@@ -921,16 +933,11 @@ export function Rules() {
                   )}
                 </span>
               )
-            ) : (
-              <span className="text-tertiary">{t("rules.folderHint")}</span>
-            )}
+            ) : null}
           </div>
           {historyLine(d.path) && (
             <p className="w-full text-caption text-tertiary">{historyLine(d.path)}</p>
           )}
-          <p className="w-full text-caption text-tertiary">
-            {d.action === "auto_execute" ? t("rules.folderAutoNote") : t("rules.folderNotifyNote")}
-          </p>
           {twin && (
             <p className="w-full text-caption text-danger">
               {t("rules.folderDuplicate", { path: d.path.trim() })}
@@ -942,11 +949,6 @@ export function Rules() {
             </p>
           )}
         </div>
-      )}
-      {!autoAllowed && (
-        <p className="w-full text-caption text-tertiary">
-          {t("rules.autoUnsupported")}
-        </p>
       )}
       {d.action === "auto_execute" && d.target === "recycle_bin" && (
         <p className="w-full text-caption text-warning">
@@ -971,7 +973,6 @@ export function Rules() {
     <div className="page">
       <PageHeader
         title={t("rules.title")}
-        subtitle={t("rules.subtitle")}
         action={
           <button className="btn-accent" onClick={startCreate} disabled={busy}>
             <Plus className="h-4 w-4" /> {t("rules.newRule")}
@@ -1213,8 +1214,10 @@ export function Rules() {
           <div className="page-fill flex flex-col justify-center" data-empty-panel="1">
             <div className="card empty-panel">
               <ListChecks className="empty-panel-icon h-6 w-6" />
-              <div className="text-footnote text-tertiary">{t("rules.emptyRule")}</div>
-              <div className="max-w-md text-caption text-tertiary">{t("rules.emptyHint")}</div>
+              <div className="flex items-center gap-1.5 text-footnote text-tertiary">
+                <span>{t("rules.emptyRule")}</span>
+                <HelpTip text={t("rules.emptyHint")} />
+              </div>
             </div>
           </div>
         )}

@@ -1,6 +1,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toneForGroup, type ToolGroup } from "@/lib/toolsCatalog";
+import { HelpTip } from "@/components/HelpTip";
 
 interface Props {
   title: string;
@@ -41,9 +42,9 @@ export function DetailHeader({ title, subtitle, group, onBack, backLabel, action
         </span>
       </div>
       <div className="detail-titlerow">
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-2">
           <h1 className="page-title">{title}</h1>
-          {subtitle && <p className="mt-1.5 text-callout text-secondary">{subtitle}</p>}
+          {subtitle ? <HelpTip text={subtitle} /> : null}
         </div>
         {action}
       </div>

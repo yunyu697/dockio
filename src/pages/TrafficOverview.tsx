@@ -20,6 +20,7 @@ import {
   TriangleAlert,
   Wifi,
 } from "lucide-react";
+import { HelpTip } from "@/components/HelpTip";
 import {
   formatBytes,
   trafficFavoritesSet,
@@ -480,10 +481,12 @@ export function TrafficOverview({
         <div className="tm-card-head">
           <div className="min-w-0">
             <div className="tm-rank-title">
-              <span>{title}</span>
+              <span className="flex items-center gap-1.5">
+                <span>{title}</span>
+                <HelpTip text={`${sub} ${t("traffic.ovRankFooter")}`} />
+              </span>
               <span className="tm-rank-count">{visible.length}</span>
             </div>
-            <div className="tm-rank-sub">{sub}</div>
           </div>
           <div className="tm-rank-actions">
             <button
@@ -556,7 +559,6 @@ export function TrafficOverview({
                 const unknown = !row.name || row.name === "?";
                 if (unknown) {
                   nameNode = t("traffic.ovProgramUnknown");
-                  subNode = t("traffic.ovProgramUnknownSub");
                   iconNode = (
                     <span className="tm-rank-icon tm-tone-gray" aria-hidden>
                       ?
@@ -607,10 +609,6 @@ export function TrafficOverview({
               );
             })
           )}
-        </div>
-        <div className="tm-rank-foot">
-          <span>{t("traffic.ovRankFooter")}</span>
-          <span>{t("traffic.ovRankShown", { n: visible.length })}</span>
         </div>
       </section>
     );
@@ -680,24 +678,26 @@ export function TrafficOverview({
           </span>
         </span>
         <span className="tm-cs-spacer" aria-hidden />
-        <span className="tm-cs-enh">
-          <span className="tm-enh">{t("traffic.ovEnh")}</span>
-          <span className="tm-cs-item-text">{t("traffic.ovCsEnhHint")}</span>
-        </span>
       </div>
 
       <div className={`tm-ov-stats${isFile ? " is-three" : ""}`}>
         {!isFile && (
-          <div className="card tm-ov-stat" title={t("traffic.ovStatRateHint")}>
-            <div className="tm-ov-stat-label">{t("traffic.ovStatRate")}</div>
+          <div className="card tm-ov-stat">
+            <div className="tm-ov-stat-label flex items-center gap-1.5">
+              <span>{t("traffic.ovStatRate")}</span>
+              <HelpTip text={t("traffic.ovStatRateHint")} />
+            </div>
             <div className="tm-ov-stat-value">{rateTotal}</div>
             <div className="tm-ov-stat-sub">
               {t("traffic.ovStatFlowSub", { in: rateIn, out: rateOut })}
             </div>
           </div>
         )}
-        <div className="card tm-ov-stat" title={t("traffic.ovStatFlowHint")}>
-          <div className="tm-ov-stat-label">{t("traffic.ovStatFlow")}</div>
+        <div className="card tm-ov-stat">
+          <div className="tm-ov-stat-label flex items-center gap-1.5">
+            <span>{t("traffic.ovStatFlow")}</span>
+            <HelpTip text={t("traffic.ovStatFlowHint")} />
+          </div>
           <div className="tm-ov-stat-value">
             {fmtValue(
               dataUnit === "packets"
@@ -717,17 +717,21 @@ export function TrafficOverview({
             })}
           </div>
         </div>
-        <div className="card tm-ov-stat" title={t("traffic.ovStatPacketsHint")}>
-          <div className="tm-ov-stat-label">{t("traffic.ovStatPackets")}</div>
+        <div className="card tm-ov-stat">
+          <div className="tm-ov-stat-label flex items-center gap-1.5">
+            <span>{t("traffic.ovStatPackets")}</span>
+            <HelpTip text={t("traffic.ovStatPacketsHint")} />
+          </div>
           <div className="tm-ov-stat-value">{snapshot.totalPackets.toLocaleString()}</div>
           <div className="tm-ov-stat-sub">
             {t("traffic.ovStatPacketsSub", { n: snapshot.droppedPackets.toLocaleString() })}
           </div>
         </div>
         {!isFile && (
-          <div className="card tm-ov-stat" title={t("traffic.ovStatConnHint")}>
-            <div className="tm-ov-stat-label">
-              {t("traffic.ovStatConn")}
+          <div className="card tm-ov-stat">
+            <div className="tm-ov-stat-label flex items-center gap-1.5">
+              <span>{t("traffic.ovStatConn")}</span>
+              <HelpTip text={t("traffic.ovStatConnHint")} />
               <span className="tm-enh">{t("traffic.ovEnh")}</span>
             </div>
             <div className="tm-ov-stat-value">{snapshot.connections.length.toLocaleString()}</div>
@@ -741,8 +745,10 @@ export function TrafficOverview({
       <section className="card tm-ov-chart" aria-label={t("traffic.ovChartTitle")}>
         <div className="tm-card-head">
           <div className="min-w-0">
-            <div className="tm-card-title">{t("traffic.ovChartTitle")}</div>
-            <div className="tm-card-sub">{t("traffic.ovChartSub")}</div>
+            <div className="flex items-center gap-1.5">
+              <div className="tm-card-title">{t("traffic.ovChartTitle")}</div>
+              <HelpTip text={t("traffic.ovChartSub")} />
+            </div>
           </div>
           <div className="tm-ov-toggles">
             <div className="tm-seg" role="group" aria-label={t("traffic.ovUnitAria")}>
@@ -779,11 +785,14 @@ export function TrafficOverview({
         </div>
 
         <div className="tm-ov-chart-body">
-          <div className="tm-donut-panel" title={t("traffic.ovDonutHint")}>
+          <div className="tm-donut-panel">
             <div className="tm-donut-ring" style={{ background: donut.ringBg }}>
               <div className="tm-donut-center">
                 <b title={donut.center}>{donut.center}</b>
-                <span>{t("traffic.ovDonutTotal")}</span>
+                <span className="flex items-center justify-center gap-1">
+                  <span>{t("traffic.ovDonutTotal")}</span>
+                  <HelpTip text={t("traffic.ovDonutHint")} />
+                </span>
               </div>
             </div>
             <div className="tm-donut-legend">

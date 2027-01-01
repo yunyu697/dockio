@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Loader2, Undo2 } from "lucide-react";
 import {
@@ -189,8 +190,10 @@ export function CleanupChangeLedger() {
   return (
     <div className="card mb-3" data-change-ledger={rows?.length ?? -1}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <span className="text-body text-primary">{t("tools.ledTitle")}</span>
-        <span className="min-w-0 flex-1 text-caption text-tertiary">{t("tools.ledSub")}</span>
+        <span className="flex items-center gap-1.5 text-body text-primary">
+          {t("tools.ledTitle")}
+          <HelpTip text={t("tools.ledSub")} />
+        </span>
         <button
           className="btn btn-ghost btn-sm"
           onClick={() => void sweep()}

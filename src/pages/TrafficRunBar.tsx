@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { Bell, Loader2, Pause, Play, Settings, Square, Undo2 } from "lucide-react";
 import type { TrafficSnapshot } from "@/bridge/tauri";
+import { HelpTip } from "@/components/HelpTip";
 
 export type TrafficRunTab = "overview" | "connections" | "notifications";
 
@@ -88,9 +89,7 @@ export function TrafficRunBar({
             aria-hidden
           />
           <span className="tm-ov-status-text">{currentTitle}</span>
-          {!live && isFile && (
-            <span className="tm-ov-note-inline">{t("traffic.fileDoneHint")}</span>
-          )}
+          {!live && isFile && <HelpTip text={t("traffic.fileDoneHint")} />}
         </div>
       </div>
       <div className="tm-ov-actions">

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2 } from "lucide-react";
 import {
@@ -158,8 +159,10 @@ export function CleanupSkipRules({ refreshKey = 0 }: { refreshKey?: number }) {
   return (
     <div className="card mb-3" data-skips={rules?.length ?? 0}>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <div className="text-headline text-primary">{t("tools.skTitle")}</div>
-        <div className="text-footnote text-tertiary">{t("tools.skHint")}</div>
+        <div className="flex items-center gap-1.5 text-headline text-primary">
+          <span>{t("tools.skTitle")}</span>
+          <HelpTip text={t("tools.skHint")} />
+        </div>
       </div>
 
       {audit && audit.rows.length > 0 && (

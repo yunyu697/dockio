@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { Download, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DetailHeader } from "@/components/DetailHeader";
@@ -147,6 +148,7 @@ export function CleanupLogView({
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
               {t("tools.clExport")}
             </button>
+            <HelpTip text={t("tools.clHint")} />
           </div>
         }
       />
@@ -319,8 +321,6 @@ export function CleanupLogView({
             })}
           </div>
         )}
-
-        <div className="mt-3 text-footnote text-tertiary">{t("tools.clHint")}</div>
       </div>
     </div>
   );

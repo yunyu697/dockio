@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Globe, Loader2, Lock, Volume2 } from "lucide-react";
 import type { TrafficNotifySettings, TrafficSettingsView } from "@/bridge/tauri";
+import { HelpTip } from "@/components/HelpTip";
 
 type Props = {
   settings: TrafficSettingsView;
@@ -219,11 +220,12 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
         <div className="tm-set-head">
           <div className="min-w-0">
             <div className="tm-set-title">
-              {t("traffic.setThresholdTitle")}
-              <span className="tm-set-hint">{t("traffic.setThresholdHint")}</span>
+              <span className="flex items-center gap-1.5">
+                <span>{t("traffic.setThresholdTitle")}</span>
+                <HelpTip text={`${t("traffic.setThresholdHint")} ${t("traffic.setThresholdSub")}`} />
+              </span>
               <span className="tm-enh">{t("traffic.ovEnh")}</span>
             </div>
-            <div className="tm-set-sub">{t("traffic.setThresholdSub")}</div>
           </div>
           <button
             type="button"
@@ -298,8 +300,10 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
       <div className="tm-set-block">
         <div className="tm-set-head">
           <div className="min-w-0">
-            <div className="tm-set-title">{t("traffic.setFavoritesTitle")}</div>
-            <div className="tm-set-sub">{t("traffic.setFavoritesSub")}</div>
+            <div className="tm-set-title flex items-center gap-1.5">
+              <span>{t("traffic.setFavoritesTitle")}</span>
+              <HelpTip text={t("traffic.setFavoritesSub")} />
+            </div>
           </div>
           <button
             type="button"
@@ -342,8 +346,10 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
       <div className="tm-set-block">
         <div className="tm-set-head">
           <div className="min-w-0">
-            <div className="tm-set-title">{t("traffic.setBlacklistTitle")}</div>
-            <div className="tm-set-sub">{t("traffic.setBlacklistSub")}</div>
+            <div className="tm-set-title flex items-center gap-1.5">
+              <span>{t("traffic.setBlacklistTitle")}</span>
+              <HelpTip text={t("traffic.setBlacklistSub")} />
+            </div>
           </div>
           <button
             type="button"
@@ -377,8 +383,9 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
         </div>
       </div>
 
-      <div className="tm-ch-title">
-        {t("traffic.setChannelsTitle")}
+      <div className="tm-ch-title flex items-center gap-1.5">
+        <span>{t("traffic.setChannelsTitle")}</span>
+        <HelpTip text={t("traffic.setChannelFootnote")} />
         <span className="tm-enh">{t("traffic.ovEnh")}</span>
       </div>
       <div className="tm-ch-grid">
@@ -429,11 +436,11 @@ export function TrafficNotifySettingsPanel({ settings, variant, onSave }: Props)
           />
         </div>
       </div>
-      <p className="tm-ch-foot">{t("traffic.setChannelFootnote")}</p>
 
-      <div className="tm-webhook-row" title={t("traffic.setWebhookDesc")}>
+      <div className="tm-webhook-row">
         <Globe className="h-3.5 w-3.5 shrink-0" />
         <span className="tm-webhook-name">{t("traffic.setWebhookTitle")}</span>
+        <HelpTip text={t("traffic.setWebhookDesc")} />
         <span className="badge tm-badge tm-badge-neutral tm-webhook-badge">
           {t("traffic.setChannelPhase2")}
         </span>

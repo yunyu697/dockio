@@ -435,7 +435,6 @@ export function Dashboard() {
     <div>
       <PageHeader
         title={t("dashboard.title")}
-        subtitle={t("dashboard.subtitle")}
         action={
           <button
             type="button"
@@ -541,8 +540,7 @@ export function Dashboard() {
                 );
               })}
             </div>
-            <div className="mt-4 flex items-center justify-between text-footnote text-secondary">
-              <span>{t("dashboard.cpuHint")}</span>
+            <div className="mt-4 flex items-center justify-end">
               <button className="btn btn-ghost h-7 px-2 text-caption" onClick={refresh}>
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t("common.retry")}
@@ -1071,7 +1069,6 @@ export function Dashboard() {
               })}
             </div>
           ) : null}
-          <div className="mt-4 text-caption text-tertiary">{t("dashboard.tempHint")}</div>
         </div>
 
         {/* Recent activity */}
@@ -1087,9 +1084,6 @@ export function Dashboard() {
               // 剩下交给 card-foot 压到卡底，卡被别人拉高时也不见一片空。
               <div className="empty-panel" data-empty-panel="1">
                 <span className="text-footnote text-tertiary">{t("dashboard.noActivity")}</span>
-                <span className="text-caption text-tertiary">
-                  {t("dashboard.noActivityHint")}
-                </span>
               </div>
             ) : (
               events.slice(0, 4).map((ev, i) => {

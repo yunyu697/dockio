@@ -23,6 +23,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { DeedCard } from "@/components/DeedCard";
+import { HelpTip } from "@/components/HelpTip";
 import { EndProcessConfirm } from "@/components/EndProcessConfirm";
 import { TypedConfirmDialog } from "@/components/TypedConfirmDialog";
 import { DiskUsageView } from "@/components/DiskUsageView";
@@ -327,29 +328,33 @@ function ToolGridCard({
   const { t } = useTranslation();
   const Icon = entry.icon;
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(entry.view)}
-      className="tool-card"
-      data-tool={entry.view}
-    >
-      <div className={`tile tile-${toneForGroup(entry.group)}`}>
-        <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
-      </div>
-      <div className="min-w-0">
-        <div className="line-clamp-2 text-[15px] font-semibold leading-5 text-primary">
-          {t(`tools.${entry.key}`)}
+    <div className="relative h-full">
+      <button
+        type="button"
+        onClick={() => onOpen(entry.view)}
+        className="tool-card"
+        style={{ width: "100%" }}
+        data-tool={entry.view}
+      >
+        <div className={`tile tile-${toneForGroup(entry.group)}`}>
+          <Icon className="h-[22px] w-[22px]" strokeWidth={2} />
         </div>
-        <div className="mt-0.5 line-clamp-2 text-[12px] leading-4 text-tertiary">
-          {t(`tools.desc.${entry.key}`)}
-        </div>
-        {count ? (
-          <div className="tool-card-count" data-tool-use={count}>
-            {t("tools.usedTimes", { count })}
+        <div className="min-w-0">
+          <div className="line-clamp-2 text-[15px] font-semibold leading-5 text-primary">
+            {t(`tools.${entry.key}`)}
           </div>
-        ) : null}
-      </div>
-    </button>
+          {count ? (
+            <div className="tool-card-count" data-tool-use={count}>
+              {t("tools.usedTimes", { count })}
+            </div>
+          ) : null}
+        </div>
+      </button>
+      <HelpTip
+        className="absolute right-2 top-2 z-10"
+        text={t(`tools.desc.${entry.key}`)}
+      />
+    </div>
   );
 }
 
@@ -1873,7 +1878,8 @@ export function Tools() {
       <div>
         <DetailHeader title={t("tools.policy")} subtitle={t("tools.policySubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-end">
+          <div className="mb-4 flex items-center justify-end gap-1.5">
+            <HelpTip text={t("tools.policyHint")} />
             <button
               className="btn btn-secondary"
               onClick={() => void loadPolicy()}
@@ -1901,11 +1907,9 @@ export function Tools() {
                       className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-body text-primary">
-                          {t(`tools.policyItem.${tweak.id}`)}
-                        </div>
-                        <div className="text-footnote text-secondary">
-                          {t(`tools.policyDesc.${tweak.id}`)}
+                        <div className="flex items-center gap-1.5 text-body text-primary">
+                          <span>{t(`tools.policyItem.${tweak.id}`)}</span>
+                          <HelpTip text={t(`tools.policyDesc.${tweak.id}`)} />
                         </div>
                       </div>
                       {tweak.locked ? (
@@ -1925,7 +1929,6 @@ export function Tools() {
                   ))}
                 </div>
               ))}
-              <div className="text-footnote text-tertiary">{t("tools.policyHint")}</div>
             </div>
           )}
         </div>
@@ -2845,9 +2848,9 @@ export function Tools() {
                   {t("tools.fwTabRule")}
                 </button>
               </div>
+              {fwTab === "rule" && <HelpTip text={t("tools.fwRuleHint")} />}
               <button
                 className="btn btn-secondary"
-                onClick={() => void loadFirewall()}
                 disabled={loading}
               >
                 <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -2990,9 +2993,6 @@ export function Tools() {
             </div>
           ) : (
             <div className="write-pane-body">
-              <div className="text-footnote text-tertiary" data-fw-hint="">
-                {t("tools.fwRuleHint")}
-              </div>
               <div className="flex shrink-0 items-center gap-3">
                 <input
                   className="input min-w-[200px] flex-1"
@@ -4241,11 +4241,11 @@ export function Tools() {
                       <div className="flex min-w-0 items-center gap-2">
                         <Wrench className="h-4 w-4 shrink-0 text-secondary" />
                         <div className="min-w-0">
-                          <div className="text-footnote font-medium text-primary">
-                            {t("tools.netdiagRepairTitle")}
-                          </div>
-                          <div className="text-caption text-secondary">
-                            {t("tools.netdiagRepairHint")}
+                          <div className="flex items-center gap-1.5 text-footnote font-medium text-primary">
+                            <span>{t("tools.netdiagRepairTitle")}</span>
+                            <HelpTip
+                              text={`${t("tools.netdiagRepairHint")} ${t("tools.netdiagRepairAdminNote")}`}
+                            />
                           </div>
                         </div>
                       </div>
@@ -4301,9 +4301,7 @@ export function Tools() {
                                     {t("tools.netdiagRepairReboot")}
                                   </span>
                                 )}
-                              </div>
-                              <div className="text-caption text-secondary">
-                                {t(`tools.netdiagRepairItem.${id}.hint`)}
+                                <HelpTip text={t(`tools.netdiagRepairItem.${id}.hint`)} />
                               </div>
                               {outcome?.output && (
                                 <div className="mt-1 max-w-[42rem] whitespace-pre-wrap break-words font-mono text-caption text-secondary">
@@ -4356,16 +4354,16 @@ export function Tools() {
                         );
                       })}
                     </div>
-                    <div className="border-t border-border px-4 py-2 text-caption text-secondary">
-                      {t("tools.netdiagRepairAdminNote")}
-                    </div>
                   </div>
                 );
               })()}
 
               <div className="flex flex-col">
                 <div className="grid grid-cols-[1.1fr_1.6fr_80px_88px_88px] gap-4 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
-                  <span>{t("tools.netdiagColTarget")}</span>
+                  <span className="flex items-center gap-1.5">
+                    {t("tools.netdiagColTarget")}
+                    <HelpTip text={t("tools.netdiagHint")} />
+                  </span>
                   <span>{t("tools.netdiagColAddress")}</span>
                   <span className="text-right">{t("tools.netdiagColDns")}</span>
                   <span className="text-right">{t("tools.netdiagColConnect")}</span>
@@ -4491,7 +4489,6 @@ export function Tools() {
               <div className="mt-4 flex items-start gap-2 border-t border-border pt-3">
                 <span className="text-footnote text-primary">{verdict}</span>
               </div>
-              <div className="mt-1 text-footnote text-secondary">{t("tools.netdiagHint")}</div>
             </>
           )}
         </div>
@@ -4804,12 +4801,15 @@ export function Tools() {
                     data-adapter-picked=""
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-footnote text-primary">
-                        {t("tools.adapterPicked", {
-                          name: adapterPicked.name,
-                          admin: adapterAdminText(adapterPicked.admin),
-                          status: adapterStatusText(adapterPicked.status),
-                        })}
+                      <div className="flex items-center gap-1.5 text-footnote text-primary">
+                        <span className="truncate">
+                          {t("tools.adapterPicked", {
+                            name: adapterPicked.name,
+                            admin: adapterAdminText(adapterPicked.admin),
+                            status: adapterStatusText(adapterPicked.status),
+                          })}
+                        </span>
+                        {!adapterTargetEnabled && <HelpTip text={t("tools.adapterDisableKeeps")} />}
                       </div>
                       <div className="text-footnote text-tertiary">
                         {adapterTargetEnabled
@@ -4821,9 +4821,6 @@ export function Tools() {
                               })
                             : t("tools.adapterDisableIdleConsequence")}
                       </div>
-                      {!adapterTargetEnabled && <div className="text-footnote text-tertiary">
-                        {t("tools.adapterDisableKeeps")}
-                      </div>}
                       {!adapterTargetEnabled &&
                         carrying.length === 1 &&
                         carrying[0].guid === adapterPicked.guid && (
@@ -4974,18 +4971,21 @@ export function Tools() {
                     inputMode="numeric"
                   />
                 </label>
-                <button
-                  className="btn btn-secondary"
-                  disabled={netBusy}
-                  onClick={() => void runNetworkProbe()}
-                >
-                  {netBusy ? (
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Globe className="h-4 w-4" />
-                  )}
-                  {t("tools.netProbe")}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    className="btn btn-secondary"
+                    disabled={netBusy}
+                    onClick={() => void runNetworkProbe()}
+                  >
+                    {netBusy ? (
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Globe className="h-4 w-4" />
+                    )}
+                    {t("tools.netProbe")}
+                  </button>
+                  <HelpTip text={t("tools.netHint")} />
+                </div>
               </div>
 
               {netProbe && (
@@ -5014,8 +5014,6 @@ export function Tools() {
                   )}
                 </div>
               )}
-
-              <div className="text-footnote text-tertiary">{t("tools.netHint")}</div>
             </div>
           ) : (
             <div className="write-pane-body">
@@ -5063,6 +5061,13 @@ export function Tools() {
                     </button>
                   ))}
                 </div>
+                <HelpTip
+                  text={`${t("tools.portsHint")}${
+                    portRows.some((r) => r.protocol === "UDP")
+                      ? ` ${t("tools.portsUdpNote")}`
+                      : ""
+                  }`}
+                />
                 {!portsBusy && portRows.length > 0 && (
                   <div
                     /* 读数不是控件：宽窗靠右对齐筛选组，窄窗整行落到下面一行去。
@@ -5421,13 +5426,6 @@ export function Tools() {
                       )}
                     </div>
                   )}
-
-                  <div className="shrink-0 text-footnote text-tertiary" data-ports-hint="">
-                    {t("tools.portsHint")}
-                    {portRows.some((r) => r.protocol === "UDP") && (
-                      <span className="ml-2">{t("tools.portsUdpNote")}</span>
-                    )}
-                  </div>
                 </div>
               )}
             </div>
@@ -5461,8 +5459,9 @@ export function Tools() {
             <div className="text-body text-secondary">{t("tools.menuEmpty")}</div>
           ) : (
             <div className="flex flex-col gap-2">
-              <div className="text-footnote text-tertiary">
-                {t("tools.menuCount", { count: menuEntries.length })}
+              <div className="flex items-center gap-1.5 text-footnote text-tertiary">
+                <span>{t("tools.menuCount", { count: menuEntries.length })}</span>
+                <HelpTip text={t("tools.menuHint")} />
               </div>
               {menuEntries.map((m) => (
                 <div
@@ -5490,7 +5489,6 @@ export function Tools() {
               ))}
             </div>
           )}
-          <div className="mt-3 text-footnote text-tertiary">{t("tools.menuHint")}</div>
         </div>
       </div>
     );
@@ -5506,18 +5504,22 @@ export function Tools() {
 
           <div className="flex flex-col gap-4">
             <div className="flex flex-wrap items-end gap-3">
-              <label
+              <div
                 className="flex flex-col gap-1 text-footnote text-secondary"
                 style={{ minWidth: 240, flex: 1 }}
               >
-                {t("tools.hashPath")}
+                <span className="flex items-center gap-1.5">
+                  {t("tools.hashPath")}
+                  <HelpTip text={t("tools.hashHint")} />
+                </span>
                 <input
                   className="input"
                   value={hashPath}
                   onChange={(e) => setHashPath(e.target.value)}
                   placeholder="C:\path\to\file"
+                  aria-label={t("tools.hashPath")}
                 />
-              </label>
+              </div>
               <label className="flex flex-col gap-1 text-footnote text-secondary">
                 {t("tools.hashAlgorithm")}
                 <select
@@ -5570,8 +5572,6 @@ export function Tools() {
               ) : (
                 <div className="text-footnote text-danger">{hashResult.error}</div>
               ))}
-
-            <div className="text-footnote text-tertiary">{t("tools.hashHint")}</div>
           </div>
         </div>
       </div>
@@ -5604,15 +5604,19 @@ export function Tools() {
 
           <div className="flex flex-col gap-4">
             <div className="flex flex-wrap items-end gap-3">
-              <label className="flex flex-col gap-1 text-footnote text-secondary">
-                {t("tools.dupThreshold")}
+              <div className="flex flex-col gap-1 text-footnote text-secondary">
+                <span className="flex items-center gap-1.5">
+                  {t("tools.dupThreshold")}
+                  <HelpTip text={t("tools.dupHint")} />
+                </span>
                 <input
                   className="input w-24"
                   value={dupThreshold}
                   onChange={(e) => setDupThreshold(e.target.value)}
                   inputMode="numeric"
+                  aria-label={t("tools.dupThreshold")}
                 />
-              </label>
+              </div>
               <button
                 className="btn btn-secondary"
                 disabled={dupBusy}
@@ -5674,8 +5678,6 @@ export function Tools() {
                   ))}
                 </div>
               ))}
-
-            <div className="text-footnote text-tertiary">{t("tools.dupHint")}</div>
           </div>
         </div>
       </div>
@@ -5687,7 +5689,8 @@ export function Tools() {
       <div>
         <DetailHeader title={t("tools.clipboard")} subtitle={t("tools.clipSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-end">
+          <div className="mb-4 flex items-center justify-end gap-1.5">
+            <HelpTip text={t("tools.clipHint")} />
             <button
               className="btn btn-secondary"
               disabled={clipBusy}
@@ -5748,8 +5751,6 @@ export function Tools() {
                 ))}
               </div>
             )}
-
-            <div className="text-footnote text-tertiary">{t("tools.clipHint")}</div>
           </div>
         </div>
       </div>
@@ -5816,18 +5817,21 @@ export function Tools() {
                   placeholder="C:\path\to\folder"
                 />
               </label>
-              <button
-                className="btn btn-secondary"
-                disabled={renBusy}
-                onClick={() => void loadRenameDir()}
-              >
-                {renBusy ? (
-                  <RefreshCw className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Shuffle className="h-4 w-4" />
-                )}
-                {t("tools.renList")}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  className="btn btn-secondary"
+                  disabled={renBusy}
+                  onClick={() => void loadRenameDir()}
+                >
+                  {renBusy ? (
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Shuffle className="h-4 w-4" />
+                  )}
+                  {t("tools.renList")}
+                </button>
+                <HelpTip text={t("tools.renHint")} />
+              </div>
             </div>
 
             {renEntries.length > 0 && (
@@ -5991,8 +5995,6 @@ export function Tools() {
                 )}
               </>
             )}
-
-            <div className="text-footnote text-tertiary">{t("tools.renHint")}</div>
           </div>
         </div>
       </div>
@@ -6004,7 +6006,8 @@ export function Tools() {
       <div>
         <DetailHeader title={t("tools.trayToggles")} subtitle={t("tools.traySubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
         <div className="card">
-          <div className="mb-4 flex items-center justify-end">
+          <div className="mb-4 flex items-center justify-end gap-1.5">
+            <HelpTip text={t("tools.trayHint")} />
             <button
               className="btn btn-secondary"
               disabled={trayBusy}
@@ -6110,8 +6113,6 @@ export function Tools() {
               </div>
             )}
           </div>
-
-          <div className="mt-4 text-footnote text-tertiary">{t("tools.trayHint")}</div>
         </div>
       </div>
     );
@@ -6157,7 +6158,6 @@ export function Tools() {
     <div>
       <PageHeader
         title={t("tools.title")}
-        subtitle={t("tools.subtitle")}
         action={
           <div className="flex items-center gap-2">
             <button className="btn btn-secondary" onClick={() => setView("updates")}>
@@ -6222,8 +6222,8 @@ export function Tools() {
           <div className="mb-2.5 flex items-center gap-2.5">
             <span className="section-title">{t("tools.sortRecent")}</span>
             <span className="text-caption tabular-nums text-tertiary">{recentTools.length}</span>
+            <HelpTip text={t("tools.sortRecentHint")} />
             <span className="sec-rule" aria-hidden />
-            <span className="text-caption text-tertiary">{t("tools.sortRecentHint")}</span>
           </div>
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(240px,1fr))]">
             {recentTools.map(({ entry, count }) => (

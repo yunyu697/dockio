@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Thermometer } from "lucide-react";
 import { queryThermal, type ThermalReading, type ThermalSnapshot } from "@/bridge/tauri";
 import { seedWarm, takeWarm } from "@/lib/monitorWarm";
+import { HelpTip } from "@/components/HelpTip";
 
 /// 温度与风扇：先说清「现在读到什么」，再说清「为什么这条读不到」。
 /// 读全量读数只走常驻服务（LocalSystem），既不需要管理员也不弹 UAC；
@@ -218,6 +219,11 @@ export function ThermalCard() {
               {hasFull ? t("monitor.thermal.sourceFull") : t("monitor.thermal.sourceAcpi")}
             </span>
           ) : null}
+          {source && !hasFull && !reasonText ? (
+            <HelpTip
+              text={`${t("monitor.thermal.acpiOnly")} ${t("monitor.thermal.serviceHint")}`}
+            />
+          ) : null}
         </div>
         <div className="flex items-center gap-3">
           {collected ? (
@@ -257,18 +263,12 @@ export function ThermalCard() {
         </div>
       )}
 
-      {/* 只拿到 ACPI 时，说清为什么只有一条，以及去哪把服务装上——不再摆会弹 UAC 的按钮。 */}
-      {!hasFull ? (
-        <div className="mt-3 rounded-lg bg-inset px-3 py-2">
-          <div className="text-caption text-secondary" data-thermal-hint="1">
-            {reasonText || t("monitor.thermal.acpiOnly")}
-          </div>
-          <div className="mt-1 text-caption text-tertiary" data-thermal-service-hint="1">
-            {t("monitor.thermal.serviceHint")}
-          </div>
-        </div>
-      ) : reasonText ? (
-        <div className="mt-3 text-caption text-warning" data-thermal-hint="1">
+      {/* 只拿到 ACPI 时说明原因；正常降级的原因收进标题旁的问号里，不另占一截。 */}
+      {reasonText ? (
+        <div
+          className={`mt-3 text-caption ${!hasFull ? "text-secondary" : "text-warning"}`}
+          data-thermal-hint="1"
+        >
           {reasonText}
         </div>
       ) : null}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { Loader2, PackageX, RefreshCw, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DetailHeader } from "@/components/DetailHeader";
@@ -208,10 +209,13 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
         group={groupOfView("uninstall")}
         onBack={onBack}
         action={
-          <button className="btn btn-secondary" onClick={() => void load()} disabled={busy !== null}>
-            <RefreshCw className={`h-4 w-4 ${busy === null ? "" : "animate-spin"}`} />
-            {t("tools.uninstallRefresh")}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button className="btn btn-secondary" onClick={() => void load()} disabled={busy !== null}>
+              <RefreshCw className={`h-4 w-4 ${busy === null ? "" : "animate-spin"}`} />
+              {t("tools.uninstallRefresh")}
+            </button>
+            <HelpTip text={t("tools.uninstallHint")} />
+          </div>
         }
       />
 
@@ -406,10 +410,6 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
             })}
           </div>
         )}
-
-        <div className="mt-3 flex flex-col gap-1 text-footnote text-tertiary">
-          <div>{t("tools.uninstallHint")}</div>
-        </div>
       </div>
     </div>
   );

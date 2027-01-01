@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { HelpTip } from "./HelpTip";
 import { useTranslation } from "react-i18next";
 import {
   cleanupLogFailureHolders,
@@ -171,7 +172,10 @@ export function CleanupFailureTally({
   return (
     <div className="card mb-3" data-cl-failures={tally.total}>
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <div className="text-headline text-primary">{t("tools.ftTitle")}</div>
+        <div className="flex items-center gap-1.5 text-headline text-primary">
+          <span>{t("tools.ftTitle")}</span>
+          <HelpTip text={t("tools.ftHint")} />
+        </div>
         <div className="text-footnote text-tertiary">
           {t("tools.ftSummary", { days, items: tally.items, total: tally.total })}
         </div>
@@ -275,7 +279,6 @@ export function CleanupFailureTally({
           );
         })}
       </div>
-      <div className="mt-2 text-caption text-tertiary">{t("tools.ftHint")}</div>
       {tally.items > tally.rows.length && (
         <div className="mt-1 text-caption text-tertiary" data-cl-failures-more={tally.items}>
           {t("tools.ftMore", { shown: tally.rows.length })}

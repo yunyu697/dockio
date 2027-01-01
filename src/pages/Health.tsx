@@ -15,6 +15,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { PageHeader } from "@/components/PageHeader";
+import { HelpTip } from "@/components/HelpTip";
 import {
   formatBytes,
   relaunchElevated,
@@ -95,8 +96,9 @@ function IssueRow({
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-3">
-          <span className="text-body font-medium text-primary">
+          <span className="flex items-center gap-1.5 text-body font-medium text-primary">
             {t(`health.kind.${issue.kind}.title`, issue.params)}
+            {!repeatCause && <HelpTip text={t(detailKey, issue.params)} />}
           </span>
           {issue.measured_at ? (
             <span className="ml-auto shrink-0 text-caption text-tertiary">
@@ -104,9 +106,6 @@ function IssueRow({
             </span>
           ) : null}
         </div>
-        <p className="mt-1 text-callout text-secondary">
-          {repeatCause ? t("health.diskLowRepeat") : t(detailKey, issue.params)}
-        </p>
         {/* 已处置几项单起一行：结论里的秒数是那次开机的事实，处置情况是另一件事。 */}
         {issue.kind === "boot_slow" && issue.params.handled ? (
           <p className="mt-1 text-caption text-tertiary" data-health-handled={issue.params.handled}>
@@ -478,7 +477,6 @@ export function Health() {
     <div className="page">
       <PageHeader
         title={t("health.title")}
-        subtitle={t("health.subtitle")}
         action={
           <button
             type="button"
@@ -527,8 +525,10 @@ export function Health() {
           <div className="empty-panel-icon">
             <ShieldCheck className="h-6 w-6 text-emerald-400" strokeWidth={1.8} />
           </div>
-          <div className="text-body font-medium text-primary">{t("health.empty.title")}</div>
-          <p className="mt-1 max-w-[560px] text-callout text-secondary">{t("health.empty.hint")}</p>
+          <div className="flex items-center gap-1.5 text-body font-medium text-primary">
+            <span>{t("health.empty.title")}</span>
+            <HelpTip text={t("health.empty.hint")} />
+          </div>
         </div>
       ) : null}
 
