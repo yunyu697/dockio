@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { HelpTip } from "./HelpTip";
-import { HardDriveDownload, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { Copy, HardDriveDownload, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DetailHeader } from "@/components/DetailHeader";
 import { groupOfView } from "@/lib/toolsCatalog";
@@ -14,6 +15,7 @@ import {
   wslLastError,
   wslList,
   wslSetSparse,
+  writeClipboardText,
   type WslDistro,
   type WslSnapshot,
 } from "@/bridge/tauri";
@@ -35,6 +37,62 @@ export function WslView({ onBack }: { onBack: () => void }) {
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    x: number;
+    y: number;
+    title: string;
+    items: ContextMenuItem[];
+  } | null>(null);
+
+  const copyField = async (text: string) => {
+    if (!text) return;
+    try {
+      await writeClipboardText(text);
+    } catch (err) {
+      setFailure(String(err));
+    }
+  };
+
+  const openDistroMenu = (event: ReactMouseEvent, distro: WslDistro, rowBusy: boolean) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setRowMenu({
+      x: event.clientX,
+      y: event.clientY,
+      title: distro.name,
+      items: [
+        {
+          key: "export",
+          label: t("tools.wslExport"),
+          icon: HardDriveDownload,
+          disabled: rowBusy,
+          onSelect: () => void runExport(distro),
+        },
+        {
+          key: "sparse",
+          label: t("tools.wslSparse"),
+          disabled: rowBusy || distro.version !== 2,
+          onSelect: () => void runSparse(distro, !distro.sparse),
+        },
+        {
+          key: "copy-name",
+          label: t("tools.ctxCopyName"),
+          icon: Copy,
+          separatorBefore: true,
+          onSelect: () => void copyField(distro.name),
+        },
+        {
+          key: "copy-path",
+          label: t("tools.ctxCopyPath"),
+          icon: Copy,
+          disabled: !distro.vhdx_path,
+          onSelect: () => {
+            if (distro.vhdx_path) void copyField(distro.vhdx_path);
+          },
+        },
+      ],
+    });
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -294,7 +352,12 @@ export function WslView({ onBack }: { onBack: () => void }) {
                 ? Math.min(100, Math.round((distro.used_bytes / distro.disk_bytes) * 100))
                 : 100;
             return (
-              <div key={distro.name} className="card">
+              <div
+                key={distro.name}
+                className="card"
+                data-wsl-row={distro.name}
+                onContextMenu={(event) => openDistroMenu(event, distro, rowBusy)}
+              >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-body font-semibold text-primary">{distro.name}</span>
                   <span className="badge">WSL{distro.version}</span>
@@ -374,6 +437,16 @@ export function WslView({ onBack }: { onBack: () => void }) {
             );
           })}
         </div>
+      )}
+      {rowMenu && (
+        <ContextMenu
+          x={rowMenu.x}
+          y={rowMenu.y}
+          title={rowMenu.title}
+          testId="wsl"
+          items={rowMenu.items}
+          onClose={() => setRowMenu(null)}
+        />
       )}
     </div>
   );

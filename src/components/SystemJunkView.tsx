@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Link } from "react-router-dom";
-import { Loader2, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
+import { Copy, Loader2, RefreshCw, ShieldAlert, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { JUNK_HINT as HINT, JUNK_LABEL as LABEL, JUNK_RISK_COLOR as RISK_COLOR } from "@/lib/junkLabels";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import {
   formatBytes,
   openSystemSettings,
   relaunchElevated,
   systemJunkDelete,
   systemJunkScan,
+  writeClipboardText,
   type JunkRow,
   type JunkScan,
   type JunkPurgeReport,
@@ -48,6 +50,60 @@ export function SystemJunkView() {
   /** 勾中的可删项。默认只勾「安全」档：谨慎档要用户自己动手才勾。 */
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [report, setReport] = useState<JunkPurgeReport | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    x: number;
+    y: number;
+    title: string;
+    items: ContextMenuItem[];
+  } | null>(null);
+
+  const copyField = async (text: string) => {
+    if (!text) return;
+    try {
+      await writeClipboardText(text);
+    } catch (err) {
+      setFailure(String(err));
+    }
+  };
+
+  const openJunkMenu = (event: ReactMouseEvent, row: JunkRow) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const label = t(`tools.${LABEL[row.id] ?? "sysJunkUnknown"}`);
+    const exit = SYSTEM_EXIT[row.id];
+    const items: ContextMenuItem[] = [];
+    if (row.deletable) {
+      items.push({
+        key: "toggle",
+        label: picked.has(row.id) ? t("tools.ctxDeselect") : t("tools.ctxSelect"),
+        disabled: busy || row.bytes === 0,
+        onSelect: () => toggle(row),
+      });
+    }
+    if (!row.deletable && row.present && exit) {
+      items.push({
+        key: "system-exit",
+        label: t("tools.sysJunkSystemExit"),
+        onSelect: () => void goSystem(exit),
+      });
+    }
+    items.push(
+      {
+        key: "copy-name",
+        label: t("tools.ctxCopyName"),
+        icon: Copy,
+        separatorBefore: items.length > 0,
+        onSelect: () => void copyField(label),
+      },
+      {
+        key: "copy-path",
+        label: t("tools.ctxCopyPath"),
+        icon: Copy,
+        onSelect: () => void copyField(row.path),
+      },
+    );
+    setRowMenu({ x: event.clientX, y: event.clientY, title: label, items });
+  };
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -240,6 +296,8 @@ export function SystemJunkView() {
                   row.deletable ? "row-hover cursor-pointer" : ""
                 }`}
                 onClick={() => toggle(row)}
+                onContextMenu={(event) => openJunkMenu(event, row)}
+                data-junk-row={row.id}
               >
                 <input
                   type="checkbox"
@@ -354,6 +412,16 @@ export function SystemJunkView() {
             </div>
           )}
         </>
+      )}
+      {rowMenu && (
+        <ContextMenu
+          x={rowMenu.x}
+          y={rowMenu.y}
+          title={rowMenu.title}
+          testId="junk"
+          items={rowMenu.items}
+          onClose={() => setRowMenu(null)}
+        />
       )}
     </div>
   );

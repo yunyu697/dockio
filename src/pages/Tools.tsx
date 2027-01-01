@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   Activity,
   ChevronDown,
@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { ContextMenu, type ContextMenuItem } from "@/components/ContextMenu";
 import { DeedCard } from "@/components/DeedCard";
 import { HelpTip } from "@/components/HelpTip";
 import { EndProcessConfirm } from "@/components/EndProcessConfirm";
@@ -276,7 +277,7 @@ const PORT_COL_SAMPLE = "min-w-0 [flex:1.6_1_0%]";
 const PORT_ROW_BOX = "px-4 py-2 gap-3";
 
 /** 计划任务列表的行高：虚拟滚动的步长，跳转定位也按它算偏移。 */
-const TASK_ROW_H = 44;
+const TASK_ROW_H = 36;
 /* IPv6 端点不套方括号，`2606:4700:4700::1111:443` 里分不清哪一段是端口——
    地址本身就用冒号分组，只靠最后一个冒号界分是人肉猜。IPv4 不加，加了反而不像地址。 */
 function fmtAddr(addr: string, family: string) {
@@ -592,6 +593,47 @@ export function Tools() {
   const [error, setError] = useState<string | null>(null);
   const [busyClsid, setBusyClsid] = useState<string | null>(null);
   const [busyTweak, setBusyTweak] = useState<string | null>(null);
+  /** 工具页各密集表的自绘右键菜单：状态提到页顶，条件分支里共用同一个宿主。 */
+  const [rowMenu, setRowMenu] = useState<{
+    x: number;
+    y: number;
+    title: string;
+    items: ContextMenuItem[];
+    testId: string;
+  } | null>(null);
+  /** 进程右键「结束进程」的风险确认：只有确实会丢内容的那类才在这里停一步。 */
+  const [procMenuConfirm, setProcMenuConfirm] = useState<ProcessInfo | null>(null);
+
+  useEffect(() => {
+    setRowMenu(null);
+  }, [view]);
+
+  function openRowMenu(
+    event: ReactMouseEvent,
+    testId: string,
+    title: string,
+    items: ContextMenuItem[],
+  ) {
+    event.preventDefault();
+    event.stopPropagation();
+    setRowMenu({ x: event.clientX, y: event.clientY, title, items, testId });
+  }
+
+  function copyField(text: string) {
+    if (!text) return;
+    void writeClipboardText(text).catch((e) => setError(String(e)));
+  }
+
+  const rowMenuNode = rowMenu ? (
+    <ContextMenu
+      x={rowMenu.x}
+      y={rowMenu.y}
+      title={rowMenu.title}
+      items={rowMenu.items}
+      testId={rowMenu.testId}
+      onClose={() => setRowMenu(null)}
+    />
+  ) : null;
 
   const [showSystem, setShowSystem] = useState(false);
 
@@ -1084,12 +1126,12 @@ export function Tools() {
     }
   }
 
-  async function killPickedProcess() {
-    if (!procPicked) return;
+  async function killProcess(proc: ProcessInfo) {
     setProcBusy(true);
     setProcMsg(null);
+    setProcMenuConfirm(null);
     try {
-      const out = await terminateProcess(procPicked.pid, procPicked.name);
+      const out = await terminateProcess(proc.pid, proc.name);
       const stillRunning = out.state !== "gone";
       setProcMsg(
         stillRunning
@@ -1110,13 +1152,18 @@ export function Tools() {
                   : ""),
             },
       );
-      if (!stillRunning) setProcPicked(null);
+      if (!stillRunning) setProcPicked((prev) => (prev?.pid === proc.pid ? null : prev));
       await loadProcesses();
     } catch (e) {
       setProcMsg({ ok: false, text: t("tools.procKillFailed", { reason: String(e) }) });
     } finally {
       setProcBusy(false);
     }
+  }
+
+  async function killPickedProcess() {
+    if (!procPicked) return;
+    await killProcess(procPicked);
   }
 
   /** Refusal codes the backend can return, each with a sentence of its own.
@@ -1354,12 +1401,11 @@ export function Tools() {
     }
   }
 
-  async function activatePickedScheme() {
-    if (!powerPicked) return;
+  async function activateScheme(scheme: PowerScheme) {
     setPowerBusy(true);
     setPowerMsg(null);
     try {
-      const out = await activatePowerScheme(powerPicked.guid);
+      const out = await activatePowerScheme(scheme.guid);
       setPowerMsg(
         out.applied
           ? { ok: true, text: t("tools.powerActivated", { name: out.name }) }
@@ -1374,6 +1420,11 @@ export function Tools() {
     } finally {
       setPowerBusy(false);
     }
+  }
+
+  async function activatePickedScheme() {
+    if (!powerPicked) return;
+    await activateScheme(powerPicked);
   }
 
   /** Refusal codes a task write can return, each with a sentence of its own. */
@@ -1473,16 +1524,15 @@ export function Tools() {
     }
   }
 
-  async function runPickedTask() {
-    if (!taskPicked) return;
+  async function runTask(task: ScheduledTask) {
     setTaskBusy(true);
     setTaskMsg(null);
     try {
-      const out = await runScheduledTask(taskPicked.path);
+      const out = await runScheduledTask(task.path);
       setTaskMsg({
         ok: true,
         text: t("tools.taskRan", {
-          name: taskPicked.name,
+          name: task.name,
           state: t(`tools.taskState.${out.state_after}`),
         }),
       });
@@ -1492,6 +1542,11 @@ export function Tools() {
     } finally {
       setTaskBusy(false);
     }
+  }
+
+  async function runPickedTask() {
+    if (!taskPicked) return;
+    await runTask(taskPicked);
   }
 
   async function loadContextMenu() {
@@ -1947,12 +2002,41 @@ export function Tools() {
 
     function iconThumb(icon: NamespaceIcon) {
       return icon.icon ? (
-        <img src={icon.icon} alt="" className="h-8 w-8 object-contain" />
+        <img src={icon.icon} alt="" className="h-5 w-5 shrink-0 object-contain" />
       ) : (
-        <div className="tile tile-violet tile-sm">
-          <Monitor className="h-4 w-4" />
-        </div>
+        <span className="icon-chip h-5 w-5 shrink-0 text-secondary">
+          <Monitor className="h-3.5 w-3.5" />
+        </span>
       );
+    }
+    const NS_COLS = "minmax(0, 1.2fr) minmax(0, 1fr) 168px 72px 50px";
+
+    function openNsMenu(event: ReactMouseEvent, icon: NamespaceIcon, grouped = false) {
+      const blocked = blocklist.some((c) => sameClsid(c, icon.clsid));
+      const items: ContextMenuItem[] = [
+        {
+          key: "copy-name",
+          label: t("tools.ctxCopyName"),
+          icon: Copy,
+          onSelect: () => copyField(titleOf(icon)),
+        },
+        {
+          key: "copy-clsid",
+          label: t("tools.ctxCopyClsid"),
+          icon: Copy,
+          onSelect: () => copyField(icon.clsid),
+        },
+      ];
+      if (!grouped && icon.deletable) {
+        items.push({
+          key: "toggle-allow",
+          label: blocked ? t("tools.nsAllow") : t("tools.nsBlock"),
+          separatorBefore: true,
+          disabled: busyClsid === icon.clsid,
+          onSelect: () => void toggleAllow(icon, blocked),
+        });
+      }
+      openRowMenu(event, "namespace", titleOf(icon), items);
     }
 
     return (
@@ -1992,49 +2076,61 @@ export function Tools() {
                   {t("tools.nsThirdPartyCount", { count: thirdParty.length })}
                 </span>
               </div>
-              <div className="flex flex-col divide-y divide-border">
-                {thirdParty.length === 0 ? (
-                  <div className="px-5 py-5 text-body text-tertiary">{t("tools.nsThirdPartyEmpty")}</div>
-                ) : (
-                  thirdParty.map((icon) => {
+              {thirdParty.length === 0 ? (
+                <div className="px-5 py-5 text-body text-tertiary">{t("tools.nsThirdPartyEmpty")}</div>
+              ) : (
+                <div>
+                  <div className="dtable-head" style={{ gridTemplateColumns: NS_COLS }}>
+                    <span>{t("tools.nsColName")}</span>
+                    <span>{t("tools.nsColProgram")}</span>
+                    <span>{t("tools.nsColClsid")}</span>
+                    <span>{t("tools.nsColScope")}</span>
+                    <span className="text-right">{t("tools.nsColAction")}</span>
+                  </div>
+                  {thirdParty.map((icon) => {
                     const blocked = blocklist.some((c) => sameClsid(c, icon.clsid));
                     const owner =
                       icon.app || (!icon.deletable ? t("tools.nsMachineLocked") : "");
                     return (
                       <div
                         key={`${icon.scope}:${icon.clsid}`}
-                        className="flex items-center gap-3 px-5 py-3.5 row-hover"
+                        className="dtable-row row-hover"
+                        style={{ gridTemplateColumns: NS_COLS }}
+                        data-ns-row={icon.clsid}
+                        onContextMenu={(event) => openNsMenu(event, icon)}
                       >
-                        {iconThumb(icon)}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-body font-medium text-primary">
-                            {titleOf(icon)}
-                          </div>
-                          <div className="truncate text-footnote text-secondary">
-                            {owner && <span>{owner}</span>}
-                            {owner && <span className="mx-1 text-tertiary">·</span>}
-                            <span className="font-mono text-tertiary">{icon.clsid}</span>
-                          </div>
-                        </div>
-                        <span className="badge">{t(scopeLabelKey(icon.scope))}</span>
-                        {icon.deletable ? (
-                          <Switch
-                            checked={!blocked}
-                            disabled={busyClsid === icon.clsid}
-                            onChange={(allow) => void toggleAllow(icon, allow)}
-                            label={blocked ? t("tools.nsBlock") : t("tools.nsAllow")}
-                          />
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-footnote text-secondary">
-                            <Lock className="h-4 w-4" />
-                            {t("tools.nsMachineLocked")}
-                          </span>
-                        )}
+                        <span className="dtable-cell flex items-center gap-2">
+                          {iconThumb(icon)}
+                          <span className="truncate font-medium text-primary">{titleOf(icon)}</span>
+                        </span>
+                        <span className="dtable-cell" title={owner}>
+                          {owner || "—"}
+                        </span>
+                        <span className="dtable-cell font-mono text-tertiary" title={icon.clsid}>
+                          {icon.clsid}
+                        </span>
+                        <span className="dtable-cell">
+                          <span className="badge">{t(scopeLabelKey(icon.scope))}</span>
+                        </span>
+                        <span className="dtable-cell flex justify-end">
+                          {icon.deletable ? (
+                            <Switch
+                              checked={!blocked}
+                              disabled={busyClsid === icon.clsid}
+                              onChange={(allow) => void toggleAllow(icon, allow)}
+                              label={blocked ? t("tools.nsBlock") : t("tools.nsAllow")}
+                            />
+                          ) : (
+                            <span title={t("tools.nsMachineLocked")}>
+                              <Lock className="h-4 w-4 text-tertiary" />
+                            </span>
+                          )}
+                        </span>
                       </div>
                     );
-                  })
-                )}
-              </div>
+                  })}
+                </div>
+              )}
             </div>
 
             {systemItems.length > 0 && (
@@ -2060,22 +2156,34 @@ export function Tools() {
                   )}
                 </button>
                 {showSystem && (
-                  <div className="flex flex-col divide-y divide-border border-t border-border">
+                  <div className="border-t border-border">
+                    <div className="dtable-head" style={{ gridTemplateColumns: NS_COLS }}>
+                      <span>{t("tools.nsColName")}</span>
+                      <span>{t("tools.nsColProgram")}</span>
+                      <span>{t("tools.nsColClsid")}</span>
+                      <span>{t("tools.nsColScope")}</span>
+                      <span />
+                    </div>
                     {systemItems.map((icon) => (
                       <div
                         key={`${icon.scope}:${icon.clsid}`}
-                        className="flex items-center gap-3 px-5 py-3.5 row-hover"
+                        className="dtable-row row-hover"
+                        style={{ gridTemplateColumns: NS_COLS }}
+                        data-ns-row={icon.clsid}
+                        onContextMenu={(event) => openNsMenu(event, icon, true)}
                       >
-                        <div className="opacity-80">{iconThumb(icon)}</div>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-body text-primary">{titleOf(icon)}</div>
-                          <div className="truncate text-footnote text-secondary">
-                            <span>{t("tools.nsSystemComponent")}</span>
-                            <span className="mx-1 text-tertiary">·</span>
-                            <span className="font-mono text-tertiary">{icon.clsid}</span>
-                          </div>
-                        </div>
-                        <span className="badge">{t(scopeLabelKey(icon.scope))}</span>
+                        <span className="dtable-cell flex items-center gap-2 opacity-80">
+                          {iconThumb(icon)}
+                          <span className="truncate text-primary">{titleOf(icon)}</span>
+                        </span>
+                        <span className="dtable-cell">{t("tools.nsSystemComponent")}</span>
+                        <span className="dtable-cell font-mono text-tertiary" title={icon.clsid}>
+                          {icon.clsid}
+                        </span>
+                        <span className="dtable-cell">
+                          <span className="badge">{t(scopeLabelKey(icon.scope))}</span>
+                        </span>
+                        <span />
                       </div>
                     ))}
                   </div>
@@ -2084,6 +2192,7 @@ export function Tools() {
             )}
           </div>
         )}
+        {rowMenuNode}
       </div>
     );
   }
@@ -2128,6 +2237,40 @@ export function Tools() {
           (item) => (startupImageOf(item.id) ?? "").toLowerCase() === startupFocus.toLowerCase(),
         )?.id ?? null)
       : null;
+    const START_COLS = "minmax(0, 1.15fr) minmax(0, 1.5fr) 84px 86px 66px 78px";
+    const openStartupMenu = (event: ReactMouseEvent, item: StartupItem, locked: boolean) => {
+      setStartupPicked(item);
+      setStartupMsg(null);
+      const items: ContextMenuItem[] = [
+        {
+          key: "copy-name",
+          label: t("tools.ctxCopyName"),
+          icon: Copy,
+          onSelect: () => copyField(item.name),
+        },
+        {
+          key: "copy-command",
+          label: t("tools.ctxCopyCommand"),
+          icon: Copy,
+          onSelect: () => copyField(item.command),
+        },
+        {
+          key: "toggle-enabled",
+          label: item.disabled ? t("tools.startupEnable") : t("tools.startupDisable"),
+          separatorBefore: true,
+          disabled: locked || startupTypographyBusy,
+          onSelect: () => void applyStartupEnabled(item.id, item.disabled),
+        },
+        {
+          key: "remove",
+          label: `${t("tools.startupRemove")}…`,
+          danger: true,
+          disabled: locked || startupTypographyBusy,
+          onSelect: () => setStartupRemoveOpen(true),
+        },
+      ];
+      openRowMenu(event, "startup", item.name, items);
+    };
     return (
       <div className="write-shell">
         <DetailHeader title={t("tools.startup")} subtitle={t("tools.startupSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -2315,7 +2458,15 @@ export function Tools() {
                 </div>
               )}
 
-              <div className="write-pane-list" data-start-list="">
+              <div data-start-list="">
+                <div className="dtable-head" style={{ gridTemplateColumns: START_COLS }}>
+                  <span>{t("tools.startupColName")}</span>
+                  <span>{t("tools.startupColCommand")}</span>
+                  <span>{t("tools.startupColSource")}</span>
+                  <span className="dtable-num">{t("tools.startupColCost")}</span>
+                  <span>{t("tools.startupColState")}</span>
+                  <span className="text-right">{t("tools.startupColAction")}</span>
+                </div>
                 {startupRows.map((item) => {
                   const cost = startupCostOf(item.id);
                   // 只有「这次开机真把它记下来了」才显示数字；没记到就留空，
@@ -2337,13 +2488,8 @@ export function Tools() {
                       key={item.id}
                       role="button"
                       tabIndex={0}
-                      className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-left ${
-                        focused
-                          ? "border-accent-line bg-accent-soft"
-                          : startupPicked?.id === item.id
-                            ? "border-border bg-surface-raised"
-                            : "border-border row-hover"
-                      }`}
+                      className="dtable-row row-hover"
+                      style={{ gridTemplateColumns: START_COLS }}
                       onClick={() => {
                         setStartupPicked(item);
                         setStartupMsg(null);
@@ -2354,59 +2500,63 @@ export function Tools() {
                         setStartupPicked(item);
                         setStartupMsg(null);
                       }}
+                      onContextMenu={(e) => openStartupMenu(e, item, !item.deletable)}
                       data-start-row=""
                       data-picked={startupPicked?.id === item.id ? "1" : undefined}
                       data-start-focus={focused ? "1" : undefined}
                     >
-                      <div className="icon-chip text-secondary">
-                        <Rocket className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-body text-primary" title={item.name}>
+                      <span className="dtable-cell flex items-center gap-2">
+                        <Rocket className="h-3.5 w-3.5 shrink-0 text-tertiary" aria-hidden="true" />
+                        <span className="truncate text-primary" title={item.name}>
                           {item.name}
-                        </div>
-                        {/* 命令在窄窗会被截断，全文只能靠悬停补——不然用户看不到
-                            它到底启的是哪个程序。 */}
-                        <div
-                          className="truncate font-mono text-footnote text-secondary"
-                          title={item.command}
-                        >
-                          {item.command}
-                        </div>
-                      </div>
-                      <span className="badge">{t(startupSourceKey(item.source))}</span>
-                      {cost && (
-                        <span
-                          className={`shrink-0 text-footnote tabular-nums ${costClass}`}
-                          data-start-cost=""
-                        >
-                          {t("tools.startupCostCell", { secs: secs(cost.total_ms) })}
                         </span>
-                      )}
-                      <span
-                        className={`badge ${item.disabled ? "text-danger" : "text-secondary"}`}
-                      >
-                        {item.disabled ? t("tools.startupDisabled") : t("tools.startupEnabled")}
                       </span>
-                      {!item.deletable && (
-                        <Lock
-                          className="h-4 w-4 shrink-0 text-tertiary"
-                          aria-label={t("tools.startupNeedsAdmin")}
-                        />
-                      )}
-                      <button
-                        type="button"
-                        className="chip shrink-0"
-                        disabled={!item.deletable || startupTypographyBusy}
-                        title={item.deletable ? undefined : t("tools.startupNeedsAdmin")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void applyStartupEnabled(item.id, item.disabled);
-                        }}
-                        data-start-toggle=""
+                      {/* 命令在窄窗会被截断，全文只能靠悬停补——不然用户看不到
+                          它到底启的是哪个程序。 */}
+                      <span
+                        className="dtable-cell font-mono text-secondary"
+                        title={item.command}
                       >
-                        {item.disabled ? t("tools.startupEnable") : t("tools.startupDisable")}
-                      </button>
+                        {item.command}
+                      </span>
+                      <span className="dtable-cell">
+                        <span className="badge">{t(startupSourceKey(item.source))}</span>
+                      </span>
+                      <span className="dtable-cell dtable-num">
+                        {cost && (
+                          <span className={costClass} data-start-cost="">
+                            {t("tools.startupCostCell", { secs: secs(cost.total_ms) })}
+                          </span>
+                        )}
+                      </span>
+                      <span className="dtable-cell">
+                        <span
+                          className={`badge ${item.disabled ? "text-danger" : "text-secondary"}`}
+                        >
+                          {item.disabled ? t("tools.startupDisabled") : t("tools.startupEnabled")}
+                        </span>
+                      </span>
+                      <span className="dtable-actions">
+                        {!item.deletable && (
+                          <Lock
+                            className="h-3.5 w-3.5 shrink-0 text-tertiary"
+                            aria-label={t("tools.startupNeedsAdmin")}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="chip shrink-0"
+                          disabled={!item.deletable || startupTypographyBusy}
+                          title={item.deletable ? undefined : t("tools.startupNeedsAdmin")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void applyStartupEnabled(item.id, item.disabled);
+                          }}
+                          data-start-toggle=""
+                        >
+                          {item.disabled ? t("tools.startupEnable") : t("tools.startupDisable")}
+                        </button>
+                      </span>
                     </div>
                   );
                 })}
@@ -2435,17 +2585,18 @@ export function Tools() {
             }}
           />
         )}
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "processes") {
-    // Service rows are two fixed lines (name + binary path) in a bordered card,
-    // so the window math can rely on one uniform height; `services` can run to
-    // 330 rows on a full Windows install. The card keeps the list's 8px gap by
-    // spending it inside the row slot instead of on a flex gap.
-    const SVC_CARD_H = 66;
-    const SVC_ROW_H = SVC_CARD_H + 8;
+    // 进程与服务都改成单行密集表：行高 36px（与 .dtable-row 一致），服务列表
+    // 仍用虚拟滚动承接完整 Windows 的 330 行；gap 为 0，分隔线由行边框画。
+    const SVC_CARD_H = 36;
+    const SVC_ROW_H = SVC_CARD_H;
+    const PROC_COLS = "minmax(0, 1.6fr) 84px 72px 96px";
+    const SVC_COLS = "minmax(0, 1.25fr) minmax(0, 0.9fr) 74px 84px 112px";
     const refreshCurrent = () =>
       procTab === "process" ? void loadProcesses() : void loadServices();
     const stateClass = (s: string) =>
@@ -2456,6 +2607,99 @@ export function Tools() {
           : s === "paused"
             ? "text-secondary"
             : "text-tertiary";
+    const openProcMenu = (event: ReactMouseEvent, proc: ProcessInfo) => {
+      setProcPicked(proc);
+      setProcMsg(null);
+      const canKill = proc.pid !== 0 && proc.terminable;
+      const items: ContextMenuItem[] = [
+        {
+          key: "kill",
+          label:
+            proc.pid === 0
+              ? t("tools.procKillUnknown")
+              : !proc.terminable
+                ? t("tools.procKillBlocked")
+                : proc.risky
+                  ? `${t("tools.procKill")}…`
+                  : t("tools.procKill"),
+          danger: canKill,
+          disabled: !canKill || procBusy,
+          onSelect: () => {
+            if (proc.risky) setProcMenuConfirm(proc);
+            else void killProcess(proc);
+          },
+        },
+        {
+          key: "copy-name",
+          label: t("tools.ctxCopyName"),
+          icon: Copy,
+          separatorBefore: true,
+          onSelect: () => copyField(proc.name),
+        },
+        {
+          key: "copy-pid",
+          label: t("tools.ctxCopyPid"),
+          icon: Copy,
+          onSelect: () => copyField(String(proc.pid)),
+        },
+      ];
+      openRowMenu(event, "process", `${proc.name} · PID ${proc.pid}`, items);
+    };
+    const openSvcMenu = (event: ReactMouseEvent, svc: ServiceInfo) => {
+      setSvcPicked(svc);
+      setSvcMsg(null);
+      const canToggleStart =
+        svc.start_type !== "boot" && svc.start_type !== "system" && !svc.critical;
+      const canState =
+        !svc.critical && (svc.state === "running" || svc.state === "stopped");
+      const items: ContextMenuItem[] = [];
+      if (canState) {
+        const stopping = svc.state === "running";
+        items.push({
+          key: "toggle-state",
+          label: `${stopping ? t("tools.svcStopAction") : t("tools.svcStartAction")}…`,
+          danger: stopping,
+          disabled: svcBusy || (!stopping && svc.start_type === "disabled"),
+          onSelect: () => {
+            // 不改原有确认口径：选中条出现后由用户按确认按钮，不从这里直接发写请求。
+            setSvcPicked(svc);
+          },
+        });
+      }
+      if (canToggleStart) {
+        items.push({
+          key: "toggle-start",
+          label:
+            svc.start_type === "disabled"
+              ? t("tools.svcStartRestore")
+              : t("tools.svcStartDisable"),
+          separatorBefore: items.length > 0,
+          disabled: svcBusy,
+          onSelect: () => void applyServiceStartType(svc, svc.start_type === "disabled"),
+        });
+      }
+      items.push({
+        key: "copy-display-name",
+        label: t("tools.ctxCopyDisplayName"),
+        icon: Copy,
+        separatorBefore: items.length > 0,
+        onSelect: () => copyField(svc.display_name || svc.name),
+      });
+      items.push({
+        key: "copy-service-name",
+        label: t("tools.ctxCopyServiceName"),
+        icon: Copy,
+        onSelect: () => copyField(svc.name),
+      });
+      items.push({
+        key: "copy-path",
+        label: t("tools.ctxCopyPath"),
+        icon: Copy,
+        disabled: !svc.binary_path,
+        onSelect: () => copyField(svc.binary_path),
+      });
+      openRowMenu(event, "service", svc.display_name || svc.name, items);
+    };
     return (
       <div className="write-shell">
         <DetailHeader title={t("tools.processes")} subtitle={t("tools.processesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -2565,37 +2809,71 @@ export function Tools() {
                   </div>
                 )}
 
-                <div className="write-pane-list" data-proc-list="">
-                    {processes.map((proc) => (
+                {procMenuConfirm && (
+                  <div
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-surface-raised px-3 py-2"
+                    data-proc-menu-confirm=""
+                  >
+                    <span className="min-w-0 flex-1 text-footnote text-warning">
+                      {t("tools.endAsk", {
+                        process: procMenuConfirm.name,
+                        pid: procMenuConfirm.pid,
+                      })}
+                    </span>
                     <button
                       type="button"
-                      key={proc.pid}
-                      className={`flex w-full items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
-                        procPicked?.pid === proc.pid ? "bg-surface-raised" : "row-hover"
-                      }`}
-                      onClick={() => {
-                        setProcPicked(proc);
-                        setProcMsg(null);
-                      }}
-                      data-proc-row=""
-                      data-picked={procPicked?.pid === proc.pid ? "1" : undefined}
+                      className="btn btn-danger btn-sm"
+                      disabled={procBusy}
+                      onClick={() => void killProcess(procMenuConfirm)}
                     >
-                      <div className="icon-chip text-secondary">
-                        <Activity className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-body text-primary">{proc.name}</div>
-                        <div className="text-footnote text-secondary">
-                          PID {proc.pid}
-                          <span className="mx-1 text-tertiary">·</span>
-                          {t("tools.processesThreads", { count: proc.threads })}
-                        </div>
-                      </div>
-                      <span className="font-mono text-footnote text-secondary">
-                        {formatBytes(proc.memory_bytes)}
-                      </span>
+                      {t("tools.endRiskyGo")}
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setProcMenuConfirm(null)}
+                    >
+                      {t("common.cancel")}
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex min-h-0 flex-auto flex-col" data-proc-list="">
+                  <div className="dtable-head" style={{ gridTemplateColumns: PROC_COLS }}>
+                    <span>{t("tools.procColName")}</span>
+                    <span className="dtable-num">{t("tools.procColPid")}</span>
+                    <span className="dtable-num">{t("tools.procColThreads")}</span>
+                    <span className="dtable-num">{t("tools.procColMemory")}</span>
+                  </div>
+                  <div className="write-pane-rows">
+                    {processes.map((proc) => (
+                      <button
+                        type="button"
+                        key={proc.pid}
+                        className="dtable-row row-hover"
+                        style={{ gridTemplateColumns: PROC_COLS }}
+                        onClick={() => {
+                          setProcPicked(proc);
+                          setProcMenuConfirm(null);
+                          setProcMsg(null);
+                        }}
+                        onContextMenu={(event) => openProcMenu(event, proc)}
+                        data-proc-row=""
+                        data-picked={procPicked?.pid === proc.pid ? "1" : undefined}
+                      >
+                        <span className="dtable-cell flex items-center gap-2">
+                          <Activity className="h-3.5 w-3.5 shrink-0 text-tertiary" aria-hidden="true" />
+                          <span className="truncate text-primary">{proc.name}</span>
+                          {proc.risky && <span className="badge shrink-0 text-warning">!</span>}
+                        </span>
+                        <span className="dtable-cell dtable-num font-mono">{proc.pid}</span>
+                        <span className="dtable-cell dtable-num font-mono">{proc.threads}</span>
+                        <span className="dtable-cell dtable-num font-mono">
+                          {formatBytes(proc.memory_bytes)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )
@@ -2686,11 +2964,18 @@ export function Tools() {
                 </div>
               )}
 
-              <div className="write-pane-list" data-svc-list="" ref={svcListRef}>
+              <div className="dtable-head" style={{ gridTemplateColumns: SVC_COLS }}>
+                <span>{t("tools.svcColName")}</span>
+                <span>{t("tools.svcColService")}</span>
+                <span>{t("tools.svcColState")}</span>
+                <span>{t("tools.svcColStart")}</span>
+                <span className="text-right">{t("tools.svcColAction")}</span>
+              </div>
+              <div className="write-pane-rows" data-svc-list="" ref={svcListRef}>
                 <VirtualRows
                   items={services}
                   rowHeight={SVC_ROW_H}
-                  gap={SVC_ROW_H - SVC_CARD_H}
+                  gap={0}
                   scrollerRef={svcListRef}
                   remeasureKey={`${svcPicked?.name ?? ""}`}
                   rowKey={(svc) => svc.name}
@@ -2707,14 +2992,9 @@ export function Tools() {
                     <div
                       role="button"
                       tabIndex={0}
-                      style={{ height: SVC_CARD_H }}
-                      className={`flex w-full items-center gap-3 rounded-lg border px-4 text-left ${
-                        svcFocus && (svc.image ?? "") === svcFocus
-                          ? "border-accent-line bg-accent-soft"
-                          : svcPicked?.name === svc.name
-                            ? "border-border bg-surface-raised"
-                            : "border-border row-hover"
-                      }`}
+                      style={{ height: SVC_CARD_H, gridTemplateColumns: SVC_COLS }}
+                      className="dtable-row row-hover"
+                      title={svc.binary_path || svc.name}
                       onClick={() => {
                         setSvcPicked(svc);
                         setSvcMsg(null);
@@ -2725,52 +3005,59 @@ export function Tools() {
                         setSvcPicked(svc);
                         setSvcMsg(null);
                       }}
+                      onContextMenu={(e) => openSvcMenu(e, svc)}
                       data-svc-row=""
                       data-svc-focus={
                         svcFocus && (svc.image ?? "") === svcFocus ? "1" : undefined
                       }
                       data-picked={svcPicked?.name === svc.name ? "1" : undefined}
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-body text-primary">
+                      <span className="dtable-cell flex items-center gap-1.5">
+                        <span className="truncate text-primary">
                           {svc.display_name || svc.name}
-                        </div>
-                        <div className="truncate text-footnote text-secondary">
-                          {svc.binary_path || svc.name}
-                        </div>
-                      </div>
-                      <span className={`badge ${stateClass(svc.state)}`}>
-                        {t(`tools.svcState.${svc.state}`)}
-                      </span>
-                      <span
-                        className={`badge ${
-                          svc.start_type === "disabled" ? "text-danger" : "text-tertiary"
-                        }`}
-                      >
-                        {t(`tools.svcStart.${svc.start_type}`)}
-                      </span>
-                      {svc.critical && (
-                        <span className="badge text-warning" data-svc-critical="">
-                          {t("tools.svcCriticalBadge")}
                         </span>
-                      )}
-                      {canToggleStart && (
-                        <button
-                          type="button"
-                          className="chip shrink-0"
-                          disabled={svcBusy}
-                          title={t("tools.svcStartToggleHint")}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void applyServiceStartType(svc, svc.start_type === "disabled");
-                          }}
-                          data-svc-start-toggle=""
+                        {svc.critical && (
+                          <span className="badge shrink-0 text-warning" data-svc-critical="">
+                            {t("tools.svcCriticalBadge")}
+                          </span>
+                        )}
+                      </span>
+                      <span className="dtable-cell font-mono text-tertiary" title={svc.name}>
+                        {svc.name}
+                      </span>
+                      <span className="dtable-cell">
+                        <span className={`badge ${stateClass(svc.state)}`}>
+                          {t(`tools.svcState.${svc.state}`)}
+                        </span>
+                      </span>
+                      <span className="dtable-cell">
+                        <span
+                          className={`badge ${
+                            svc.start_type === "disabled" ? "text-danger" : "text-tertiary"
+                          }`}
                         >
-                          {svc.start_type === "disabled"
-                            ? t("tools.svcStartRestore")
-                            : t("tools.svcStartDisable")}
-                        </button>
-                      )}
+                          {t(`tools.svcStart.${svc.start_type}`)}
+                        </span>
+                      </span>
+                      <span className="dtable-actions">
+                        {canToggleStart && (
+                          <button
+                            type="button"
+                            className="chip shrink-0"
+                            disabled={svcBusy}
+                            title={t("tools.svcStartToggleHint")}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void applyServiceStartType(svc, svc.start_type === "disabled");
+                            }}
+                            data-svc-start-toggle=""
+                          >
+                            {svc.start_type === "disabled"
+                              ? t("tools.svcStartRestore")
+                              : t("tools.svcStartDisable")}
+                          </button>
+                        )}
+                      </span>
                     </div>
                     );
                   }}
@@ -2779,6 +3066,7 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
@@ -2812,6 +3100,76 @@ export function Tools() {
     // One button does one thing: unless the scope is already fully on, it turns
     // everything on; once it is, it turns everything off again.
     const targetEnabled = fwPicked ? fwPicked.enabled !== fwPicked.rules : true;
+    const FW_SCOPE_COLS = "minmax(0, 1.5fr) minmax(0, 1.2fr) 70px";
+    const FW_RULE_COLS = "minmax(0, 1.3fr) minmax(0, 1fr) 150px 52px 52px 60px";
+    const openScopeMenu = (event: ReactMouseEvent, scope: FirewallScope) => {
+      setFwPicked(scope);
+      setFwMsg(null);
+      const label = scope.label || t("tools.fwNoProgram");
+      const turnOn = scope.enabled !== scope.rules;
+      const appNeedle =
+        scope.kind === "group"
+          ? scope.label
+          : scope.id.startsWith("app:")
+            ? (scope.id.slice(4).split(/[\\/]/).pop() ?? "")
+            : scope.label;
+      const items: ContextMenuItem[] = [
+        {
+          key: "view-rules",
+          label: t("tools.ctxViewRules"),
+          onSelect: () => {
+            setFwFilter(appNeedle);
+            setFwTab("rule");
+          },
+        },
+        {
+          key: "toggle-scope",
+          label: `${turnOn ? t("tools.fwEnableAction") : t("tools.fwDisableAction")}…`,
+          danger: !turnOn,
+          disabled: fwBusy,
+          onSelect: () => setFwPicked(scope),
+        },
+        {
+          key: "copy-label",
+          label: t("tools.ctxCopyName"),
+          icon: Copy,
+          separatorBefore: true,
+          disabled: !scope.label,
+          onSelect: () => copyField(scope.label),
+        },
+      ];
+      openRowMenu(event, "firewall-scope", label, items);
+    };
+
+    const openRuleMenu = (event: ReactMouseEvent, rule: FirewallRule) => {
+      const ports = t("tools.fwPorts", {
+        protocol: rule.protocol,
+        local: rule.local_ports === "any" ? t("tools.fwPortAny") : rule.local_ports,
+        remote: rule.remote_ports === "any" ? t("tools.fwPortAny") : rule.remote_ports,
+      });
+      const items: ContextMenuItem[] = [
+        {
+          key: "copy-name",
+          label: t("tools.ctxCopyName"),
+          icon: Copy,
+          onSelect: () => copyField(rule.name),
+        },
+        {
+          key: "copy-ports",
+          label: t("tools.ctxCopyPorts"),
+          icon: Copy,
+          onSelect: () => copyField(ports),
+        },
+        {
+          key: "copy-app",
+          label: t("tools.ctxCopyPath"),
+          icon: Copy,
+          disabled: !rule.app,
+          onSelect: () => copyField(rule.app),
+        },
+      ];
+      openRowMenu(event, "firewall-rule", rule.name, items);
+    };
 
     return (
       <div className="write-shell">
@@ -2948,47 +3306,65 @@ export function Tools() {
                 </div>
               )}
 
-              <div className="write-pane-list" data-fw-list="">
-                {scopes.map((scope) => (
-                  <button
-                    type="button"
-                    key={scope.id}
-                    className={`flex items-center gap-3 rounded-lg border border-border px-4 py-3 text-left ${
-                      fwPicked?.id === scope.id ? "bg-surface-raised" : "row-hover"
-                    }`}
-                    onClick={() => {
-                      setFwPicked(scope);
-                      setFwMsg(null);
-                    }}
-                    data-fw-row=""
-                    data-picked={fwPicked?.id === scope.id ? "1" : undefined}
-                  >
-                    <div className="icon-chip text-secondary">
-                      <Shield className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-body text-primary">
-                        {scope.label || t("tools.fwNoProgram")}
-                      </div>
-                      <div className="truncate text-footnote text-secondary">
+              <div data-fw-list="">
+                <div className="dtable-head" style={{ gridTemplateColumns: FW_SCOPE_COLS }}>
+                  <span>{t("tools.fwColScope")}</span>
+                  <span>{t("tools.fwColStats")}</span>
+                  <span>{t("tools.fwColState")}</span>
+                </div>
+                <div className="write-pane-rows">
+                  {scopes.map((scope) => (
+                    <button
+                      type="button"
+                      key={scope.id}
+                      className="dtable-row row-hover"
+                      style={{ gridTemplateColumns: FW_SCOPE_COLS }}
+                      onClick={() => {
+                        setFwPicked(scope);
+                        setFwMsg(null);
+                      }}
+                      onContextMenu={(event) => openScopeMenu(event, scope)}
+                      data-fw-row=""
+                      data-picked={fwPicked?.id === scope.id ? "1" : undefined}
+                    >
+                      <span className="dtable-cell flex items-center gap-2">
+                        <Shield className="h-3.5 w-3.5 shrink-0 text-tertiary" aria-hidden="true" />
+                        <span
+                          className="truncate text-primary"
+                          title={scope.label || t("tools.fwNoProgram")}
+                        >
+                          {scope.label || t("tools.fwNoProgram")}
+                        </span>
+                        {scope.builtin && (
+                          <span className="badge shrink-0 text-warning" data-fw-builtin="">
+                            {t("tools.fwBuiltinBadge")}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        className="dtable-cell"
+                        title={t("tools.fwScopeMeta", {
+                          total: scope.rules,
+                          enabled: scope.enabled,
+                          inbound: scope.inbound,
+                          outbound: scope.outbound,
+                        })}
+                      >
                         {t("tools.fwScopeMeta", {
                           total: scope.rules,
                           enabled: scope.enabled,
                           inbound: scope.inbound,
                           outbound: scope.outbound,
                         })}
-                      </div>
-                    </div>
-                    {scope.builtin && (
-                      <span className="badge text-warning" data-fw-builtin="">
-                        {t("tools.fwBuiltinBadge")}
                       </span>
-                    )}
-                    <span className={`badge ${scopeStateClass(scope)}`}>
-                      {scopeStateText(scope)}
-                    </span>
-                  </button>
-                ))}
+                      <span className="dtable-cell">
+                        <span className={`badge ${scopeStateClass(scope)}`}>
+                          {scopeStateText(scope)}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           ) : (
@@ -3021,18 +3397,47 @@ export function Tools() {
                   )}
                 </div>
               ) : (
-                <div className="write-pane-list" data-fw-rule-list="">
-                  {rules.map((rule, index) => (
-                    <div
-                      key={`${rule.scope}|${rule.name}|${rule.direction}|${index}`}
-                      className="flex items-center gap-3 rounded-lg border border-border px-4 py-3"
-                      data-fw-rule-row=""
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-body text-primary">{rule.name}</div>
-                        <div className="truncate text-footnote text-secondary">
+                <div data-fw-rule-list="">
+                  <div className="dtable-head" style={{ gridTemplateColumns: FW_RULE_COLS }}>
+                    <span>{t("tools.fwRuleColName")}</span>
+                    <span>{t("tools.fwRuleColGroup")}</span>
+                    <span>{t("tools.fwRuleColPorts")}</span>
+                    <span>{t("tools.fwRuleColDirection")}</span>
+                    <span>{t("tools.fwRuleColAction")}</span>
+                    <span>{t("tools.fwRuleColState")}</span>
+                  </div>
+                  <div className="write-pane-rows">
+                    {rules.map((rule, index) => (
+                      <div
+                        key={`${rule.scope}|${rule.name}|${rule.direction}|${index}`}
+                        className="dtable-row row-hover"
+                        style={{ gridTemplateColumns: FW_RULE_COLS }}
+                        data-fw-rule-row=""
+                        onContextMenu={(event) => openRuleMenu(event, rule)}
+                      >
+                        <span className="dtable-cell text-primary" title={rule.name}>
+                          {rule.name}
+                        </span>
+                        <span
+                          className="dtable-cell"
+                          title={rule.group || rule.app || t("tools.fwRuleNoGroup")}
+                        >
                           {rule.group || rule.app || t("tools.fwRuleNoGroup")}
-                          <span className="mx-1 text-tertiary">·</span>
+                        </span>
+                        <span
+                          className="dtable-cell font-mono"
+                          title={t("tools.fwPorts", {
+                            protocol: rule.protocol,
+                            local:
+                              rule.local_ports === "any"
+                                ? t("tools.fwPortAny")
+                                : rule.local_ports,
+                            remote:
+                              rule.remote_ports === "any"
+                                ? t("tools.fwPortAny")
+                                : rule.remote_ports,
+                          })}
+                        >
                           {t("tools.fwPorts", {
                             protocol: rule.protocol,
                             local:
@@ -3044,30 +3449,37 @@ export function Tools() {
                                 ? t("tools.fwPortAny")
                                 : rule.remote_ports,
                           })}
-                        </div>
+                        </span>
+                        <span className="dtable-cell">
+                          <span className="badge text-tertiary">
+                            {rule.direction === "in" ? t("tools.fwDirIn") : t("tools.fwDirOut")}
+                          </span>
+                        </span>
+                        <span className="dtable-cell">
+                          <span
+                            className={`badge ${
+                              rule.action === "allow" ? "text-secondary" : "text-warning"
+                            }`}
+                          >
+                            {rule.action === "allow"
+                              ? t("tools.fwActionAllow")
+                              : t("tools.fwActionBlock")}
+                          </span>
+                        </span>
+                        <span className="dtable-cell">
+                          <span className={`badge ${rule.enabled ? "text-success" : "text-tertiary"}`}>
+                            {rule.enabled ? t("tools.fwState.enabled") : t("tools.fwState.disabled")}
+                          </span>
+                        </span>
                       </div>
-                      <span className="badge text-tertiary">
-                        {rule.direction === "in" ? t("tools.fwDirIn") : t("tools.fwDirOut")}
-                      </span>
-                      <span
-                        className={`badge ${
-                          rule.action === "allow" ? "text-secondary" : "text-warning"
-                        }`}
-                      >
-                        {rule.action === "allow"
-                          ? t("tools.fwActionAllow")
-                          : t("tools.fwActionBlock")}
-                      </span>
-                      <span className={`badge ${rule.enabled ? "text-success" : "text-tertiary"}`}>
-                        {rule.enabled ? t("tools.fwState.enabled") : t("tools.fwState.disabled")}
-                      </span>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
@@ -3283,25 +3695,53 @@ export function Tools() {
           ) : envVars.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.envEmpty")}</div>
           ) : (
-            <div className="flex flex-col gap-6">
+            <div className="flex flex-col gap-5">
               {groups.map((g) =>
                 g.items.length === 0 ? null : (
                   <div key={g.scope} className="flex flex-col gap-2">
                     <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
                       {g.label} · {g.items.length}
                     </div>
-                    <div className="flex flex-col rounded-lg border border-border">
-                      {g.items.map((v, i) => (
+                    <div className="rounded-lg border border-border">
+                      <div
+                        className="dtable-head"
+                        style={{ gridTemplateColumns: "180px minmax(0, 1fr)" }}
+                      >
+                        <span>{t("tools.envColName")}</span>
+                        <span>{t("tools.envColValue")}</span>
+                      </div>
+                      {g.items.map((v) => (
                         <div
                           key={v.name}
-                          className={`grid grid-cols-[180px_1fr] gap-3 px-4 py-2.5 row-hover ${
-                            i > 0 ? "border-t border-border" : ""
-                          }`}
+                          className="dtable-row row-hover"
+                          style={{ gridTemplateColumns: "180px minmax(0, 1fr)" }}
+                          data-env-row={v.name}
+                          onContextMenu={(event) =>
+                            openRowMenu(event, "env", v.name, [
+                              {
+                                key: "copy-name",
+                                label: t("tools.ctxCopyName"),
+                                icon: Copy,
+                                onSelect: () => copyField(v.name),
+                              },
+                              {
+                                key: "copy-value",
+                                label: t("tools.ctxCopyValue"),
+                                icon: Copy,
+                                disabled: !v.value,
+                                onSelect: () => copyField(v.value),
+                              },
+                              {
+                                key: "copy-line",
+                                label: t("tools.ctxCopyLine"),
+                                icon: Copy,
+                                onSelect: () => copyField(`${v.name}=${v.value}`),
+                              },
+                            ])
+                          }
                         >
-                          <span className="truncate font-mono text-footnote text-primary">
-                            {v.name}
-                          </span>
-                          <span className="break-all font-mono text-footnote text-secondary">
+                          <span className="dtable-cell font-mono text-primary">{v.name}</span>
+                          <span className="dtable-cell font-mono" title={v.value || "—"}>
                             {v.value || "—"}
                           </span>
                         </div>
@@ -3313,6 +3753,7 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
@@ -3352,23 +3793,47 @@ export function Tools() {
           ) : fonts.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.fontsEmpty")}</div>
           ) : (
-            <div className="flex flex-col gap-6">
+            <div className="flex flex-col gap-5">
               {groups.map((g) =>
                 g.items.length === 0 ? null : (
                   <div key={g.scope} className="flex flex-col gap-2">
                     <div className="text-footnote font-medium uppercase tracking-wide text-secondary">
                       {g.label} · {g.items.length}
                     </div>
-                    <div className="flex flex-col rounded-lg border border-border">
-                      {g.items.map((f, i) => (
+                    <div className="rounded-lg border border-border">
+                      <div
+                        className="dtable-head"
+                        style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(160px, 0.8fr)" }}
+                      >
+                        <span>{t("tools.fontColName")}</span>
+                        <span>{t("tools.fontColFile")}</span>
+                      </div>
+                      {g.items.map((f) => (
                         <div
                           key={f.name}
-                          className={`grid grid-cols-[1fr_220px] gap-3 px-4 py-2.5 row-hover ${
-                            i > 0 ? "border-t border-border" : ""
-                          }`}
+                          className="dtable-row row-hover"
+                          style={{ gridTemplateColumns: "minmax(0, 1fr) minmax(160px, 0.8fr)" }}
+                          data-font-row={f.name}
+                          onContextMenu={(event) =>
+                            openRowMenu(event, "font", f.name, [
+                              {
+                                key: "copy-name",
+                                label: t("tools.ctxCopyName"),
+                                icon: Copy,
+                                onSelect: () => copyField(f.name),
+                              },
+                              {
+                                key: "copy-file",
+                                label: t("tools.ctxCopyFile"),
+                                icon: Copy,
+                                disabled: !f.file,
+                                onSelect: () => copyField(f.file),
+                              },
+                            ])
+                          }
                         >
-                          <span className="truncate text-footnote text-primary">{f.name}</span>
-                          <span className="break-all font-mono text-footnote text-secondary">
+                          <span className="dtable-cell text-primary">{f.name}</span>
+                          <span className="dtable-cell font-mono" title={f.file || "—"}>
                             {f.file || "—"}
                           </span>
                         </div>
@@ -3380,11 +3845,13 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "tasks") {
+    const TASK_COLS = "minmax(0, 1.1fr) minmax(120px, 1fr) 76px 104px 82px";
     const stateClass = (s: string) =>
       s === "Running"
         ? "text-success"
@@ -3393,6 +3860,38 @@ export function Tools() {
           : s === "Disabled"
             ? "text-tertiary"
             : "text-secondary";
+    const openTaskMenu = (event: ReactMouseEvent, task: ScheduledTask) => {
+      setTaskPicked(task);
+      setTaskMsg(null);
+      const items: ContextMenuItem[] = [
+        {
+          key: "toggle-enabled",
+          label: task.enabled ? t("tools.ctxDisableTask") : t("tools.ctxEnableTask"),
+          disabled: taskBusy || task.needs_admin,
+          onSelect: () => void applyTaskEnabled(task, !task.enabled),
+        },
+        {
+          key: "run-now",
+          label: t("tools.ctxRunTask"),
+          disabled: taskBusy || task.needs_admin || !task.enabled,
+          onSelect: () => void runTask(task),
+        },
+        {
+          key: "copy-name",
+          label: t("tools.ctxCopyName"),
+          icon: Copy,
+          separatorBefore: true,
+          onSelect: () => copyField(task.name),
+        },
+        {
+          key: "copy-path",
+          label: t("tools.ctxCopyPath"),
+          icon: Copy,
+          onSelect: () => copyField(task.path),
+        },
+      ];
+      openRowMenu(event, "task", task.name, items);
+    };
     // 220 rows at ~59px each put a 13k-tall spacer in the page; the list scrolls
     // inside its own viewport, so only the visible window is rendered. Row height
     // must stay uniform for the spacer math: one line per cell, long paths ellipsized.
@@ -3517,36 +4016,32 @@ export function Tools() {
               )}
 
               <div
-                className="write-pane-head grid shrink-0 grid-cols-[1fr_280px_110px_130px_120px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
+                className="dtable-head"
+                style={{ gridTemplateColumns: TASK_COLS }}
                 data-task-head=""
               >
                 <span>{t("tools.taskColName")}</span>
                 <span>{t("tools.taskColPath")}</span>
                 <span>{t("tools.taskColState")}</span>
                 <span>{t("tools.taskColOwner")}</span>
-                <span>{t("tools.taskColAction")}</span>
+                <span className="text-right">{t("tools.taskColAction")}</span>
               </div>
-              <div className="write-pane-list" data-task-list="" ref={taskListRef}>
+              <div className="write-pane-rows" data-task-list="" ref={taskListRef}>
                 <VirtualRows
                   items={tasks}
                   rowHeight={TASK_ROW_H}
                   scrollerRef={taskListRef}
                   remeasureKey={`${taskPicked?.path ?? ""}`}
                   rowKey={(task) => task.path}
-                  renderRow={(task, i) => (
+                  renderRow={(task) => (
                     // 行内要嵌一个开关，行本身就不能是 <button>（按钮套按钮非法，
                     // 点击也会互相吞）。键盘 Enter/Space 与鼠标点击走同一件事。
                     <div
                       key={task.path}
                       role="button"
                       tabIndex={0}
-                      className={`grid h-full w-full grid-cols-[1fr_280px_110px_130px_120px] items-center gap-3 px-4 text-left ${
-                        taskFocusPath && task.path === taskFocusPath
-                          ? "bg-accent-soft"
-                          : taskPicked?.path === task.path
-                            ? "bg-surface-raised"
-                            : "row-hover"
-                      } ${i > 0 ? "border-t border-border" : ""}`}
+                      style={{ gridTemplateColumns: TASK_COLS }}
+                      className="dtable-row row-hover"
                       onClick={() => {
                         setTaskPicked(task);
                         setTaskMsg(null);
@@ -3557,45 +4052,48 @@ export function Tools() {
                         setTaskPicked(task);
                         setTaskMsg(null);
                       }}
+                      onContextMenu={(e) => openTaskMenu(e, task)}
                       data-task-row=""
                       data-task-focus={
                         taskFocusPath && task.path === taskFocusPath ? "1" : undefined
                       }
                       data-picked={taskPicked?.path === task.path ? "1" : undefined}
                     >
-                      <span className="truncate text-footnote text-primary">{task.name}</span>
-                      <span className="truncate font-mono text-footnote text-secondary" title={task.path}>
+                      <span className="dtable-cell text-primary">{task.name}</span>
+                      <span className="dtable-cell font-mono" title={task.path}>
                         {task.path}
                       </span>
-                      <span className={`truncate text-footnote ${stateClass(task.state)}`}>
+                      <span className={`dtable-cell ${stateClass(task.state)}`}>
                         {t(`tools.taskState.${task.state}`)}
                       </span>
-                      <span className="flex min-w-0 items-center gap-1 text-footnote text-secondary">
+                      <span className="dtable-cell flex items-center gap-1">
                         <span className="truncate">{task.owner}</span>
                         {task.needs_admin && <Lock className="h-3.5 w-3.5 shrink-0 text-tertiary" />}
                       </span>
-                      {task.needs_admin ? (
-                        <span
-                          className="badge shrink-0 justify-self-start text-tertiary"
-                          title={t("tools.taskOwnerWarn", { owner: task.owner })}
-                          data-task-locked=""
-                        >
-                          {t("tools.taskNeedsAdmin")}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="chip shrink-0 justify-self-start"
-                          disabled={taskBusy}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void applyTaskEnabled(task, !task.enabled);
-                          }}
-                          data-task-toggle=""
-                        >
-                          {task.enabled ? t("tools.taskDisable") : t("tools.taskEnable")}
-                        </button>
-                      )}
+                      <span className="dtable-actions">
+                        {task.needs_admin ? (
+                          <span
+                            className="badge shrink-0 text-tertiary"
+                            title={t("tools.taskOwnerWarn", { owner: task.owner })}
+                            data-task-locked=""
+                          >
+                            {t("tools.taskNeedsAdmin")}
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="chip shrink-0"
+                            disabled={taskBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void applyTaskEnabled(task, !task.enabled);
+                            }}
+                            data-task-toggle=""
+                          >
+                            {task.enabled ? t("tools.taskDisable") : t("tools.taskEnable")}
+                          </button>
+                        )}
+                      </span>
                     </div>
                   )}
                 />
@@ -3603,11 +4101,13 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "power") {
+    const POWER_COLS = "minmax(0, 1fr) 280px 96px";
     return (
       <div className="write-shell">
         <DetailHeader title={t("tools.powerSchemes")} subtitle={t("tools.powerSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -3669,36 +4169,55 @@ export function Tools() {
                 </div>
               )}
 
-              <div
-                className="write-pane-head grid shrink-0 grid-cols-[1fr_320px_110px] gap-3 border-b border-border py-2 text-footnote font-medium uppercase tracking-wide text-secondary"
-                data-power-head=""
-              >
+              <div className="dtable-head" style={{ gridTemplateColumns: POWER_COLS }} data-power-head="">
                 <span>{t("tools.powerColName")}</span>
                 <span>{t("tools.powerColGuid")}</span>
                 <span>{t("tools.powerColStatus")}</span>
               </div>
-              <div className="write-pane-list" data-power-list="">
-                {powerSchemes.map((scheme, i) => (
+              <div className="write-pane-rows" data-power-list="">
+                {powerSchemes.map((scheme) => (
                   <button
                     type="button"
                     key={scheme.guid}
-                    className={`grid w-full grid-cols-[1fr_320px_110px] gap-3 px-4 py-2.5 text-left ${
-                      powerPicked?.guid === scheme.guid ? "bg-surface-raised" : "row-hover"
-                    } ${i > 0 ? "border-t border-border" : ""}`}
+                    className="dtable-row row-hover"
+                    style={{ gridTemplateColumns: POWER_COLS }}
                     onClick={() => {
                       setPowerPicked(scheme);
                       setPowerMsg(null);
                     }}
+                    onContextMenu={(event) => {
+                      setPowerPicked(scheme);
+                      setPowerMsg(null);
+                      openRowMenu(event, "power", scheme.name, [
+                        {
+                          key: "activate",
+                          label: t("tools.ctxActivatePower"),
+                          disabled: scheme.active || powerBusy,
+                          onSelect: () => void activateScheme(scheme),
+                        },
+                        {
+                          key: "copy-name",
+                          label: t("tools.ctxCopyName"),
+                          icon: Copy,
+                          separatorBefore: true,
+                          onSelect: () => copyField(scheme.name),
+                        },
+                        {
+                          key: "copy-guid",
+                          label: t("tools.ctxCopyGuid"),
+                          icon: Copy,
+                          onSelect: () => copyField(scheme.guid),
+                        },
+                      ]);
+                    }}
                     data-power-row=""
                     data-picked={powerPicked?.guid === scheme.guid ? "1" : undefined}
                   >
-                    <span className="truncate text-footnote text-primary">{scheme.name}</span>
-                    <span className="break-all font-mono text-footnote text-secondary">
+                    <span className="dtable-cell text-primary">{scheme.name}</span>
+                    <span className="dtable-cell font-mono" title={scheme.guid}>
                       {scheme.guid}
                     </span>
-                    <span
-                      className={`text-footnote ${scheme.active ? "text-success" : "text-tertiary"}`}
-                    >
+                    <span className={`dtable-cell ${scheme.active ? "text-success" : "text-tertiary"}`}>
                       {scheme.active ? t("tools.powerActive") : t("tools.powerInactive")}
                     </span>
                   </button>
@@ -3707,11 +4226,13 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "profiles") {
+    const PROFILES_COLS = "minmax(0, 1fr) 280px minmax(0, 1fr) 100px";
     return (
       <div>
         <DetailHeader title={t("tools.userProfiles")} subtitle={t("tools.profilesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -3734,26 +4255,50 @@ export function Tools() {
           ) : profiles.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.profilesEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[1fr_280px_1fr_100px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: PROFILES_COLS }}>
                 <span>{t("tools.profilesColAccount")}</span>
                 <span>{t("tools.profilesColSid")}</span>
                 <span>{t("tools.profilesColPath")}</span>
                 <span>{t("tools.profilesColBuiltin")}</span>
               </div>
-              {profiles.map((profile, i) => (
+              {profiles.map((profile) => (
                 <div
                   key={profile.sid}
-                  className={`grid grid-cols-[1fr_280px_1fr_100px] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: PROFILES_COLS }}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "profile", profile.account, [
+                      {
+                        key: "copy-account",
+                        label: t("tools.ctxCopyAccount"),
+                        icon: Copy,
+                        onSelect: () => copyField(profile.account),
+                      },
+                      {
+                        key: "copy-sid",
+                        label: t("tools.ctxCopySid"),
+                        icon: Copy,
+                        onSelect: () => copyField(profile.sid),
+                      },
+                      {
+                        key: "copy-path",
+                        label: t("tools.ctxCopyPath"),
+                        icon: Copy,
+                        disabled: !profile.image_path,
+                        onSelect: () => copyField(profile.image_path),
+                      },
+                    ])
+                  }
                 >
-                  <span className="truncate text-footnote text-primary">{profile.account}</span>
-                  <span className="break-all font-mono text-footnote text-secondary">{profile.sid}</span>
-                  <span className="break-all text-footnote text-secondary">{profile.image_path}</span>
-                  <span
-                    className={`text-footnote ${profile.builtin ? "text-success" : "text-tertiary"}`}
-                  >
+                  <span className="dtable-cell text-primary">{profile.account}</span>
+                  <span className="dtable-cell font-mono" title={profile.sid}>
+                    {profile.sid}
+                  </span>
+                  <span className="dtable-cell" title={profile.image_path}>
+                    {profile.image_path}
+                  </span>
+                  <span className={`dtable-cell ${profile.builtin ? "text-success" : "text-tertiary"}`}>
                     {profile.builtin ? t("tools.profilesBuiltin") : t("tools.profilesUser")}
                   </span>
                 </div>
@@ -3761,11 +4306,13 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "updates") {
+    const UPDATES_COLS = "160px minmax(0, 1fr) 140px minmax(0, 0.8fr)";
     return (
       <div>
         <DetailHeader title={t("tools.installedUpdates")} subtitle={t("tools.updatesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -3788,34 +4335,56 @@ export function Tools() {
           ) : updates.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.updatesEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[160px_1fr_140px_1fr] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: UPDATES_COLS }}>
                 <span>{t("tools.updatesColHotfix")}</span>
                 <span>{t("tools.updatesColDescription")}</span>
                 <span>{t("tools.updatesColDate")}</span>
                 <span>{t("tools.updatesColBy")}</span>
               </div>
-              {updates.map((update, i) => (
+              {updates.map((update) => (
                 <div
                   key={update.hotfix_id}
-                  className={`grid grid-cols-[160px_1fr_140px_1fr] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: UPDATES_COLS }}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "update", update.hotfix_id, [
+                      {
+                        key: "copy-hotfix",
+                        label: t("tools.ctxCopyHotfix"),
+                        icon: Copy,
+                        onSelect: () => copyField(update.hotfix_id),
+                      },
+                      {
+                        key: "copy-description",
+                        label: t("tools.ctxCopyName"),
+                        icon: Copy,
+                        disabled: !update.description,
+                        onSelect: () => copyField(update.description),
+                      },
+                    ])
+                  }
                 >
-                  <span className="truncate font-mono text-footnote text-primary">{update.hotfix_id}</span>
-                  <span className="truncate text-footnote text-secondary">{update.description}</span>
-                  <span className="truncate text-footnote text-secondary">{update.installed_on}</span>
-                  <span className="truncate text-footnote text-tertiary">{update.installed_by}</span>
+                  <span className="dtable-cell font-mono text-primary">{update.hotfix_id}</span>
+                  <span className="dtable-cell" title={update.description}>
+                    {update.description}
+                  </span>
+                  <span className="dtable-cell">{update.installed_on}</span>
+                  <span className="dtable-cell text-tertiary" title={update.installed_by}>
+                    {update.installed_by}
+                  </span>
                 </div>
               ))}
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "graphics") {
+    const GRAPHICS_COLS = "minmax(0, 1fr) minmax(0, 1fr) 150px minmax(0, 1fr) 64px";
     return (
       <div>
         <DetailHeader title={t("tools.graphicsAdapters")} subtitle={t("tools.graphicsSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -3839,28 +4408,46 @@ export function Tools() {
           ) : graphicsAdapters.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.graphicsEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[1fr_1fr_150px_1fr_90px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: GRAPHICS_COLS }}>
                 <span>{t("tools.graphicsColName")}</span>
                 <span>{t("tools.graphicsColProcessor")}</span>
                 <span>{t("tools.graphicsColDriver")}</span>
                 <span>{t("tools.graphicsColMode")}</span>
                 <span>{t("tools.graphicsColStatus")}</span>
               </div>
-              {graphicsAdapters.map((adapter, i) => (
+              {graphicsAdapters.map((adapter) => (
                 <div
                   key={adapter.name}
-                  className={`grid grid-cols-[1fr_1fr_150px_1fr_90px] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: GRAPHICS_COLS }}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "graphics", adapter.name, [
+                      {
+                        key: "copy-name",
+                        label: t("tools.ctxCopyName"),
+                        icon: Copy,
+                        onSelect: () => copyField(adapter.name),
+                      },
+                      {
+                        key: "copy-driver",
+                        label: t("tools.ctxCopyDriver"),
+                        icon: Copy,
+                        disabled: !adapter.driver_version,
+                        onSelect: () => copyField(adapter.driver_version),
+                      },
+                    ])
+                  }
                 >
-                  <span className="truncate text-footnote text-primary">{adapter.name}</span>
-                  <span className="truncate text-footnote text-secondary">{adapter.processor}</span>
-                  <span className="truncate font-mono text-footnote text-secondary">{adapter.driver_version}</span>
-                  <span className="truncate text-footnote text-secondary">{adapter.mode}</span>
-                  <span
-                    className={`text-footnote ${adapter.status === "OK" ? "text-success" : "text-tertiary"}`}
-                  >
+                  <span className="dtable-cell text-primary">{adapter.name}</span>
+                  <span className="dtable-cell" title={adapter.processor}>
+                    {adapter.processor}
+                  </span>
+                  <span className="dtable-cell font-mono">{adapter.driver_version}</span>
+                  <span className="dtable-cell" title={adapter.mode}>
+                    {adapter.mode}
+                  </span>
+                  <span className={`dtable-cell ${adapter.status === "OK" ? "text-success" : "text-tertiary"}`}>
                     {adapter.status}
                   </span>
                 </div>
@@ -3868,11 +4455,13 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "diskDrives") {
+    const DRIVES_COLS = "minmax(0, 1fr) 100px minmax(0, 1fr) 64px";
     return (
       <div>
         <DetailHeader title={t("tools.diskDrives")} subtitle={t("tools.diskDrivesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -3896,26 +4485,40 @@ export function Tools() {
           ) : diskDrives.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.diskDrivesEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[1fr_110px_1fr_90px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: DRIVES_COLS }}>
                 <span>{t("tools.diskDrivesColModel")}</span>
                 <span>{t("tools.diskDrivesColInterface")}</span>
                 <span>{t("tools.diskDrivesColSerial")}</span>
                 <span>{t("tools.diskDrivesColStatus")}</span>
               </div>
-              {diskDrives.map((drive, i) => (
+              {diskDrives.map((drive) => (
                 <div
                   key={`${drive.model}-${drive.serial}`}
-                  className={`grid grid-cols-[1fr_110px_1fr_90px] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: DRIVES_COLS }}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "diskDrive", drive.model, [
+                      {
+                        key: "copy-model",
+                        label: t("tools.ctxCopyName"),
+                        icon: Copy,
+                        onSelect: () => copyField(drive.model),
+                      },
+                      {
+                        key: "copy-serial",
+                        label: t("tools.ctxCopySerial"),
+                        icon: Copy,
+                        disabled: !drive.serial,
+                        onSelect: () => copyField(drive.serial),
+                      },
+                    ])
+                  }
                 >
-                  <span className="truncate text-footnote text-primary">{drive.model}</span>
-                  <span className="truncate text-footnote text-secondary">{drive.interface}</span>
-                  <span className="truncate font-mono text-footnote text-secondary">{drive.serial}</span>
-                  <span
-                    className={`text-footnote ${drive.status === "OK" ? "text-success" : "text-tertiary"}`}
-                  >
+                  <span className="dtable-cell text-primary">{drive.model}</span>
+                  <span className="dtable-cell">{drive.interface}</span>
+                  <span className="dtable-cell font-mono">{drive.serial}</span>
+                  <span className={`dtable-cell ${drive.status === "OK" ? "text-success" : "text-tertiary"}`}>
                     {drive.status}
                   </span>
                 </div>
@@ -3923,11 +4526,13 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "memoryModules") {
+    const MEMORY_COLS = "110px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.7fr)";
     return (
       <div>
         <DetailHeader title={t("tools.memoryModules")} subtitle={t("tools.memoryModulesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -3951,34 +4556,60 @@ export function Tools() {
           ) : memoryModules.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.memoryModulesEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[120px_1fr_1fr_1fr] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: MEMORY_COLS }}>
                 <span>{t("tools.memoryModulesColManufacturer")}</span>
                 <span>{t("tools.memoryModulesColPartNumber")}</span>
                 <span>{t("tools.memoryModulesColSerial")}</span>
                 <span>{t("tools.memoryModulesColSlot")}</span>
               </div>
-              {memoryModules.map((mod, i) => (
+              {memoryModules.map((mod) => (
                 <div
                   key={mod.slot || mod.serial}
-                  className={`grid grid-cols-[120px_1fr_1fr_1fr] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: MEMORY_COLS }}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "memoryModule", mod.part_number || mod.slot, [
+                      {
+                        key: "copy-part",
+                        label: t("tools.ctxCopyName"),
+                        icon: Copy,
+                        disabled: !mod.part_number,
+                        onSelect: () => copyField(mod.part_number),
+                      },
+                      {
+                        key: "copy-serial",
+                        label: t("tools.ctxCopySerial"),
+                        icon: Copy,
+                        disabled: !mod.serial,
+                        onSelect: () => copyField(mod.serial),
+                      },
+                      {
+                        key: "copy-slot",
+                        label: t("tools.ctxCopySlot"),
+                        icon: Copy,
+                        disabled: !mod.slot,
+                        onSelect: () => copyField(mod.slot),
+                      },
+                    ])
+                  }
                 >
-                  <span className="truncate text-footnote text-secondary">{mod.manufacturer}</span>
-                  <span className="truncate font-mono text-footnote text-primary">{mod.part_number}</span>
-                  <span className="truncate font-mono text-footnote text-secondary">{mod.serial}</span>
-                  <span className="truncate text-footnote text-secondary">{mod.slot}</span>
+                  <span className="dtable-cell">{mod.manufacturer}</span>
+                  <span className="dtable-cell font-mono text-primary">{mod.part_number}</span>
+                  <span className="dtable-cell font-mono">{mod.serial}</span>
+                  <span className="dtable-cell">{mod.slot}</span>
                 </div>
               ))}
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "networkShares") {
+    const SHARES_COLS = "140px minmax(0, 1fr) minmax(0, 1fr) 64px";
     return (
       <div>
         <DetailHeader title={t("tools.networkShares")} subtitle={t("tools.networkSharesSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -4001,26 +4632,44 @@ export function Tools() {
           ) : networkShares.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.networkSharesEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[120px_1fr_1fr_90px] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: SHARES_COLS }}>
                 <span>{t("tools.networkSharesColName")}</span>
                 <span>{t("tools.networkSharesColPath")}</span>
                 <span>{t("tools.networkSharesColDescription")}</span>
                 <span>{t("tools.networkSharesColStatus")}</span>
               </div>
-              {networkShares.map((share, i) => (
+              {networkShares.map((share) => (
                 <div
                   key={share.name}
-                  className={`grid grid-cols-[120px_1fr_1fr_90px] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: SHARES_COLS }}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "share", share.name, [
+                      {
+                        key: "copy-share",
+                        label: t("tools.ctxCopyShareName"),
+                        icon: Copy,
+                        onSelect: () => copyField(share.name),
+                      },
+                      {
+                        key: "copy-path",
+                        label: t("tools.ctxCopyPath"),
+                        icon: Copy,
+                        disabled: !share.path,
+                        onSelect: () => copyField(share.path),
+                      },
+                    ])
+                  }
                 >
-                  <span className="truncate font-mono text-footnote text-primary">{share.name}</span>
-                  <span className="truncate font-mono text-footnote text-secondary">{share.path}</span>
-                  <span className="truncate text-footnote text-secondary">{share.description}</span>
-                  <span
-                    className={`text-footnote ${share.status === "OK" ? "text-success" : "text-tertiary"}`}
-                  >
+                  <span className="dtable-cell font-mono text-primary">{share.name}</span>
+                  <span className="dtable-cell font-mono" title={share.path}>
+                    {share.path}
+                  </span>
+                  <span className="dtable-cell" title={share.description}>
+                    {share.description}
+                  </span>
+                  <span className={`dtable-cell ${share.status === "OK" ? "text-success" : "text-tertiary"}`}>
                     {share.status}
                   </span>
                 </div>
@@ -4028,11 +4677,13 @@ export function Tools() {
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
 
   if (view === "monitors") {
+    const MONITORS_COLS = "minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.6fr)";
     return (
       <div>
         <DetailHeader title={t("tools.monitors")} subtitle={t("tools.monitorsSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -4056,27 +4707,37 @@ export function Tools() {
           ) : monitors.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.monitorsEmpty")}</div>
           ) : (
-            <div className="flex flex-col">
-              <div className="grid grid-cols-[1fr_1fr_1fr] gap-3 border-b border-border px-4 py-2 text-footnote font-medium uppercase tracking-wide text-secondary">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: MONITORS_COLS }}>
                 <span>{t("tools.monitorsColName")}</span>
                 <span>{t("tools.monitorsColManufacturer")}</span>
                 <span>{t("tools.monitorsColType")}</span>
               </div>
-              {monitors.map((monitor, i) => (
+              {monitors.map((monitor) => (
                 <div
                   key={`${monitor.name}-${monitor.kind}`}
-                  className={`grid grid-cols-[1fr_1fr_1fr] gap-3 px-4 py-2.5 row-hover ${
-                    i > 0 ? "border-t border-border" : ""
-                  }`}
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: MONITORS_COLS }}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "monitor", monitor.name, [
+                      {
+                        key: "copy-name",
+                        label: t("tools.ctxCopyName"),
+                        icon: Copy,
+                        onSelect: () => copyField(monitor.name),
+                      },
+                    ])
+                  }
                 >
-                  <span className="truncate text-footnote text-primary">{monitor.name}</span>
-                  <span className="truncate text-footnote text-secondary">{monitor.manufacturer}</span>
-                  <span className="truncate text-footnote text-secondary">{monitor.kind}</span>
+                  <span className="dtable-cell text-primary">{monitor.name}</span>
+                  <span className="dtable-cell">{monitor.manufacturer}</span>
+                  <span className="dtable-cell">{monitor.kind}</span>
                 </div>
               ))}
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
@@ -5436,6 +6097,7 @@ export function Tools() {
   }
 
   if (view === "contextMenu") {
+    const MENU_COLS = "minmax(0, 1fr) minmax(0, 1.6fr) 92px 72px";
     return (
       <div>
         <DetailHeader title={t("tools.contextMenu")} subtitle={t("tools.menuSubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -5458,38 +6120,67 @@ export function Tools() {
           ) : menuEntries.length === 0 ? (
             <div className="text-body text-secondary">{t("tools.menuEmpty")}</div>
           ) : (
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-1.5 text-footnote text-tertiary">
+            <div>
+              <div className="mb-2 flex items-center gap-1.5 text-footnote text-tertiary">
                 <span>{t("tools.menuCount", { count: menuEntries.length })}</span>
                 <HelpTip text={t("tools.menuHint")} />
+              </div>
+              <div className="dtable-head" style={{ gridTemplateColumns: MENU_COLS }}>
+                <span>{t("tools.menuColName")}</span>
+                <span>{t("tools.menuColCommand")}</span>
+                <span>{t("tools.menuColPosition")}</span>
+                <span>{t("tools.menuColScope")}</span>
               </div>
               {menuEntries.map((m) => (
                 <div
                   key={m.id}
-                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: MENU_COLS }}
+                  data-menu-row={m.id}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "shell-menu", m.name, [
+                      {
+                        key: "copy-name",
+                        label: t("tools.ctxCopyName"),
+                        icon: Copy,
+                        onSelect: () => copyField(m.name),
+                      },
+                      {
+                        key: "copy-command",
+                        label: t("tools.ctxCopyCommand"),
+                        icon: Copy,
+                        disabled: !m.command,
+                        onSelect: () => copyField(m.command),
+                      },
+                    ])
+                  }
                 >
-                  <div className="icon-chip text-accent">
-                    <MousePointerClick className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-body text-primary">{m.name}</div>
-                    <div className="truncate font-mono text-footnote text-secondary">
-                      {m.command || "—"}
-                    </div>
-                  </div>
-                  <span className="badge">
-                    {t(menuMountKey(m.mount))}
+                  <span className="dtable-cell flex items-center gap-2">
+                    <MousePointerClick
+                      className="h-3.5 w-3.5 shrink-0 text-tertiary"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate text-primary">{m.name}</span>
                   </span>
-                  <span className="badge">
-                    {m.scope === "hkcu"
-                      ? t("tools.menuScopeHkcu")
-                      : t("tools.menuScopeHklm")}
+                  <span className="dtable-cell font-mono" title={m.command || "—"}>
+                    {m.command || "—"}
+                  </span>
+                  <span className="dtable-cell">
+                    <span className="badge">{t(menuMountKey(m.mount))}</span>
+                  </span>
+                  <span className="dtable-cell">
+                    <span className="badge">
+                      {m.scope === "hkcu"
+                        ? t("tools.menuScopeHkcu")
+                        : t("tools.menuScopeHklm")}
+                    </span>
                   </span>
                 </div>
               ))}
             </div>
           )}
         </div>
+        {rowMenuNode}
       </div>
     );
   }
@@ -6002,6 +6693,7 @@ export function Tools() {
   }
 
   if (view === "trayToggles") {
+    const TRAY_COLS = "minmax(0, 1fr) minmax(0, 1.3fr) 148px";
     return (
       <div>
         <DetailHeader title={t("tools.trayToggles")} subtitle={t("tools.traySubtitle")} group={groupOfView(view)} onBack={() => setView("grid")} />
@@ -6029,31 +6721,64 @@ export function Tools() {
               {t("tools.trayEmpty")}
             </div>
           ) : (
-            <div className="flex flex-col gap-2">
+            <div>
+              <div className="dtable-head" style={{ gridTemplateColumns: TRAY_COLS }}>
+                <span>{t("tools.trayColName")}</span>
+                <span>{t("tools.trayColExecutable")}</span>
+                <span className="text-right">{t("tools.trayColStatus")}</span>
+              </div>
               {trayItems.map((item) => (
                 <div
                   key={item.id}
-                  className="flex items-center gap-3 rounded-lg border border-border px-4 py-3 row-hover"
+                  className="dtable-row row-hover"
+                  style={{ gridTemplateColumns: TRAY_COLS }}
+                  data-tray-row={item.id}
+                  onContextMenu={(event) =>
+                    openRowMenu(event, "tray", item.name, [
+                      {
+                        key: "toggle-tray",
+                        label: item.promoted
+                          ? t("tools.ctxHideTray")
+                          : t("tools.ctxShowTray"),
+                        disabled: busyTray === item.id,
+                        onSelect: () => void toggleTray(item, !item.promoted),
+                      },
+                      {
+                        key: "copy-name",
+                        label: t("tools.ctxCopyName"),
+                        icon: Copy,
+                        separatorBefore: true,
+                        onSelect: () => copyField(item.name),
+                      },
+                      {
+                        key: "copy-exe",
+                        label: t("tools.ctxCopyExecutable"),
+                        icon: Copy,
+                        disabled: !item.executable,
+                        onSelect: () => copyField(item.executable),
+                      },
+                    ])
+                  }
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-body text-primary">{item.name}</span>
-                      {item.packaged && (
-                        <span className="badge text-tertiary">
-                          {t("tools.trayPackaged")}
-                        </span>
-                      )}
-                    </div>
-                    <div className="truncate text-footnote text-secondary">
-                      {item.executable || item.id}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={item.promoted}
-                    disabled={busyTray === item.id}
-                    onChange={(on) => void toggleTray(item, on)}
-                    label={item.name}
-                  />
+                  <span className="dtable-cell flex items-center gap-2">
+                    <span className="truncate text-primary">{item.name}</span>
+                    {item.packaged && (
+                      <span className="badge shrink-0 text-tertiary">
+                        {t("tools.trayPackaged")}
+                      </span>
+                    )}
+                  </span>
+                  <span className="dtable-cell" title={item.executable || item.id}>
+                    {item.executable || item.id}
+                  </span>
+                  <span className="dtable-cell flex justify-end">
+                    <Switch
+                      checked={item.promoted}
+                      disabled={busyTray === item.id}
+                      onChange={(on) => void toggleTray(item, on)}
+                      label={item.name}
+                    />
+                  </span>
                 </div>
               ))}
             </div>
@@ -6114,6 +6839,7 @@ export function Tools() {
             )}
           </div>
         </div>
+        {rowMenuNode}
       </div>
     );
   }

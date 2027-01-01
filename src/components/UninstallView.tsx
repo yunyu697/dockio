@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { HelpTip } from "./HelpTip";
-import { Loader2, PackageX, RefreshCw, Search } from "lucide-react";
+import { Copy, Loader2, PackageX, RefreshCw, Search, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DetailHeader } from "@/components/DetailHeader";
 import { groupOfView } from "@/lib/toolsCatalog";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { ContextMenu, type ContextMenuItem } from "@/components/ContextMenu";
 import {
   formatBytes,
   programResidueErase,
@@ -12,6 +13,7 @@ import {
   programUninstall,
   queryInstalledPrograms,
   relaunchElevated,
+  writeClipboardText,
   type InstalledProgram,
   type ResidueItem,
   type ResidueScan,
@@ -24,6 +26,16 @@ interface UninstallReceipt {
   /** MSI 卸载 + Dockio 未提权：给一个「以管理员重启」的出口。 */
   needsAdmin: boolean;
 }
+
+interface RowMenu {
+  x: number;
+  y: number;
+  title: string;
+  items: ContextMenuItem[];
+}
+
+/** 密集表列宽：名称 / 发布者 / 大小 / 范围 / 操作；表头与每行共用。 */
+const INST_COLS = "minmax(0, 1.5fr) minmax(0, 1fr) 68px 56px 188px";
 
 /**
  * 已安装程序：卸载 + 残留清理。
@@ -41,6 +53,8 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
   const [message, setMessage] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [receipts, setReceipts] = useState<Record<string, UninstallReceipt>>({});
+  const [pendingUninstall, setPendingUninstall] = useState<InstalledProgram | null>(null);
+  const [rowMenu, setRowMenu] = useState<RowMenu | null>(null);
 
   const load = useCallback(async () => {
     setFailure(null);
@@ -69,6 +83,11 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
     );
   }, [programs, filter]);
 
+  const copy = (text: string) => {
+    if (!text) return;
+    void writeClipboardText(text).catch((err) => setFailure(String(err)));
+  };
+
   /**
    * 点卸载：后端会把「实际拉起的程序、有没有活着、退出码/输出」一并带回来。
    *
@@ -77,6 +96,7 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
    * 现在成功/失败都贴在这一行下面，失败要能看见原因。
    */
   const runUninstall = async (program: InstalledProgram) => {
+    setPendingUninstall(null);
     setBusy(`uninstall:${program.id}`);
     setMessage(null);
     setFailure(null);
@@ -201,6 +221,71 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
         ? t("tools.instKindFile")
         : t("tools.instKindDir");
 
+  const openProgramMenu = (event: ReactMouseEvent, program: InstalledProgram) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const rowBusy = busy?.endsWith(program.id) ?? false;
+    const scanBusy = busy === `scan:${program.id}`;
+    const uninstallCommand = program.uninstall_string || program.quiet_uninstall_string;
+    const items: ContextMenuItem[] = [
+      {
+        key: "scan",
+        label: t("tools.instResidue"),
+        icon: Search,
+        disabled: rowBusy || scanBusy,
+        onSelect: () => void runScan(program),
+      },
+      {
+        key: "uninstall",
+        label: `${t("tools.instUninstall")}…`,
+        icon: Trash2,
+        danger: true,
+        disabled: rowBusy || scanBusy || !uninstallCommand,
+        onSelect: () => setPendingUninstall(program),
+      },
+      {
+        key: "copy-name",
+        label: t("tools.ctxCopyName"),
+        icon: Copy,
+        separatorBefore: true,
+        onSelect: () => copy(program.name),
+      },
+      {
+        key: "copy-location",
+        label: t("tools.ctxCopyPath"),
+        icon: Copy,
+        disabled: !program.install_location,
+        onSelect: () => copy(program.install_location),
+      },
+      {
+        key: "copy-uninstall",
+        label: t("tools.ctxCopyCommand"),
+        icon: Copy,
+        disabled: !uninstallCommand,
+        onSelect: () => copy(uninstallCommand),
+      },
+    ];
+    setRowMenu({ x: event.clientX, y: event.clientY, title: program.name, items });
+  };
+
+  const openResidueMenu = (event: ReactMouseEvent, item: ResidueItem) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setRowMenu({
+      x: event.clientX,
+      y: event.clientY,
+      title: item.path,
+      items: [
+        {
+          key: "copy-residue-path",
+          label: t("tools.ctxCopyPath"),
+          icon: Copy,
+          onSelect: () => copy(item.path),
+        },
+      ],
+    });
+  };
+
   return (
     <div>
       <DetailHeader
@@ -249,6 +334,36 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
           </span>
         </div>
 
+        {pendingUninstall && (
+          <div
+            className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-danger/40 bg-surface-raised px-3 py-2"
+            data-inst-confirm={pendingUninstall.id}
+          >
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-footnote font-medium text-primary">
+                {t("tools.ctxUninstallTitle", { name: pendingUninstall.name })}
+              </div>
+              <div className="text-footnote text-secondary">{t("tools.ctxUninstallBody")}</div>
+            </div>
+            <button
+              className="btn btn-danger btn-sm"
+              disabled={busy !== null}
+              data-inst-confirm-go=""
+              onClick={() => void runUninstall(pendingUninstall)}
+            >
+              {t("tools.instUninstallConfirm")}
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              disabled={busy !== null}
+              data-inst-confirm-cancel=""
+              onClick={() => setPendingUninstall(null)}
+            >
+              {t("common.cancel")}
+            </button>
+          </div>
+        )}
+
         {programs === null ? (
           <div className="flex items-center gap-2 text-body text-secondary">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -259,84 +374,93 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
             {filter.trim() ? t("tools.instNoMatch") : t("tools.uninstallEmpty")}
           </div>
         ) : (
-          <div className="flex flex-col gap-2">
+          <div>
+            <div className="dtable-head" style={{ gridTemplateColumns: INST_COLS }}>
+              <span>{t("tools.instColName")}</span>
+              <span>{t("tools.instColPublisher")}</span>
+              <span className="dtable-num">{t("tools.instColSize")}</span>
+              <span>{t("tools.instColScope")}</span>
+              <span className="text-right">{t("tools.instColAction")}</span>
+            </div>
             {shown.map((program) => {
               const scan = scans[program.id];
               const receipt = receipts[program.id];
               const rowBusy = busy?.endsWith(program.id) ?? false;
               const scanBusy = busy === `scan:${program.id}`;
+              const canUninstall = Boolean(
+                program.uninstall_string || program.quiet_uninstall_string,
+              );
               return (
-                <div key={program.id} className="rounded-lg border border-border">
-                  <div className="flex flex-wrap items-center gap-3 px-4 py-3 row-hover">
-                    <div className="icon-chip text-secondary">
-                      <PackageX className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-body text-primary">{program.name}</div>
-                      <div className="truncate text-footnote text-secondary">
-                        {[
-                          program.version,
-                          program.publisher,
-                          program.size_bytes > 0 ? formatBytes(program.size_bytes) : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </div>
-                      {program.install_location && (
-                        <div className="truncate font-mono text-footnote text-tertiary">
-                          {program.install_location}
-                        </div>
+                <Fragment key={program.id}>
+                  <div
+                    className="dtable-row row-hover"
+                    style={{ gridTemplateColumns: INST_COLS }}
+                    data-inst-row={program.id}
+                    title={program.install_location || program.name}
+                    onContextMenu={(event) => openProgramMenu(event, program)}
+                  >
+                    <span className="dtable-cell flex items-center gap-2">
+                      <PackageX className="h-3.5 w-3.5 shrink-0 text-tertiary" aria-hidden="true" />
+                      <span className="truncate text-primary">{program.name}</span>
+                      {program.version && (
+                        <span className="shrink-0 text-tertiary">{program.version}</span>
                       )}
-                    </div>
-                    <span className="badge">
-                      {program.scope === "hkcu"
-                        ? t("tools.uninstallScopeHkcu")
-                        : t("tools.uninstallScopeHklm")}
                     </span>
-                    <div className="flex items-center gap-2">
+                    <span className="dtable-cell" title={program.publisher}>
+                      {program.publisher || "—"}
+                    </span>
+                    <span className="dtable-cell dtable-num" title={String(program.size_bytes)}>
+                      {program.size_bytes > 0 ? formatBytes(program.size_bytes) : "—"}
+                    </span>
+                    <span className="dtable-cell">
+                      <span className="badge">
+                        {program.scope === "hkcu"
+                          ? t("tools.uninstallScopeHkcu")
+                          : t("tools.uninstallScopeHklm")}
+                      </span>
+                    </span>
+                    <span className="dtable-actions">
                       <button
-                        className="btn btn-secondary"
+                        className="chip"
                         disabled={rowBusy || scanBusy}
                         onClick={() => void runScan(program)}
+                        data-inst-scan={program.id}
                       >
                         {scanBusy ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <Loader2 className="h-3 w-3 animate-spin" />
                         ) : (
-                          <Search className="h-4 w-4" />
+                          <Search className="h-3 w-3" />
                         )}
                         {t("tools.instResidue")}
                       </button>
-                      {program.uninstall_string || program.quiet_uninstall_string ? (
-                        <ConfirmButton
-                          className="btn btn-secondary"
-                          confirmClassName="btn btn-danger"
-                          label={t("tools.instUninstall")}
-                          confirmLabel={t("tools.instUninstallConfirm")}
-                          cancelLabel={t("common.cancel")}
+                      {canUninstall ? (
+                        <button
+                          className="chip"
                           disabled={rowBusy || scanBusy}
-                          onConfirm={() => void runUninstall(program)}
-                        />
+                          onClick={() => setPendingUninstall(program)}
+                          data-inst-uninstall={program.id}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {t("tools.instUninstall")}
+                        </button>
                       ) : (
-                        <span className="text-footnote text-tertiary">
-                          {t("tools.instNoUninstaller")}
-                        </span>
+                        <span className="text-tertiary">{t("tools.instNoUninstaller")}</span>
                       )}
-                    </div>
+                    </span>
                   </div>
 
                   {receipt && (
                     <div
-                      className={`whitespace-pre-wrap break-all border-t px-4 py-3 text-footnote ${
-                        receipt.ok
-                          ? "border-border text-secondary"
-                          : "border-danger/40 text-primary"
+                      className={`dtable-expand whitespace-pre-wrap break-all ${
+                        receipt.ok ? "text-secondary" : "border-danger/40 text-primary"
                       }`}
+                      data-inst-receipt={program.id}
                     >
                       {receipt.text}
                       {receipt.needsAdmin && (
                         <div className="mt-2 flex flex-wrap items-center gap-2">
                           <span className="text-tertiary">{t("tools.instUninstNeedsAdmin")}</span>
-                          <button className="btn btn-secondary" onClick={() => void runElevate()}>
+                          <button className="btn btn-secondary btn-sm" onClick={() => void runElevate()}>
                             {t("tools.instElevate")}
                           </button>
                         </div>
@@ -345,9 +469,9 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
                   )}
 
                   {scan && (
-                    <div className="border-t border-border px-4 py-3">
+                    <div className="dtable-expand" data-inst-scan-panel={program.id}>
                       <div className="mb-2 flex flex-wrap items-center gap-3">
-                        <span className="text-body text-primary">
+                        <span className="text-primary">
                           {t("tools.instResidueTotal", {
                             count: scan.items.length,
                             size: formatBytes(
@@ -355,12 +479,12 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
                             ),
                           })}
                         </span>
-                        <span className="text-footnote text-tertiary">
+                        <span className="text-tertiary">
                           {t("tools.instResidueScanned", { count: scan.scanned_entries })}
                         </span>
                         {scan.items.length > 0 && (
                           <ConfirmButton
-                            className="btn btn-danger ml-auto"
+                            className="btn btn-danger btn-sm ml-auto"
                             label={t("tools.instResidueEraseAll")}
                             confirmLabel={t("tools.instResidueEraseAllConfirm", {
                               count: scan.items.length,
@@ -373,26 +497,31 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
                       </div>
 
                       {scan.items.length === 0 ? (
-                        <div className="text-body text-secondary">
+                        <div className="text-secondary">
                           {t("tools.instResidueEmpty", { name: program.name })}
                         </div>
                       ) : (
-                        <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-col gap-1">
                           {scan.items.map((item) => (
                             <div
                               key={`${item.kind}:${item.path}`}
-                              className="flex flex-wrap items-center gap-2 rounded-md bg-surface-raised px-3 py-2"
+                              className="flex flex-wrap items-center gap-2 rounded-md border border-border px-3 py-1.5"
+                              data-inst-residue={item.path}
+                              onContextMenu={(event) => openResidueMenu(event, item)}
                             >
                               <span className="badge">{kindLabel(item.kind)}</span>
-                              <span className="min-w-0 flex-1 truncate font-mono text-footnote text-primary">
+                              <span
+                                className="min-w-0 flex-1 truncate font-mono text-primary"
+                                title={item.path}
+                              >
                                 {item.path}
                               </span>
-                              <span className="text-footnote text-tertiary">
+                              <span className="text-tertiary">
                                 {item.bytes > 0 ? formatBytes(item.bytes) : item.reason}
                               </span>
                               <ConfirmButton
-                                className="btn btn-ghost"
-                                confirmClassName="btn btn-danger"
+                                className="btn btn-ghost btn-sm"
+                                confirmClassName="btn btn-danger btn-sm"
                                 label={t("tools.instResidueDelete")}
                                 confirmLabel={t("tools.instResidueDeleteConfirm")}
                                 cancelLabel={t("common.cancel")}
@@ -405,12 +534,23 @@ export function UninstallView({ onBack }: { onBack: () => void }) {
                       )}
                     </div>
                   )}
-                </div>
+                </Fragment>
               );
             })}
           </div>
         )}
       </div>
+
+      {rowMenu && (
+        <ContextMenu
+          x={rowMenu.x}
+          y={rowMenu.y}
+          title={rowMenu.title}
+          items={rowMenu.items}
+          testId="uninstall"
+          onClose={() => setRowMenu(null)}
+        />
+      )}
     </div>
   );
 }

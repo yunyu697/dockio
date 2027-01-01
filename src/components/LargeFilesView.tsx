@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { HelpTip } from "./HelpTip";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { useTranslation } from "react-i18next";
 import { CalendarPlus, ChevronDown, ChevronRight, Copy, FileSearch, FolderOpen, FolderSearch, Loader2, Square, Trash2, X } from "lucide-react";
 import {
@@ -80,6 +81,24 @@ export function LargeFilesView() {
   const [planTargetBusy, setPlanTargetBusy] = useState(false);
   const [planTargetError, setPlanTargetError] = useState<string | null>(null);
   const [planTargetDone, setPlanTargetDone] = useState<string | null>(null);
+  const [rowMenu, setRowMenu] = useState<{
+    x: number;
+    y: number;
+    title: string;
+    testId: string;
+    items: ContextMenuItem[];
+  } | null>(null);
+
+  const openMenu = (
+    event: ReactMouseEvent,
+    title: string,
+    testId: string,
+    items: ContextMenuItem[],
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setRowMenu({ x: event.clientX, y: event.clientY, title, testId, items });
+  };
 
   // 可扫的根：个人目录默认勾上，盘符留给用户自己加——整盘扫一遍是要花时间的。
   useEffect(() => {
@@ -518,6 +537,35 @@ export function LargeFilesView() {
                         focused ? "bg-surface-raised" : ""
                       }`}
                       style={{ paddingLeft: 4 + depth * 14 }}
+                      onContextMenu={(event) =>
+                        openMenu(event, node.label, "lf-tree", [
+                          {
+                            key: "open",
+                            label: t("tools.lfTreeOpen"),
+                            icon: FolderOpen,
+                            onSelect: () => void openFolder(node.path),
+                          },
+                          {
+                            key: "plan",
+                            label: t("tools.lfPlanTarget"),
+                            icon: CalendarPlus,
+                            onSelect: () => void openPlanTarget(node.path, node.label),
+                          },
+                          {
+                            key: "hits",
+                            label: t("tools.lfTreeHitHint"),
+                            disabled: node.hit_count === 0,
+                            onSelect: () => selectHitsUnder(node.path),
+                          },
+                          {
+                            key: "copy-path",
+                            label: t("tools.ctxCopyPath"),
+                            icon: Copy,
+                            separatorBefore: true,
+                            onSelect: () => void copyPath(node.path),
+                          },
+                        ])
+                      }
                     >
                       {hasKids ? (
                         <button
@@ -677,6 +725,31 @@ export function LargeFilesView() {
                 <div
                   key={file.path}
                   className="flex items-center gap-3 rounded-md px-2 py-1.5 row-hover"
+                  data-lf-row={file.name}
+                  onContextMenu={(event) =>
+                    openMenu(event, file.name, "lf-file", [
+                      {
+                        key: "reveal",
+                        label: t("tools.lfReveal"),
+                        icon: FolderSearch,
+                        onSelect: () => void reveal(file.path),
+                      },
+                      {
+                        key: "toggle-select",
+                        label: selected.has(file.path)
+                          ? t("tools.ctxDeselect")
+                          : t("tools.ctxSelect"),
+                        separatorBefore: true,
+                        onSelect: () => toggleRow(file.path),
+                      },
+                      {
+                        key: "copy-path",
+                        label: t("tools.ctxCopyPath"),
+                        icon: Copy,
+                        onSelect: () => void copyPath(file.path),
+                      },
+                    ])
+                  }
                 >
                   <input
                     type="checkbox"
@@ -833,6 +906,16 @@ export function LargeFilesView() {
           error={planTargetError}
           onSubmit={(choice) => void savePlanTarget(choice)}
           onCancel={() => setPlanTarget(null)}
+        />
+      )}
+      {rowMenu && (
+        <ContextMenu
+          x={rowMenu.x}
+          y={rowMenu.y}
+          title={rowMenu.title}
+          testId={rowMenu.testId}
+          items={rowMenu.items}
+          onClose={() => setRowMenu(null)}
         />
       )}
     </div>

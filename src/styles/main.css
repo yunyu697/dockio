@@ -5538,3 +5538,191 @@
   color: var(--color-text-tertiary);
   white-space: normal;
 }
+
+/* ---------- Dense tables (tools detail views) ---------- */
+/* 工具页里成百上千行的清单不再每行套一张卡：同一张表里用 36px 单行、30px 表头，
+   列宽由 grid-template-columns 统一给出，表头与行共用同一套 padding/gap。 */
+.dtable-head {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+.dtable-head > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.write-pane .dtable-head {
+  padding-right: calc(10px + var(--scrollbar-w));
+}
+.dtable-row {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 36px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: left;
+  outline: none;
+}
+.dtable-head + .dtable-row,
+.write-pane-rows > .dtable-row:first-child,
+.write-pane-rows > div > div:first-child .dtable-row {
+  border-top: 0;
+}
+.dtable-row[role="button"],
+button.dtable-row {
+  cursor: pointer;
+}
+.dtable-row.row-hover:hover,
+.dtable-row:hover {
+  background: color-mix(in srgb, var(--color-surface-hover) 55%, transparent);
+}
+.dtable-row[data-picked="1"] {
+  background: var(--color-surface-raised);
+}
+.dtable-row[data-focus="1"] {
+  background: var(--color-accent-soft);
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.dtable-row:focus-visible {
+  box-shadow: var(--shadow-focus);
+}
+.dtable-cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dtable-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.dtable-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+.dtable-actions .chip {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 16px;
+  gap: 4px;
+}
+.dtable-actions .chip svg {
+  width: 12px;
+  height: 12px;
+}
+.dtable-scroll {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+/* Expanded residue/receipt panels below a program row. */
+.dtable-expand {
+  padding: 10px 12px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* ---------- Shared context menu ---------- */
+.ctx-menu {
+  position: fixed;
+  z-index: 80;
+  width: max-content;
+  min-width: 184px;
+  max-width: min(272px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 16px));
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-pop);
+}
+.ctx-menu-head {
+  padding: 5px 8px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--color-text-tertiary);
+}
+.ctx-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ctx-menu-item:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+.ctx-menu-item:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+.ctx-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ctx-menu-item-danger {
+  color: var(--color-danger);
+}
+.ctx-menu-item-danger .ctx-menu-icon {
+  color: inherit;
+}
+.ctx-menu-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--color-text-secondary);
+}
+.ctx-menu-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-menu-sep {
+  height: 1px;
+  margin: 4px;
+  background: var(--color-border);
+}
