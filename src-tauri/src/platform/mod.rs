@@ -2,3 +2,4 @@
 // module code stays free of direct FFI glue.
 
 pub mod tray;
+pub mod webview;

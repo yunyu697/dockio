@@ -127,6 +127,13 @@ fn main() {
             let _ = platform::tray::init(handle, zh);
             modules::traffic::init_channels(handle, zh);
 
+            // Every Dockio webview runs without WebView2's browser context menu.
+            for (label, window) in app.webview_windows() {
+                if let Err(err) = platform::webview::disable_default_context_menus(&window) {
+                    eprintln!("dockio: could not apply webview policy to {label}: {err}");
+                }
+            }
+
             if let Some(window) = app.get_webview_window("main") {
                 if launched_at_login {
                     let _ = window.hide();

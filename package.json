@@ -1,6 +1,6 @@
 {
   "name": "dockio",
-  "version": "5.8.0",
+  "version": "5.8.1",
   "private": true,
   "description": "Dockio — Windows system utility suite",
   "type": "module",
@@ -27,7 +27,8 @@
     "hierarchy:selftest": "node scripts/check_hierarchy.cjs --self-test",
     "notes:check": "node scripts/check_release_notes.cjs .",
     "notes:selftest": "node scripts/check_release_notes.cjs --self-test",
-    "gate": "npm run typecheck && npm run i18n:check && npm run probe:entry && npm run probe:ledger && npm run probe:blocked && npm run probe:invoke && npm run voice:selftest && npm run voice:check && npm run hierarchy:selftest && npm run hierarchy:check && npm run notes:selftest && npm run notes:check",
+    "webview-menu:check": "node scripts/check_webview_menu.cjs --self-test && node scripts/check_webview_menu.cjs .",
+    "gate": "npm run typecheck && npm run i18n:check && npm run probe:entry && npm run probe:ledger && npm run probe:blocked && npm run probe:invoke && npm run voice:selftest && npm run voice:check && npm run hierarchy:selftest && npm run hierarchy:check && npm run notes:selftest && npm run notes:check && npm run webview-menu:check",
     "tauri": "tauri"
   },
   "dependencies": {

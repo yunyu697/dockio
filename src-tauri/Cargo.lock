@@ -918,7 +918,7 @@ dependencies = [
 
 [[package]]
 name = "dockio"
-version = "5.8.0"
+version = "5.8.1"
 dependencies = [
  "base64 0.23.1",
  "libloading",
@@ -941,6 +941,7 @@ dependencies = [
  "time",
  "tokio",
  "windows 0.61.3",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

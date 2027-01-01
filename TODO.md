@@ -4,7 +4,7 @@
 > 状态：待开工 · 进行中 · 待验收 · 已完成 · 挂账
 > 每轮开工先改这里，收尾再改一次；已完成必须带读数与版本/提交。
 
-> 当前：待办 217 · 进行中 0 · 待验收 0 · 已完成 217 · 挂账 0 · 待开工 0
+> 当前：待办 220 · 进行中 1 · 待验收 0 · 已完成 219 · 挂账 0 · 待开工 0
 
 ## 批 CK（Sniffnet 集成）· 界面设计先行
 
@@ -701,3 +701,13 @@ AN3（已完成，5.8.0 后补）：CG2 出口要求「空闲态 `<1%`」与「�
 | CM4 | 门禁、构建与真机取证：`npm run gate`、`frontend:build`、`build-chain.ps1` 官方打包链、装机版验证系统通知/托盘角标/通知中心/Webhook | 全绿；装机版真机触发事件并核验四个渠道 | 已完成 · 官方打包链 SIDECAR/TEST/GATE/BUILD 全 0、ALL_ELAPSED=516，`cargo test` 622 passed · 0 failed · 64 ignored；官方包 `Dockio_5.8.0_x64-setup.exe` 28,686,060 B，静默安装 exit 0、安装版 FileVersion 5.8.0；装机版真机喂合成 PCAP 触发阈值/收藏/新协议 3 条事件：Windows 通知中心查到 Dockio 3 条 toast，Webhook 本机回环收到 1 次 POST JSON（3 事件），托盘快照 badged=true / tooltip「Dockio · 流量监控 3 条未读」，通知中心落盘 3 条；重启后记录与已读状态保留、未读 2、标全部已读后红点消失 tooltip 回 Dockio、清空删除落盘文件；测试后已恢复原 `traffic-settings.json` 并删除测试落盘文件 |
 | CM5 | 5.8.0 发版：版本号、发行说明、通道发布、tag/Release、资产回填与交付 | 官方包可装、通道自检绿、Release 双资产、更新日志口径绿 | 已完成 · 提交 `5637ab2`、tag `v5.8.0`；`check_release_notes.cjs` 绿；`publish.ps1` 推 stable/test 至 5.8.0；`check_channel.ps1 -Exe` 两通道 GET 200 · 28,686,060 B · sha256 `ED016CB0F30CEF21FC2818F2538BD6486E8E0AC64A12E141721720BE3F6D9CDC` 一致 · 签名 324 字符；Release `v5.8.0` 非草稿非预发布，双资产 exe + sig；交付 zip 28,675,187 B、sha256 `BEBCB3155962CFDC765FDD9D43730640EFDEBCDEE1CEB695F29BD3727C346F4F`，上传后 GET 200、字节与 hash 一致；两张通知设置页截图上传 GET 200 与本地 hash 一致 |
 | CM6 | 本轮临时文件永久清理与双向核实 | `E:\cargo-target\dockio\tmp` 本轮机用文件清单为空 | 已完成 · 永久删除 `cm-ui`、`cm-verify`、`build-cm-console.log`、`build.log`、`gate-cm.log`、`gate.log`、`sidecar.log`、`sentinel.txt`、`test-cm.log`、`test.log` 及 `%TEMP%` 下本机测试目录，删后复核临时目录清单为空 |
+
+## 批 CN（5.8.1）· 关掉 WebView2 自带的右键菜单
+
+5.8.0 装机版里右键界面仍会弹出 WebView2 自带的浏览器菜单（后退/刷新/打印等）。排查确认：`src-tauri/src/main.rs` 的 setup 只处理了窗口尺寸与托盘，从未设置 WebView2 的 `AreDefaultContextMenusEnabled(false)`（wry 默认值为 `true`）；前端也没有 `contextmenu` 捕获兜底。本批按全局 WebView 右键口径补齐：原生设置关掉并读回日志，前端捕获兜底，真机右键验证无原生菜单后再出补丁版。
+
+| ID | 内容 | 出口判据 | 状态 |
+| --- | --- | --- | --- |
+| CN1 | 后端：新增 `platform::webview::disable_default_context_menus`，对启动时所有 webview 窗口调用 `SetAreDefaultContextMenusEnabled(false)` 并读回 `AreDefaultContextMenusEnabled` 记日志；前端 `main.tsx` 增加捕获阶段 `contextmenu` 兜底 `preventDefault()` | 已完成 · 5.8.1：`cargo test` 622 passed / 0 failed；`npm run gate` exit 0；官方 build-chain TEST/GATE/BUILD 全 0（425s）；装机版 `C:\Program Files\Dockio\dockio.exe` 版本 5.8.1；启动日志读回 `default context menu disabled (AreDefaultContextMenusEnabled readback=false)`；真实鼠标右键界面无原生菜单，证据截图 GET 200 / image/png / 852,641 B 且 sha256 `05C1B98A40FC93408B990EE96739D4F469744A388B230A3F3988E927C6FB1311` 一致 | 已完成 |
+| CN2 | 5.8.1 发版：版本号、发行说明、官方打包链、装机验证、通道发布、tag/Release、资产回填与交付上传核验 | 官方包可装、通道自检绿、Release 双资产、更新日志口径绿、交付 GET 200 与 hash 一致 | 进行中 |
+| CN3 | 本轮临时文件永久清理与双向核实 | 已完成 · 5.8.1：删前列清单（E `tmp` 7 项含 `ctemp` 544 文件、C `Temp\dockio-*` 23 目录、EBWebView 186 文件）；用 `[IO.Directory]::Delete` / `[IO.File]::Delete` 永久删除后双向核实 `E_tmp_remaining=0`、`C_temp_dockio_remaining=0`、`EBWebView_exists=False`、`dockio_proc=0`；交付 zip 与截图已上传核验，本地副本已清空 | 已完成 |
